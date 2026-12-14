@@ -81,9 +81,10 @@ sequenceDiagram
 
 ## 接口
 
-- 主接口 `/api/v1`：`meta/accounts/proxy(GET|PUT)/zones(status|csv)/records(GET/POST/PATCH/DELETE/bulk-delete/bulk-update/bulk-restore/import/export/refresh)/email-routing(addresses|status|complete)/find/scans(POST|GET|cancel|continue)/find?domain=/zones/activation-check/jobs/jobs/{id}[/logs|results|failures|anomalies|failures.csv|anomalies.csv|cancel|zones|exports|exports/{n}|rerun|execute]/resume-preview/resume-upload/whitelist-upload/history/audit`。
+- 主接口 `/api/v1`：`meta/accounts/proxy(GET|PUT)/zones(status|csv|batch)/records(GET/POST/PATCH/DELETE/bulk-delete/bulk-update/bulk-restore/import/export/refresh)/email-routing(addresses|status|complete)/find/scans(POST|GET|cancel|continue)/find?domain=/zones/activation-check/jobs/jobs/{id}[/logs|results|failures|anomalies|failures.csv|anomalies.csv|cancel|zones|exports|exports/{n}|rerun|execute]/resume-preview/resume-upload/whitelist-upload/history/audit`。
 - 兼容旧端 `/api/meta`、`/api/accounts`。
 - 分页一律服务端，上限 200/页；日志增量 `offset/limit`，同时返回原始 `logs` 与结构化 `events`；失败清单 CSV 含 BOM。
+- 域名管理：`/zones` 账号级列表与批量建 zone；`POST /api/v1/zones/batch` 只创建 zone、默认跳过已存在，返回 zone id/状态/nameservers；不写 DNS 记录。建域成功后失效后端 zone 缓存。
 - 记录表按总量分档：首请求 50 条；`total <= 50` 直接本地，`51–500` 再用 `all=true` 取一次全量，`>500` 保持服务端分页。小 zone 的筛选/排序/翻页在前端本地完成，其他列表仍服务端分页。
 - 记录读取在进程内缓存 30 秒，减少切换域名/刷新时的重复 Cloudflare 请求；单条/批量/导入/任务执行与邮箱转发写入后自动失效，`POST /api/v1/records/refresh` 供前端“刷新”显式绕过。
 - 持久化 `sqlite3`（WAL），库文件在配置同目录 `cf_web.db`；旧库缺列自动迁移。

@@ -1,5 +1,6 @@
 import {
   Activity,
+  Globe2,
   ListTree,
   PanelLeftClose,
   PanelLeftOpen,
@@ -22,6 +23,8 @@ type Props = {
   tasksActive: boolean;
   runningJobs: number;
   recordCount?: number;
+  zoneCount?: number;
+  pendingZoneCount?: number;
   configPath?: string;
   proxyCount?: number;
   proxyTotal?: number;
@@ -63,6 +66,8 @@ export default function Sidebar({
   tasksActive,
   runningJobs,
   recordCount,
+  zoneCount,
+  pendingZoneCount,
   configPath,
   proxyCount,
   proxyTotal,
@@ -101,6 +106,12 @@ export default function Sidebar({
     proxyEnabled === false && savedProxies > 0
       ? `出口代理已关闭，已保存 ${savedProxies} 个`
       : `出口代理当前 ${proxyCount ?? 0} 个启用`;
+  const zoneTitle =
+    typeof zoneCount === "number"
+      ? `域名管理 · 当前账号 ${zoneCount} 个域名${
+          pendingZoneCount ? `，${pendingZoneCount} 个待激活` : ""
+        }`
+      : "域名管理";
 
   const clearTimers = useCallback(() => {
     if (enterTimer.current !== null) {
@@ -392,6 +403,22 @@ export default function Sidebar({
                 <span className="nav-label">DNS 记录</span>
                 {typeof recordCount === "number" && recordCount > 0 && (
                   <span className="nav-badge">{recordCount}</span>
+                )}
+              </NavLink>
+              <NavLink
+                to="/zones"
+                className={({ isActive }) =>
+                  `nav-link ${isActive ? "active" : ""}`
+                }
+                aria-label={zoneTitle}
+                title={zoneTitle}
+                onClick={handleNavigate}
+                data-domain-nav
+              >
+                <Globe2 size={18} className="nav-icon" aria-hidden="true" />
+                <span className="nav-label">域名管理</span>
+                {typeof zoneCount === "number" && zoneCount > 0 && (
+                  <span className="nav-badge">{zoneCount}</span>
                 )}
               </NavLink>
             </div>

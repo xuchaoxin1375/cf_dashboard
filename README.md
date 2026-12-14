@@ -7,6 +7,7 @@ Cloudflare DNS WebUI：FastAPI 后端 + React/Vite 单工作台。项目从
 ## 能力
 
 - 多账号、多域名 DNS 记录的查询、预览、批量更新、删除、导入与导出
+- 域名管理：账号级批量创建 zone、默认跳过已存在、查看/复制/导出 nameservers
 - 失败清单重跑、请求异常报告、任务进度与日志
 - 邮箱转发、跨账号查找、代理池与速度档位
 - 服务端分页与前端本地筛选/排序，桌面与窄屏布局
@@ -93,7 +94,8 @@ powershell -File tools/verify.ps1               # 追加 Playwright 浏览器验
 ```powershell
 python -m unittest tests.test_webui tests.test_webui_extra tests.test_db_migrate `
   tests.test_records_api tests.test_find_scan tests.test_log_events `
-  tests.test_webui_api_paths tests.test_webui_email_routing tests.test_webui_proxy
+  tests.test_webui_api_paths tests.test_webui_email_routing tests.test_webui_proxy `
+  tests.test_zones_api
 ```
 
 浏览器验收需要安装开发依赖与 Chromium：

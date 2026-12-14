@@ -43,6 +43,7 @@ import Sidebar from "./components/Sidebar";
 import ResourceSwitcher from "./components/ResourceSwitcher";
 import ProxySettingsDialog from "./components/ProxySettingsDialog";
 import Workspace from "./pages/Workspace";
+import ZonesPage from "./pages/ZonesPage";
 import Advanced from "./pages/Advanced";
 
 type Theme = "light" | "dark";
@@ -77,7 +78,7 @@ export default function App() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
-  const workspaceActive = !location.pathname.startsWith("/advanced");
+  const workspaceActive = location.pathname === "/";
   const [theme, setTheme] = useState<Theme>(() => {
     const saved = localStorage.getItem("cfv2-theme");
     return saved === "dark" ? "dark" : "light";
@@ -242,12 +243,16 @@ export default function App() {
       return;
     }
     let executeFinished = false;
+    let zonesChanged = false;
     for (const job of jobs) {
       if (job.kind !== "execute") continue;
       if (!["done", "failed", "cancelled"].includes(job.status)) continue;
       if (seenJobs.current.has(job.id)) continue;
       seenJobs.current.add(job.id);
       executeFinished = true;
+      if (["add", "delete_zone", "provision"].includes(job.mode)) {
+        zonesChanged = true;
+      }
     }
     if (executeFinished) {
       // 执行任务完成后后台同步一次记录，保留旧数据，不闪整表骨架。
@@ -257,6 +262,9 @@ export default function App() {
       void queryClient.invalidateQueries({
         queryKey: ["records-page", account, zone],
       });
+    }
+    if (zonesChanged) {
+      void queryClient.invalidateQueries({ queryKey: ["zones", account] });
     }
   }, [jobs, account, zone, queryClient]);
 
@@ -714,6 +722,11 @@ export default function App() {
             zonesError={zonesError}
             onAccount={chooseAccount}
             onZone={chooseZone}
+            onManageZones={() => {
+              setNavOpen(false);
+              setDrawerOpen(false);
+              navigate("/zones");
+            }}
             onRetryAccounts={() => void accountsQuery.refetch()}
             onRetryZones={() => void zonesQuery.refetch()}
           />
@@ -728,6 +741,8 @@ export default function App() {
         tasksActive={drawerOpen && inspectorTab === "tasks"}
         runningJobs={runningJobs}
         recordCount={workspaceActive ? recordPage.total : undefined}
+        zoneCount={zones.length}
+        pendingZoneCount={zones.filter((item) => item.status === "pending").length}
         configPath={metaQuery.data?.config_path}
         proxyCount={metaQuery.data?.proxy.count}
         proxyTotal={metaQuery.data?.proxy.total}
@@ -800,6 +815,7 @@ export default function App() {
                   setDrawerOpen(true);
                 }}
                 onRefresh={handleRefresh}
+                onAddZone={() => navigate("/zones")}
                 onPreview={handlePreview}
                 onExecutePreview={handleExecutePreview}
                 onRerun={handleRerun}
@@ -817,6 +833,17 @@ export default function App() {
                     [kind]: null,
                   }))
                 }
+                onNotify={notify}
+              />
+            }
+          />
+          <Route
+            path="/zones"
+            element={
+              <ZonesPage
+                account={account}
+                onAccount={chooseAccount}
+                onOpenZone={openScope}
                 onNotify={notify}
               />
             }

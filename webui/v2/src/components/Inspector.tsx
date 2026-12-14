@@ -419,7 +419,7 @@ function ActionForm({
   const [proxy, setProxy] = useState("keep");
   const [ttl, setTtl] = useState("");
   const [domain, setDomain] = useState("");
-  const [recordsText, setRecordsText] = useState("www:A:198.51.100.10");
+  const [recordsText, setRecordsText] = useState("");
   const [addProxied, setAddProxied] = useState("on");
   const [addTtl, setAddTtl] = useState("1");
   const [exportDir, setExportDir] = useState(
@@ -455,6 +455,9 @@ function ActionForm({
   const title = card?.title ?? "批量操作";
   const isDanger = card?.tone === "danger";
   const scopeText = "当前域名下匹配记录";
+  const addTarget = mode === "add" ? domain.trim() : "";
+  const hasAddRecords = recordsText.trim().length > 0;
+  const displayScope = addTarget ? `新建域名 ${addTarget}` : scopeText;
 
   function submitPreview() {
     if (mode === "update" && !newContent.trim()) {
@@ -463,6 +466,10 @@ function ActionForm({
     }
     if (mode === "delete_ip" && !deleteIp.trim()) {
       setFormError("请填写要删除的 IP");
+      return;
+    }
+    if (mode === "add" && !domain.trim() && !recordsText.trim()) {
+      setFormError("请填写新域名，或至少一条要添加的记录");
       return;
     }
     if (mode === "delete_zone" && confirm.trim() !== "DELETE") {
@@ -518,20 +525,30 @@ function ActionForm({
         <span className="eyebrow">ACTION</span>
         <h2>{title}</h2>
         <p>
-          {account} / {zone} · {scopeText}
+          {account} / {addTarget || zone} · {displayScope}
         </p>
       </div>
 
       <div className={`scope-note ${isDanger ? "danger" : ""}`}>
         <span className="scope-note-title">本次范围</span>
         <strong>
-          {account} / {zone}
+          {account} / {addTarget || zone}
         </strong>
         <span>
-          {scopeText}，不会超出当前账号与域名。
-          {selectedCount > 0
-            ? ` 已选 ${selectedCount} 条仅用于预填/核对，实际按域名范围执行。`
-            : ""}
+          {addTarget ? (
+            <>
+              将在账号 {account} 下新建域名 {addTarget}；不会向当前域名 {zone}{" "}
+              写入记录
+              {hasAddRecords ? "，下方记录会写入新域名" : "，留空记录则只创建 zone"}。
+            </>
+          ) : (
+            <>
+              {scopeText}，不会超出当前账号与域名。
+              {selectedCount > 0
+                ? ` 已选 ${selectedCount} 条仅用于预填/核对，实际按域名范围执行。`
+                : ""}
+            </>
+          )}
         </span>
       </div>
 
@@ -644,29 +661,35 @@ function ActionForm({
               placeholder="example.com"
             />
           </Field>
-          <Field label="记录" hint="每行 name:type:content">
+          <Field
+            label="记录（可选）"
+            hint="每行 name:type:content；留空则只创建 zone"
+          >
             <textarea
               rows={4}
               value={recordsText}
               onChange={(event) => setRecordsText(event.target.value)}
+              placeholder="www:A:198.51.100.10"
             />
           </Field>
           <div className="form-grid">
-            <Field label="代理">
+            <Field label="代理" hint="仅对填写的记录生效">
               <select
                 value={addProxied}
                 onChange={(event) => setAddProxied(event.target.value)}
+                disabled={!hasAddRecords}
               >
                 <option value="on">启用代理</option>
                 <option value="off">仅 DNS</option>
               </select>
             </Field>
-            <Field label="TTL">
+            <Field label="TTL" hint="仅对填写的记录生效">
               <input
                 type="number"
                 value={addTtl}
                 min={1}
                 onChange={(event) => setAddTtl(event.target.value)}
+                disabled={!hasAddRecords}
               />
             </Field>
           </div>

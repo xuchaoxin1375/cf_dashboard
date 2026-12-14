@@ -11,6 +11,7 @@ export type Zone = {
   id: string;
   name: string;
   status: ZoneStatus;
+  nameservers?: string[];
 };
 
 export type DnsRecord = {

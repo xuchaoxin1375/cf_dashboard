@@ -4,7 +4,7 @@
 不访问 Cloudflare：所有 /api/v1 请求由 Playwright 用固定 JSON 响应。
 覆盖：记录按总量分档（小 zone 本地、大 zone 服务端分页）、两态排序与工具栏重置、列宽键盘调整/还原/刷新持久化、复选框单元格无省略号、
 搜索、预览真实结果、任务详情、单条编辑、批量内容/删除、侧栏高级工具分区与查找/历史/上传、
-邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
+邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、域名管理批量建 zone 与 NS 结果、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
 390 窄屏无横滚与零 pageerror。
 """
 
@@ -42,8 +42,18 @@ ZONES = {
     "page": 1,
     "per_page": 200,
     "items": [
-        {"name": "example.com", "status": "active", "id": "z1"},
-        {"name": "shop.example.net", "status": "active", "id": "z2"},
+        {
+            "name": "example.com",
+            "status": "active",
+            "id": "z1",
+            "name_servers": ["ns1.example.com", "ns2.example.com"],
+        },
+        {
+            "name": "shop.example.net",
+            "status": "active",
+            "id": "z2",
+            "name_servers": ["ns1.example.net", "ns2.example.net"],
+        },
     ],
     "account": "t1",
 }
@@ -467,6 +477,87 @@ def main() -> None:
             body = meta_state
         elif path.endswith("/api/v1/accounts"):
             body = ACCOUNTS
+        elif path.endswith("/api/v1/zones/batch") and method == "POST":
+            payload = json.loads(request.post_data or "{}")
+            domains = [
+                str(item).strip().lower()
+                for item in payload.get("domains") or []
+                if str(item).strip()
+            ]
+            skip_existing = bool(payload.get("skip_existing", True))
+            existing = {zone["name"]: zone for zone in ZONES["items"]}
+            seen: set[str] = set()
+            results = []
+            created = skipped = failed = 0
+            for domain in domains:
+                if domain in seen:
+                    skipped += 1
+                    results.append(
+                        {
+                            "domain": domain,
+                            "status": "skipped",
+                            "zone_id": "",
+                            "zone_status": "",
+                            "nameservers": [],
+                            "message": "列表内重复，已跳过",
+                        }
+                    )
+                    continue
+                seen.add(domain)
+                if domain in existing:
+                    zone = existing[domain]
+                    if skip_existing:
+                        skipped += 1
+                        results.append(
+                            {
+                                "domain": domain,
+                                "status": "skipped",
+                                "zone_id": zone["id"],
+                                "zone_status": zone["status"],
+                                "nameservers": zone.get("name_servers", []),
+                                "message": "域名已在该账号中，已跳过",
+                            }
+                        )
+                    else:
+                        failed += 1
+                        results.append(
+                            {
+                                "domain": domain,
+                                "status": "error",
+                                "zone_id": zone["id"],
+                                "zone_status": zone["status"],
+                                "nameservers": zone.get("name_servers", []),
+                                "message": "域名已在该账号中",
+                            }
+                        )
+                    continue
+                zone = {
+                    "name": domain,
+                    "status": "pending",
+                    "id": f"z{len(ZONES['items']) + 1}",
+                    "name_servers": [f"ns1.{domain}", f"ns2.{domain}"],
+                }
+                ZONES["items"].append(zone)
+                ZONES["total"] = len(ZONES["items"])
+                created += 1
+                results.append(
+                    {
+                        "domain": domain,
+                        "status": "created",
+                        "zone_id": zone["id"],
+                        "zone_status": "pending",
+                        "nameservers": zone["name_servers"],
+                        "message": "已创建；请在注册商把 NS 改为下方地址",
+                    }
+                )
+            body = {
+                "account": payload.get("account", "t1"),
+                "results": results,
+                "created": created,
+                "skipped": skipped,
+                "failed": failed,
+                "total": len(results),
+            }
         elif path.endswith("/api/v1/zones"):
             body = ZONES
         elif path.endswith("/api/v1/records/refresh") and method == "POST":
@@ -1622,6 +1713,46 @@ def main() -> None:
             page.keyboard.press("Enter")
             page.wait_for_timeout(80)
 
+            page.locator("[data-domain-nav]").click()
+            page.wait_for_function(
+                "window.location.pathname === '/zones'", timeout=10_000
+            )
+            page.wait_for_selector("[data-zones-page]", timeout=10_000)
+            page.wait_for_selector("[data-zone-row]", timeout=10_000)
+            if page.locator("[data-zone-row]").count() != 2:
+                raise AssertionError("域名管理页未显示账号域名")
+            if "ns1.example.com" not in page.locator(
+                '[data-zone-row="example.com"]'
+            ).inner_text():
+                raise AssertionError("域名管理页未显示 nameservers")
+            page.locator("[data-add-zone]").click()
+            page.wait_for_selector(".zone-add-modal", timeout=10_000)
+            page.locator(".zone-add-modal textarea").fill(
+                "new.example.org\nexample.com"
+            )
+            page.locator('.zone-add-modal button[type="submit"]').click()
+            page.wait_for_selector(".zone-result-table", timeout=10_000)
+            result_text = page.locator(".zone-add-modal").inner_text()
+            if "创建 1" not in result_text or "跳过 1" not in result_text:
+                raise AssertionError(f"建域结果汇总异常: {result_text[:300]}")
+            if "ns1.new.example.org" not in result_text:
+                raise AssertionError("建域结果未显示新 nameservers")
+            page.screenshot(path=os.path.join(shots, "zones_add_1440.png"))
+            page.locator(".zone-add-modal").get_by_role(
+                "button", name="完成", exact=True
+            ).click()
+            page.wait_for_selector(".zone-add-modal", state="detached", timeout=5_000)
+            page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 3",
+                timeout=10_000,
+            )
+            page.screenshot(path=os.path.join(shots, "zones_1440.png"))
+            page.get_by_role("link", name="DNS 记录", exact=True).click()
+            page.wait_for_function(
+                "window.location.pathname === '/'", timeout=10_000
+            )
+            page.wait_for_selector(".records-table tbody tr", timeout=10_000)
+
             tablet = browser.new_page(viewport={"width": 768, "height": 900})
             tablet.on("pageerror", lambda exc: errors.append(f"tablet pageerror: {exc}"))
             tablet.route("**/api/v1/**", api)
@@ -1671,6 +1802,19 @@ def main() -> None:
             if overflow > 1:
                 raise AssertionError(f"390 页面横滚 {overflow}px")
             mobile.screenshot(path=os.path.join(shots, "workspace_390.png"))
+
+            mobile.goto(f"{base}/zones", wait_until="networkidle")
+            mobile.wait_for_selector(".zone-card", state="visible", timeout=10_000)
+            zones_overflow = mobile.evaluate(
+                "document.documentElement.scrollWidth - window.innerWidth"
+            )
+            if zones_overflow > 1:
+                raise AssertionError(f"390 域名管理横滚 {zones_overflow}px")
+            if mobile.locator(".zones-table-wrap").is_visible():
+                raise AssertionError("390 域名管理不应显示桌面表格")
+            mobile.screenshot(path=os.path.join(shots, "zones_390.png"))
+            mobile.goto(base, wait_until="networkidle")
+            mobile.wait_for_selector(".record-card", state="visible", timeout=10_000)
 
             mobile.get_by_role("button", name="打开导航", exact=True).click()
             mobile.wait_for_timeout(220)

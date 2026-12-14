@@ -10,6 +10,25 @@ export type ApiZone = {
   id: string;
   name: string;
   status: string;
+  name_servers?: string[];
+};
+
+export type ApiZoneCreateResult = {
+  domain: string;
+  status: string;
+  zone_id: string;
+  zone_status: string;
+  nameservers: string[];
+  message: string;
+};
+
+export type ApiZonesBatchResult = {
+  account: string;
+  results: ApiZoneCreateResult[];
+  created: number;
+  skipped: number;
+  failed: number;
+  total: number;
 };
 
 export type ApiRecord = {

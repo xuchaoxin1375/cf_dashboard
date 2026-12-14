@@ -22,6 +22,7 @@ from typing import Any, Callable, Optional
 
 from . import db, engine_adapter
 from .services import records as records_service
+from .services import zones as zones_service
 from .validate import validate_job_params as _validate_params
 
 MAX_RESULTS = 2000
@@ -303,8 +304,11 @@ class JobManager:
                 job.status = "done"
             job.finished_at = _now_iso()
             # 执行任务可能改动多个账号/域名；结束后清空记录缓存，避免刷新读到旧记录。
+            # 建域/删域/provision 还会改变域名列表，一并失效 zone 缓存。
             if job.kind != "preview":
                 records_service.invalidate()
+                if job.mode in {"add", "delete_zone", "provision"}:
+                    zones_service.invalidate()
             try:
                 db.upsert_history(
                     {

@@ -67,7 +67,8 @@ try {
       tests.test_log_events `
       tests.test_webui_api_paths `
       tests.test_webui_email_routing `
-      tests.test_webui_proxy
+      tests.test_webui_proxy `
+      tests.test_zones_api
   }
 
   # Python 语法编译

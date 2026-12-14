@@ -58,6 +58,7 @@ import type {
   ApiResumeUpload,
   ApiWhitelistUpload,
   ApiZone,
+  ApiZonesBatchResult,
   JobSubmitPayload,
 } from "./types";
 
@@ -101,7 +102,12 @@ function mapAccount(item: ApiAccount): Account {
 }
 
 function mapZone(item: ApiZone): Zone {
-  return { id: item.id, name: item.name, status: item.status };
+  return {
+    id: item.id,
+    name: item.name,
+    status: item.status,
+    nameservers: item.name_servers ?? [],
+  };
 }
 
 function mapRecord(item: ApiRecord): DnsRecord {
@@ -479,6 +485,132 @@ export function useZones(account: string) {
     },
     enabled: Boolean(account),
     staleTime: 60_000,
+  });
+}
+
+function mockCreateZones(payload: {
+  account: string;
+  domains: string[];
+  skipExisting: boolean;
+}): ApiZonesBatchResult {
+  const existing = new Set(
+    (zonesByAccount[payload.account] ?? []).map((zone) => zone.name),
+  );
+  const seen = new Set<string>();
+  const results: ApiZonesBatchResult["results"] = [];
+  let created = 0;
+  let skipped = 0;
+  let failed = 0;
+  for (const domain of payload.domains) {
+    const name = domain.trim().toLowerCase();
+    if (!name) continue;
+    if (seen.has(name)) {
+      skipped += 1;
+      results.push({
+        domain: name,
+        status: "skipped",
+        zone_id: "",
+        zone_status: "",
+        nameservers: [],
+        message: "列表内重复，已跳过",
+      });
+      continue;
+    }
+    seen.add(name);
+    if (existing.has(name)) {
+      if (payload.skipExisting) {
+        skipped += 1;
+        results.push({
+          domain: name,
+          status: "skipped",
+          zone_id: `mock-${name}`,
+          zone_status: "active",
+          nameservers: [`ns1.${name}`, `ns2.${name}`],
+          message: "域名已在该账号中，已跳过",
+        });
+      } else {
+        failed += 1;
+        results.push({
+          domain: name,
+          status: "error",
+          zone_id: `mock-${name}`,
+          zone_status: "active",
+          nameservers: [`ns1.${name}`, `ns2.${name}`],
+          message: "域名已在该账号中",
+        });
+      }
+      continue;
+    }
+    created += 1;
+    const zone = {
+      id: `mock-${name}`,
+      name,
+      status: "pending",
+      nameservers: [`ns1.${name}`, `ns2.${name}`],
+    };
+    (zonesByAccount[payload.account] ??= []).push(zone);
+    results.push({
+      domain: name,
+      status: "created",
+      zone_id: zone.id,
+      zone_status: zone.status,
+      nameservers: zone.nameservers,
+      message: "已创建；请在注册商把 NS 改为下方地址",
+    });
+  }
+  return {
+    account: payload.account,
+    results,
+    created,
+    skipped,
+    failed,
+    total: results.length,
+  };
+}
+
+export function useCreateZonesBatch() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: {
+      account: string;
+      domains: string[];
+      skipExisting: boolean;
+    }): Promise<ApiZonesBatchResult> => {
+      if (USE_MOCK) return mockCreateZones(payload);
+      return apiPost<ApiZonesBatchResult>(
+        "/api/v1/zones/batch",
+        {
+          account: payload.account,
+          domains: payload.domains,
+          skip_existing: payload.skipExisting,
+        },
+        { timeoutMs: 300_000 },
+      );
+    },
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({
+        queryKey: ["zones", variables.account],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["accounts"] });
+    },
+  });
+}
+
+export function useZoneActivationCheck() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: { account: string; zone: string }) => {
+      if (USE_MOCK) return { triggered: true };
+      return apiPost<{ triggered: boolean }>(
+        "/api/v1/zones/activation-check",
+        payload,
+      );
+    },
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({
+        queryKey: ["zones", variables.account],
+      });
+    },
   });
 }
 

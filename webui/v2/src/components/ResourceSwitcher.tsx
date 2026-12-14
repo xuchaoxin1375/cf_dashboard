@@ -21,6 +21,7 @@ type Props = {
   zonesError: string | null;
   onAccount: (name: string) => void;
   onZone: (name: string) => void;
+  onManageZones: () => void;
   onRetryAccounts: () => void;
   onRetryZones: () => void;
 };
@@ -39,6 +40,7 @@ export default function ResourceSwitcher({
   zonesError,
   onAccount,
   onZone,
+  onManageZones,
   onRetryAccounts,
   onRetryZones,
 }: Props) {
@@ -106,6 +108,11 @@ export default function ResourceSwitcher({
   function chooseZone(name: string) {
     onZone(name);
     closeAndFocus();
+  }
+
+  function manageZones() {
+    setOpen(false);
+    onManageZones();
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -239,7 +246,16 @@ export default function ResourceSwitcher({
                 <h4 id="resource-zones-heading">
                   <Globe2 size={13} aria-hidden="true" /> 域名
                 </h4>
-                <span>{zones.length}</span>
+                <span className="resource-section-actions">
+                  <span>{zones.length}</span>
+                  <button
+                    type="button"
+                    className="link-button"
+                    onClick={manageZones}
+                  >
+                    管理
+                  </button>
+                </span>
               </div>
               <label className="resource-search">
                 <Search size={14} aria-hidden="true" />
@@ -276,7 +292,16 @@ export default function ResourceSwitcher({
                   !zonesLoading &&
                   !zonesError &&
                   zones.length === 0 && (
-                    <p className="resource-empty">该账号暂无域名</p>
+                    <p className="resource-empty">
+                      该账号暂无域名
+                      <button
+                        type="button"
+                        className="link-button"
+                        onClick={manageZones}
+                      >
+                        去添加
+                      </button>
+                    </p>
                   )}
                 {account &&
                   zones.length > 0 &&

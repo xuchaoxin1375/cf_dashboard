@@ -12,6 +12,7 @@ type Props = {
   attachments: Attachments;
   onRefresh: () => void;
   onAdd: () => void;
+  onAddZone: () => void;
   onBatch: () => void;
   onClearAttachment: (kind: "whitelist" | "resume") => void;
 };
@@ -27,6 +28,7 @@ export default function ScopeBar({
   attachments,
   onRefresh,
   onAdd,
+  onAddZone,
   onBatch,
   onClearAttachment,
 }: Props) {
@@ -66,6 +68,11 @@ export default function ScopeBar({
         <strong className="context-zone" title={zone || undefined}>
           {zone || "未选择域名"}
         </strong>
+        {!zone && (
+          <button type="button" className="link-button" onClick={onAddZone}>
+            添加域名
+          </button>
+        )}
         {zoneStatus && (
           <span className={`status-badge ${zoneStatus}`}>{zoneStatus}</span>
         )}
