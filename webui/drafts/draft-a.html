@@ -49,7 +49,7 @@
       <summary aria-label="Switch account and zone">
         <span class="resource-account" data-current-account>cf00</span>
         <span class="muted-2">/</span>
-        <span class="resource-zone" data-current-zone>goodpayway.shop</span>
+        <span class="resource-zone" data-current-zone>example.com</span>
         <svg class="icon-sm"><use href="#i-chevron-down"/></svg>
       </summary>
       <div class="resource-menu">
@@ -64,10 +64,10 @@
           </div>
           <div>
             <h4>Zones</h4>
-            <button class="resource-option active" data-zone="goodpayway.shop">goodpayway.shop <small>active</small></button>
-            <button class="resource-option" data-zone="goodhjw.top">goodhjw.top <small>active</small></button>
-            <button class="resource-option" data-zone="goodmaw.top">goodmaw.top <small>active</small></button>
-            <button class="resource-option" data-zone="goodyiw.top">goodyiw.top <small>active</small></button>
+            <button class="resource-option active" data-zone="example.com">example.com <small>active</small></button>
+            <button class="resource-option" data-zone="example.net">example.net <small>active</small></button>
+            <button class="resource-option" data-zone="example.org">example.org <small>active</small></button>
+            <button class="resource-option" data-zone="example.test">example.test <small>active</small></button>
           </div>
         </div>
       </div>
@@ -144,7 +144,7 @@
         <div>
           <div class="eyebrow">DNS</div>
           <h1>Records</h1>
-          <p class="page-sub">Manage DNS for <strong>goodpayway.shop</strong>. Changes are previewed before they are applied.</p>
+          <p class="page-sub">Manage DNS for <strong>example.com</strong>. Changes are previewed before they are applied.</p>
         </div>
         <div class="page-actions">
           <button class="btn ghost" data-toast="Import is outside this draft.">
@@ -158,7 +158,7 @@
 
       <div class="context-strip">
         <span class="dot"></span>
-        <strong data-current-zone>goodpayway.shop</strong>
+        <strong data-current-zone>example.com</strong>
         <span class="badge">Active</span>
         <span><strong data-total-count>8</strong> records</span>
         <span class="strip-spacer"></span>
@@ -193,7 +193,7 @@
 
         <div class="table-wrap">
           <table class="records">
-            <caption class="sr-only">DNS records for goodpayway.shop</caption>
+            <caption class="sr-only">DNS records for example.com</caption>
             <thead>
               <tr>
                 <th class="check-cell"><input class="checkbox" type="checkbox" data-select-all aria-label="Select all records"></th>
@@ -207,51 +207,51 @@
               </tr>
             </thead>
             <tbody>
-              <tr data-record data-id="r1" data-type="A" data-name="www" data-content="213.111.154.72" data-proxy="true" data-ttl="Auto" data-comment="Primary site">
+              <tr data-record data-id="r1" data-type="A" data-name="www" data-content="192.0.2.10" data-proxy="true" data-ttl="Auto" data-comment="Primary site">
                 <td class="check-cell"><input class="checkbox" type="checkbox" data-row-select aria-label="Select www"></td>
-                <td class="name-cell" data-label="Name"><span class="record-name"><span data-cell-name>www</span><span class="at">.goodpayway.shop</span></span></td>
+                <td class="name-cell" data-label="Name"><span class="record-name"><span data-cell-name>www</span><span class="at">.example.com</span></span></td>
                 <td data-label="Type"><span class="type-pill type-A" data-cell-type>A</span></td>
-                <td class="content-cell" data-label="Content"><code data-cell-content>213.111.154.72</code></td>
+                <td class="content-cell" data-label="Content"><code data-cell-content>192.0.2.10</code></td>
                 <td data-label="Proxy"><span class="proxy on" data-cell-proxy><span class="proxy-dot"></span>Proxied</span></td>
                 <td data-label="TTL"><span data-cell-ttl>Auto</span></td>
                 <td class="comment-cell" data-label="Comment"><span data-cell-comment>Primary site</span></td>
                 <td class="actions-cell" data-label="Actions"><span class="row-actions"><button class="row-btn" data-edit-record><svg class="icon-sm"><use href="#i-edit"/></svg> Edit</button><button class="row-btn danger" data-delete-record><svg class="icon-sm"><use href="#i-trash"/></svg> Delete</button></span></td>
               </tr>
-              <tr data-record data-id="r2" data-type="A" data-name="api" data-content="213.111.154.72" data-proxy="true" data-ttl="Auto" data-comment="">
+              <tr data-record data-id="r2" data-type="A" data-name="api" data-content="192.0.2.10" data-proxy="true" data-ttl="Auto" data-comment="">
                 <td class="check-cell"><input class="checkbox" type="checkbox" data-row-select aria-label="Select api"></td>
-                <td class="name-cell" data-label="Name"><span class="record-name"><span data-cell-name>api</span><span class="at">.goodpayway.shop</span></span></td>
+                <td class="name-cell" data-label="Name"><span class="record-name"><span data-cell-name>api</span><span class="at">.example.com</span></span></td>
                 <td data-label="Type"><span class="type-pill type-A" data-cell-type>A</span></td>
-                <td class="content-cell" data-label="Content"><code data-cell-content>213.111.154.72</code></td>
+                <td class="content-cell" data-label="Content"><code data-cell-content>192.0.2.10</code></td>
                 <td data-label="Proxy"><span class="proxy on" data-cell-proxy><span class="proxy-dot"></span>Proxied</span></td>
                 <td data-label="TTL"><span data-cell-ttl>Auto</span></td>
                 <td class="comment-cell" data-label="Comment"><span data-cell-comment>—</span></td>
                 <td class="actions-cell" data-label="Actions"><span class="row-actions"><button class="row-btn" data-edit-record><svg class="icon-sm"><use href="#i-edit"/></svg> Edit</button><button class="row-btn danger" data-delete-record><svg class="icon-sm"><use href="#i-trash"/></svg> Delete</button></span></td>
               </tr>
-              <tr data-record data-id="r3" data-type="A" data-name="dc" data-content="213.111.154.72" data-proxy="true" data-ttl="Auto" data-comment="">
+              <tr data-record data-id="r3" data-type="A" data-name="dc" data-content="192.0.2.10" data-proxy="true" data-ttl="Auto" data-comment="">
                 <td class="check-cell"><input class="checkbox" type="checkbox" data-row-select aria-label="Select dc"></td>
-                <td class="name-cell" data-label="Name"><span class="record-name"><span data-cell-name>dc</span><span class="at">.goodpayway.shop</span></span></td>
+                <td class="name-cell" data-label="Name"><span class="record-name"><span data-cell-name>dc</span><span class="at">.example.com</span></span></td>
                 <td data-label="Type"><span class="type-pill type-A" data-cell-type>A</span></td>
-                <td class="content-cell" data-label="Content"><code data-cell-content>213.111.154.72</code></td>
+                <td class="content-cell" data-label="Content"><code data-cell-content>192.0.2.10</code></td>
                 <td data-label="Proxy"><span class="proxy on" data-cell-proxy><span class="proxy-dot"></span>Proxied</span></td>
                 <td data-label="TTL"><span data-cell-ttl>Auto</span></td>
                 <td class="comment-cell" data-label="Comment"><span data-cell-comment>—</span></td>
                 <td class="actions-cell" data-label="Actions"><span class="row-actions"><button class="row-btn" data-edit-record><svg class="icon-sm"><use href="#i-edit"/></svg> Edit</button><button class="row-btn danger" data-delete-record><svg class="icon-sm"><use href="#i-trash"/></svg> Delete</button></span></td>
               </tr>
-              <tr data-record data-id="r4" data-type="A" data-name="1" data-content="213.111.154.72" data-proxy="true" data-ttl="Auto" data-comment="">
+              <tr data-record data-id="r4" data-type="A" data-name="1" data-content="192.0.2.10" data-proxy="true" data-ttl="Auto" data-comment="">
                 <td class="check-cell"><input class="checkbox" type="checkbox" data-row-select aria-label="Select 1"></td>
-                <td class="name-cell" data-label="Name"><span class="record-name"><span data-cell-name>1</span><span class="at">.goodpayway.shop</span></span></td>
+                <td class="name-cell" data-label="Name"><span class="record-name"><span data-cell-name>1</span><span class="at">.example.com</span></span></td>
                 <td data-label="Type"><span class="type-pill type-A" data-cell-type>A</span></td>
-                <td class="content-cell" data-label="Content"><code data-cell-content>213.111.154.72</code></td>
+                <td class="content-cell" data-label="Content"><code data-cell-content>192.0.2.10</code></td>
                 <td data-label="Proxy"><span class="proxy on" data-cell-proxy><span class="proxy-dot"></span>Proxied</span></td>
                 <td data-label="TTL"><span data-cell-ttl>Auto</span></td>
                 <td class="comment-cell" data-label="Comment"><span data-cell-comment>—</span></td>
                 <td class="actions-cell" data-label="Actions"><span class="row-actions"><button class="row-btn" data-edit-record><svg class="icon-sm"><use href="#i-edit"/></svg> Edit</button><button class="row-btn danger" data-delete-record><svg class="icon-sm"><use href="#i-trash"/></svg> Delete</button></span></td>
               </tr>
-              <tr data-record data-id="r5" data-type="CNAME" data-name="shop" data-content="goodpayway.shop" data-proxy="true" data-ttl="Auto" data-comment="Storefront alias">
+              <tr data-record data-id="r5" data-type="CNAME" data-name="shop" data-content="example.com" data-proxy="true" data-ttl="Auto" data-comment="Storefront alias">
                 <td class="check-cell"><input class="checkbox" type="checkbox" data-row-select aria-label="Select shop"></td>
-                <td class="name-cell" data-label="Name"><span class="record-name"><span data-cell-name>shop</span><span class="at">.goodpayway.shop</span></span></td>
+                <td class="name-cell" data-label="Name"><span class="record-name"><span data-cell-name>shop</span><span class="at">.example.com</span></span></td>
                 <td data-label="Type"><span class="type-pill type-CNAME" data-cell-type>CNAME</span></td>
-                <td class="content-cell" data-label="Content"><code data-cell-content>goodpayway.shop</code></td>
+                <td class="content-cell" data-label="Content"><code data-cell-content>example.com</code></td>
                 <td data-label="Proxy"><span class="proxy on" data-cell-proxy><span class="proxy-dot"></span>Proxied</span></td>
                 <td data-label="TTL"><span data-cell-ttl>Auto</span></td>
                 <td class="comment-cell" data-label="Comment"><span data-cell-comment>Storefront alias</span></td>
@@ -259,7 +259,7 @@
               </tr>
               <tr data-record data-id="r6" data-type="TXT" data-name="@" data-content="v=spf1 include:_spf.example.com ~all" data-proxy="false" data-ttl="Auto" data-comment="SPF">
                 <td class="check-cell"><input class="checkbox" type="checkbox" data-row-select aria-label="Select zone root"></td>
-                <td class="name-cell" data-label="Name"><span class="record-name"><span data-cell-name>@</span><span class="at">goodpayway.shop</span></span></td>
+                <td class="name-cell" data-label="Name"><span class="record-name"><span data-cell-name>@</span><span class="at">example.com</span></span></td>
                 <td data-label="Type"><span class="type-pill type-TXT" data-cell-type>TXT</span></td>
                 <td class="content-cell" data-label="Content"><code data-cell-content>v=spf1 include:_spf.example.com ~all</code></td>
                 <td data-label="Proxy"><span class="proxy off" data-cell-proxy><span class="proxy-dot"></span>DNS only</span></td>
@@ -267,21 +267,21 @@
                 <td class="comment-cell" data-label="Comment"><span data-cell-comment>SPF</span></td>
                 <td class="actions-cell" data-label="Actions"><span class="row-actions"><button class="row-btn" data-edit-record><svg class="icon-sm"><use href="#i-edit"/></svg> Edit</button><button class="row-btn danger" data-delete-record><svg class="icon-sm"><use href="#i-trash"/></svg> Delete</button></span></td>
               </tr>
-              <tr data-record data-id="r7" data-type="MX" data-name="@" data-content="mail.goodpayway.shop" data-proxy="false" data-ttl="Auto" data-comment="Priority 10">
+              <tr data-record data-id="r7" data-type="MX" data-name="@" data-content="mail.example.com" data-proxy="false" data-ttl="Auto" data-comment="Priority 10">
                 <td class="check-cell"><input class="checkbox" type="checkbox" data-row-select aria-label="Select zone root mail"></td>
-                <td class="name-cell" data-label="Name"><span class="record-name"><span data-cell-name>@</span><span class="at">goodpayway.shop</span></span></td>
+                <td class="name-cell" data-label="Name"><span class="record-name"><span data-cell-name>@</span><span class="at">example.com</span></span></td>
                 <td data-label="Type"><span class="type-pill type-MX" data-cell-type>MX</span></td>
-                <td class="content-cell" data-label="Content"><code data-cell-content>mail.goodpayway.shop</code></td>
+                <td class="content-cell" data-label="Content"><code data-cell-content>mail.example.com</code></td>
                 <td data-label="Proxy"><span class="proxy off" data-cell-proxy><span class="proxy-dot"></span>DNS only</span></td>
                 <td data-label="TTL"><span data-cell-ttl>Auto</span></td>
                 <td class="comment-cell" data-label="Comment"><span data-cell-comment>Priority 10</span></td>
                 <td class="actions-cell" data-label="Actions"><span class="row-actions"><button class="row-btn" data-edit-record><svg class="icon-sm"><use href="#i-edit"/></svg> Edit</button><button class="row-btn danger" data-delete-record><svg class="icon-sm"><use href="#i-trash"/></svg> Delete</button></span></td>
               </tr>
-              <tr data-record data-id="r8" data-type="TXT" data-name="_dmarc" data-content="v=DMARC1; p=none; rua=mailto:dmarc@goodpayway.shop" data-proxy="false" data-ttl="Auto" data-comment="DMARC">
+              <tr data-record data-id="r8" data-type="TXT" data-name="_dmarc" data-content="v=DMARC1; p=none; rua=mailto:dmarc@example.com" data-proxy="false" data-ttl="Auto" data-comment="DMARC">
                 <td class="check-cell"><input class="checkbox" type="checkbox" data-row-select aria-label="Select _dmarc"></td>
-                <td class="name-cell" data-label="Name"><span class="record-name"><span data-cell-name>_dmarc</span><span class="at">.goodpayway.shop</span></span></td>
+                <td class="name-cell" data-label="Name"><span class="record-name"><span data-cell-name>_dmarc</span><span class="at">.example.com</span></span></td>
                 <td data-label="Type"><span class="type-pill type-TXT" data-cell-type>TXT</span></td>
-                <td class="content-cell" data-label="Content"><code data-cell-content>v=DMARC1; p=none; rua=mailto:dmarc@goodpayway.shop</code></td>
+                <td class="content-cell" data-label="Content"><code data-cell-content>v=DMARC1; p=none; rua=mailto:dmarc@example.com</code></td>
                 <td data-label="Proxy"><span class="proxy off" data-cell-proxy><span class="proxy-dot"></span>DNS only</span></td>
                 <td data-label="TTL"><span data-cell-ttl>Auto</span></td>
                 <td class="comment-cell" data-label="Comment"><span data-cell-comment>DMARC</span></td>
@@ -345,7 +345,7 @@
               <label for="record-name">Name</label>
               <div class="input-group">
                 <input class="input" id="record-name" data-record-name data-autofocus placeholder="www">
-                <span class="suffix">.goodpayway.shop</span>
+                <span class="suffix">.example.com</span>
               </div>
               <span class="hint">Use @ for the zone root.</span>
               <span class="error">Enter a record name.</span>
@@ -399,7 +399,7 @@
       <div class="modal-body">
         <div class="modal-warning danger">
           <svg class="icon"><use href="#i-alert"/></svg>
-          <span>The record is removed from <strong>goodpayway.shop</strong>. Existing traffic using this name will stop resolving.</span>
+          <span>The record is removed from <strong>example.com</strong>. Existing traffic using this name will stop resolving.</span>
         </div>
         <div class="modal-list" data-delete-list></div>
         <label class="checkbox-line"><input type="checkbox" data-delete-ack> I understand this will remove the record from the zone.</label>

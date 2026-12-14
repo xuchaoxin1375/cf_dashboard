@@ -432,7 +432,7 @@ export default function EmailRoutingPanel({
             type="email"
             inputMode="email"
             autoComplete="email"
-            placeholder="you@gmail.com"
+            placeholder="you@example.com"
             value={newEmail}
             onChange={(event) => {
               setNewEmail(event.target.value);

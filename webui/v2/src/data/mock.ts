@@ -8,11 +8,11 @@ export const accounts: Account[] = [
   { name: "cf04", email: "dev@example.com", auth: "token", zoneCount: 12 },
   { name: "cf05", email: "legacy@example.net", auth: "key", zoneCount: 4 },
   { name: "cf06", email: "media@example.org", auth: "token", zoneCount: 9 },
-  { name: "cf07", email: "ops@example.co", auth: "token", zoneCount: 15 },
+  { name: "cf07", email: "ops@co.example", auth: "token", zoneCount: 15 },
   { name: "cf08", email: "test@example.com", auth: "key", zoneCount: 3 },
   { name: "cf09", email: "infra@example.net", auth: "token", zoneCount: 22 },
   { name: "cf10", email: "archive@example.org", auth: "token", zoneCount: 6 },
-  { name: "cf11", email: "ops@example.dev", auth: "token", zoneCount: 11 },
+  { name: "cf11", email: "ops@example.com", auth: "token", zoneCount: 11 },
 ];
 
 export const zonesByAccount: Record<string, Zone[]> = {
@@ -22,10 +22,10 @@ export const zonesByAccount: Record<string, Zone[]> = {
     { id: "z3", name: "legacy.example.org", status: "pending" },
   ],
   cf01: [
-    { id: "z4", name: "goodpayway.shop", status: "active" },
+    { id: "z4", name: "example.test", status: "active" },
     { id: "z5", name: "checkout.example.com", status: "active" },
   ],
-  cf02: [{ id: "z6", name: "cleanlinehouse.com", status: "active" }],
+  cf02: [{ id: "z6", name: "cleanline.example", status: "active" }],
   cf03: [
     { id: "z7", name: "api.example.com", status: "active" },
     { id: "z8", name: "status.example.com", status: "active" },
@@ -33,11 +33,11 @@ export const zonesByAccount: Record<string, Zone[]> = {
   cf04: [{ id: "z9", name: "dev.example.com", status: "active" }],
   cf05: [{ id: "z10", name: "old.example.net", status: "pending" }],
   cf06: [{ id: "z11", name: "media.example.org", status: "active" }],
-  cf07: [{ id: "z12", name: "example.co", status: "active" }],
+  cf07: [{ id: "z12", name: "co.example", status: "active" }],
   cf08: [{ id: "z13", name: "test.example.com", status: "active" }],
   cf09: [{ id: "z14", name: "infra.example.net", status: "active" }],
   cf10: [{ id: "z15", name: "archive.example.org", status: "active" }],
-  cf11: [{ id: "z16", name: "example.dev", status: "active" }],
+  cf11: [{ id: "z16", name: "dev.example", status: "active" }],
 };
 
 const baseRecords: DnsRecord[] = [
@@ -146,10 +146,10 @@ export const recordsByZone: Record<string, DnsRecord[]> = {
     id: `${r.id}-legacy`,
     name: r.name.replace("example.com", "legacy.example.org"),
   })),
-  "goodpayway.shop": baseRecords.slice(0, 5).map((r) => ({
+  "example.test": baseRecords.slice(0, 5).map((r) => ({
     ...r,
     id: `${r.id}-pay`,
-    name: r.name.replace("example.com", "goodpayway.shop"),
+    name: r.name.replace("example.com", "example.test"),
   })),
 };
 
@@ -260,7 +260,7 @@ export const jobs: Job[] = [
     mode: "delete_wildcard",
     kind: "execute",
     status: "done",
-    scope: "cf01 / goodpayway.shop",
+    scope: "cf01 / example.test",
     createdAt: "11:20:03",
     duration: "00:09",
     progress: 100,

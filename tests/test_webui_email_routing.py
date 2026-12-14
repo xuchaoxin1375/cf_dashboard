@@ -39,7 +39,7 @@ class FakeUpdater:
         self.addresses: list[dict[str, Any]] = [
             {
                 "id": "a1",
-                "email": "owner@gmail.com",
+                "email": "owner@example.com",
                 "verified": "2026-11-16T00:00:00Z",
                 "created": "",
                 "modified": "",
@@ -82,7 +82,7 @@ class FakeUpdater:
                 "result": {
                     "enabled": True,
                     "name": "catch-all",
-                    "actions": [{"type": "forward", "value": ["owner@gmail.com"]}],
+                    "actions": [{"type": "forward", "value": ["owner@example.com"]}],
                 }
             }
         raise AssertionError(f"未模拟: {method} {path}")
@@ -159,11 +159,11 @@ class EmailRoutingContractTest(unittest.TestCase):
     def test_addresses_and_target(self):
         body = self.c.get(
             "/api/v1/email-routing/addresses",
-            params={"account": "t1", "email": "OWNER@gmail.com"},
+            params={"account": "t1", "email": "OWNER@example.com"},
         ).json()
         self.assertEqual(body["total"], 2)
         self.assertTrue(body["target"]["verified"])
-        self.assertEqual(body["target"]["email"], "owner@gmail.com")
+        self.assertEqual(body["target"]["email"], "owner@example.com")
 
     def test_unknown_account_400(self):
         r = self.c.get("/api/v1/email-routing/addresses", params={"account": "no-such"})
@@ -177,7 +177,7 @@ class EmailRoutingContractTest(unittest.TestCase):
         self.assertEqual(body["zone_status"], "active")
         self.assertTrue(body["routing_enabled"])
         self.assertTrue(body["catch_all"]["enabled"])
-        self.assertEqual(body["catch_all"]["forward_to"], ["owner@gmail.com"])
+        self.assertEqual(body["catch_all"]["forward_to"], ["owner@example.com"])
         self.assertEqual(body["non_cloudflare_mx"], [])
         self.assertEqual(body["required_records"][0]["type"], "MX")
 
@@ -201,7 +201,7 @@ class EmailRoutingContractTest(unittest.TestCase):
     def test_add_existing_verified_address(self):
         body = self.c.post(
             "/api/v1/email-routing/addresses",
-            json={"account": "t1", "email": "owner@gmail.com"},
+            json={"account": "t1", "email": "owner@example.com"},
         ).json()
         self.assertTrue(body["found"])
         self.assertTrue(body["verified"])
@@ -211,12 +211,12 @@ class EmailRoutingContractTest(unittest.TestCase):
     def test_add_new_address_triggers_verification(self):
         body = self.c.post(
             "/api/v1/email-routing/addresses",
-            json={"account": "t1", "email": "new@gmail.com"},
+            json={"account": "t1", "email": "new@example.com"},
         ).json()
         self.assertTrue(body["found"])
         self.assertFalse(body["verified"])
         self.assertTrue(body["created"])
-        self.assertIn("new@gmail.com", self.updater.created)
+        self.assertIn("new@example.com", self.updater.created)
 
     def test_add_invalid_email_400(self):
         r = self.c.post(
@@ -244,7 +244,7 @@ class EmailRoutingContractTest(unittest.TestCase):
             json={
                 "account": "t1",
                 "zone": "example.com",
-                "email": "owner@gmail.com",
+                "email": "owner@example.com",
             },
         )
         self.assertEqual(r.status_code, 400)
@@ -256,14 +256,14 @@ class EmailRoutingContractTest(unittest.TestCase):
             json={
                 "account": "t1",
                 "zone": "example.com",
-                "email": "owner@gmail.com",
+                "email": "owner@example.com",
             },
         ).json()
         self.assertEqual(body["status"], "ok")
         self.assertEqual(body["zone"], "example.com")
         self.assertEqual(
             self.updater.configured,
-            [("z1", "example.com", "owner@gmail.com")],
+            [("z1", "example.com", "owner@example.com")],
         )
 
 

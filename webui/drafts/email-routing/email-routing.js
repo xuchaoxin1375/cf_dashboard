@@ -13,8 +13,8 @@
 
   const BASE_ACCOUNTS = {
     cf00: {
-      verified: ["owner@gmail.com"],
-      pending: ["new@gmail.com"],
+      verified: ["owner@example.com"],
+      pending: ["new@example.com"],
       zones: [
         { name: "example.com", status: "active" },
         { name: "shop.example.net", status: "pending" },
@@ -41,7 +41,7 @@
     verified: {
       account: "cf00",
       zone: "example.com",
-      selected: "owner@gmail.com",
+      selected: "owner@example.com",
       catchAll: "",
       mx: [],
     },
@@ -69,21 +69,21 @@
     conflict: {
       account: "cf00",
       zone: "example.com",
-      selected: "owner@gmail.com",
+      selected: "owner@example.com",
       catchAll: "old@example.com",
       mx: ["mx.google.com"],
     },
     "mx-conflict": {
       account: "cf00",
       zone: "example.com",
-      selected: "owner@gmail.com",
+      selected: "owner@example.com",
       catchAll: "",
       mx: ["mx.google.com"],
     },
     inactive: {
       account: "cf00",
       zone: "shop.example.net",
-      selected: "owner@gmail.com",
+      selected: "owner@example.com",
       catchAll: "",
       mx: [],
     },
@@ -237,7 +237,7 @@
             type="email"
             inputmode="email"
             autocomplete="email"
-            placeholder="you@gmail.com"
+            placeholder="you@example.com"
             data-new-email
             value="${esc(view.addEmail)}"
           >

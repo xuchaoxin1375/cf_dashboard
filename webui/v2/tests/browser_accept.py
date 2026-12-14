@@ -212,7 +212,7 @@ META = {
 EMAIL_ADDRESSES = [
     {
         "id": "a1",
-        "email": "owner@gmail.com",
+        "email": "owner@example.com",
         "verified": True,
         "created": "",
         "modified": "",
@@ -1389,7 +1389,7 @@ def main() -> None:
             if not email_panel.get_by_text("目标邮箱必须先验证").is_visible():
                 raise AssertionError("邮箱转发注意事项未展开")
             if not email_panel.get_by_text(
-                "owner@gmail.com", exact=True
+                "owner@example.com", exact=True
             ).first.is_visible():
                 raise AssertionError("账号级目标地址未显示")
             if not email_panel.get_by_text(
@@ -1397,10 +1397,10 @@ def main() -> None:
             ).first.is_visible():
                 raise AssertionError("已验证目标地址未标记可复用")
             email_panel.get_by_role("button", name="添加新目标邮箱").click()
-            email_panel.get_by_placeholder("you@gmail.com").fill("new@gmail.com")
+            email_panel.get_by_placeholder("you@example.com").fill("new@example.com")
             email_panel.get_by_role("button", name="添加并发送验证").click()
             page.wait_for_selector("text=已添加目标邮箱，Cloudflare 已发送验证邮件", timeout=10_000)
-            email_panel.get_by_text("new@gmail.com", exact=True).first.wait_for(
+            email_panel.get_by_text("new@example.com", exact=True).first.wait_for(
                 timeout=10_000
             )
             if not email_panel.get_by_text(
@@ -1411,10 +1411,10 @@ def main() -> None:
                 "验证完成前不能完成 catch-all 配置；请不要先切换 MX。"
             ).is_visible():
                 raise AssertionError("未启用的域名未阻止待验证目标")
-            email_panel.get_by_text("owner@gmail.com", exact=True).first.click()
+            email_panel.get_by_text("owner@example.com", exact=True).first.click()
             page.wait_for_timeout(120)
             if not email_panel.get_by_role(
-                "radio", name="选择 owner@gmail.com"
+                "radio", name="选择 owner@example.com"
             ).is_checked():
                 raise AssertionError("点击目标地址条目未选中对应单选")
             if not email_panel.get_by_role(
@@ -1424,7 +1424,7 @@ def main() -> None:
             email_panel.get_by_role(
                 "button", name="启用转发并设置 catch-all"
             ).click()
-            page.wait_for_selector("text=邮箱转发已配置到 owner@gmail.com", timeout=10_000)
+            page.wait_for_selector("text=邮箱转发已配置到 owner@example.com", timeout=10_000)
             if not email_panel.get_by_text(
                 "已启用", exact=True
             ).first.is_visible():
@@ -1434,7 +1434,7 @@ def main() -> None:
                 email_panel.get_by_text("账号内待验证地址（2）").click()
                 page.wait_for_timeout(100)
             email_panel.get_by_role(
-                "radio", name="选择 new@gmail.com"
+                "radio", name="选择 new@example.com"
             ).check()
             page.wait_for_timeout(120)
             if not email_panel.get_by_text(
@@ -1442,7 +1442,7 @@ def main() -> None:
             ).is_visible():
                 raise AssertionError("待验证目标邮箱未说明当前路由保持不变")
             if not email_panel.get_by_text(
-                "catch-all → owner@gmail.com", exact=True
+                "catch-all → owner@example.com", exact=True
             ).is_visible():
                 raise AssertionError("待验证目标邮箱未保留当前 catch-all 状态")
             for width in (1024, 768):
@@ -1500,12 +1500,12 @@ def main() -> None:
             provision_target = provision_panel.get_by_label("邮箱转发目标")
             provision_target.wait_for(timeout=10_000)
             provision_target.locator(
-                'option[value="owner@gmail.com"]'
+                'option[value="owner@example.com"]'
             ).wait_for(state="attached", timeout=10_000)
             option_texts = provision_target.locator("option").all_inner_texts()
-            if "owner@gmail.com" not in option_texts:
+            if "owner@example.com" not in option_texts:
                 raise AssertionError("provision 未列出已验证目标地址")
-            if "new@gmail.com" in option_texts:
+            if "new@example.com" in option_texts:
                 raise AssertionError("provision 列出了待验证目标地址")
             preview_button = provision_panel.get_by_role(
                 "button", name="预览配置"
@@ -1517,16 +1517,16 @@ def main() -> None:
             ).is_visible():
                 raise AssertionError("provision 未说明需要选择已验证目标")
             if not provision_panel.get_by_role(
-                "button", name="使用 owner@gmail.com"
+                "button", name="使用 owner@example.com"
             ).is_visible():
                 raise AssertionError("provision 未提供使用已验证目标的快捷操作")
             page.screenshot(
                 path=os.path.join(shots, "provision_email_blocked_1440.png")
             )
             provision_panel.get_by_role(
-                "button", name="使用 owner@gmail.com"
+                "button", name="使用 owner@example.com"
             ).click()
-            if provision_target.input_value() != "owner@gmail.com":
+            if provision_target.input_value() != "owner@example.com":
                 raise AssertionError("provision 快捷选择未写入目标地址")
             if preview_button.is_disabled():
                 raise AssertionError("provision 选择已验证目标后仍不可预览")
@@ -1541,13 +1541,13 @@ def main() -> None:
             ).check()
             if not preview_button.is_disabled():
                 raise AssertionError("provision 重新开启邮箱步骤后未阻断")
-            provision_target.select_option("owner@gmail.com")
+            provision_target.select_option("owner@example.com")
             page.screenshot(
                 path=os.path.join(shots, "provision_email_target_1440.png")
             )
             preview_button.click()
             page.wait_for_selector("text=provision 预览已提交", timeout=10_000)
-            if not job_posts or job_posts[-1].get("forward_email") != "owner@gmail.com":
+            if not job_posts or job_posts[-1].get("forward_email") != "owner@example.com":
                 raise AssertionError("provision 预览未携带已验证目标地址")
             if not job_posts[-1].get("do_email"):
                 raise AssertionError("provision 预览未标记邮箱步骤")
@@ -1568,16 +1568,16 @@ def main() -> None:
             inspector_target = drawer.get_by_label("邮箱转发目标")
             inspector_target.wait_for(timeout=10_000)
             inspector_target.locator(
-                'option[value="owner@gmail.com"]'
+                'option[value="owner@example.com"]'
             ).wait_for(state="attached", timeout=10_000)
             inspector_options = inspector_target.locator("option").all_inner_texts()
-            if "owner@gmail.com" not in inspector_options:
+            if "owner@example.com" not in inspector_options:
                 raise AssertionError("Inspector 未列出已验证目标地址")
-            if "new@gmail.com" in inspector_options:
+            if "new@example.com" in inspector_options:
                 raise AssertionError("Inspector 列出了待验证目标地址")
             if drawer.get_by_placeholder("admin@example.com").count():
                 raise AssertionError("Inspector 仍保留目标邮箱自由输入")
-            inspector_target.select_option("owner@gmail.com")
+            inspector_target.select_option("owner@example.com")
             if drawer.get_by_role("button", name="预览变更").is_disabled():
                 raise AssertionError("Inspector 选择已验证目标后不可预览")
             page.screenshot(path=os.path.join(shots, "inspector_provision_1440.png"))

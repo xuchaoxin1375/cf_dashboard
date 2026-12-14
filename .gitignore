@@ -1,14 +1,67 @@
-# 运行时产物与构建输出（不入库）
+# 本地配置与凭据（真实配置不入库）
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.pfx
+*.key
+*.jks
+*.keystore
+credentials.json
+serviceAccountKey.json
+
+# Cloudflare 工具配置（按实际文件名兜底）
+cf_config.csv
+cf_config.json
+server_config.json
+spaceship_config.json
+google_account.json
+bt_config.json
+
+# 日志与临时文件
+*.log
+*.log.*
+*.tmp
+*.tmp.*
+*.swp
+*~
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/settings.json
+.vscode/launch.json
+
+# Python
 __pycache__/
-*.pyc
-.ruff_cache/
+*.py[cod]
 .venv/
-cf_web.db*
-webui.log*
+venv/
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+.coverage*
+htmlcov/
+*.egg-info/
+
+# Node / 前端构建
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# 运行期数据库与导出
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
 cf_export/
 cf_backup/
-node_modules/
-*.tsbuildinfo
 
 # 页面图标是源码资产，显式放行
 !webui/v2/public/favicon.svg

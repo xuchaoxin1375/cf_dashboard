@@ -111,12 +111,19 @@ python -m playwright install chromium
 - [webui/DECISIONS.md](webui/DECISIONS.md)：关键决策
 - [webui/OPTIMIZE.md](webui/OPTIMIZE.md)：优化项与验收证据
 - [WEBUI_LESSONS.md](WEBUI_LESSONS.md)：设计约束与历史教训
+- [CONTRIBUTING.md](CONTRIBUTING.md)：开发、验证与提交约定
+- [SECURITY.md](SECURITY.md)：漏洞报告与敏感信息处理
 
 ## 安全
 
 - 配置文件 `cf_config.csv` / `cf_config.json`、`cf_web.db`、日志、导出与快照目录均不入库。
 - 页面口令走请求头 `X-Auth-Token`；命令行口令不会写入日志。
-- 生产使用前请确认配置文件的存放位置与访问权限。
+- 账号、域名与业务数据示例统一使用 `example.com` 等保留域名与 RFC 5737 文档地址；引擎副本保留上游的帮助示例。
+- 生产使用前请确认配置文件的存放位置与访问权限；漏洞报告方式见 [SECURITY.md](SECURITY.md)。
+
+## 许可证
+
+Apache License 2.0，版权归 `xuchaoxin1375`，详见 [LICENSE](LICENSE)。
 
 ## 与 scripts 仓库的关系
 

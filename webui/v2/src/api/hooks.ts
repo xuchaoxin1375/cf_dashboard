@@ -66,7 +66,7 @@ const ZONE_MAX_ITEMS = 3000;
 const MOCK_EMAIL_ADDRESSES = [
   {
     id: "a1",
-    email: "owner@gmail.com",
+    email: "owner@example.com",
     verified: true,
     created: "",
     modified: "",
@@ -517,7 +517,7 @@ export function useEmailRoutingStatus(account: string, zone: string) {
           routing_enabled: true,
           catch_all: {
             enabled: true,
-            forward_to: ["owner@gmail.com"],
+            forward_to: ["owner@example.com"],
             name: "catch-all",
           },
           required_records: [

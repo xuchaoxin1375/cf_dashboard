@@ -69,8 +69,8 @@ Windows PowerShell 设置 mock：`$env:VITE_USE_MOCK='true'; npm run dev`。
 
 - 邮箱转发的真实 Cloudflare 写入（添加目标地址、邮箱验证、启用路由与 catch-all）尚未在真实账号验收；
   当前通过后端契约测试、假 updater 与浏览器 mock 验收，首次真实使用需按 `USAGE.md` 走一遍。
-- 真实账号的完整写入验收已在授权测试 scope `cf00/goodpayway.shop` 完成，并清理了
-  专用测试记录；`cftest` 当前没有 zone，账号级只读与任务链已验收。
+- 真实账号的完整写入验收已在授权的专用测试账号与域名完成，并清理了专用测试记录；
+  `cftest` 当前没有 zone，账号级只读与任务链已验收。
 - 运行参数只保存本机浏览器，不写回账号配置文件。
 - 超过 500 条的 zone 仍走服务端分页；超大 zone 的上游分页/分段加载需要引擎支持。
 
