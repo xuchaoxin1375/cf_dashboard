@@ -25,6 +25,12 @@ Windows PowerShell 设置 mock：`$env:VITE_USE_MOCK='true'; npm run dev`。
 
 局域网访问与访问口令见 [USAGE.md](../USAGE.md) 的“局域网访问”；后端设了口令时前端 401 会显示访问口令页。
 
+## 构建体积
+
+- 路由页面 `Workspace`、`ZonesPage`、`Advanced` 使用 `React.lazy` + `Suspense` 按路由加载；入口只保留应用壳、认证、顶栏、侧栏与公共弹窗。
+- 入口预算：≤450 kB minified / ≤140 kB gzip。`npm run build` 末尾由 `scripts/check-bundle.mjs` 检查，超限直接失败；不通过调高 `chunkSizeWarningLimit` 静音。
+- 当前基线（2026-12-14）：入口 384.91 kB / gzip 119.77 kB；`Workspace` 71.02 kB、`Advanced` 59.45 kB、`ZonesPage` 8.49 kB。新增顶层依赖、路由或重面板后重跑构建；超预算先拆首屏不需要的依赖或按需加载，再考虑调整预算并记录理由。
+
 ## 加载策略
 
 - 记录表按总量分档：首次请求 50 条；`total <= 50` 时第一页就是全部，直接本地；

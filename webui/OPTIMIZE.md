@@ -22,4 +22,5 @@
 | OPT-15 | P2 | 失败终态结果表空态文案误导：“暂无明细（进行中或全部跳过）”在 failed 终态下仍显示“进行中” | `shot_flow.png`（failed 任务结果表） | PENDING（按终态区分空态文案） |
 | OPT-15 | P2 | 总览域名总数：当前仅当前浏览域名记录数，全账号 zone 聚合需多次分页调用，本轮不做 | 重设计 T20；总览 Stat 用当前域记录数代替 | PENDING（待用户定优先级） |
 | OPT-16 | P1 | 390 窄屏工具栏收纳：筛选/显示/导出/导入曾被 `@container` 隐藏规则吞掉（只剩更多＋添加），已修为自然换行常驻 | 截图目检 `shot-390-light-browse.png`（修前） | DONE（删 `toolbar .secondary` 隐藏规则；复跑门禁验证） |
+| OPT-17 | P2 | 入口 JS 524.46 kB 触发 Vite 500 kB 警告 | 构建日志；`Workspace/ZonesPage/Advanced` 懒加载后入口 384.91 kB / gzip 119.77，路由 chunk 71.02/8.49/59.45；同条件 3 次首屏 JS 解码 524.5→460.1 kB，LCP 中位数 132→152 ms（样本小，不据此宣称提速） | DONE（`React.lazy` + `Suspense`；`scripts/check-bundle.mjs` 入口预算 450/140，`npm run build` 超限失败） |
 | OPT-14 | — | 原生 dialog：不做。div 方案门禁深度依赖（inert/焦点断言），仅补 Toast | 重设计方案§6 | 不做（方案决策） |

@@ -149,3 +149,10 @@ sequenceDiagram
     F->>F: localStorage 写入新口令
     Note over F,D: 其他设备旧口令下一次请求返回 401
 ```
+
+## 2026-12-14 前端入口体积改为路由懒加载
+
+- 决定：`Workspace`、`ZonesPage`、`Advanced` 三个页面改为 `React.lazy` + `Suspense` 按路由加载；入口保留应用壳、认证、顶栏、侧栏与公共弹窗。新增 `webui/v2/scripts/check-bundle.mjs`，`npm run build` 末尾检查入口体积，预算 450 kB minified / 140 kB gzip，超限直接失败。
+- 为什么：单入口构建达到 524.46 kB（gzip 152.82），触发 Vite 500 kB 警告；高级页、域名页与工作台的重组件都在首屏入口里，实际只有当前路由需要。按路由拆分后入口 384.91 kB（gzip 119.77），三个页面分别成为 71.02/8.49/59.45 kB 的按需 chunk，构建不再告警。
+- 范围：不改后端与页面业务逻辑；路由首次访问时加载对应 chunk，`Suspense` 显示“正在加载页面…”。预算门禁按入口 minified 与 gzip 双指标检查，不调高 `chunkSizeWarningLimit` 静音；新增顶层依赖、路由或重面板后重跑构建，超限先拆首屏不需要的依赖或继续按需加载，再评估预算并记录理由。
+- 后果：首屏多一次入口 + 当前路由 chunk 的请求，但入口传输量下降；切到未访问路由时会有短暂加载态。构建脚本现在会因入口超预算失败，CI 与 `tools/verify.ps1` 使用同一检查。

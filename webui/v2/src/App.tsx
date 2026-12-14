@@ -1,6 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
+import { LoaderCircle } from "lucide-react";
 import type {
   ActionDraft,
   Attachments,
@@ -47,9 +56,10 @@ import ProxySettingsDialog from "./components/ProxySettingsDialog";
 import PasswordDialog from "./components/PasswordDialog";
 import AddZonesDialog from "./components/AddZonesDialog";
 import AuthGate from "./components/AuthGate";
-import Workspace from "./pages/Workspace";
-import ZonesPage from "./pages/ZonesPage";
-import Advanced from "./pages/Advanced";
+
+const Workspace = lazy(() => import("./pages/Workspace"));
+const ZonesPage = lazy(() => import("./pages/ZonesPage"));
+const Advanced = lazy(() => import("./pages/Advanced"));
 
 type Theme = "light" | "dark";
 
@@ -77,6 +87,15 @@ function messageOf(error: unknown): string {
     return "请求超时：检查网络或代理后重试";
   }
   return raw;
+}
+
+function RouteFallback() {
+  return (
+    <div className="page-fallback" role="status" aria-live="polite">
+      <LoaderCircle className="spin" size={18} aria-hidden="true" />
+      正在加载页面…
+    </div>
+  );
 }
 
 export default function App() {
@@ -837,7 +856,8 @@ export default function App() {
       />
 
       <main className="main" id="main" tabIndex={-1}>
-        <Routes>
+        <Suspense fallback={<RouteFallback />}>
+          <Routes>
           <Route
             path="/"
             element={
@@ -958,6 +978,7 @@ export default function App() {
             }
           />
         </Routes>
+        </Suspense>
       </main>
 
       {toast && (

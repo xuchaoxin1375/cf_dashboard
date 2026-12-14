@@ -215,6 +215,7 @@ python -m playwright install chromium
 | 启动报口令文件不可用 | 文件是否损坏或被手工编辑 | 把 `auth.json` 改名或删除后重新设置；不要手工改哈希 |
 | 修改口令失败 | 当前口令与目录权限 | 确认当前口令正确；检查 `%LOCALAPPDATA%\cf_dashboard` 是否可写。错误信息不会回显口令 |
 | 重启后仍是旧口令 | 是否显式传了 `-Password` 或设置 `CF_WEB_PASSWORD` | 显式 `-Password` 优先于口令文件；不带口令参数的 `-Restart` 才使用口令文件 |
+| `npm run build` 报入口体积超预算 | 首屏入口 JS 超过 450 kB / gzip 140 kB | 按 [v2 README](v2/README.md) 的“构建体积”拆路由/面板或移除重依赖；不要调高 `chunkSizeWarningLimit` 静音 |
 | 上传文件返回 500 | `python-multipart` 是否安装 | 重装 `webui\requirements.txt` |
 | 局域网无法访问 | 是否使用 `-Lan` 且设置了口令 | 先在服务器本机访问 `http://<局域网IP>:8600/` 验证绑定，再检查 Windows 防火墙与访客/AP 隔离 |
 

@@ -3464,6 +3464,16 @@ a.button {
   gap: 4px;
 }
 
+.page-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 240px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .scope-attachments {
   display: inline-flex;
   align-items: center;
