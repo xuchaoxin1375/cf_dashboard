@@ -2,12 +2,47 @@
 
 ## 1 打开
 
+本机日常使用：
+
 ```powershell
 .\serve-webui.ps1              # 后台启动 8600
 ```
 
-浏览器访问 `http://127.0.0.1:8600`。排障看 `.\serve-webui.ps1 -Logs`；前台调试才用 `python start_web_ui.py --port 8600`。
-首次部署、依赖安装与升级见 [DEPLOY.md](DEPLOY.md)。
+浏览器访问 `http://127.0.0.1:8600`。排障看 `.\serve-webui.ps1 -Logs`；首次部署、依赖安装与升级见 [DEPLOY.md](DEPLOY.md)。
+
+### 局域网访问
+
+需要让同一局域网的其他设备打开 WebUI 时：
+
+1. 设置访问口令并绑定局域网（口令不是 Cloudflare API Token）：
+
+   ```powershell
+   $env:CF_WEB_PASSWORD = '<访问口令>'
+   .\serve-webui.ps1 -Restart -Lan
+   .\serve-webui.ps1 -Status
+   ```
+
+   也可用 `.\serve-webui.ps1 -Restart -Lan -Password '<访问口令>'`；命令行方式会留在 shell 历史，优先用环境变量。
+
+2. `-Status` 会输出 `http://192.168.x.x:8600/`（本机所有网卡地址）。其他设备打开该地址，在页面输入同一口令进入；口令保存在该浏览器的 `localStorage`，换浏览器或清除站点数据后需重输。
+3. 若对方打不开：
+   - 确认双方在同一局域网；访客 Wi-Fi、AP 隔离或公司网络策略会阻止互访。
+   - 防火墙未放行时，在服务器上以管理员 PowerShell 执行：
+
+     ```powershell
+     New-NetFirewallRule -DisplayName 'cf_dashboard WebUI 8600' -Direction Inbound -Protocol TCP -LocalPort 8600 -Action Allow
+     ```
+
+     换端口时同步改 `-LocalPort` 与访问 URL。
+4. 切回仅本机：
+
+   ```powershell
+   .\serve-webui.ps1 -Restart -NoLan                  # 保留口令，本机打开仍需输入
+   .\serve-webui.ps1 -Restart -NoLan -NoPassword      # 切回仅本机并清除口令
+   ```
+
+   环境变量 `CF_WEB_PASSWORD` 留在当前 shell 时，后续启动仍会带口令；不再需要时执行 `Remove-Item Env:CF_WEB_PASSWORD`。
+5. 安全边界：WebUI 走 HTTP 明文，只应在可信局域网使用；不要把 8600 直接映射到公网。状态与日志只显示是否设置了口令，不回显口令。
 
 ## 2 建议顺序
 

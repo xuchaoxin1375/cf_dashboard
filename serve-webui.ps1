@@ -18,6 +18,7 @@
   页面内运行时设置的代理只驻内存，不会进入命令行，-Restart 后不保留。
   口令永不落盘：-Restart 默认复用进程命令行里的旧口令（仅内存重组新命令行），
   显式 -Password 优先，环境变量 CF_WEB_PASSWORD 次之；三者皆无且目标为 0.0.0.0 则拒绝。
+  -NoPassword 可清除旧口令与环境变量口令。
 .PARAMETER Stop
   停掉本端口的 WebUI 服务。
 .PARAMETER Port
@@ -28,6 +29,7 @@
 .PARAMETER NoLan
   切回仅本机访问（--host 127.0.0.1）。
   与 -Lan 互斥；和 -Restart 组合即重启时关闭外部访问；单独启动时无需显式传（默认即仅本机）。
+  注意：-Restart -NoLan 默认仍复用旧口令；要同时清除口令用 -NoLan -NoPassword。
 .PARAMETER Config
   账号配置文件（默认与 start_web_ui.py 同口径：CF_CONFIG_PATH 环境变量，否则桌面 deploy_configs/cf_config.csv）。
   -Restart 不传即沿用当前进程的 --config。
@@ -36,6 +38,9 @@
 .PARAMETER Password
   WebUI 口令（等价 --password）。命令行可见，优先用环境变量 CF_WEB_PASSWORD；
   不传则复用当前进程命令行里的旧口令（-Restart 时），再无则看环境变量。
+.PARAMETER NoPassword
+  清除口令（与 -Password 互斥；优先于 CF_WEB_PASSWORD 与旧口令）。
+  常与 -Restart -NoLan 组合，切回仅本机且本机免口令；目标为 0.0.0.0 时仍会被拒绝。
 .PARAMETER Proxy
   出口代理（可多次传，等价 -P/--proxy，仅驻内存）。-Restart 不传即沿用当前值。
   页面内运行时设置的代理只驻内存，不会进入命令行，重启不保留。
@@ -61,7 +66,10 @@
   重启并绑定 0.0.0.0 对外分享（无口令会拒绝）。
 .EXAMPLE
   .\serve-webui.ps1 -Restart -NoLan
-  重启并切回仅本机。
+  重启并切回仅本机（默认仍保留旧口令）。
+.EXAMPLE
+  .\serve-webui.ps1 -Restart -NoLan -NoPassword
+  重启并切回仅本机，同时清除口令。
 .EXAMPLE
   .\serve-webui.ps1 -Port 8601 -Status
   查别的端口（Status/Stop/Restart 均可与 -Port 组合）。
@@ -91,7 +99,7 @@
 #>
 
 #Requires -Version 5.1
-param([switch]$Status, [switch]$Restart, [switch]$RestartAll, [switch]$Stop, [switch]$Ports, [switch]$Lan, [switch]$NoLan, [switch]$Logs, [int]$Lines = 50, [int]$Port = 8600, [string]$Config = '', [string]$Bind = '', [string]$Password = '', [string[]]$Proxy = @(), [string]$ProxyFile = '', [string]$ProxyMode = '')
+param([switch]$Status, [switch]$Restart, [switch]$RestartAll, [switch]$Stop, [switch]$Ports, [switch]$Lan, [switch]$NoLan, [switch]$Logs, [int]$Lines = 50, [int]$Port = 8600, [string]$Config = '', [string]$Bind = '', [string]$Password = '', [switch]$NoPassword, [string[]]$Proxy = @(), [string]$ProxyFile = '', [string]$ProxyMode = '')
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $scriptBound = $PSBoundParameters
@@ -261,6 +269,11 @@ function Resolve-Password([string]$Explicit, [string]$OldFromCmd) {
   return ''
 }
 
+function Hide-SecretArgs([string]$Cmd) {
+  if (-not $Cmd) { return $Cmd }
+  return $Cmd -replace '(--password(?:\s+|=))(\S+)', '$1***'
+}
+
 function Show-Endpoints([int]$Port, [string]$HostName, [string]$Cfg, [string]$Token = '') {
   $m = Get-Meta $Port $Token
   $bind = if ($HostName -eq '0.0.0.0') { '0.0.0.0（局域网可达，需口令）' } else { '127.0.0.1（仅本机）' }
@@ -283,7 +296,9 @@ function Show-Endpoints([int]$Port, [string]$HostName, [string]$Cfg, [string]$To
     if ($hips.Count) {
       Write-Host '局域网（直发同事，需口令）：'
       foreach ($ip in $hips) { Write-Host "  http://${ip}:$Port/" }
-      Write-Host '防火墙：对方首次访问可能弹窗，点允许；或放行 $Port/tcp 入站。'
+      Write-Host '防火墙：服务器首次监听时 Windows 可能弹窗，需在服务器上允许；'
+      Write-Host "  若对方仍无法访问，管理员 PowerShell 放行 TCP $Port："
+      Write-Host "  New-NetFirewallRule -DisplayName 'cf_dashboard WebUI $Port' -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow"
     } else {
       Write-Host '局域网：未发现可用 IPv4（检查 Wi-Fi/网线是否连接）。'
     }
@@ -380,7 +395,7 @@ function Show-Status([int]$Port) {
   if (-not (Test-PortBusy $Port)) { echo "端口 $Port：空闲（服务没起）。看全机：.\serve-webui.ps1 -Ports"; return }
   $http = Test-Http200 $Port
   $procs = @(Find-WebUI $Port)
-  if ($procs.Count) { $procs | ForEach-Object { echo "进程：PID $($_.ProcessId) [$($_.CommandLine)]" } }
+  if ($procs.Count) { $procs | ForEach-Object { echo "进程：PID $($_.ProcessId) [$(Hide-SecretArgs $_.CommandLine)]" } }
   if ($http -and $procs.Count) {
     $d = Get-ServerDetail $Port
     $tok = Resolve-Password $Password $d.Password
@@ -398,6 +413,7 @@ function Show-Status([int]$Port) {
     if ($d.Host -eq '0.0.0.0') {
       $hips = Get-LanIps
       foreach ($ip in $hips) { echo "局域网：http://${ip}:$Port/（需口令）" }
+      echo "防火墙：对方打不开时，管理员放行 TCP $Port 入站（见 webui/USAGE.md 局域网访问）。"
     } else {
       echo "外部访问：仅本机（加 -Lan 重启后分享：.\serve-webui.ps1 -Restart -Lan -Port $Port）"
     }
@@ -464,6 +480,8 @@ function Show-Logs([int]$Lines) {
 }
 
 if ($Lan -and $NoLan) { echo '-Lan 与 -NoLan 互斥：二选一。'; exit 2 }
+if ($NoPassword -and $Password) { echo '-NoPassword 与 -Password 互斥：二选一。'; exit 2 }
+if ($NoPassword -and $Lan) { echo '-Lan 必须设置口令，不能与 -NoPassword 同时使用。'; exit 2 }
 if ($Bind -and ($Lan -or $NoLan)) { echo '-Bind 与 -Lan/-NoLan 互斥：指定其一即可。'; exit 2 }
 if ($Logs) { Show-Logs $Lines; exit 0 }
 if ($Ports) { Show-Servers; exit 0 }
@@ -492,13 +510,17 @@ if ($Restart) {
   else { $targetPf = $oldPf }
   if ($scriptBound.ContainsKey('ProxyMode')) { $targetPm = $ProxyMode }
   else { $targetPm = $oldPm }
-  $targetPwd = Resolve-Password $Password $oldPwd
+  $targetPwd = if ($NoPassword) { '' } else { Resolve-Password $Password $oldPwd }
+  if ($targetHost -notin @('127.0.0.1', 'localhost', '::1') -and -not $targetPwd) {
+    echo '目标绑定需要口令：加 -NoLan 切回仅本机，或提供 -Password / CF_WEB_PASSWORD；已拒绝重启（当前服务未改动）。'
+    exit 2
+  }
   if (-not $cur) { Write-Host '当前模式问不到（服务没在跑或刚停），按显式参数/默认值重启；要分享加 -Lan。' }
   else { Write-Host "外部访问：$targetHost（配置 $targetCfg，代理 $($targetPx.Count) 个，模式保持）" }
   Stop-WebUI $Port; Start-Sleep 1; Start-WebUI $Port $targetHost $targetCfg $targetPwd $targetPx $targetPf $targetPm; exit 0
 }
 if ($Lan) { $startHost = '0.0.0.0' } elseif ($NoLan) { $startHost = '127.0.0.1' } elseif ($Bind) { $startHost = $Bind } else { $startHost = '127.0.0.1' }
 if ($scriptBound.ContainsKey('Config') -and $Config) { $startCfg = $Config } else { $startCfg = Get-DefaultConfig }
-$startPwd = Resolve-Password $Password ''
+$startPwd = if ($NoPassword) { '' } else { Resolve-Password $Password '' }
 if ($scriptBound.ContainsKey('ProxyMode')) { $startPm = $ProxyMode } else { $startPm = '' }
 Start-WebUI $Port $startHost $startCfg $startPwd $Proxy $ProxyFile $startPm

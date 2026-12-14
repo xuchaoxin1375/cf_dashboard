@@ -23,8 +23,10 @@ A/C 保留供回退。
 .\serve-webui.ps1                        # 启动 8600（Hidden 后台，shell 立即返回；已在跑则复用）
 .\serve-webui.ps1 -Status                # 快查 8600（进程 PID + 端口探活 + meta）
 .\serve-webui.ps1 -Restart               # 重启 8600（配置/绑定/启动参数代理保持现状，口令复用旧值；页面内运行时代理不保存）
-.\serve-webui.ps1 -Restart -Lan -Password <pwd>  # 重启并绑定 0.0.0.0 对外分享（无口令拒绝）
-.\serve-webui.ps1 -Restart -NoLan        # 重启并切回仅本机
+$env:CF_WEB_PASSWORD = '<pwd>'
+.\serve-webui.ps1 -Restart -Lan          # 重启并绑定 0.0.0.0 对外分享（无口令拒绝）
+.\serve-webui.ps1 -Restart -NoLan        # 重启并切回仅本机（保留旧口令）
+.\serve-webui.ps1 -Restart -NoLan -NoPassword  # 切回仅本机并清除口令
 .\serve-webui.ps1 -Port 8601 -Status     # 查别的端口（Status/Stop/Restart 均可组合 -Port）
 .\serve-webui.ps1 -Port 8601             # 在 8601 启动另一个实例
 .\serve-webui.ps1 -Ports                 # 列出本机所有 WebUI 服务（只读）
@@ -35,6 +37,9 @@ A/C 保留供回退。
 
 - 对标 `frontend_design/serve-preview.ps1` 的管理模型：端口空闲直接拉起并等就绪反馈；
   已是本服务则复用；被别的程序占用则询问新端口（回车自动顺延）。
+- 局域网访问：启动后浏览器首次请求会收到 401，页面显示访问口令输入框；输入 `-Password` 或
+  `CF_WEB_PASSWORD` 的口令后写入 localStorage（`cf_token`），刷新免输。服务是 HTTP 明文，
+  只应在可信局域网使用；防火墙与切换回本机见 [USAGE.md](USAGE.md#1-打开) 的“局域网访问”。
 - 改了后端代码（`webui/backend/`、`start_web_ui.py`、`cloudflare_dns_tool.py`）后必须 `-Restart`；
   `-Status` 或复用已有服务时会对比代码修改时间与进程启动时间，可能过期时给出提示。
   前端 `dist` 每次请求从磁盘读取，重新构建后刷新页面即可，不必重启。
@@ -50,7 +55,7 @@ python start_web_ui.py --host 0.0.0.0 --port 8600 --password <pwd>
 ```
 
 - 默认仅监听 `127.0.0.1`；对外无口令拒绝启动。
-- 口令走请求头 `X-Auth-Token`；前端记住到 `localStorage`。
+- 口令走请求头 `X-Auth-Token`；前端在 401 时显示访问口令页，成功后写入 `localStorage`（`cf_token`）。
 - 全局代理仅驻内存：启动参数 `-P URL` / `--proxy-file` 预设初始列表，或在页面顶栏“代理”/侧栏页脚打开设置后增删代理、切换总开关与单项开关；总开关关闭时只保存不启用。不写配置文件，重启恢复启动参数。审计只记数量、开关与模式。
 
 ## 架构

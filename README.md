@@ -70,6 +70,17 @@ npm --prefix webui/v2 run build
 打开 [http://localhost:8600/](http://localhost:8600/)。默认仅监听 `127.0.0.1`；
 对外监听必须加 `-Lan -Password <口令>`。
 
+局域网访问：
+
+```powershell
+$env:CF_WEB_PASSWORD = '<访问口令>'
+.\serve-webui.ps1 -Restart -Lan
+.\serve-webui.ps1 -Status   # 输出 http://192.168.x.x:8600/
+```
+
+浏览器打开局域网地址后输入同一口令；防火墙放行、切回本机与安全边界见
+[webui/USAGE.md](webui/USAGE.md) 的“局域网访问”。
+
 ## 服务管理
 
 - `.\serve-webui.ps1`：后台启动 8600，已在运行则复用
@@ -119,7 +130,7 @@ python -m playwright install chromium
 ## 安全
 
 - 配置文件 `cf_config.csv` / `cf_config.json`、`cf_web.db`、日志、导出与快照目录均不入库。
-- 页面口令走请求头 `X-Auth-Token`；命令行口令不会写入日志。
+- 页面口令走请求头 `X-Auth-Token`；401 时页面显示访问口令输入框，成功后写入浏览器 `localStorage`；命令行口令不会写入日志，`-Status` 的进程命令行会对 `--password` 脱敏。
 - 账号、域名与业务数据示例统一使用 `example.com` 等保留域名与 RFC 5737 文档地址；引擎副本保留上游的帮助示例。
 - 生产使用前请确认配置文件的存放位置与访问权限；漏洞报告方式见 [SECURITY.md](SECURITY.md)。
 

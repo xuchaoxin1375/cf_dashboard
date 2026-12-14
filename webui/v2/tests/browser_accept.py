@@ -2143,6 +2143,64 @@ def main() -> None:
                 path=os.path.join(shots, "workspace_large_server_1440.png")
             )
             large.close()
+
+            # 局域网口令：401 -> 口令页；错误口令提示；正确口令进入；刷新免输。
+            auth_password = "lan-test-pass"
+
+            def api_auth(route) -> None:
+                request = route.request
+                parsed = urlparse(request.url)
+                if (
+                    parsed.path.startswith("/api/v1/")
+                    and request.headers.get("x-auth-token") != auth_password
+                ):
+                    route.fulfill(
+                        status=401,
+                        content_type="application/json",
+                        body=json.dumps({"detail": "未授权"}),
+                    )
+                    return
+                api(route)
+
+            auth_errors: list[str] = []
+            auth_page = browser.new_page(viewport={"width": 1440, "height": 900})
+            auth_page.on(
+                "pageerror", lambda exc: auth_errors.append(f"auth pageerror: {exc}")
+            )
+
+            def auth_console(msg) -> None:
+                if msg.type == "error" and "Failed to load resource" not in msg.text:
+                    auth_errors.append(f"auth console-{msg.type}: {msg.text}")
+
+            auth_page.on("console", auth_console)
+            auth_page.route("**/api/v1/**", api_auth)
+            auth_page.goto(base, wait_until="networkidle")
+            auth_page.wait_for_selector('input[type="password"]', timeout=10_000)
+            if auth_page.locator(".app").count() != 0:
+                raise AssertionError("口令页不应同时渲染主界面")
+            auth_page.locator('input[type="password"]').fill("wrong-pass")
+            auth_page.get_by_role("button", name="进入控制台", exact=True).click()
+            auth_page.wait_for_selector("text=口令不正确，请重试", timeout=10_000)
+            if auth_page.evaluate("localStorage.getItem('cf_token')") is not None:
+                raise AssertionError("错误口令不应写入 localStorage")
+            auth_page.screenshot(path=os.path.join(shots, "auth_gate_1440.png"))
+            auth_page.locator('input[type="password"]').fill(auth_password)
+            auth_page.get_by_role("button", name="进入控制台", exact=True).click()
+            auth_page.wait_for_selector(".resource-pickers", timeout=10_000)
+            if (
+                auth_page.evaluate("localStorage.getItem('cf_token')")
+                != auth_password
+            ):
+                raise AssertionError("正确口令未写入 localStorage")
+            auth_page.reload(wait_until="networkidle")
+            auth_page.wait_for_selector(".resource-pickers", timeout=10_000)
+            if auth_page.locator('input[type="password"]').count() != 0:
+                raise AssertionError("刷新后不应再次要求口令")
+            auth_page.screenshot(path=os.path.join(shots, "auth_after_1440.png"))
+            auth_page.close()
+            if auth_errors:
+                errors.extend(auth_errors[:3])
+
             browser.close()
         if errors:
             raise AssertionError("; ".join(errors[:6]))

@@ -1,6 +1,21 @@
 const TOKEN_KEY = "cf_token";
 
+export const AUTH_REQUIRED_EVENT = "cfv2:auth-required";
+
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK === "true";
+
+export function getAuthToken(): string {
+  return localStorage.getItem(TOKEN_KEY) ?? "";
+}
+
+export function setAuthToken(token: string): void {
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+}
+
+export function clearAuthToken(): void {
+  localStorage.removeItem(TOKEN_KEY);
+}
 
 export class ApiError extends Error {
   status: number;
@@ -46,7 +61,7 @@ async function request(
   options: RequestOptions = {},
 ): Promise<Response> {
   const headers = new Headers(options.headers);
-  const token = localStorage.getItem(TOKEN_KEY);
+  const token = getAuthToken();
   if (token) headers.set("X-Auth-Token", token);
   let body = options.body ?? null;
   if (options.json !== undefined) {
@@ -66,7 +81,12 @@ async function request(
       signal: controller.signal,
     });
     if (response.status === 401) {
-      throw new ApiError("需要口令：请设置 X-Auth-Token 后重试", 401);
+      // 旧口令的迟到 401 不应清掉用户刚输入的新口令。
+      if (getAuthToken() === token) {
+        clearAuthToken();
+        window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT));
+      }
+      throw new ApiError("需要口令：请输入访问口令后重试", 401);
     }
     if (!response.ok) {
       let detail = `HTTP ${response.status}`;

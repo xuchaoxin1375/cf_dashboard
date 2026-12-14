@@ -38,11 +38,13 @@ import {
   refreshRecordsCache,
 } from "./api/hooks";
 import { proxyModeLabel } from "./shared/proxy";
+import { AUTH_REQUIRED_EVENT, ApiError, setAuthToken } from "./api/client";
 import Topbar from "./components/Topbar";
 import Sidebar from "./components/Sidebar";
 import ResourceSwitcher from "./components/ResourceSwitcher";
 import ProxySettingsDialog from "./components/ProxySettingsDialog";
 import AddZonesDialog from "./components/AddZonesDialog";
+import AuthGate from "./components/AuthGate";
 import Workspace from "./pages/Workspace";
 import ZonesPage from "./pages/ZonesPage";
 import Advanced from "./pages/Advanced";
@@ -107,10 +109,16 @@ export default function App() {
   const [runtime, setRuntime] = useState<RuntimeSettings>(() => loadRuntime());
   const [proxyOpen, setProxyOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState("");
 
   const effectiveFilters = filters;
 
   const metaQuery = useMeta();
+  const metaUnauthorized =
+    metaQuery.error instanceof ApiError && metaQuery.error.status === 401;
+  const needsAuth = authRequired || metaUnauthorized;
   const proxyQuery = useProxySettings(proxyOpen);
   const updateProxy = useUpdateProxySettings();
   const accountsQuery = useAccounts();
@@ -293,6 +301,14 @@ export default function App() {
     const timer = window.setTimeout(() => setToast(null), 3600);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  useEffect(() => {
+    function onAuthRequired() {
+      setAuthRequired(true);
+    }
+    window.addEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
+    return () => window.removeEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
+  }, []);
 
   useEffect(() => {
     if (!account) return;
@@ -622,6 +638,32 @@ export default function App() {
     }
   }
 
+  async function handleAuthSubmit(
+    password: string,
+  ): Promise<string | null> {
+    if (authBusy) return "正在验证，请稍候";
+    setAuthBusy(true);
+    setAuthError("");
+    setAuthToken(password);
+    const result = await metaQuery.refetch();
+    if (result.error) {
+      const unauthorized =
+        result.error instanceof ApiError && result.error.status === 401;
+      const message = unauthorized
+        ? "口令不正确，请重试"
+        : "无法连接 WebUI：" + messageOf(result.error);
+      setAuthError(message);
+      setAuthBusy(false);
+      return message;
+    }
+    setAuthRequired(false);
+    setAuthBusy(false);
+    setAuthError("");
+    await queryClient.invalidateQueries();
+    notify("已进入控制台");
+    return null;
+  }
+
   async function handleRefresh() {
     if (!account || !zone) {
       notify("先选择账号与域名");
@@ -669,6 +711,16 @@ export default function App() {
     (job) => job.status === "running" || job.status === "pending",
   ).length;
   const zoneStatus = zones.find((item) => item.name === zone)?.status;
+
+  if (needsAuth) {
+    return (
+      <AuthGate
+        busy={authBusy}
+        error={authError}
+        onSubmit={handleAuthSubmit}
+      />
+    );
+  }
 
   return (
     <div

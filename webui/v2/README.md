@@ -23,6 +23,8 @@ VITE_USE_MOCK=true npm run dev
 
 Windows PowerShell 设置 mock：`$env:VITE_USE_MOCK='true'; npm run dev`。
 
+局域网访问与访问口令见 [USAGE.md](../USAGE.md) 的“局域网访问”；后端设了口令时前端 401 会显示访问口令页。
+
 ## 加载策略
 
 - 记录表按总量分档：首次请求 50 条；`total <= 50` 时第一页就是全部，直接本地；
@@ -41,6 +43,7 @@ Windows PowerShell 设置 mock：`$env:VITE_USE_MOCK='true'; npm run dev`。
 - 批量抽屉关闭时，预览任务详情与任务日志停止轮询；重新打开后再拉取。
 - 高级页按分区路由加载，只请求当前分区需要的数据；离开工作台后不再加载记录。
 - 账号默认不选中，需在顶栏账号选择器显式选择；域名列表默认不读取，打开顶栏域名选择器、进入 `/zones` 或邮箱转发面板时才按账号加载。添加域名直接打开建域弹窗，不依赖已有域名列表，也不会自动选中第一个域名。
+- 局域网/口令模式：后端要求 `X-Auth-Token` 时，前端在 401 后显示访问口令页；验证成功写入 `localStorage`（`cf_token`），刷新免输。口令失效或服务重启换口令后重新提示。服务为 HTTP 明文，只用于可信局域网。
 - 跨账号查找创建后台扫描后每 1 秒轮询进度；默认“找到第一个就停止”，可切换
   “扫描全部账号”，命中后也可“继续查询剩余账号”；离开页面扫描继续，返回时按
   `sessionStorage`（`cfv2-find-scan`）恢复。扫描结果只保留在服务端内存，重启后失效；
@@ -80,7 +83,8 @@ Windows PowerShell 设置 mock：`$env:VITE_USE_MOCK='true'; npm run dev`。
 ## 结构
 
 - `src/main.tsx`：BrowserRouter 路径路由；旧 `#/` 链接在启动时自动迁移到对应路径。
-- `src/App.tsx`：账号/域名范围、记录与任务状态、侧栏/抽屉/弹窗编排；全局建域弹窗与按需域名列表开关，账号不默认选中。
+- `src/App.tsx`：账号/域名范围、记录与任务状态、侧栏/抽屉/弹窗编排；全局建域弹窗与按需域名列表开关，账号不默认选中；401 时切换到访问口令页。
+- `src/components/AuthGate.tsx`：局域网/口令模式的访问口令页（错误提示、焦点与回车提交）。
 - `src/components/Sidebar.tsx`：全局导航（桌面默认展开 264，页脚按钮收起为 Rail 64；Rail 悬停/键盘进入临时展开，只覆盖不推挤主内容；第一段无标题、后续分组标题槽固定高度，折叠态用分隔线；折叠态点击导航保持到指针离开，固定展开时不收起；高级工具按分区列出；“域名”二级菜单默认折叠；窄屏抽屉）。
 - `src/components/ResourceSwitcher.tsx`：顶栏账号与域名两个独立选择器（搜索、加载与重试、空态）；账号显式选择，打开域名选择器后才读取当前账号域名，域名菜单可添加或进入域名管理。
 - `src/pages/ZonesPage.tsx`：账号级域名管理页（状态/NS 列表、搜索筛选、催激活、导出）。
@@ -97,7 +101,7 @@ Windows PowerShell 设置 mock：`$env:VITE_USE_MOCK='true'; npm run dev`。
 - `src/components/EmailRoutingNotes.tsx`：展开式邮箱转发注意事项（验证、Gmail、MX 冲突、限制）。
 - `src/pages/Advanced.tsx`：高级页各分区、跨账号查找、provision、邮箱转发、导入导出、范围附件、历史审计、运行参数。
 - `src/shared/advancedSections.ts`：侧栏与高级页共用的分区名称、说明与图标。
-- `src/api/`：`client.ts` 请求/取消/下载，`hooks.ts` TanStack Query hooks，`types.ts` API 形状。
+- `src/api/`：`client.ts` 请求/取消/下载与 `X-Auth-Token` 口令、TanStack Query hooks，`types.ts` API 形状。
 - `src/shared/actions.ts`：动作任务 payload 组装。
 - `src/shared/runtime.ts`：本机运行参数读取/保存。
 
@@ -114,7 +118,7 @@ python -m unittest tests.test_webui_email_routing tests.test_webui_api_paths tes
 `test_webui_api_paths.py` 比对前端源码里的 `/api/v1` 路径与后端 OpenAPI 路由表，补上路径漂移；
 `serve-webui.ps1 -Status` 会提示后端进程早于代码更新的情况。
 
-覆盖记录分页、默认不选账号与不读取域名、顶栏账号/域名选择器分离、按需加载、空态入口、侧栏域名二级菜单默认折叠、资源切换、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
+覆盖记录分页、默认不选账号与不读取域名、顶栏账号/域名选择器分离、按需加载、空态入口、访问口令页与错误口令、侧栏域名二级菜单默认折叠、资源切换、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
 新增与编辑弹窗焦点、批量抽屉真实预览、任务详情与日志、批量内容/删除、侧栏高级工具分区与查找/历史/上传、
 邮箱转发目标验证与完成 catch-all（账号级/域名级双列在 1024/768/390 下堆叠）、Provision/Inspector 只选已验证目标、域名管理批量建 zone 与 NS 结果（1023px 以下转卡片），1440/1024/768/390 无页面横滚、390 侧栏与抽屉、零 pageerror。
 

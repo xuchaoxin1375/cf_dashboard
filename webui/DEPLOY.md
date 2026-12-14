@@ -74,13 +74,17 @@ Python 运行时依赖固定在 [requirements.txt](requirements.txt)：`fastapi`
    .\serve-webui.ps1 -Status
    ```
 
-   默认监听 `127.0.0.1:8600`。需要局域网访问时：
+   默认监听 `127.0.0.1:8600`。需要局域网访问时（口令不是 Cloudflare API Token）：
 
    ```powershell
-   .\serve-webui.ps1 -Restart -Lan -Password <password>
+   $env:CF_WEB_PASSWORD = '<password>'
+   .\serve-webui.ps1 -Restart -Lan
+   .\serve-webui.ps1 -Status
    ```
 
-   无口令拒绝绑定 `0.0.0.0`；口令也可通过 `CF_WEB_PASSWORD` 环境变量提供，避免留在命令行历史里。
+   无口令拒绝绑定 `0.0.0.0`；环境变量可避免口令留在命令行历史。`-Status` 会输出
+   `http://192.168.x.x:8600/`；浏览器首次打开会显示访问口令页，输入同一口令即可。
+   防火墙、切换回本机与 HTTP 安全边界见 [USAGE.md](USAGE.md) 的“局域网访问”。
 
 6. 验证：
 
@@ -122,7 +126,14 @@ Python 运行时依赖固定在 [requirements.txt](requirements.txt)：`fastapi`
 | `8613` | Vite 预览服务器（`npm run preview`，仅开发） |
 
 - 默认仅监听 `127.0.0.1`，不对外暴露。
-- `-Lan` 绑定 `0.0.0.0`，必须设置口令；服务为 HTTP，明文传输，只应在可信局域网使用。对方首次访问可能触发 Windows 防火墙提示，需要放行对应 TCP 端口。
+- `-Lan` 绑定 `0.0.0.0`，必须设置口令；浏览器首次打开会显示访问口令页，成功后写入 `localStorage`（`cf_token`）。
+- 服务为 HTTP 明文，只应在可信局域网使用。服务器首次监听时 Windows 可能弹窗，需在服务器上允许；对方仍无法访问时，在服务器上以管理员 PowerShell 放行 TCP 端口：
+
+  ```powershell
+  New-NetFirewallRule -DisplayName 'cf_dashboard WebUI 8600' -Direction Inbound -Protocol TCP -LocalPort 8600 -Action Allow
+  ```
+
+- 切回仅本机：`.\serve-webui.ps1 -Restart -NoLan` 默认保留口令；要同时清除口令用 `-Restart -NoLan -NoPassword`。
 - 同一端口只跑一个实例；多实例可用 `-Port` 指定不同端口，用 `-Ports` 查看。
 
 ## 5 升级与回滚
@@ -193,9 +204,9 @@ python -m playwright install chromium
 | 启动 5 秒未就绪 | `.\serve-webui.ps1 -Logs -Lines 100` | 按日志处理；常见为依赖缺失、配置路径错误或端口冲突 |
 | 端口被占用 | `.\serve-webui.ps1 -Port 8600 -Status`、`-Ports` | 停旧实例、换 `-Port`，或按提示选择空闲端口 |
 | 页面能开但接口 404 | 进程启动时间是否早于代码修改 | `.\serve-webui.ps1 -Restart` |
-| 返回 401 | 是否设置了口令 | 在页面输入口令，或通过 `CF_WEB_PASSWORD` 启动 |
+| 返回 401 | 是否设置了口令 | 在页面输入口令；仍失败时检查浏览器 `localStorage` 的 `cf_token` 是否被清除，或重启时口令是否已更换 |
 | 上传文件返回 500 | `python-multipart` 是否安装 | 重装 `webui\requirements.txt` |
-| 局域网无法访问 | 是否使用 `-Lan` 且设置了口令 | 检查绑定地址、口令和防火墙端口放行 |
+| 局域网无法访问 | 是否使用 `-Lan` 且设置了口令 | 先在服务器本机访问 `http://<局域网IP>:8600/` 验证绑定，再检查 Windows 防火墙与访客/AP 隔离 |
 
 ## 8 平台边界
 
