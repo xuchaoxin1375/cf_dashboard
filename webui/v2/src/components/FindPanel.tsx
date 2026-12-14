@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  ArrowUpRight,
   CheckCircle2,
   Clock3,
   Info,
@@ -499,12 +500,13 @@ export default function FindPanel({
                           </span>
                         </td>
                         <td>{formatElapsed(item.elapsed_ms)}</td>
-                        <td>
+                        <td className="action-cell">
                           <button
-                            className="button ghost"
-                            aria-label={`在 ${item.account} 的 ${
+                            type="button"
+                            className="table-action"
+                            aria-label={`打开工作台：${item.account} / ${
                               item.zone || scan.domain
-                            } 工作台打开`}
+                            }`}
                             onClick={() =>
                               onOpenScope(
                                 item.account,
@@ -512,7 +514,8 @@ export default function FindPanel({
                               )
                             }
                           >
-                            在工作台打开
+                            <ArrowUpRight size={13} aria-hidden="true" />
+                            打开工作台
                           </button>
                         </td>
                       </tr>
