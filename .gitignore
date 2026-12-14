@@ -1,0 +1,15 @@
+# 运行时产物与构建输出（不入库）
+__pycache__/
+*.pyc
+.ruff_cache/
+.venv/
+cf_web.db*
+webui.log*
+cf_export/
+cf_backup/
+node_modules/
+*.tsbuildinfo
+
+# 页面图标是源码资产，显式放行
+!webui/v2/public/favicon.svg
+!webui/v2/public/favicon.ico
