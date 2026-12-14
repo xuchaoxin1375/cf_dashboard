@@ -69,6 +69,13 @@ class ZonesBatchCreate(BaseModel):
     skip_existing: bool = True
 
 
+class PasswordChange(BaseModel):
+    """修改 WebUI 访问口令：必须同时提供当前口令与新口令。"""
+
+    current_password: str = Field(default="", max_length=256)
+    new_password: str = Field(default="", max_length=256)
+
+
 class FindScanRequest(BaseModel):
     """跨账号查找扫描请求。"""
 

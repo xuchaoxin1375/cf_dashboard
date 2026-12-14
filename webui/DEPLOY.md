@@ -77,14 +77,18 @@ Python 运行时依赖固定在 [requirements.txt](requirements.txt)：`fastapi`
    默认监听 `127.0.0.1:8600`。需要局域网访问时（口令不是 Cloudflare API Token）：
 
    ```powershell
-   $env:CF_WEB_PASSWORD = '<password>'
+   $env:CF_WEB_PASSWORD = '<初始口令>'
    .\serve-webui.ps1 -Restart -Lan
    .\serve-webui.ps1 -Status
    ```
 
    无口令拒绝绑定 `0.0.0.0`；环境变量可避免口令留在命令行历史。`-Status` 会输出
    `http://192.168.x.x:8600/`；浏览器首次打开会显示访问口令页，输入同一口令即可。
-   防火墙、切换回本机与 HTTP 安全边界见 [USAGE.md](USAGE.md) 的“局域网访问”。
+   进入后点顶栏钥匙图标可修改访问口令：新口令以 PBKDF2 哈希写入当前用户的
+   `cf_dashboard\auth.json`（Windows 默认 `%LOCALAPPDATA%\cf_dashboard\auth.json`），
+   重启后仍生效，其他设备旧口令立即失效。后续启动优先使用口令文件，不再依赖环境变量
+   或明文命令行参数。防火墙、忘记口令、切换回本机与 HTTP 安全边界见
+   [USAGE.md](USAGE.md) 的“局域网访问”。
 
 6. 验证：
 
@@ -127,13 +131,16 @@ Python 运行时依赖固定在 [requirements.txt](requirements.txt)：`fastapi`
 
 - 默认仅监听 `127.0.0.1`，不对外暴露。
 - `-Lan` 绑定 `0.0.0.0`，必须设置口令；浏览器首次打开会显示访问口令页，成功后写入 `localStorage`（`cf_token`）。
+- 登录后顶栏钥匙图标可修改口令。当前口令校验通过后，新口令以 PBKDF2 哈希写入当前用户配置目录的 `cf_dashboard\auth.json`（Windows 默认 `%LOCALAPPDATA%\cf_dashboard\auth.json`）；该文件不在仓库内，只有哈希，但仍按敏感文件保护。其他设备旧口令立即失效，本浏览器自动改用新口令。
+- 通过 `serve-webui.ps1` 启动时的口令来源优先级：`-NoPassword` 停用口令并归档口令文件 → 显式 `-Password` 临时覆盖 → 口令文件 → `CF_WEB_PASSWORD` → 旧进程口令。页面修改成功后，后续 `-Restart` 默认使用口令文件，进程命令行不再带明文口令。
 - 服务为 HTTP 明文，只应在可信局域网使用。服务器首次监听时 Windows 可能弹窗，需在服务器上允许；对方仍无法访问时，在服务器上以管理员 PowerShell 放行 TCP 端口：
 
   ```powershell
   New-NetFirewallRule -DisplayName 'cf_dashboard WebUI 8600' -Direction Inbound -Protocol TCP -LocalPort 8600 -Action Allow
   ```
 
-- 切回仅本机：`.\serve-webui.ps1 -Restart -NoLan` 默认保留口令；要同时清除口令用 `-Restart -NoLan -NoPassword`。
+- 切回仅本机：`.\serve-webui.ps1 -Restart -NoLan` 默认保留口令；要停用口令用 `-Restart -NoLan -NoPassword`，现有口令文件会归档为 `.disabled-<时间戳>`。
+- 忘记口令：用 `.\serve-webui.ps1 -Restart -Lan -Password '<临时口令>'` 覆盖启动一次，进入后立即修改；或删除/改名 `auth.json` 后重新设置。口令文件只存哈希，无法反推原口令。
 - 同一端口只跑一个实例；多实例可用 `-Port` 指定不同端口，用 `-Ports` 查看。
 
 ## 5 升级与回滚
@@ -205,6 +212,9 @@ python -m playwright install chromium
 | 端口被占用 | `.\serve-webui.ps1 -Port 8600 -Status`、`-Ports` | 停旧实例、换 `-Port`，或按提示选择空闲端口 |
 | 页面能开但接口 404 | 进程启动时间是否早于代码修改 | `.\serve-webui.ps1 -Restart` |
 | 返回 401 | 是否设置了口令 | 在页面输入口令；仍失败时检查浏览器 `localStorage` 的 `cf_token` 是否被清除，或重启时口令是否已更换 |
+| 启动报口令文件不可用 | 文件是否损坏或被手工编辑 | 把 `auth.json` 改名或删除后重新设置；不要手工改哈希 |
+| 修改口令失败 | 当前口令与目录权限 | 确认当前口令正确；检查 `%LOCALAPPDATA%\cf_dashboard` 是否可写。错误信息不会回显口令 |
+| 重启后仍是旧口令 | 是否显式传了 `-Password` 或设置 `CF_WEB_PASSWORD` | 显式 `-Password` 优先于口令文件；不带口令参数的 `-Restart` 才使用口令文件 |
 | 上传文件返回 500 | `python-multipart` 是否安装 | 重装 `webui\requirements.txt` |
 | 局域网无法访问 | 是否使用 `-Lan` 且设置了口令 | 先在服务器本机访问 `http://<局域网IP>:8600/` 验证绑定，再检查 Windows 防火墙与访客/AP 隔离 |
 

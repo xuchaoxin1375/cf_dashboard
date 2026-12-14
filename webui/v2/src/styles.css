@@ -3551,6 +3551,55 @@ a.button {
   width: min(620px, 100%);
 }
 
+.modal.password-modal {
+  width: min(440px, 100%);
+}
+
+.password-intro {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-bottom: 12px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.password-intro svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--accent);
+}
+
+.password-reveal {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.password-reveal:hover,
+.password-reveal:focus-visible {
+  color: var(--ink);
+}
+
+.password-reveal svg {
+  color: currentColor;
+}
+
 .proxy-state {
   display: flex;
   gap: 10px;

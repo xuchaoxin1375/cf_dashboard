@@ -14,18 +14,22 @@
 
 需要让同一局域网的其他设备打开 WebUI 时：
 
-1. 设置访问口令并绑定局域网（口令不是 Cloudflare API Token）：
+1. 设置初始访问口令并绑定局域网（口令不是 Cloudflare API Token）：
 
    ```powershell
-   $env:CF_WEB_PASSWORD = '<访问口令>'
+   $env:CF_WEB_PASSWORD = '<初始口令>'
    .\serve-webui.ps1 -Restart -Lan
    .\serve-webui.ps1 -Status
    ```
 
-   也可用 `.\serve-webui.ps1 -Restart -Lan -Password '<访问口令>'`；命令行方式会留在 shell 历史，优先用环境变量。
+   也可用 `.\serve-webui.ps1 -Restart -Lan -Password '<初始口令>'`；命令行方式会留在 shell 历史，优先用环境变量。初始口令只用于第一次进入，进入后建议马上改成自己的长期口令。
 
 2. `-Status` 会输出 `http://192.168.x.x:8600/`（本机所有网卡地址）。其他设备打开该地址，在页面输入同一口令进入；口令保存在该浏览器的 `localStorage`，换浏览器或清除站点数据后需重输。
-3. 若对方打不开：
+3. 修改访问口令：登录后点顶栏钥匙图标，输入当前口令与新口令。修改成功后：
+   - 新口令以 PBKDF2 哈希写入当前用户配置目录的 `cf_dashboard\auth.json`（Windows 默认 `%LOCALAPPDATA%\cf_dashboard\auth.json`），不保存明文，也不在仓库内。
+   - 本浏览器自动改用新口令；其他设备下一次请求会返回 401，需要用新口令重新进入。
+   - 后续 `-Restart` 优先使用口令文件，进程命令行不再带明文口令；环境变量 `CF_WEB_PASSWORD` 也不再覆盖它。
+4. 若对方打不开：
    - 确认双方在同一局域网；访客 Wi-Fi、AP 隔离或公司网络策略会阻止互访。
    - 防火墙未放行时，在服务器上以管理员 PowerShell 执行：
 
@@ -34,15 +38,29 @@
      ```
 
      换端口时同步改 `-LocalPort` 与访问 URL。
-4. 切回仅本机：
+5. 切回仅本机：
 
    ```powershell
-   .\serve-webui.ps1 -Restart -NoLan                  # 保留口令，本机打开仍需输入
-   .\serve-webui.ps1 -Restart -NoLan -NoPassword      # 切回仅本机并清除口令
+   .\serve-webui.ps1 -Restart -NoLan                  # 保留口令（口令文件或运行时口令），本机打开仍需输入
+   .\serve-webui.ps1 -Restart -NoLan -NoPassword      # 切回仅本机并停用口令，现有口令文件归档为 .disabled-<时间戳>
    ```
 
-   环境变量 `CF_WEB_PASSWORD` 留在当前 shell 时，后续启动仍会带口令；不再需要时执行 `Remove-Item Env:CF_WEB_PASSWORD`。
-5. 安全边界：WebUI 走 HTTP 明文，只应在可信局域网使用；不要把 8600 直接映射到公网。状态与日志只显示是否设置了口令，不回显口令。
+   环境变量 `CF_WEB_PASSWORD` 留在当前 shell 时，没有口令文件的下一次启动仍会带口令；不再需要时执行 `Remove-Item Env:CF_WEB_PASSWORD`。
+6. 忘记口令：
+   - 仍记得服务器上的配置路径时，用临时口令启动一次，进入页面后立即改成新的长期口令：
+
+     ```powershell
+     .\serve-webui.ps1 -Restart -Lan -Password '<临时口令>'
+     ```
+
+   - 只在本机使用、不需要口令时：
+
+     ```powershell
+     .\serve-webui.ps1 -Restart -NoLan -NoPassword
+     ```
+
+   - 也可以手工把 `%LOCALAPPDATA%\cf_dashboard\auth.json` 改名或删除，再按上面的方式启动。口令文件只存哈希，丢失后无法反推原口令。
+7. 安全边界：WebUI 走 HTTP 明文，只应在可信局域网使用；不要把 8600 直接映射到公网。状态与日志只显示口令来源，不回显口令或哈希；`auth.json` 仍按敏感文件保护，不提交、不分享。
 
 ## 2 建议顺序
 

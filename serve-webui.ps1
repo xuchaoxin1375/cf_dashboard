@@ -16,9 +16,10 @@
   显式加 -Lan 切到局域网分享，加 -NoLan 切回仅本机（两者互斥）。
   配置（-Config）与代理（-Proxy/-ProxyFile/-ProxyMode）同样保持现状，除非显式传入覆盖。
   页面内运行时设置的代理只驻内存，不会进入命令行，-Restart 后不保留。
-  口令永不落盘：-Restart 默认复用进程命令行里的旧口令（仅内存重组新命令行），
-  显式 -Password 优先，环境变量 CF_WEB_PASSWORD 次之；三者皆无且目标为 0.0.0.0 则拒绝。
-  -NoPassword 可清除旧口令与环境变量口令。
+  口令默认持久化到当前用户本地配置目录的 auth.json（PBKDF2 哈希，不存明文）；
+  启动时优先复用它，-Password / CF_WEB_PASSWORD 作为临时覆盖。
+  -NoPassword 停用口令并把现有口令文件归档为 .disabled-<时间戳>。
+  页面顶栏“修改访问口令”会校验当前口令并原子写入同一文件。
 .PARAMETER Stop
   停掉本端口的 WebUI 服务。
 .PARAMETER Port
@@ -29,18 +30,24 @@
 .PARAMETER NoLan
   切回仅本机访问（--host 127.0.0.1）。
   与 -Lan 互斥；和 -Restart 组合即重启时关闭外部访问；单独启动时无需显式传（默认即仅本机）。
-  注意：-Restart -NoLan 默认仍复用旧口令；要同时清除口令用 -NoLan -NoPassword。
+  注意：-Restart -NoLan 默认仍复用旧口令或口令文件；要停用口令用 -NoLan -NoPassword。
 .PARAMETER Config
   账号配置文件（默认与 start_web_ui.py 同口径：CF_CONFIG_PATH 环境变量，否则桌面 deploy_configs/cf_config.csv）。
   -Restart 不传即沿用当前进程的 --config。
 .PARAMETER Bind
   显式绑定地址（等价 --host），与 -Lan/-NoLan 互斥；一般只用 -Lan/-NoLan 即可。
 .PARAMETER Password
-  WebUI 口令（等价 --password）。命令行可见，优先用环境变量 CF_WEB_PASSWORD；
-  不传则复用当前进程命令行里的旧口令（-Restart 时），再无则看环境变量。
+  WebUI 临时口令（等价 --password）。命令行可见，优先用环境变量 CF_WEB_PASSWORD；
+  不传则优先复用口令文件；没有口令文件时复用当前进程的旧口令（-Restart）或环境变量。
+  页面修改口令成功后，临时口令会自动切换为口令文件模式。
+.PARAMETER AuthFile
+  口令文件路径（默认 %LOCALAPPDATA%\cf_dashboard\auth.json，可用 CF_WEB_AUTH_FILE 覆盖）。
+  通常不用显式传；页面修改口令会自动创建。显式指定且文件不存在时，
+  需要同时提供 -Password 启动，首次页面修改后会写入该路径。
 .PARAMETER NoPassword
-  清除口令（与 -Password 互斥；优先于 CF_WEB_PASSWORD 与旧口令）。
-  常与 -Restart -NoLan 组合，切回仅本机且本机免口令；目标为 0.0.0.0 时仍会被拒绝。
+  停用口令（与 -Password 互斥；优先于 CF_WEB_PASSWORD 与口令文件）。
+  现有口令文件会归档为 .disabled-<时间戳>；常与 -Restart -NoLan 组合切回本机免口令。
+  目标为 0.0.0.0 时仍会被拒绝。
 .PARAMETER Proxy
   出口代理（可多次传，等价 -P/--proxy，仅驻内存）。-Restart 不传即沿用当前值。
   页面内运行时设置的代理只驻内存，不会进入命令行，重启不保留。
@@ -69,7 +76,10 @@
   重启并切回仅本机（默认仍保留旧口令）。
 .EXAMPLE
   .\serve-webui.ps1 -Restart -NoLan -NoPassword
-  重启并切回仅本机，同时清除口令。
+  重启并切回仅本机，同时停用口令（现有口令文件归档）。
+.EXAMPLE
+  .\serve-webui.ps1 -Restart -Lan -AuthFile <path>\auth.json
+  使用指定口令文件重启；文件不存在时需同时给 -Password 做首次启动。
 .EXAMPLE
   .\serve-webui.ps1 -Port 8601 -Status
   查别的端口（Status/Stop/Restart 均可与 -Port 组合）。
@@ -99,7 +109,7 @@
 #>
 
 #Requires -Version 5.1
-param([switch]$Status, [switch]$Restart, [switch]$RestartAll, [switch]$Stop, [switch]$Ports, [switch]$Lan, [switch]$NoLan, [switch]$Logs, [int]$Lines = 50, [int]$Port = 8600, [string]$Config = '', [string]$Bind = '', [string]$Password = '', [switch]$NoPassword, [string[]]$Proxy = @(), [string]$ProxyFile = '', [string]$ProxyMode = '')
+param([switch]$Status, [switch]$Restart, [switch]$RestartAll, [switch]$Stop, [switch]$Ports, [switch]$Lan, [switch]$NoLan, [switch]$Logs, [int]$Lines = 50, [int]$Port = 8600, [string]$Config = '', [string]$Bind = '', [string]$Password = '', [switch]$NoPassword, [string]$AuthFile = '', [string[]]$Proxy = @(), [string]$ProxyFile = '', [string]$ProxyMode = '')
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $scriptBound = $PSBoundParameters
@@ -109,6 +119,25 @@ $LOG_FILE = Join-Path $here 'webui.log'
 function Get-DefaultConfig {
   if ($env:CF_CONFIG_PATH -and $env:CF_CONFIG_PATH.Trim()) { return $env:CF_CONFIG_PATH.Trim() }
   return (Join-Path $HOME 'Desktop\deploy_configs\cf_config.csv')
+}
+
+function Get-DefaultAuthFile {
+  if ($env:CF_WEB_AUTH_FILE -and $env:CF_WEB_AUTH_FILE.Trim()) { return $env:CF_WEB_AUTH_FILE.Trim() }
+  $base = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $HOME 'AppData\Local' }
+  return (Join-Path $base 'cf_dashboard\auth.json')
+}
+
+function Disable-AuthFile([string]$Path) {
+  if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return }
+  $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+  $dest = "$Path.disabled-$stamp"
+  $i = 1
+  while (Test-Path -LiteralPath $dest) {
+    $dest = "$Path.disabled-$stamp-$i"
+    $i++
+  }
+  Move-Item -LiteralPath $Path -Destination $dest
+  Write-Host "已停用口令文件：$dest"
 }
 
 function Test-BindFree([int]$Port) {
@@ -194,6 +223,7 @@ function Get-ServerDetail([int]$Port) {
   $cfg = Parse-Arg $cmd 'config'
   $hst = Parse-Arg $cmd 'host'
   $pwd = Parse-Arg $cmd 'password'
+  $af = Parse-Arg $cmd 'auth-file'
   $pm = Parse-Arg $cmd 'proxy-mode'
   $pf = Parse-Arg $cmd 'proxy-file'
   $px = @(Parse-ArgAll $cmd 'proxy')
@@ -204,8 +234,9 @@ function Get-ServerDetail([int]$Port) {
     Port = $Port
     Config = $cfg
     Host = if ($hst) { $hst } else { '127.0.0.1' }
-    HasPassword = [bool]($cmd -match '--password')
+    HasPassword = [bool]($pwd -or $af)
     Password = $pwd
+    AuthFile = $af
     Proxy = $px
     ProxyFile = $pf
     ProxyMode = $pm
@@ -271,15 +302,16 @@ function Resolve-Password([string]$Explicit, [string]$OldFromCmd) {
 
 function Hide-SecretArgs([string]$Cmd) {
   if (-not $Cmd) { return $Cmd }
-  return $Cmd -replace '(--password(?:\s+|=))(\S+)', '$1***'
+  return $Cmd -replace '(--password(?:\s+|=))("[^"]*"|''[^'']*''|\S+)', '$1***'
 }
 
-function Show-Endpoints([int]$Port, [string]$HostName, [string]$Cfg, [string]$Token = '') {
+function Show-Endpoints([int]$Port, [string]$HostName, [string]$Cfg, [string]$Token = '', [string]$AuthFile = '') {
   $m = Get-Meta $Port $Token
   $bind = if ($HostName -eq '0.0.0.0') { '0.0.0.0（局域网可达，需口令）' } else { '127.0.0.1（仅本机）' }
   Write-Host "本机：http://localhost:$Port/  http://127.0.0.1:$Port/"
   Write-Host "绑定：$bind"
   Write-Host "配置：$Cfg"
+  if ($AuthFile -and -not $Token) { Write-Host "口令：口令文件（哈希）$AuthFile；页面顶栏可修改。" }
   if ($m) {
     $auth = if ($m.requires_auth) { '需口令（X-Auth-Token）' } else { '未设口令（仅本机可访问）' }
     Write-Host "服务：WebUI 版本 $($m.version)  $auth"
@@ -308,7 +340,7 @@ function Show-Endpoints([int]$Port, [string]$HostName, [string]$Cfg, [string]$To
   Write-Host "停止：.\serve-webui.ps1 -Stop -Port $Port"
 }
 
-function Start-WebUI([int]$Port, [string]$HostName, [string]$Cfg, [string]$Token, [string[]]$Proxies, [string]$ProxyFileArg, [string]$ProxyModeArg) {
+function Start-WebUI([int]$Port, [string]$HostName, [string]$Cfg, [string]$Token, [string[]]$Proxies, [string]$ProxyFileArg, [string]$ProxyModeArg, [string]$AuthFileArg = '') {
   $t0 = Get-Date
   if ($Port -lt 1 -or $Port -gt 65535) { echo "端口无效：$Port"; exit 2 }
   if (-not $HostName) { $HostName = '127.0.0.1' }
@@ -320,8 +352,13 @@ function Start-WebUI([int]$Port, [string]$HostName, [string]$Cfg, [string]$Token
     echo '前端未构建：npm ci --prefix webui/v2; npm --prefix webui/v2 run build'
     exit 2
   }
-  if ($HostName -notin @('127.0.0.1', 'localhost', '::1') -and -not $Token) {
-    echo '对外监听（0.0.0.0）必须设置口令：-Password <pwd> 或环境变量 CF_WEB_PASSWORD，已拒绝启动'
+  $hasAuthFile = [bool]($AuthFileArg -and (Test-Path -LiteralPath $AuthFileArg))
+  if ($AuthFileArg -and -not $hasAuthFile -and -not $Token) {
+    echo "口令文件不存在：$AuthFileArg。首次使用请加 -Password 启动，页面修改后会写入该路径。"
+    exit 2
+  }
+  if ($HostName -notin @('127.0.0.1', 'localhost', '::1') -and -not $Token -and -not $hasAuthFile) {
+    echo '对外监听（0.0.0.0）必须设置口令：-Password <pwd>、CF_WEB_PASSWORD 或已有口令文件，已拒绝启动'
     exit 2
   }
   Write-Host "正在检查端口 $Port …"
@@ -331,11 +368,12 @@ function Start-WebUI([int]$Port, [string]$HostName, [string]$Cfg, [string]$Token
       $d = Get-ServerDetail $Port
       $stale = Get-StaleBackendHint $d
       Write-Host "已在运行，直接用：http://localhost:$Port/"
-      Show-Endpoints $Port $d.Host $d.Config $Token
+      $authShown = if ($AuthFileArg) { $AuthFileArg } else { $d.AuthFile }
+      Show-Endpoints $Port $d.Host $d.Config $Token $authShown
       if ($stale) { Write-Host $stale }
       return
     }
-    Start-WebUI (Resolve-Conflict $Port) $HostName $Cfg $Token $Proxies $ProxyFileArg $ProxyModeArg
+    Start-WebUI (Resolve-Conflict $Port) $HostName $Cfg $Token $Proxies $ProxyFileArg $ProxyModeArg $AuthFileArg
     return
   }
   if (Get-Command python -ErrorAction SilentlyContinue) { $py = 'python' }
@@ -348,6 +386,7 @@ function Start-WebUI([int]$Port, [string]$HostName, [string]$Cfg, [string]$Token
   Write-Host "端口 $Port 空闲，正在拉起 WebUI…"
   $pyArgs = @('-u', 'start_web_ui.py', '--host', $HostName, '--port', "$Port", '--config', $Cfg, '--log-file', $LOG_FILE)
   if ($Token) { $pyArgs += @('--password', $Token) }
+  if ($AuthFileArg) { $pyArgs += @('--auth-file', $AuthFileArg) }
   foreach ($u in $Proxies) { if ($u) { $pyArgs += @('--proxy', $u) } }
   if ($ProxyFileArg) { $pyArgs += @('--proxy-file', $ProxyFileArg) }
   if ($ProxyModeArg) { $pyArgs += @('--proxy-mode', $ProxyModeArg) }
@@ -362,7 +401,7 @@ function Start-WebUI([int]$Port, [string]$HostName, [string]$Cfg, [string]$Token
   if ($ready -and (Test-Http200 $Port)) {
     $sec = '{0:N1}' -f ((Get-Date) - $t0).TotalSeconds
     Write-Host "已启动：http://localhost:$Port/（用时 ${sec}s，PID $($proc.Id)，日志 webui.log）"
-    Show-Endpoints $Port $HostName $Cfg $Token
+    Show-Endpoints $Port $HostName $Cfg $Token $AuthFileArg
     return
   }
   Write-Host "启动失败：PID $($proc.Id) 未在 5 秒内就绪。看日志：.\serve-webui.ps1 -Logs -Port $Port"
@@ -402,6 +441,9 @@ function Show-Status([int]$Port) {
     $stale = Get-StaleBackendHint $d
     echo "端口 $Port：WebUI 正常（200），绑定 $($d.Host)，入口 http://localhost:$Port/"
     echo "配置：$($d.Config)"
+    if ($d.AuthFile -and $d.Password) { echo "口令：运行时参数优先 + 口令文件 $($d.AuthFile)" }
+    elseif ($d.AuthFile) { echo "口令：口令文件（哈希）$($d.AuthFile)" }
+    elseif ($d.Password) { echo "口令：运行时参数（进程命令行已脱敏）" }
     if ($stale) { echo $stale }
     $m = Get-Meta $Port $tok
     if ($m) {
@@ -464,10 +506,12 @@ function Restart-AllServers {
   foreach ($s in $servers) {
     $d = Get-ServerDetail $s.Port
     $h = $d.Host; $c = $d.Config
-    $tok = Resolve-Password '' $d.Password
+    $auth = $d.AuthFile
+    if ($auth -and -not (Test-Path -LiteralPath $auth)) { $auth = '' }
+    $tok = if ($auth) { '' } else { Resolve-Password '' $d.Password }
     echo "--- 端口 $($s.Port)（PID $($s.Pid)，绑定 $h）"
     Stop-WebUI $s.Port; Start-Sleep 1
-    Start-WebUI $s.Port $h $c $tok $d.Proxy $d.ProxyFile $d.ProxyMode
+    Start-WebUI $s.Port $h $c $tok $d.Proxy $d.ProxyFile $d.ProxyMode $auth
     if (-not (Test-Http200 $s.Port)) { echo "端口 $($s.Port)：重启后未就绪，手动检查：.\serve-webui.ps1 -Port $($s.Port) -Status"; $fail++ }
   }
   if ($fail) { echo "完工：$fail 个未就绪。"; exit 1 }
@@ -510,17 +554,56 @@ if ($Restart) {
   else { $targetPf = $oldPf }
   if ($scriptBound.ContainsKey('ProxyMode')) { $targetPm = $ProxyMode }
   else { $targetPm = $oldPm }
-  $targetPwd = if ($NoPassword) { '' } else { Resolve-Password $Password $oldPwd }
-  if ($targetHost -notin @('127.0.0.1', 'localhost', '::1') -and -not $targetPwd) {
-    echo '目标绑定需要口令：加 -NoLan 切回仅本机，或提供 -Password / CF_WEB_PASSWORD；已拒绝重启（当前服务未改动）。'
+  $explicitAuth = $scriptBound.ContainsKey('AuthFile') -and $AuthFile
+  $targetAuth = if ($explicitAuth) { $AuthFile } elseif ($cur -and $cur.AuthFile) { $cur.AuthFile } else { Get-DefaultAuthFile }
+  $authExists = [bool]($targetAuth -and (Test-Path -LiteralPath $targetAuth))
+  if ($explicitAuth -and -not $authExists -and -not $Password) {
+    echo "口令文件不存在：$targetAuth。首次使用请加 -Password 启动，页面修改后会写入该路径。"
+    exit 2
+  }
+  if ($NoPassword -and $targetHost -notin @('127.0.0.1', 'localhost', '::1')) {
+    echo '目标绑定需要口令：先加 -NoLan 切回仅本机，再停用口令；当前服务与口令文件未改动。'
+    exit 2
+  }
+  if ($NoPassword) {
+    $targetPwd = ''
+    Disable-AuthFile $targetAuth
+    $targetAuth = ''
+  } elseif ($scriptBound.ContainsKey('Password') -and $Password) {
+    $targetPwd = $Password
+  } elseif ($authExists) {
+    $targetPwd = ''
+  } else {
+    $targetPwd = Resolve-Password '' $oldPwd
+    $targetAuth = ''
+  }
+  if ($targetHost -notin @('127.0.0.1', 'localhost', '::1') -and -not $targetPwd -and -not (Test-Path -LiteralPath $targetAuth)) {
+    echo '目标绑定需要口令：加 -NoLan 切回仅本机，或提供 -Password / CF_WEB_PASSWORD / 口令文件；已拒绝重启（当前服务未改动）。'
     exit 2
   }
   if (-not $cur) { Write-Host '当前模式问不到（服务没在跑或刚停），按显式参数/默认值重启；要分享加 -Lan。' }
   else { Write-Host "外部访问：$targetHost（配置 $targetCfg，代理 $($targetPx.Count) 个，模式保持）" }
-  Stop-WebUI $Port; Start-Sleep 1; Start-WebUI $Port $targetHost $targetCfg $targetPwd $targetPx $targetPf $targetPm; exit 0
+  Stop-WebUI $Port; Start-Sleep 1; Start-WebUI $Port $targetHost $targetCfg $targetPwd $targetPx $targetPf $targetPm $targetAuth; exit 0
 }
 if ($Lan) { $startHost = '0.0.0.0' } elseif ($NoLan) { $startHost = '127.0.0.1' } elseif ($Bind) { $startHost = $Bind } else { $startHost = '127.0.0.1' }
 if ($scriptBound.ContainsKey('Config') -and $Config) { $startCfg = $Config } else { $startCfg = Get-DefaultConfig }
-$startPwd = if ($NoPassword) { '' } else { Resolve-Password $Password '' }
+$authCandidate = if ($scriptBound.ContainsKey('AuthFile') -and $AuthFile) { $AuthFile } else { Get-DefaultAuthFile }
+$authExists = [bool]($authCandidate -and (Test-Path -LiteralPath $authCandidate))
+$startPwd = ''
+$startAuth = ''
+if ($NoPassword) {
+  Disable-AuthFile $authCandidate
+} elseif ($scriptBound.ContainsKey('Password') -and $Password) {
+  $startPwd = $Password
+  if ($scriptBound.ContainsKey('AuthFile') -and $AuthFile) { $startAuth = $AuthFile }
+} elseif ($authExists) {
+  $startAuth = $authCandidate
+} else {
+  if ($scriptBound.ContainsKey('AuthFile') -and $AuthFile) {
+    echo "口令文件不存在：$AuthFile。首次使用请加 -Password 启动，页面修改后会写入该路径。"
+    exit 2
+  }
+  $startPwd = Resolve-Password '' ''
+}
 if ($scriptBound.ContainsKey('ProxyMode')) { $startPm = $ProxyMode } else { $startPm = '' }
-Start-WebUI $Port $startHost $startCfg $startPwd $Proxy $ProxyFile $startPm
+Start-WebUI $Port $startHost $startCfg $startPwd $Proxy $ProxyFile $startPm $startAuth

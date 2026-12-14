@@ -132,6 +132,16 @@ export type ApiMeta = {
   };
 };
 
+export type ApiPasswordChange = {
+  current_password: string;
+  new_password: string;
+};
+
+export type ApiPasswordChangeResult = {
+  ok: boolean;
+  requires_auth: boolean;
+};
+
 export type ApiProxyEntry = {
   id: string;
   url: string;

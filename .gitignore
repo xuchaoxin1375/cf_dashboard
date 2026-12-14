@@ -10,6 +10,8 @@
 *.keystore
 credentials.json
 serviceAccountKey.json
+auth.json
+auth.json.*
 
 # Cloudflare 工具配置（按实际文件名兜底）
 cf_config.csv

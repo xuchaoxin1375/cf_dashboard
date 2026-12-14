@@ -61,6 +61,7 @@ try {
     & python -X utf8 -m unittest `
       tests.test_webui `
       tests.test_webui_extra `
+      tests.test_webui_auth `
       tests.test_db_migrate `
       tests.test_records_api `
       tests.test_find_scan `

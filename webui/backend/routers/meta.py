@@ -31,7 +31,7 @@ def _meta() -> dict[str, Any]:
             "export_fmt": "json",
         },
         "dirs": dirs,
-        "requires_auth": bool(deps.get_password()),
+        "requires_auth": deps.has_password(),
         "config_path": deps.get_config_path(),
         "proxy": {
             "mode": proxy["mode"],

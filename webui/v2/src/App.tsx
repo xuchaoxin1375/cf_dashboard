@@ -22,6 +22,7 @@ import {
   useBulkDeleteRecords,
   useBulkUpdateRecords,
   useCancelJob,
+  useChangePassword,
   useCreateRecord,
   useExecuteJob,
   useJob,
@@ -43,6 +44,7 @@ import Topbar from "./components/Topbar";
 import Sidebar from "./components/Sidebar";
 import ResourceSwitcher from "./components/ResourceSwitcher";
 import ProxySettingsDialog from "./components/ProxySettingsDialog";
+import PasswordDialog from "./components/PasswordDialog";
 import AddZonesDialog from "./components/AddZonesDialog";
 import AuthGate from "./components/AuthGate";
 import Workspace from "./pages/Workspace";
@@ -108,6 +110,7 @@ export default function App() {
   });
   const [runtime, setRuntime] = useState<RuntimeSettings>(() => loadRuntime());
   const [proxyOpen, setProxyOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
@@ -119,8 +122,10 @@ export default function App() {
   const metaUnauthorized =
     metaQuery.error instanceof ApiError && metaQuery.error.status === 401;
   const needsAuth = authRequired || metaUnauthorized;
+  const canChangePassword = Boolean(metaQuery.data?.requires_auth);
   const proxyQuery = useProxySettings(proxyOpen);
   const updateProxy = useUpdateProxySettings();
+  const changePassword = useChangePassword();
   const accountsQuery = useAccounts();
   const zonesQuery = useZones(account, zonesWanted);
   const bootstrapQuery = useRecordsBootstrap(account, zone, workspaceActive);
@@ -664,6 +669,32 @@ export default function App() {
     return null;
   }
 
+  async function handlePasswordChange(
+    current: string,
+    next: string,
+  ): Promise<string | null> {
+    try {
+      await changePassword.mutateAsync({
+        current_password: current,
+        new_password: next,
+      });
+      // 新口令立即成为本浏览器的令牌；旧令牌的迟到 401 不会清掉它。
+      setAuthToken(next);
+      setAuthRequired(false);
+      setPasswordOpen(false);
+      notify("访问口令已修改，其他设备需用新口令重新登录");
+      await metaQuery.refetch();
+      return null;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        setPasswordOpen(false);
+        setAuthRequired(true);
+        return "当前口令已失效，请重新输入";
+      }
+      return "修改失败：" + messageOf(error);
+    }
+  }
+
   async function handleRefresh() {
     if (!account || !zone) {
       notify("先选择账号与域名");
@@ -750,6 +781,9 @@ export default function App() {
         }}
         onTasks={openTasks}
         onProxy={openProxySettings}
+        onPassword={
+          canChangePassword ? () => setPasswordOpen(true) : undefined
+        }
         runningJobs={runningJobs}
         proxyCount={metaQuery.data?.proxy.count}
         proxyTotal={metaQuery.data?.proxy.total}
@@ -952,6 +986,13 @@ export default function App() {
           onRetry={() => void proxyQuery.refetch()}
           onClose={() => setProxyOpen(false)}
           onSave={handleProxySave}
+        />
+      )}
+
+      {passwordOpen && (
+        <PasswordDialog
+          onClose={() => setPasswordOpen(false)}
+          onSubmit={handlePasswordChange}
         />
       )}
     </div>

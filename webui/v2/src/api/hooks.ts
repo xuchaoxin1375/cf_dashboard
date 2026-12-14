@@ -52,6 +52,8 @@ import type {
   ApiMeta,
   ApiPage,
   ApiPageResult,
+  ApiPasswordChange,
+  ApiPasswordChangeResult,
   ApiProxySettings,
   ApiProxyUpdate,
   ApiRecord,
@@ -368,6 +370,22 @@ export function useMeta() {
       return apiGet<ApiMeta>("/api/v1/meta");
     },
     staleTime: 5 * 60_000,
+  });
+}
+
+export function useChangePassword() {
+  return useMutation({
+    mutationFn: async (
+      payload: ApiPasswordChange,
+    ): Promise<ApiPasswordChangeResult> => {
+      if (USE_MOCK) {
+        return { ok: true, requires_auth: true };
+      }
+      return apiPost<ApiPasswordChangeResult>(
+        "/api/v1/auth/password",
+        payload,
+      );
+    },
   });
 }
 

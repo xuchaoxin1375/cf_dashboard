@@ -70,8 +70,7 @@ export default function AuthGate({ busy, error, onSubmit }: Props) {
         </button>
 
         <p className="form-hint" id="auth-hint">
-          口令由启动参数 <code>-Password</code> 或环境变量{" "}
-          <code>CF_WEB_PASSWORD</code> 设置，不是 Cloudflare API Token。
+          口令由启动参数、环境变量或本地口令文件设置，不是 Cloudflare API Token。
         </p>
       </form>
     </main>

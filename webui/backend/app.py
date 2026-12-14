@@ -13,6 +13,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
 from .routers import (
+    auth,
     email_routing,
     find,
     history,
@@ -29,6 +30,7 @@ def create_app(frontend: str = "") -> FastAPI:
     """构建 FastAPI 应用（测试与启动共用）。"""
     app = FastAPI(title="Cloudflare DNS WebUI")
 
+    app.include_router(auth.router)
     app.include_router(meta.router)
     app.include_router(proxy.router)
     app.include_router(zones.router)

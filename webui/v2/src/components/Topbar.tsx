@@ -1,5 +1,6 @@
 import {
   Activity,
+  KeyRound,
   Menu,
   Moon,
   ShieldCheck,
@@ -14,6 +15,7 @@ type Props = {
   onMenu: () => void;
   onTasks: () => void;
   onProxy: () => void;
+  onPassword?: () => void;
   runningJobs: number;
   proxyCount?: number;
   proxyTotal?: number;
@@ -27,6 +29,7 @@ export default function Topbar({
   onMenu,
   onTasks,
   onProxy,
+  onPassword,
   runningJobs,
   proxyCount,
   proxyTotal,
@@ -93,6 +96,17 @@ export default function Topbar({
         <ShieldCheck size={14} aria-hidden="true" />
         代理 {proxyLabel}
       </button>
+      {onPassword && (
+        <button
+          type="button"
+          className="icon-button"
+          onClick={onPassword}
+          aria-label="修改访问口令"
+          title="修改访问口令"
+        >
+          <KeyRound size={17} aria-hidden="true" />
+        </button>
+      )}
       <button
         type="button"
         className="icon-button"
