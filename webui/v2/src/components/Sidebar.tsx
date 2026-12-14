@@ -1,9 +1,12 @@
 import {
   Activity,
+  ChevronDown,
   Globe2,
+  Layers,
   ListTree,
   PanelLeftClose,
   PanelLeftOpen,
+  Plus,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -12,7 +15,7 @@ import type {
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
 } from "react";
-import { NavLink } from "react-router-dom";
+import { NavLink, useLocation } from "react-router-dom";
 import { ADVANCED_SECTIONS } from "../shared/advancedSections";
 
 type Props = {
@@ -20,6 +23,7 @@ type Props = {
   onClose: () => void;
   onTasks: () => void;
   onProxy: () => void;
+  onAddZone: () => void;
   tasksActive: boolean;
   runningJobs: number;
   recordCount?: number;
@@ -63,6 +67,7 @@ export default function Sidebar({
   onClose,
   onTasks,
   onProxy,
+  onAddZone,
   tasksActive,
   runningJobs,
   recordCount,
@@ -84,6 +89,9 @@ export default function Sidebar({
 
   const [hoverPeek, setHoverPeek] = useState(false);
   const [focusPeek, setFocusPeek] = useState(false);
+  const [domainsOpen, setDomainsOpen] = useState(false);
+  const location = useLocation();
+  const zonesActive = location.pathname.startsWith("/zones");
   const enterTimer = useRef<number | null>(null);
   const leaveTimer = useRef<number | null>(null);
   const focusRearmTimer = useRef<number | null>(null);
@@ -108,10 +116,10 @@ export default function Sidebar({
       : `出口代理当前 ${proxyCount ?? 0} 个启用`;
   const zoneTitle =
     typeof zoneCount === "number"
-      ? `域名管理 · 当前账号 ${zoneCount} 个域名${
+      ? `域名 · 当前账号 ${zoneCount} 个域名${
           pendingZoneCount ? `，${pendingZoneCount} 个待激活` : ""
         }`
-      : "域名管理";
+      : "域名：添加域名或管理已有域名";
 
   const clearTimers = useCallback(() => {
     if (enterTimer.current !== null) {
@@ -129,6 +137,10 @@ export default function Sidebar({
   }, []);
 
   useEffect(() => clearTimers, [clearTimers]);
+
+  useEffect(() => {
+    if (zonesActive) setDomainsOpen(true);
+  }, [zonesActive]);
 
   useEffect(() => {
     if (!pinned) return;
@@ -354,6 +366,12 @@ export default function Sidebar({
     onTasks();
   }
 
+  function handleAddZone(event: ReactMouseEvent<HTMLButtonElement>) {
+    closeCallback.current();
+    releaseFocusPeekAfterAction(event.detail > 0);
+    onAddZone();
+  }
+
   return (
     <>
       <aside
@@ -405,22 +423,64 @@ export default function Sidebar({
                   <span className="nav-badge">{recordCount}</span>
                 )}
               </NavLink>
-              <NavLink
-                to="/zones"
-                className={({ isActive }) =>
-                  `nav-link ${isActive ? "active" : ""}`
-                }
-                aria-label={zoneTitle}
-                title={zoneTitle}
-                onClick={handleNavigate}
-                data-domain-nav
-              >
-                <Globe2 size={18} className="nav-icon" aria-hidden="true" />
-                <span className="nav-label">域名管理</span>
-                {typeof zoneCount === "number" && zoneCount > 0 && (
-                  <span className="nav-badge">{zoneCount}</span>
-                )}
-              </NavLink>
+              <div className="nav-submenu">
+                <button
+                  type="button"
+                  className="nav-link nav-submenu-toggle"
+                  aria-expanded={domainsOpen}
+                  aria-controls="nav-domains"
+                  aria-label={zoneTitle}
+                  title={zoneTitle}
+                  data-domain-menu
+                  data-child-active={zonesActive}
+                  onClick={() => setDomainsOpen((value) => !value)}
+                >
+                  <Globe2 size={18} className="nav-icon" aria-hidden="true" />
+                  <span className="nav-label">域名</span>
+                  {typeof zoneCount === "number" && zoneCount > 0 && (
+                    <span className="nav-badge">{zoneCount}</span>
+                  )}
+                  <ChevronDown
+                    size={14}
+                    className="nav-caret"
+                    aria-hidden="true"
+                  />
+                </button>
+                <div className="nav-sub" id="nav-domains" hidden={!domainsOpen}>
+                  <button
+                    type="button"
+                    className="nav-sublink"
+                    onClick={handleAddZone}
+                    data-domain-add
+                    aria-label="添加域名"
+                    title="添加域名"
+                  >
+                    <Plus
+                      size={15}
+                      className="nav-sublink-icon"
+                      aria-hidden="true"
+                    />
+                    <span className="nav-label">添加域名</span>
+                  </button>
+                  <NavLink
+                    to="/zones"
+                    className={({ isActive }) =>
+                      `nav-sublink ${isActive ? "active" : ""}`
+                    }
+                    onClick={handleNavigate}
+                    data-domain-manage
+                    aria-label="域名管理"
+                    title="域名管理"
+                  >
+                    <Layers
+                      size={15}
+                      className="nav-sublink-icon"
+                      aria-hidden="true"
+                    />
+                    <span className="nav-label">域名管理</span>
+                  </NavLink>
+                </div>
+              </div>
             </div>
 
             <div className="nav-group">

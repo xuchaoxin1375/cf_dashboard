@@ -187,7 +187,7 @@ export default function RecordsTable({
   const emptyCopy = error
     ? error
     : !zone
-      ? "先在顶部切换账号与域名。"
+      ? "先在顶部选择账号与域名，或添加一个新域名。"
       : hasFilters
         ? "调整搜索或筛选条件，或清除过滤后重试。"
         : "点击页头的新增记录，或刷新后重试。";

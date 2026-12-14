@@ -42,6 +42,7 @@ import Topbar from "./components/Topbar";
 import Sidebar from "./components/Sidebar";
 import ResourceSwitcher from "./components/ResourceSwitcher";
 import ProxySettingsDialog from "./components/ProxySettingsDialog";
+import AddZonesDialog from "./components/AddZonesDialog";
 import Workspace from "./pages/Workspace";
 import ZonesPage from "./pages/ZonesPage";
 import Advanced from "./pages/Advanced";
@@ -93,7 +94,8 @@ export default function App() {
   });
   const [account, setAccount] = useState("");
   const [zone, setZone] = useState("");
-  const [pendingZone, setPendingZone] = useState<string | null>(null);
+  const [zonesWanted, setZonesWanted] = useState(false);
+  const [addZonesOpen, setAddZonesOpen] = useState(false);
   const [filters, setFilters] = useState<RecordFilters>(DEFAULT_FILTERS);
   const [selected, setSelected] = useState<Map<string, DnsRecord>>(new Map());
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("action");
@@ -112,7 +114,7 @@ export default function App() {
   const proxyQuery = useProxySettings(proxyOpen);
   const updateProxy = useUpdateProxySettings();
   const accountsQuery = useAccounts();
-  const zonesQuery = useZones(account);
+  const zonesQuery = useZones(account, zonesWanted);
   const bootstrapQuery = useRecordsBootstrap(account, zone, workspaceActive);
   const recordsMode = bootstrapQuery.data?.mode ?? "local";
   const serverRecordsQuery = useRecordsServerPage(
@@ -293,29 +295,13 @@ export default function App() {
   }, [toast]);
 
   useEffect(() => {
-    if (accounts.length === 0) return;
-    if (!account || !accounts.some((item) => item.name === account)) {
-      setAccount(accounts[0].name);
+    if (!account) return;
+    if (!accounts.some((item) => item.name === account)) {
+      setAccount("");
       setZone("");
-      setPendingZone(null);
+      setZonesWanted(false);
     }
   }, [accounts, account]);
-
-  useEffect(() => {
-    if (zones.length === 0) {
-      if (zone) setZone("");
-      return;
-    }
-    if (pendingZone && zones.some((item) => item.name === pendingZone)) {
-      setZone(pendingZone);
-      setPendingZone(null);
-      return;
-    }
-    if (pendingZone) setPendingZone(null);
-    if (!zones.some((item) => item.name === zone)) {
-      setZone(zones[0].name);
-    }
-  }, [zones, zone, pendingZone]);
 
   useEffect(() => {
     setSelected(new Map());
@@ -343,10 +329,12 @@ export default function App() {
     }));
   }, []);
 
+  const requestZones = useCallback(() => setZonesWanted(true), []);
+
   function chooseAccount(name: string) {
     setAccount(name);
     setZone("");
-    setPendingZone(null);
+    setZonesWanted(false);
     setSelected(new Map());
     setFilters(DEFAULT_FILTERS);
     setNavOpen(false);
@@ -436,14 +424,8 @@ export default function App() {
   }
 
   function openScope(nextAccount: string, nextZone: string) {
-    if (nextAccount !== account) {
-      setAccount(nextAccount);
-      setZone("");
-      setPendingZone(nextZone);
-    } else {
-      setZone(nextZone);
-      setPendingZone(null);
-    }
+    setAccount(nextAccount);
+    setZone(nextZone);
     setSelected(new Map());
     setFilters(DEFAULT_FILTERS);
     setInspectorTab("action");
@@ -451,6 +433,12 @@ export default function App() {
     setNavOpen(false);
     setDrawerOpen(false);
     navigate("/");
+  }
+
+  function openAddZones() {
+    setNavOpen(false);
+    setDrawerOpen(false);
+    setAddZonesOpen(true);
   }
 
   function openJob(jobId: string) {
@@ -635,6 +623,10 @@ export default function App() {
   }
 
   async function handleRefresh() {
+    if (!account || !zone) {
+      notify("先选择账号与域名");
+      return;
+    }
     try {
       await refreshRecordsCache(account, zone);
     } catch (error) {
@@ -717,11 +709,13 @@ export default function App() {
             account={account}
             zone={zone}
             accountsLoading={accountsQuery.isPending}
-            zonesLoading={Boolean(account) && zonesQuery.isPending}
+            zonesLoading={zonesWanted && zonesQuery.isPending}
             accountsError={accountsError}
             zonesError={zonesError}
             onAccount={chooseAccount}
             onZone={chooseZone}
+            onRequestZones={requestZones}
+            onAddZone={openAddZones}
             onManageZones={() => {
               setNavOpen(false);
               setDrawerOpen(false);
@@ -741,8 +735,13 @@ export default function App() {
         tasksActive={drawerOpen && inspectorTab === "tasks"}
         runningJobs={runningJobs}
         recordCount={workspaceActive ? recordPage.total : undefined}
-        zoneCount={zones.length}
-        pendingZoneCount={zones.filter((item) => item.status === "pending").length}
+        zoneCount={zonesQuery.data ? zones.length : undefined}
+        pendingZoneCount={
+          zonesQuery.data
+            ? zones.filter((item) => item.status === "pending").length
+            : undefined
+        }
+        onAddZone={openAddZones}
         configPath={metaQuery.data?.config_path}
         proxyCount={metaQuery.data?.proxy.count}
         proxyTotal={metaQuery.data?.proxy.total}
@@ -815,7 +814,8 @@ export default function App() {
                   setDrawerOpen(true);
                 }}
                 onRefresh={handleRefresh}
-                onAddZone={() => navigate("/zones")}
+                onAddZone={openAddZones}
+                onManageZones={() => navigate("/zones")}
                 onPreview={handlePreview}
                 onExecutePreview={handleExecutePreview}
                 onRerun={handleRerun}
@@ -844,6 +844,7 @@ export default function App() {
                 account={account}
                 onAccount={chooseAccount}
                 onOpenZone={openScope}
+                onAddZone={openAddZones}
                 onNotify={notify}
               />
             }
@@ -877,6 +878,16 @@ export default function App() {
         <div className="toast" role="status">
           {toast}
         </div>
+      )}
+
+      {addZonesOpen && (
+        <AddZonesDialog
+          accounts={accounts}
+          account={account}
+          onAccount={chooseAccount}
+          onClose={() => setAddZonesOpen(false)}
+          onNotify={notify}
+        />
       )}
 
       {proxyOpen && (

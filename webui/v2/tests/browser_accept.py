@@ -2,7 +2,8 @@
 """WebUI v2 浏览器验收：真实 FastAPI 静态托管 + Playwright 拦截 API 契约。
 
 不访问 Cloudflare：所有 /api/v1 请求由 Playwright 用固定 JSON 响应。
-覆盖：记录按总量分档（小 zone 本地、大 zone 服务端分页）、两态排序与工具栏重置、列宽键盘调整/还原/刷新持久化、复选框单元格无省略号、
+覆盖：默认不选账号/不读取域名、顶栏账号与域名选择器分离并按需读取、侧栏域名二级菜单默认折叠、从侧栏直接建 zone 不加载已有域名、
+记录按总量分档（小 zone 本地、大 zone 服务端分页）、两态排序与工具栏重置、列宽键盘调整/还原/刷新持久化、复选框单元格无省略号、
 搜索、预览真实结果、任务详情、单条编辑、批量内容/删除、侧栏高级工具分区与查找/历史/上传、
 邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、域名管理批量建 zone 与 NS 结果、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
 390 窄屏无横滚与零 pageerror。
@@ -836,8 +837,72 @@ def main() -> None:
 
             page.on("console", on_console)
             page.route("**/api/v1/**", api)
+
+            def pick_account(target, account_name: str = "t1") -> None:
+                """打开账号选择器并显式选中账号。"""
+                target.locator("[data-account-picker]").click()
+                target.wait_for_selector("[data-account-menu]", timeout=10_000)
+                option = target.locator(
+                    '[data-resource-kind="account"]', has_text=account_name
+                ).first
+                option.wait_for(timeout=10_000)
+                option.click()
+                target.wait_for_selector(
+                    "[data-account-menu]", state="detached", timeout=5_000
+                )
+
+            def pick_zone(
+                target,
+                zone_name: str = "example.com",
+                selector: str | None = None,
+            ) -> None:
+                """打开域名选择器并按需读取域名列表，选中指定域名。"""
+                target.locator("[data-zone-picker]").click()
+                target.wait_for_selector("[data-zone-menu]", timeout=10_000)
+                option = target.locator(
+                    '[data-resource-kind="zone"]', has_text=zone_name
+                ).first
+                option.wait_for(timeout=10_000)
+                option.click()
+                if selector:
+                    target.wait_for_selector(selector, timeout=10_000)
+                target.wait_for_selector(
+                    "[data-zone-menu]", state="detached", timeout=5_000
+                )
+
             page.goto(base, wait_until="networkidle")
-            page.wait_for_selector(".resource-trigger", timeout=10_000)
+            page.wait_for_selector("[data-account-picker]", timeout=10_000)
+            if "选择账号" not in page.locator("[data-account-picker]").inner_text():
+                raise AssertionError("账号不应默认选中")
+            if "选择域名" not in page.locator("[data-zone-picker]").inner_text():
+                raise AssertionError("域名不应默认选中")
+            if any(path.endswith("/api/v1/zones") for _m, path in data_requests):
+                raise AssertionError("默认加载不应读取账号域名列表")
+            if not page.get_by_text("未选择域名", exact=True).first.is_visible():
+                raise AssertionError("默认工作台应提示未选择域名")
+            if not page.get_by_role(
+                "button", name="选择已有域名", exact=True
+            ).is_visible():
+                raise AssertionError("未选择域名时缺少选择已有域名入口")
+            page.screenshot(path=os.path.join(shots, "workspace_empty_1440.png"))
+            if page.locator("[data-domain-manage]").is_visible():
+                raise AssertionError("侧栏域名二级菜单默认应收起")
+            page.locator("[data-domain-menu]").click()
+            page.wait_for_selector(
+                "[data-domain-manage]", state="visible", timeout=5_000
+            )
+            page.locator("[data-domain-add]").click()
+            page.wait_for_selector(".zone-add-modal", timeout=10_000)
+            if any(path.endswith("/api/v1/zones") for _m, path in data_requests):
+                raise AssertionError("从侧栏添加域名不应读取已有域名列表")
+            page.locator(".zone-add-modal .icon-button").click()
+            page.wait_for_selector(
+                ".zone-add-modal", state="detached", timeout=5_000
+            )
+            pick_account(page)
+            if any(path.endswith("/api/v1/zones") for _m, path in data_requests):
+                raise AssertionError("仅选择账号不应读取域名列表")
+            pick_zone(page, selector=".records-table tbody tr:not(.skeleton-row)")
             page.wait_for_function(
                 "document.querySelectorAll('.records-table tbody tr').length === 3",
                 timeout=10_000,
@@ -873,6 +938,10 @@ def main() -> None:
             if not sidebar_gaps or sidebar_gaps["above"] < 8 or sidebar_gaps["below"] < 6:
                 raise AssertionError(f"侧栏分组标题与相邻项间距不足: {sidebar_gaps}")
             page.screenshot(path=os.path.join(shots, "sidebar_expanded_1440.png"))
+            # 切换器选中域名后焦点回到触发器；把焦点移回文档起点再验证 Tab 顺序。
+            page.evaluate(
+                "document.body.setAttribute('tabindex', '-1'); document.body.focus();"
+            )
             page.keyboard.press("Tab")
             if not page.evaluate(
                 "document.activeElement?.classList.contains('skip-link')"
@@ -882,18 +951,30 @@ def main() -> None:
             page.wait_for_timeout(50)
             if not page.evaluate("document.activeElement?.id === 'main'"):
                 raise AssertionError("跳到主要内容未把焦点移到 main")
-            page.locator(".resource-trigger").click()
-            page.wait_for_selector(".resource-menu", timeout=10_000)
+            page.locator("[data-account-picker]").click()
+            page.wait_for_selector("[data-account-menu]", timeout=10_000)
             if page.locator('[data-resource-kind="account"]').count() != 1:
                 raise AssertionError("账号数量不符合预期")
+            page.keyboard.press("Escape")
+            page.wait_for_selector(
+                "[data-account-menu]", state="detached", timeout=5_000
+            )
+            if not page.evaluate(
+                "document.activeElement === document.querySelector('[data-account-picker]')"
+            ):
+                raise AssertionError("账号选择器关闭后焦点未回到触发器")
+            page.locator("[data-zone-picker]").click()
+            page.wait_for_selector("[data-zone-menu]", timeout=10_000)
             if page.locator('[data-resource-kind="zone"]').count() != 2:
                 raise AssertionError("域名数量不符合预期")
             page.keyboard.press("Escape")
-            page.wait_for_selector(".resource-menu", state="detached", timeout=5_000)
+            page.wait_for_selector(
+                "[data-zone-menu]", state="detached", timeout=5_000
+            )
             if not page.evaluate(
-                "document.activeElement === document.querySelector('.resource-trigger')"
+                "document.activeElement === document.querySelector('[data-zone-picker]')"
             ):
-                raise AssertionError("资源切换器关闭后焦点未回到触发器")
+                raise AssertionError("域名选择器关闭后焦点未回到触发器")
             if "共 3 条" not in page.locator(".records-footer span").first.inner_text():
                 raise AssertionError("记录总数未正确显示")
 
@@ -1470,6 +1551,8 @@ def main() -> None:
                 full_page=True,
             )
             expected_resource_errors["remaining"] = 0
+            pick_account(page)
+            pick_zone(page)
 
             page.get_by_role("link", name="邮箱转发", exact=True).click()
             page.wait_for_selector("text=邮箱转发（Email Routing）", timeout=10_000)
@@ -1651,7 +1734,8 @@ def main() -> None:
             page.get_by_role("button", name="回到工作台").click()
             page.wait_for_selector(".records-table tbody tr", timeout=10_000)
             page.reload(wait_until="networkidle")
-            page.wait_for_selector(".records-table tbody tr", timeout=10_000)
+            pick_account(page)
+            pick_zone(page, selector=".records-table tbody tr:not(.skeleton-row)")
             page.get_by_role("button", name="批量操作", exact=True).click()
             page.wait_for_selector(".drawer.open", timeout=10_000)
             drawer = page.locator(".drawer.open")
@@ -1701,7 +1785,8 @@ def main() -> None:
                 page.locator(".records-table thead th").nth(1).bounding_box()["width"]
             )
             page.reload(wait_until="networkidle")
-            page.wait_for_selector(".records-table tbody tr", timeout=10_000)
+            pick_account(page)
+            pick_zone(page, selector=".records-table tbody tr:not(.skeleton-row)")
             reloaded_width = round(
                 page.locator(".records-table thead th").nth(1).bounding_box()["width"]
             )
@@ -1713,7 +1798,8 @@ def main() -> None:
             page.keyboard.press("Enter")
             page.wait_for_timeout(80)
 
-            page.locator("[data-domain-nav]").click()
+            page.locator("[data-domain-menu]").click()
+            page.locator("[data-domain-manage]").click()
             page.wait_for_function(
                 "window.location.pathname === '/zones'", timeout=10_000
             )
@@ -1757,6 +1843,8 @@ def main() -> None:
             tablet.on("pageerror", lambda exc: errors.append(f"tablet pageerror: {exc}"))
             tablet.route("**/api/v1/**", api)
             tablet.goto(base, wait_until="networkidle")
+            pick_account(tablet)
+            pick_zone(tablet, selector=".record-card:not(.skeleton-card)")
             tablet.wait_for_selector(".record-card", state="visible", timeout=10_000)
             tablet_overflow = tablet.evaluate(
                 "document.documentElement.scrollWidth - window.innerWidth"
@@ -1780,6 +1868,8 @@ def main() -> None:
             compact.on("pageerror", lambda exc: errors.append(f"1024 pageerror: {exc}"))
             compact.route("**/api/v1/**", api)
             compact.goto(base, wait_until="networkidle")
+            pick_account(compact)
+            pick_zone(compact)
             compact.wait_for_selector(".records-table tbody tr", timeout=10_000)
             if not compact.locator(".table-wrap").is_visible():
                 raise AssertionError("1024 记录表未显示")
@@ -1795,6 +1885,8 @@ def main() -> None:
             mobile.on("pageerror", lambda exc: errors.append(f"mobile pageerror: {exc}"))
             mobile.route("**/api/v1/**", api)
             mobile.goto(base, wait_until="networkidle")
+            pick_account(mobile)
+            pick_zone(mobile, selector=".record-card:not(.skeleton-card)")
             mobile.wait_for_selector(".record-card", state="visible", timeout=10_000)
             overflow = mobile.evaluate(
                 "document.documentElement.scrollWidth - window.innerWidth"
@@ -1804,6 +1896,9 @@ def main() -> None:
             mobile.screenshot(path=os.path.join(shots, "workspace_390.png"))
 
             mobile.goto(f"{base}/zones", wait_until="networkidle")
+            if not mobile.get_by_text("先选择账号", exact=True).is_visible():
+                raise AssertionError("直接打开域名管理页时未选账号应提示先选择")
+            mobile.locator(".zones-account select").select_option("t1")
             mobile.wait_for_selector(".zone-card", state="visible", timeout=10_000)
             zones_overflow = mobile.evaluate(
                 "document.documentElement.scrollWidth - window.innerWidth"
@@ -1814,6 +1909,8 @@ def main() -> None:
                 raise AssertionError("390 域名管理不应显示桌面表格")
             mobile.screenshot(path=os.path.join(shots, "zones_390.png"))
             mobile.goto(base, wait_until="networkidle")
+            pick_account(mobile)
+            pick_zone(mobile, selector=".record-card:not(.skeleton-card)")
             mobile.wait_for_selector(".record-card", state="visible", timeout=10_000)
 
             mobile.get_by_role("button", name="打开导航", exact=True).click()
@@ -2020,6 +2117,8 @@ def main() -> None:
             large.route("**/api/v1/**", api)
             large.route("**/api/v1/**", large_records)
             large.goto(base, wait_until="networkidle")
+            pick_account(large)
+            pick_zone(large)
             large.wait_for_function(
                 "document.querySelectorAll('.records-table tbody tr:not(.skeleton-row)').length === 50",
                 timeout=10_000,

@@ -470,7 +470,7 @@ export function useAccounts() {
   });
 }
 
-export function useZones(account: string) {
+export function useZones(account: string, enabled = true) {
   return useQuery({
     queryKey: ["zones", account] as const,
     queryFn: async ({ signal }): Promise<Zone[]> => {
@@ -483,7 +483,8 @@ export function useZones(account: string) {
       );
       return items.map(mapZone);
     },
-    enabled: Boolean(account),
+    // 账号内域名列表只在需要时读取：打开顶栏域名切换器、域名管理页或邮箱转发。
+    enabled: Boolean(account) && enabled,
     staleTime: 60_000,
   });
 }

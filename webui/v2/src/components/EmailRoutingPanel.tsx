@@ -157,9 +157,9 @@ export default function EmailRoutingPanel({
   }, [defaultAccount, defaultZone]);
 
   useEffect(() => {
-    if (accounts.length === 0) return;
-    if (!account || !accounts.some((item) => item.name === account)) {
-      setAccount(accounts[0].name);
+    if (!account) return;
+    if (!accounts.some((item) => item.name === account)) {
+      setAccount("");
     }
   }, [account, accounts]);
 

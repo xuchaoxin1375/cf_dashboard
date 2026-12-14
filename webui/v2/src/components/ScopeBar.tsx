@@ -13,6 +13,7 @@ type Props = {
   onRefresh: () => void;
   onAdd: () => void;
   onAddZone: () => void;
+  onManageZones: () => void;
   onBatch: () => void;
   onClearAttachment: (kind: "whitelist" | "resume") => void;
 };
@@ -29,6 +30,7 @@ export default function ScopeBar({
   onRefresh,
   onAdd,
   onAddZone,
+  onManageZones,
   onBatch,
   onClearAttachment,
 }: Props) {
@@ -40,7 +42,11 @@ export default function ScopeBar({
           <h1>DNS 记录</h1>
           <p className="page-sub">
             {account ? `账号 ${account} · ` : ""}
-            管理 {zone || "当前域名"} 的解析记录；批量写入先预览，确认后执行。
+            {zone
+              ? `管理 ${zone} 的解析记录；批量写入先预览，确认后执行。`
+              : account
+                ? "选择或添加一个域名后管理解析记录；批量写入先预览，确认后执行。"
+                : "先在顶栏选择账号，再选择或添加域名。"}
           </p>
         </div>
         <div className="page-actions">
@@ -69,9 +75,18 @@ export default function ScopeBar({
           {zone || "未选择域名"}
         </strong>
         {!zone && (
-          <button type="button" className="link-button" onClick={onAddZone}>
-            添加域名
-          </button>
+          <span className="scope-empty-actions">
+            <button
+              type="button"
+              className="link-button"
+              onClick={onManageZones}
+            >
+              选择已有域名
+            </button>
+            <button type="button" className="link-button" onClick={onAddZone}>
+              添加域名
+            </button>
+          </span>
         )}
         {zoneStatus && (
           <span className={`status-badge ${zoneStatus}`}>{zoneStatus}</span>
@@ -117,7 +132,7 @@ export default function ScopeBar({
         <button
           className="button ghost"
           onClick={onRefresh}
-          disabled={refreshing}
+          disabled={!zone || refreshing}
         >
           <RefreshCw
             size={15}

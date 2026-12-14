@@ -10,7 +10,6 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import AddZonesDialog from "../components/AddZonesDialog";
 import {
   downloadZoneCsv,
   useAccounts,
@@ -38,11 +37,13 @@ export default function ZonesPage({
   account,
   onAccount,
   onOpenZone,
+  onAddZone,
   onNotify,
 }: {
   account: string;
   onAccount: (name: string) => void;
   onOpenZone: (account: string, zone: string) => void;
+  onAddZone: () => void;
   onNotify: (message: string) => void;
 }) {
   const accountsQuery = useAccounts();
@@ -50,7 +51,6 @@ export default function ZonesPage({
   const activation = useZoneActivationCheck();
   const [filter, setFilter] = useState("");
   const [status, setStatus] = useState("all");
-  const [addOpen, setAddOpen] = useState(false);
   const [activating, setActivating] = useState<string | null>(null);
 
   const accounts = accountsQuery.data ?? [];
@@ -191,8 +191,7 @@ export default function ZonesPage({
           <button
             type="button"
             className="button primary"
-            onClick={() => setAddOpen(true)}
-            disabled={!account}
+            onClick={onAddZone}
             data-add-zone
           >
             <Plus size={15} aria-hidden="true" />
@@ -225,6 +224,9 @@ export default function ZonesPage({
               aria-label="账号"
             >
               {accounts.length === 0 && <option value="">无可用账号</option>}
+              {accounts.length > 0 && (
+                <option value="">选择账号</option>
+              )}
               {accounts.map((item) => (
                 <option key={item.name} value={item.name}>
                   {item.name}
@@ -297,7 +299,7 @@ export default function ZonesPage({
             <button
               type="button"
               className="button primary"
-              onClick={() => setAddOpen(true)}
+              onClick={onAddZone}
             >
               <Plus size={15} aria-hidden="true" /> 添加域名
             </button>
@@ -385,16 +387,6 @@ export default function ZonesPage({
           </>
         )}
       </section>
-
-      {addOpen && (
-        <AddZonesDialog
-          accounts={accounts}
-          account={account}
-          onAccount={onAccount}
-          onClose={() => setAddOpen(false)}
-          onNotify={onNotify}
-        />
-      )}
     </div>
   );
 }

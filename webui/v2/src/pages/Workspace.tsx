@@ -61,6 +61,7 @@ type Props = {
   onSelectJob: (job: Job | null) => void;
   onRefresh: () => void;
   onAddZone: () => void;
+  onManageZones: () => void;
   onPreview: (draft: ActionDraft) => Promise<string | null>;
   onExecutePreview: (jobId: string) => Promise<boolean>;
   onRerun: (jobId: string) => Promise<void>;
@@ -118,6 +119,7 @@ export default function Workspace(props: Props) {
     onSelectJob,
     onRefresh,
     onAddZone,
+    onManageZones,
     onPreview,
     onExecutePreview,
     onRerun,
@@ -283,6 +285,7 @@ export default function Workspace(props: Props) {
             onRefresh={onRefresh}
             onAdd={openAddDialog}
             onAddZone={onAddZone}
+            onManageZones={onManageZones}
             onBatch={openBatchPanel}
             onClearAttachment={onClearAttachment}
           />

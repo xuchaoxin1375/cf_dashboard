@@ -2,6 +2,7 @@ import {
   ChevronDown,
   Globe2,
   Loader2,
+  Plus,
   RefreshCw,
   Search,
   Server,
@@ -21,6 +22,8 @@ type Props = {
   zonesError: string | null;
   onAccount: (name: string) => void;
   onZone: (name: string) => void;
+  onRequestZones: () => void;
+  onAddZone: () => void;
   onManageZones: () => void;
   onRetryAccounts: () => void;
   onRetryZones: () => void;
@@ -40,16 +43,22 @@ export default function ResourceSwitcher({
   zonesError,
   onAccount,
   onZone,
+  onRequestZones,
+  onAddZone,
   onManageZones,
   onRetryAccounts,
   onRetryZones,
 }: Props) {
-  const [open, setOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [zoneOpen, setZoneOpen] = useState(false);
   const [accountQuery, setAccountQuery] = useState("");
   const [zoneQuery, setZoneQuery] = useState("");
-  const rootRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const searchRef = useRef<HTMLInputElement>(null);
+  const accountRootRef = useRef<HTMLDivElement>(null);
+  const zoneRootRef = useRef<HTMLDivElement>(null);
+  const accountTriggerRef = useRef<HTMLButtonElement>(null);
+  const zoneTriggerRef = useRef<HTMLButtonElement>(null);
+  const accountSearchRef = useRef<HTMLInputElement>(null);
+  const zoneSearchRef = useRef<HTMLInputElement>(null);
 
   const filteredAccounts = useMemo(() => {
     const query = accountQuery.trim().toLowerCase();
@@ -72,276 +81,372 @@ export default function ResourceSwitcher({
   const currentZone = zones.find((item) => item.name === zone);
 
   useEffect(() => {
-    if (!open) return;
-    const timer = window.setTimeout(() => searchRef.current?.focus(), 20);
+    if (!accountOpen) return;
+    const timer = window.setTimeout(() => accountSearchRef.current?.focus(), 20);
     return () => window.clearTimeout(timer);
-  }, [open]);
+  }, [accountOpen]);
 
   useEffect(() => {
-    if (!open) {
-      setAccountQuery("");
-      setZoneQuery("");
-    }
-  }, [open]);
+    if (!zoneOpen) return;
+    onRequestZones();
+    const timer = window.setTimeout(() => zoneSearchRef.current?.focus(), 20);
+    return () => window.clearTimeout(timer);
+  }, [zoneOpen, onRequestZones]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!accountOpen) setAccountQuery("");
+  }, [accountOpen]);
+
+  useEffect(() => {
+    if (!zoneOpen) setZoneQuery("");
+  }, [zoneOpen]);
+
+  useEffect(() => {
+    if (!account) setZoneOpen(false);
+  }, [account]);
+
+  useEffect(() => {
+    if (!accountOpen && !zoneOpen) return;
     function onPointerDown(event: PointerEvent) {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
-        setOpen(false);
+      const target = event.target as Node;
+      if (accountOpen && !accountRootRef.current?.contains(target)) {
+        setAccountOpen(false);
+      }
+      if (zoneOpen && !zoneRootRef.current?.contains(target)) {
+        setZoneOpen(false);
       }
     }
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [open]);
+  }, [accountOpen, zoneOpen]);
 
-  function closeAndFocus() {
-    setOpen(false);
-    triggerRef.current?.focus();
+  function closeAccountMenu() {
+    setAccountOpen(false);
+    accountTriggerRef.current?.focus();
+  }
+
+  function closeZoneMenu() {
+    setZoneOpen(false);
+    zoneTriggerRef.current?.focus();
   }
 
   function chooseAccount(name: string) {
-    setZoneQuery("");
     onAccount(name);
+    setAccountOpen(false);
+    accountTriggerRef.current?.focus();
   }
 
   function chooseZone(name: string) {
     onZone(name);
-    closeAndFocus();
+    setZoneOpen(false);
+    zoneTriggerRef.current?.focus();
+  }
+
+  function toggleAccountMenu() {
+    setZoneOpen(false);
+    setAccountOpen((value) => !value);
+  }
+
+  function toggleZoneMenu() {
+    setAccountOpen(false);
+    // 未选账号时先选账号；域名列表依赖账号。
+    if (!account) {
+      setAccountOpen(true);
+      return;
+    }
+    setZoneOpen((value) => !value);
   }
 
   function manageZones() {
-    setOpen(false);
+    setZoneOpen(false);
     onManageZones();
   }
 
+  function addZone() {
+    setZoneOpen(false);
+    onAddZone();
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key === "Escape" && open) {
+    if (event.key !== "Escape") return;
+    if (accountOpen) {
       event.preventDefault();
       event.stopPropagation();
-      closeAndFocus();
+      closeAccountMenu();
+      return;
+    }
+    if (zoneOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeZoneMenu();
     }
   }
 
   return (
-    <div className="resource-switcher" ref={rootRef} onKeyDown={handleKeyDown}>
-      <button
-        type="button"
-        className="resource-trigger"
-        ref={triggerRef}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-controls={open ? "resource-switcher-menu" : undefined}
-        aria-label={`切换账号与域名，当前 ${account || "未选择账号"} / ${
-          zone || "未选择域名"
-        }`}
-        title={`${account || "未选择账号"} / ${zone || "未选择域名"}`}
-        onClick={() => setOpen((value) => !value)}
-      >
-        {currentZone && (
-          <span
-            className={`zone-dot ${currentZone.status}`}
+    <div className="resource-pickers" onKeyDown={handleKeyDown}>
+      <div className="resource-picker resource-picker-account" ref={accountRootRef}>
+        <button
+          type="button"
+          className="resource-trigger"
+          ref={accountTriggerRef}
+          aria-haspopup="dialog"
+          aria-expanded={accountOpen}
+          aria-controls={accountOpen ? "resource-account-menu" : undefined}
+          aria-label={account ? `切换账号，当前 ${account}` : "选择账号"}
+          title={account ? `当前账号 ${account}` : "选择账号"}
+          data-account-picker
+          onClick={toggleAccountMenu}
+        >
+          <Server
+            size={14}
+            className="resource-trigger-icon"
             aria-hidden="true"
           />
-        )}
-        <span className="resource-account-name">{account || "选择账号"}</span>
-        <span className="resource-sep" aria-hidden="true">
-          /
-        </span>
-        <span className="resource-zone-name">{zone || "选择域名"}</span>
-        <ChevronDown
-          size={14}
-          aria-hidden="true"
-          className={`resource-chevron ${open ? "open" : ""}`}
-        />
-      </button>
+          <span className="resource-picker-label">
+            {account || "选择账号"}
+          </span>
+          <ChevronDown
+            size={14}
+            aria-hidden="true"
+            className={`resource-chevron ${accountOpen ? "open" : ""}`}
+          />
+        </button>
 
-      {open && (
-        <div
-          className="resource-menu"
-          id="resource-switcher-menu"
-          role="dialog"
-          aria-label="切换账号与域名"
-        >
-          <div className="resource-columns">
-            <section
-              className="resource-section"
-              aria-labelledby="resource-accounts-heading"
-            >
-              <div className="resource-section-head">
-                <h4 id="resource-accounts-heading">
-                  <Server size={13} aria-hidden="true" /> 账号
-                </h4>
-                <span>{accounts.length}</span>
-              </div>
-              <label className="resource-search">
-                <Search size={14} aria-hidden="true" />
-                <input
-                  ref={searchRef}
-                  value={accountQuery}
-                  onChange={(event) => setAccountQuery(event.target.value)}
-                  placeholder="搜索账号或邮箱"
-                  aria-label="搜索账号"
-                />
-              </label>
-              <div className="resource-list">
-                {accountsLoading && accounts.length === 0 && (
-                  <p className="resource-empty" role="status">
-                    <Loader2 size={13} className="spin" aria-hidden="true" />
-                    正在读取账号…
-                  </p>
-                )}
-                {accountsError && accounts.length === 0 && (
-                  <div className="resource-empty resource-error">
-                    <span>账号读取失败</span>
-                    <button
-                      type="button"
-                      className="link-button"
-                      onClick={onRetryAccounts}
-                    >
-                      <RefreshCw size={12} aria-hidden="true" /> 重试
-                    </button>
-                  </div>
-                )}
-                {!accountsLoading &&
-                  !accountsError &&
-                  filteredAccounts.length === 0 && (
-                    <p className="resource-empty">没有匹配账号</p>
-                  )}
-                {visibleAccounts.map((item) => (
-                  <button
-                    type="button"
-                    key={item.name}
-                    className={`resource-option ${
-                      item.name === account ? "active" : ""
-                    }`}
-                    data-resource-kind="account"
-                    aria-pressed={item.name === account}
-                    onClick={() => chooseAccount(item.name)}
-                    title={item.email || item.name}
-                  >
-                    <span className="resource-option-name">
-                      <span className="status-dot" aria-hidden="true" />
-                      {item.name}
-                    </span>
-                    <small>
-                      {item.zoneCount ??
-                        (item.auth === "key" ? "KEY" : "TOKEN")}
-                    </small>
-                  </button>
-                ))}
-                {filteredAccounts.length > visibleAccounts.length && (
-                  <p className="resource-more">
-                    仅显示前 {ACCOUNT_LIMIT} 个，输入可继续过滤
-                  </p>
-                )}
-              </div>
-            </section>
-
-            <section
-              className="resource-section"
-              aria-labelledby="resource-zones-heading"
-            >
-              <div className="resource-section-head">
-                <h4 id="resource-zones-heading">
-                  <Globe2 size={13} aria-hidden="true" /> 域名
-                </h4>
-                <span className="resource-section-actions">
-                  <span>{zones.length}</span>
+        {accountOpen && (
+          <div
+            className="resource-menu resource-menu-account"
+            id="resource-account-menu"
+            role="dialog"
+            aria-label="选择账号"
+            data-account-menu
+          >
+            <div className="resource-section-head">
+              <h4>
+                <Server size={13} aria-hidden="true" /> 账号
+              </h4>
+              <span>{accounts.length}</span>
+            </div>
+            <label className="resource-search">
+              <Search size={14} aria-hidden="true" />
+              <input
+                ref={accountSearchRef}
+                value={accountQuery}
+                onChange={(event) => setAccountQuery(event.target.value)}
+                placeholder="搜索账号或邮箱"
+                aria-label="搜索账号"
+              />
+            </label>
+            <div className="resource-list">
+              {accountsLoading && accounts.length === 0 && (
+                <p className="resource-empty" role="status">
+                  <Loader2 size={13} className="spin" aria-hidden="true" />
+                  正在读取账号…
+                </p>
+              )}
+              {accountsError && accounts.length === 0 && (
+                <div className="resource-empty resource-error">
+                  <span>账号读取失败</span>
                   <button
                     type="button"
                     className="link-button"
-                    onClick={manageZones}
+                    onClick={onRetryAccounts}
                   >
-                    管理
+                    <RefreshCw size={12} aria-hidden="true" /> 重试
                   </button>
-                </span>
-              </div>
-              <label className="resource-search">
-                <Search size={14} aria-hidden="true" />
-                <input
-                  value={zoneQuery}
-                  onChange={(event) => setZoneQuery(event.target.value)}
-                  placeholder="过滤域名"
-                  aria-label="过滤域名"
-                />
-              </label>
-              <div className="resource-list">
-                {!account && (
-                  <p className="resource-empty">先选择账号</p>
+                </div>
+              )}
+              {!accountsLoading &&
+                !accountsError &&
+                filteredAccounts.length === 0 && (
+                  <p className="resource-empty">没有匹配账号</p>
                 )}
-                {account && zonesLoading && zones.length === 0 && (
-                  <p className="resource-empty" role="status">
-                    <Loader2 size={13} className="spin" aria-hidden="true" />
-                    正在读取域名…
-                  </p>
-                )}
-                {account && zonesError && zones.length === 0 && (
-                  <div className="resource-empty resource-error">
-                    <span>域名读取失败</span>
+              {visibleAccounts.map((item) => (
+                <button
+                  type="button"
+                  key={item.name}
+                  className={`resource-option ${
+                    item.name === account ? "active" : ""
+                  }`}
+                  data-resource-kind="account"
+                  aria-pressed={item.name === account}
+                  onClick={() => chooseAccount(item.name)}
+                  title={item.email || item.name}
+                >
+                  <span className="resource-option-name">
+                    <span className="status-dot" aria-hidden="true" />
+                    {item.name}
+                  </span>
+                  <small>{item.auth === "key" ? "KEY" : "TOKEN"}</small>
+                </button>
+              ))}
+              {filteredAccounts.length > visibleAccounts.length && (
+                <p className="resource-more">
+                  仅显示前 {ACCOUNT_LIMIT} 个，输入可继续过滤
+                </p>
+              )}
+            </div>
+            <p className="resource-hint">
+              选择账号后，再打开域名选择器读取该账号的域名。
+            </p>
+          </div>
+        )}
+      </div>
+
+      <div className="resource-picker resource-picker-zone" ref={zoneRootRef}>
+        <button
+          type="button"
+          className="resource-trigger"
+          ref={zoneTriggerRef}
+          aria-haspopup="dialog"
+          aria-expanded={zoneOpen}
+          aria-controls={zoneOpen ? "resource-zone-menu" : undefined}
+          aria-label={
+            account
+              ? zone
+                ? `切换域名，当前 ${zone}`
+                : "选择域名"
+              : "选择域名，需先选择账号"
+          }
+          title={
+            account
+              ? zone
+                ? `当前域名 ${zone}`
+                : "选择域名"
+              : "先选择账号，再选择域名"
+          }
+          data-zone-picker
+          data-account-required={!account}
+          onClick={toggleZoneMenu}
+        >
+          {currentZone ? (
+            <span
+              className={`zone-dot ${currentZone.status}`}
+              aria-hidden="true"
+            />
+          ) : (
+            <Globe2
+              size={14}
+              className="resource-trigger-icon"
+              aria-hidden="true"
+            />
+          )}
+          <span className="resource-picker-label">
+            {zone || "选择域名"}
+          </span>
+          <ChevronDown
+            size={14}
+            aria-hidden="true"
+            className={`resource-chevron ${zoneOpen ? "open" : ""}`}
+          />
+        </button>
+
+        {zoneOpen && (
+          <div
+            className="resource-menu resource-menu-zone"
+            id="resource-zone-menu"
+            role="dialog"
+            aria-label="选择域名"
+            data-zone-menu
+          >
+            <div className="resource-section-head">
+              <h4>
+                <Globe2 size={13} aria-hidden="true" /> 域名
+              </h4>
+              <span className="resource-section-actions">
+                <span>{zones.length}</span>
+                <button type="button" className="link-button" onClick={addZone}>
+                  <Plus size={12} aria-hidden="true" /> 添加
+                </button>
+                <button
+                  type="button"
+                  className="link-button"
+                  onClick={manageZones}
+                >
+                  管理
+                </button>
+              </span>
+            </div>
+            <label className="resource-search">
+              <Search size={14} aria-hidden="true" />
+              <input
+                ref={zoneSearchRef}
+                value={zoneQuery}
+                onChange={(event) => setZoneQuery(event.target.value)}
+                placeholder="过滤域名"
+                aria-label="过滤域名"
+              />
+            </label>
+            <div className="resource-list">
+              {!account && <p className="resource-empty">先选择账号</p>}
+              {account && zonesLoading && zones.length === 0 && (
+                <p className="resource-empty" role="status">
+                  <Loader2 size={13} className="spin" aria-hidden="true" />
+                  正在读取域名…
+                </p>
+              )}
+              {account && zonesError && zones.length === 0 && (
+                <div className="resource-empty resource-error">
+                  <span>域名读取失败</span>
+                  <button
+                    type="button"
+                    className="link-button"
+                    onClick={onRetryZones}
+                  >
+                    <RefreshCw size={12} aria-hidden="true" /> 重试
+                  </button>
+                </div>
+              )}
+              {account &&
+                !zonesLoading &&
+                !zonesError &&
+                zones.length === 0 && (
+                  <p className="resource-empty">
+                    该账号暂无域名
                     <button
                       type="button"
                       className="link-button"
-                      onClick={onRetryZones}
+                      onClick={addZone}
                     >
-                      <RefreshCw size={12} aria-hidden="true" /> 重试
+                      去添加
                     </button>
-                  </div>
-                )}
-                {account &&
-                  !zonesLoading &&
-                  !zonesError &&
-                  zones.length === 0 && (
-                    <p className="resource-empty">
-                      该账号暂无域名
-                      <button
-                        type="button"
-                        className="link-button"
-                        onClick={manageZones}
-                      >
-                        去添加
-                      </button>
-                    </p>
-                  )}
-                {account &&
-                  zones.length > 0 &&
-                  filteredZones.length === 0 && (
-                    <p className="resource-empty">没有匹配域名</p>
-                  )}
-                {visibleZones.map((item) => (
-                  <button
-                    type="button"
-                    key={item.id}
-                    className={`resource-option ${
-                      item.name === zone ? "active" : ""
-                    }`}
-                    data-resource-kind="zone"
-                    aria-pressed={item.name === zone}
-                    onClick={() => chooseZone(item.name)}
-                  >
-                    <span className="resource-option-name">
-                      <span
-                        className={`zone-dot ${item.status}`}
-                        aria-hidden="true"
-                      />
-                      {item.name}
-                    </span>
-                    <small>{item.status}</small>
-                  </button>
-                ))}
-                {filteredZones.length > visibleZones.length && (
-                  <p className="resource-more">
-                    仅显示前 {ZONE_LIMIT} 个，输入可继续过滤
                   </p>
                 )}
-              </div>
-            </section>
+              {account && zones.length > 0 && filteredZones.length === 0 && (
+                <p className="resource-empty">没有匹配域名</p>
+              )}
+              {visibleZones.map((item) => (
+                <button
+                  type="button"
+                  key={item.id}
+                  className={`resource-option ${
+                    item.name === zone ? "active" : ""
+                  }`}
+                  data-resource-kind="zone"
+                  aria-pressed={item.name === zone}
+                  onClick={() => chooseZone(item.name)}
+                >
+                  <span className="resource-option-name">
+                    <span
+                      className={`zone-dot ${item.status}`}
+                      aria-hidden="true"
+                    />
+                    {item.name}
+                  </span>
+                  <small>{item.status}</small>
+                </button>
+              ))}
+              {filteredZones.length > visibleZones.length && (
+                <p className="resource-more">
+                  仅显示前 {ZONE_LIMIT} 个，输入可继续过滤
+                </p>
+              )}
+            </div>
+            <p className="resource-hint">
+              域名列表按账号读取；记录表只加载当前域名。
+            </p>
           </div>
-          <p className="resource-hint">
-            选择账号后域名列表会随账号刷新；记录表只加载当前域名。
-          </p>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }
