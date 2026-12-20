@@ -19,7 +19,7 @@ _RETRY_RE = re.compile(
 
 
 def parse_retry_log(text: str) -> Optional[dict[str, Any]]:
-    """解析遗留引擎的 [RETRY] 日志；不匹配时返回 None。"""
+    """解析引擎的 [RETRY] 日志；不匹配时返回 None。"""
     match = _RETRY_RE.search(str(text or "").strip())
     if not match:
         return None

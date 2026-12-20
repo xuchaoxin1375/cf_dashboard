@@ -79,5 +79,31 @@ class FrontendApiPathTest(unittest.TestCase):
         )
 
 
+class BackendOpenApiContractTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.spec = create_app("").openapi()
+
+    def test_only_v1_paths_are_published(self):
+        legacy = sorted(
+            path for path in self.spec["paths"] if not path.startswith("/api/v1/")
+        )
+        self.assertEqual(legacy, [])
+
+    def test_every_json_response_declares_a_schema(self):
+        missing: list[str] = []
+        for path, methods in sorted(self.spec["paths"].items()):
+            for method, operation in methods.items():
+                if method not in {"get", "post", "put", "patch", "delete"}:
+                    continue
+                for code, response in operation.get("responses", {}).items():
+                    content = response.get("content", {})
+                    for content_type, media in content.items():
+                        if "json" in content_type and "schema" not in media:
+                            missing.append(f"{method.upper()} {path} {code}")
+        self.assertEqual(missing, [])
+
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,40 +4,41 @@
 
 ### 运行形态
 
-- 单个 FastAPI 应用进程(Uvicorn 单 worker)托管 `/api/v1`、兼容 `/api` 路径与构建后的前端静态文件；单进程是当前任务管理器、扫描任务、代理配置和缓存的内存态前提。
-- 引擎模块 `cloudflare_dns_tool.py` 由 `engine_adapter` 按路径延迟加载，`sys.exit` 转为 `EngineError`；后端不把 CLI 语义直接暴露给路由。
+- 单个 FastAPI 应用进程（Uvicorn 单 worker）托管 `/api/v1` 与构建后的前端静态文件；单进程是当前任务管理器、扫描任务、代理配置和缓存的内存态前提。
+- 引擎是根目录 `cf_engine/` 包，由 `engine_adapter` 直接导入公开 API 并提供受控函数；后端其他模块不直接导入 `cf_engine`。配置、文件解析与协议错误在适配层转为 `EngineError`，由应用层映射为 `502`。
 - 持久化使用标准库 `sqlite3`(WAL，配置同目录 `cf_web.db`)，只保存任务终态历史与审计；其余运行状态驻内存，服务重启后失效并返回明确错误或在页面提示重新提交。
 
 ### 模块职责
 
 | 模块 | 职责 | 不应承担 |
 | --- | --- | --- |
-| `app.py` | 创建 FastAPI 应用、注册路由、422 字符串化、领域异常与 `EngineError` 到 HTTP 的统一映射、SPA 静态回退与防路径穿越 | 业务逻辑、账号或引擎调用 |
-| `routers/` | HTTP 适配：鉴权依赖、查询参数与请求模型、状态码、`response_model`、模块特有异常到 HTTP 的映射 | 跨模块业务编排、直接构造引擎对象 |
-| `errors.py` | 领域异常类型：`InvalidInputError`(400)、`NotFoundError`(404)、`StateConflictError`(409)，基类携带面向用户的中文 `detail` | FastAPI/HTTP 类型或具体 HTTP 响应 |
-| `services/` | 可复用业务能力：账号、记录缓存与导入校验、zone 缓存与同步兼容建域、任务提交、跨账号查找、邮箱转发、代理配置；错误以领域异常表达 | 直接依赖 FastAPI 类型或 `HTTPException` |
-| `zone_batches/` | 批量建域完整领域切片：`contracts` 请求/响应模型与校验、`gateway` 引擎网关、`task` 状态机、`runner` 执行器、`manager` 注册表与线程池 | 被前端状态或页面布局反向渗透 |
-| `engine_adapter.py` | 延迟加载引擎模块、`EngineError` 包装、账号读取与脱敏、元信息/速度档位/域名规范化/代理/CSV 字段等受控函数、updater 构造(含重试与显式域名)、任务结果/失败汇总/provision 辅助、记录与邮箱转发基础调用、显式日志监听器与受控传输入口(`api_request`)；唯一调用 `engine()` 的模块 | 承载具体领域任务状态机；让路由、服务与任务执行器直接拿到引擎模块对象 |
-| `jobs.py` | 批量任务的 `Job` 与 `JobManager`：线程池、日志扇出、三级进度、失败清单与历史落盘；执行器经 `engine_adapter` 受控函数调用引擎批量操作与 provision 辅助 | 新领域任务复用同一状态机(新任务应独立成模块) |
-| `deps.py` | 进程级依赖单例：配置路径、口令/认证记录、代理池与配置、任务/扫描/批量管理器、账号读取入口；`configure` 可重复调用 | 存储业务结果或跨请求缓存业务数据 |
-| `db.py` | SQLite 初始化、增量补列/旧表迁移、任务历史与审计读写 | 领域状态机或 HTTP 错误映射 |
-| `auth.py`、`auth_store.py` | `X-Auth-Token` 校验依赖；PBKDF2 哈希口令文件读写与原子替换 | 多用户、角色或会话管理 |
-| `schemas.py`、`validate.py`、`common.py` | 旧接口共享 Pydantic 模型、单条记录校验、分页小工具；新领域优先使用自己的 `contracts` 模型 | 领域专属规则(应靠近该领域模块) |
-| `log_events.py` | 把引擎模块日志解析为任务时间线事件 | 修改引擎输出格式 |
+| `cf_engine/` | 仓库自有 Cloudflare 引擎包：`constants`/`config`/`domain`/`log_bus`/`models`/`failures`/`backup`/`rate_limit`/`proxy`/`client`/`zones`/`dns`/`email_routing`/`batch_core`/`batch_update`/`batch_manage`/`batch_add`/`provision`/`updater`；`CloudflareDNSUpdater` 由传输基类按领域操作逐层继承组合 | FastAPI/HTTP 类型、Web 会话状态、任务历史持久化 |
+| `webui/backend/app.py` | 创建 FastAPI 应用、注册路由、422 字符串化、领域异常与 `EngineError` 到 HTTP 的统一映射、SPA 静态回退与防路径穿越 | 业务逻辑、账号或引擎调用 |
+| `webui/backend/routers/` | HTTP 适配：鉴权依赖、查询参数与领域请求模型、状态码、`response_model`、模块特有异常到 HTTP 的映射 | 跨模块业务编排、直接构造引擎对象或导入 `cf_engine` |
+| `webui/backend/errors.py` | 领域异常类型：`InvalidInputError`(400)、`NotFoundError`(404)、`StateConflictError`(409)，基类携带面向用户的中文 `detail` | FastAPI/HTTP 类型或具体 HTTP 响应 |
+| `webui/backend/services/` | 可复用业务能力：账号、记录缓存/校验与模型、zone 缓存、任务提交编排、跨账号查找、邮箱转发、代理配置；错误以领域异常或 `EngineError` 表达 | 直接依赖 FastAPI 类型或 `HTTPException` |
+| `webui/backend/jobs/` | 任务领域包：`contracts` 请求/响应模型与参数校验、`models` 任务状态与 CSV、`context` 线程日志上下文、`manager` 线程池与历史落盘、`runner` 模式分发与 provision 执行 | 让路由直接访问任务私有锁或引擎对象 |
+| `webui/backend/zone_batches/` | 批量建域完整领域切片：`contracts` 请求/响应模型与校验、`gateway` 引擎网关、`task` 状态机、`runner` 执行器、`manager` 注册表与线程池 | 被前端状态或页面布局反向渗透 |
+| `webui/backend/engine_adapter.py` | 导入 `cf_engine` 公开 API、`EngineError` 包装、账号读取与脱敏、元信息/速度档位/域名规范化/代理/CSV 字段等受控函数、updater 构造(含重试与显式域名)、任务结果/失败汇总/provision 辅助、记录与邮箱转发基础调用、显式日志监听器与受控传输入口(`api_request`)；唯一导入 `cf_engine` 的后端模块 | 承载具体领域任务状态机；让路由、服务与任务执行器直接拿到引擎对象或模块 |
+| `webui/backend/deps.py` | 进程级依赖单例：配置路径、口令/认证记录、代理池与配置、任务/扫描/批量管理器、账号读取入口；`configure` 可重复调用 | 存储业务结果或跨请求缓存业务数据 |
+| `webui/backend/db.py` | SQLite 初始化、增量补列/旧表迁移、任务历史与审计读写 | 领域状态机或 HTTP 错误映射 |
+| `webui/backend/auth.py`、`auth_store.py` | `X-Auth-Token` 校验依赖；PBKDF2 哈希口令文件读写与原子替换 | 多用户、角色或会话管理 |
+| `webui/backend/pagination.py` | 服务端分页辅助与泛型 `Page[T]` 响应模型 | 领域专属字段或业务校验 |
+| `webui/backend/log_events.py` | 把引擎日志解析为任务时间线事件 | 修改引擎输出格式 |
 | `start_web_ui.py` | 进程启动参数、口令与代理初始化、日志落盘、Uvicorn 启动 | 请求期业务逻辑 |
 
 ### 依赖方向与接口规则
 
 允许的依赖方向：
 
-- `routers` → 鉴权/`deps`、请求与响应模型、`services` 或领域模块。
-- `services` / 领域模块 → `engine_adapter` 或领域 `gateway` → 引擎模块；持久化走 `db`/`auth_store`。
-- 领域模块内部保持单向依赖，例如批量建域由路由调用 `manager`，`runner` 驱动 `task` 状态机，只有 `gateway` 接触引擎。
+- `routers` → 鉴权/`deps`、领域请求与响应模型、`services` 或领域包。
+- `services` / 领域包 → `engine_adapter` 或领域 `gateway` → `cf_engine`；持久化走 `db`/`auth_store`。
+- 领域模块内部保持单向依赖，例如任务由路由调用 `services/jobs` 与 `jobs` 包，批量建域由路由调用 `manager`，`runner` 驱动 `task` 状态机，只有 `gateway` 接触 `engine_adapter`。
 
 新增代码必须遵守：
 
 - API 行为以契约为准：先更新 `API_CONTRACT.md` 与契约测试；路由声明 Pydantic 请求模型与 `response_model`；错误统一为 `{"detail": "中文原因"}`，业务校验失败用 `400`，资源不存在/失效用 `404`，状态冲突用 `409`，上游配置或引擎初始化失败用 `502`。
-- 路由薄、领域厚：长任务、状态机、取消/继续/重试与计数放在领域模块；路由不直接调用 `engine_adapter.engine()`，不直接读写引擎全局变量。
+- 路由薄、领域厚：长任务、状态机、取消/继续/重试与计数放在领域模块；路由不直接导入 `cf_engine`，不直接读写任务私有锁或引擎全局变量。
 - **FastAPI 继续作为唯一 Web 框架**；领域模块与服务层不依赖 FastAPI 类型，也不直接抛 `HTTPException`。通用业务失败使用 `errors.py` 的 `InvalidInputError`、`NotFoundError`、`StateConflictError`，`app.py` 统一映射为 `400/404/409` 与 `{"detail": ...}`；`engine_adapter.EngineError` 未在调用点转成输入错误时统一映射为 `502`。模块特有错误可在路由内映射(批量建域的路由映射是参考实现)。
 - 新增强制约束前先验证能拦住真实错误，启发式检查只提示；测试与契约必须一起更新。
 
@@ -47,7 +48,7 @@
 | --- | --- | --- | --- |
 | 账号配置、口令 | `deps.py` 与 `auth_store.py` | 进程启动加载，口令可在页面修改并写哈希文件 | 重启后按启动参数/口令文件恢复 |
 | 代理列表、总开关与单项开关 | `deps.py` 内存配置与引擎 `ProxyPool` | 仅当前进程；进行中任务保留原代理池 | 重启恢复启动参数或直连 |
-| 批量任务、批量建域任务、查找扫描 | `JobManager`、`ZoneBatchManager`、`FindScanManager` | 内存保存；批量建域与查找保留最近若干终态任务 | 重启或淘汰后失效，前端提示重新提交/查找 |
+| 批量任务、批量建域任务、查找扫描 | `jobs.manager.JobManager`、`zone_batches.manager.ZoneBatchManager`、`services.find.FindScanManager` | 内存保存；批量建域与查找保留最近若干终态任务 | 重启或淘汰后失效，前端提示重新提交/查找 |
 | zone/记录列表缓存 | `services/zones.py`、`services/records.py` | 内存 TTL 缓存 | 写入、任务收敛、批量建域新建、显式刷新后失效 |
 | 任务历史与审计 | `db.py` SQLite | 跨重启保留 | 增量迁移；旧库缺列自动补齐 |
 | 导出、快照、日志、口令文件 | 配置文件同目录或用户配置目录 | 文件系统 | 不进入仓库；按部署/安全文档保护 |
@@ -62,7 +63,7 @@
 ### 扩展步骤
 
 1. **先定契约与决策**：更新 `API_CONTRACT.md` 的请求/响应字段、状态、错误码、范围与不变量，必要时更新 `FEATURES.md` 和 `DECISIONS.md`；同步契约测试设计。
-2. **后端实现**：新领域建独立包(模型与校验、网关、状态/执行、管理器)；旧领域扩展放入 `services/` 与路由。需要新引擎能力时在 `engine_adapter` 或领域 `gateway` 中补受控方法，不把逻辑写进路由或引擎模块调用方。
+2. **后端实现**：新领域建独立包(模型与校验、网关、状态/执行、管理器)；已有领域扩展放入对应 `services/`、领域包与路由。需要新引擎能力时先在 `cf_engine/` 对应领域模块实现并导出，再在 `engine_adapter` 或领域 `gateway` 中补受控方法，不把逻辑写进路由或引擎调用方。
 3. **错误、状态与恢复**：明确失败分类、可重试语义、取消/继续行为、缓存失效、审计和重启后的外部表现；后台任务对外提供可轮询快照，不伪造进度或结果。
 4. **测试与前端接线**：补后端单测(假客户端/假 updater、错误与状态边界、契约不变量)；新增或修改前端调用时更新 `webui/v2/src/api/types.ts` 与 hooks，并让 `tests/test_webui_api_paths.py` 通过；需要界面状态时补 `webui/v2/tests/browser_accept.py` 的路由拦截场景。
 5. **验证与同步文档**：运行 `tools/verify.ps1`(或说明未运行浏览器验收的原因)；实现、契约、使用说明与决策保持同步。
@@ -72,13 +73,14 @@
 | 入口 | 覆盖 |
 | --- | --- |
 | `tools/verify.ps1` | 后端 unittest、compileall、Ruff、Pyright、前端构建与入口体积门禁、`web_smoke.ps1` API 冒烟、Playwright 浏览器验收、跟踪文件空白检查 |
+| `tests/test_cf_engine.py` | 引擎包领域规则、失败分类与最终结论、自适应限速器、代理池、配置读取错误与 429 重试/异常记录 |
 | `tests/test_zone_batch_tasks.py` | 批量建域契约、生命周期、取消/继续/重试、边界值、限流重试日志映射、管理器淘汰 |
 | `tests/test_zones_api.py` | zone 列表、nameservers、催激活与已移除兼容路由 |
-| `tests/test_records_api.py`、`tests/test_find_scan.py`、`tests/test_webui_email_routing.py`、`tests/test_webui_proxy.py` | 记录 CRUD/缓存、跨账号查找、邮箱转发状态、代理配置 |
+| `tests/test_records_api.py`、`tests/test_find_scan.py`、`tests/test_webui_email_routing.py`、`tests/test_webui_proxy.py` | 记录 CRUD/缓存与模型校验、跨账号查找、邮箱转发状态、代理配置 |
 | `tests/test_webui_auth.py`、`tests/test_db_migrate.py`、`tests/test_log_events.py` | 访问口令与持久化、SQLite 迁移、任务日志事件解析 |
-| `tests/test_webui_extra.py` | 增量端点回归、服务层领域异常类型与应用层 `400/404/409/502` 映射 |
-| `tests/test_jobs_runner.py` | 旧任务执行器经适配层的 updater 构造、重跑过滤、失败汇总、provision 结果映射与后端模块不直接访问 `engine()` 的守卫 |
-| `tests/test_webui_api_paths.py` | 前端源码中的 `/api/v1` 路径与后端 OpenAPI 路由表一致性 |
+| `tests/test_webui_extra.py` | 增量端点回归、服务层领域异常类型、应用层 `400/404/409/502` 映射、日志监听 |
+| `tests/test_jobs_runner.py` | 任务执行器经适配层的 updater 构造、重跑过滤、失败汇总、provision 结果映射与后端模块不得直接导入 `cf_engine` 的守卫 |
+| `tests/test_webui_api_paths.py` | 前端源码中的 `/api/v1` 路径与后端 OpenAPI 路由表一致性、全 JSON 响应声明 schema |
 | `webui/v2/tests/browser_accept.py` | 拦截 `/api/v1` 的真实 `dist` 界面流程、状态与窄屏验收，不访问 Cloudflare |
 
 ### 当前技术债与整改安排
@@ -87,6 +89,6 @@
 
 | 债务 | 影响 | 触发处理条件 | 处理方向与验证 |
 | --- | --- | --- | --- |
-| `cloudflare_dns_tool.py` 为大型单文件引擎模块，CLI 与库逻辑混合 | 改动影响面大、单测只能经适配/假对象验证 | 独立仓库定位已明确，按当前需求主动推进重构，不再以历史同步或“遗留”为由无限保留；优先处理高频、高风险路径 | 按账号配置、HTTP 传输与认证、限流重试、领域操作拆成后端自有客户端/网关；已有契约测试与假客户端测试保持通过；CLI 如仍需保留只做薄入口 |
 | 验证依赖本地 `tools/verify.ps1`，暂无 CI 流水线 | 远端提交缺少自动门禁，依赖人工执行 | 出现多环境协作、回归漏检或需要远程分支保护时 | 先评估轻量 CI 跑单测、静态检查与构建；浏览器验收按运行环境成本单独决定；复验命令保持同一入口 |
 | 前端入口包包含部分公共弹窗，随功能增长接近预算 | 首屏体积继续上升时可能触发 `check-bundle.mjs` 失败 | 入口超过或接近 450 kB / gzip 140 kB 预算时 | 优先按需加载非首屏弹窗或拆分依赖，再评估调整预算并记录理由 |
+| `routers/records.py` 仍承载部分记录写入编排逻辑 | 路由文件较大，复杂记录流程与 HTTP 适配耦合 | 下次扩展记录编辑/导入流程或拆分记录领域包时 | 将编排下沉到 `services/records.py` 或独立记录领域模块，路由只保留参数校验、异常映射与 `response_model`；现有契约测试保持通过 |

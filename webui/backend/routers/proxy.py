@@ -9,19 +9,23 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from .. import db
 from ..auth import require_auth
-from ..schemas import ProxySettings
-from ..services.proxy import apply_proxy_settings, proxy_payload
+from ..services.proxy import (
+    ProxyConfigResponse,
+    ProxySettings,
+    apply_proxy_settings,
+    proxy_payload,
+)
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
 
-@router.get("/api/v1/proxy")
+@router.get("/api/v1/proxy", response_model=ProxyConfigResponse)
 def get_proxy() -> dict[str, Any]:
     """读取当前代理状态；URL 只返回脱敏后的 scheme://host:port。"""
     return proxy_payload()
 
 
-@router.put("/api/v1/proxy")
+@router.put("/api/v1/proxy", response_model=ProxyConfigResponse)
 def update_proxy(body: ProxySettings) -> dict[str, Any]:
     """保存代理列表、总开关与单项开关；proxies 为空时清空列表。"""
     try:

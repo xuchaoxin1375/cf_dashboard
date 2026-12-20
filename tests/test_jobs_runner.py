@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""旧任务执行器经受控引擎适配层的回归测试。
+"""任务执行器经受控引擎适配层的回归测试。
 
 覆盖 run_operation_job 的 updater 构造、重试默认值、重跑过滤、账号级失败
-汇总与 provision 结果映射，确保 jobs.py 不再直接访问遗留引擎模块对象。
+汇总与 provision 结果映射，并守卫后端模块只经 engine_adapter 访问 cf_engine。
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ import sys
 import threading
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -21,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from webui.backend import engine_adapter  # noqa: E402
 from webui.backend import jobs  # noqa: E402
+from webui.backend.jobs import runner as job_runner  # noqa: E402
 
 ACCOUNT = {"name": "t1", "auth_method": "token", "token": "dummy-token"}
 
@@ -38,12 +38,12 @@ class JobsRunnerAdapterTest(unittest.TestCase):
             def __init__(self, **kwargs: Any) -> None:
                 captured["updater"] = kwargs
 
-        fake_mod = SimpleNamespace(
-            ApiRateLimiter=FakeLimiter,
-            CloudflareDNSUpdater=FakeUpdater,
-        )
         stop = threading.Event()
-        with mock.patch.object(engine_adapter, "engine", return_value=fake_mod):
+        with mock.patch.object(
+            engine_adapter, "ApiRateLimiter", FakeLimiter
+        ), mock.patch.object(
+            engine_adapter, "CloudflareDNSUpdater", FakeUpdater
+        ):
             updater = engine_adapter.build_updater(
                 ACCOUNT,
                 workers=4,
@@ -107,7 +107,7 @@ class JobsRunnerAdapterTest(unittest.TestCase):
         )
         with mock.patch.object(
             engine_adapter, "build_updater", side_effect=fake_build_updater
-        ), mock.patch.object(jobs.db, "audit"):
+        ), mock.patch.object(job_runner.db, "audit"):
             jobs.run_operation_job(
                 job,
                 accounts=[ACCOUNT],
@@ -180,7 +180,7 @@ class JobsRunnerAdapterTest(unittest.TestCase):
             engine_adapter, "default_api_retry_base_delay", return_value=2.5
         ), mock.patch.object(
             engine_adapter, "default_api_retry_max_sleep", return_value=120.0
-        ), mock.patch.object(jobs.db, "audit"):
+        ), mock.patch.object(job_runner.db, "audit"):
             jobs.run_operation_job(
                 job,
                 accounts=[ACCOUNT],
@@ -213,7 +213,7 @@ class JobsRunnerAdapterTest(unittest.TestCase):
         )
         with mock.patch.object(
             engine_adapter, "build_updater", return_value=FakeUpdater()
-        ), mock.patch.object(jobs.db, "audit"):
+        ), mock.patch.object(job_runner.db, "audit"):
             jobs.run_operation_job(
                 job,
                 accounts=[ACCOUNT],
@@ -279,7 +279,7 @@ class JobsRunnerAdapterTest(unittest.TestCase):
             engine_adapter, "build_updater", return_value=fake_updater
         ), mock.patch.object(
             engine_adapter, "provision_zone", side_effect=fake_provision
-        ), mock.patch.object(jobs.db, "audit"):
+        ), mock.patch.object(job_runner.db, "audit"):
             jobs.run_operation_job(
                 job,
                 accounts=[ACCOUNT],
@@ -316,7 +316,7 @@ class JobsRunnerAdapterTest(unittest.TestCase):
         self.assertIn("dns=ok", job.results[0]["new"])
         self.assertEqual(job.zone_detail("t1")["rows"], [{"zone": "example.com", "state": "done"}])
 
-    def test_backend_modules_do_not_access_engine_module_directly(self):
+    def test_backend_modules_access_engine_only_through_adapter(self):
         backend_dir = Path(engine_adapter.__file__).resolve().parent
         offenders: list[str] = []
         for path in sorted(backend_dir.rglob("*.py")):
@@ -324,7 +324,17 @@ class JobsRunnerAdapterTest(unittest.TestCase):
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
-                if (
+                if isinstance(node, ast.Import) and any(
+                    alias.name == "cf_engine" or alias.name.startswith("cf_engine.")
+                    for alias in node.names
+                ):
+                    offenders.append(f"{path.relative_to(backend_dir)}:{node.lineno}")
+                elif isinstance(node, ast.ImportFrom) and (
+                    node.module == "cf_engine"
+                    or str(node.module or "").startswith("cf_engine.")
+                ):
+                    offenders.append(f"{path.relative_to(backend_dir)}:{node.lineno}")
+                elif (
                     isinstance(node, ast.Attribute)
                     and node.attr == "engine"
                     and isinstance(node.value, ast.Name)
@@ -332,6 +342,9 @@ class JobsRunnerAdapterTest(unittest.TestCase):
                 ):
                     offenders.append(f"{path.relative_to(backend_dir)}:{node.lineno}")
         self.assertEqual(offenders, [])
+        self.assertFalse(
+            (backend_dir.parent.parent / "cloudflare_dns_tool.py").exists()
+        )
 
 
 if __name__ == "__main__":

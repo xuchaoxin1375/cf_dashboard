@@ -45,4 +45,6 @@
 - [x] 收敛路由与服务的引擎访问（2026-12-20，第 2 波切片 2）：路由、services、批量建域网关与启动入口改用 `engine_adapter` 受控函数，不再直接获取引擎模块；遗留任务执行器与日志/传输私有钩子保留为债务表残留项
 - [x] 显式日志与传输接口替换私有钩子（2026-12-20，第 2 波切片 3）：引擎新增 `api_request`、`set_output_listener`、`stop_requested` 与模块级日志监听器；后端不再访问 `_request`/`_safe_print`/`_stop_event` 或替换 `log_print`，仅剩旧任务执行器直接使用引擎模块对象
 - [x] 旧任务执行器收敛到受控引擎适配（2026-12-20，第 2 波切片 4）：`engine_adapter` 补充任务构造、重试默认值、重跑过滤、结果/失败汇总与 provision 辅助；`jobs.py` 不再访问引擎模块对象，后端仅 `engine_adapter` 调用 `engine()`；新增 `tests/test_jobs_runner.py` 回归
+- [x] 移除兼容入口与 CLI（2026-12-20，重构第 1 阶段）：删除 `/api` 旧别名、同步建域/查找兼容接口；移除引擎 CLI 约 2500 行，配置错误改为异常；测试改为断言已删除路由返回 404
+- [x] 引擎包拆分与后端模型收敛（2026-12-20，重构第 2 阶段）：`cloudflare_dns_tool.py` 拆为 `cf_engine/` 领域包，`engine_adapter` 直接导入公开 API；移除 `schemas.py`/`validate.py`/`common.py` 旧共享壳并拆分 `jobs/` 领域包；全部 JSON 路由声明 `response_model`，新增引擎与 OpenAPI 契约测试
 - [ ] 有意未做：配置切换、任务级代理、日志文件（见 WEBUI_LESSONS 第五节）；配额上限数（见 DECISIONS 最新节）

@@ -9,7 +9,6 @@ import tempfile
 import threading
 import time
 import unittest
-from types import SimpleNamespace
 from typing import Any, Callable
 from unittest import mock
 
@@ -772,13 +771,13 @@ class ZoneBatchUnitTest(unittest.TestCase):
             def __init__(self, **kwargs: Any) -> None:
                 captured["updater"] = kwargs
 
-        fake_mod = SimpleNamespace(
-            ApiRateLimiter=FakeLimiter,
-            CloudflareDNSUpdater=FakeUpdater,
-        )
         stop = threading.Event()
         proxy_pool = object()
-        with mock.patch.object(engine_adapter, "engine", return_value=fake_mod):
+        with mock.patch.object(
+            engine_adapter, "ApiRateLimiter", FakeLimiter
+        ), mock.patch.object(
+            engine_adapter, "CloudflareDNSUpdater", FakeUpdater
+        ):
             client = gateway.create_zone_client(
                 ACCOUNT,
                 workers=3,

@@ -7,12 +7,47 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
+
+from pydantic import BaseModel, Field
 
 from .. import deps, engine_adapter
 
 PROXY_MODES = ("round-robin", "sticky", "failover")
 MAX_PROXIES = 50
+
+
+class ProxyEntryInput(BaseModel):
+    """代理条目：已有条目只传 id 即可保留原地址与凭据。"""
+
+    id: Optional[str] = None
+    url: Optional[str] = None
+    enabled: bool = True
+
+
+class ProxySettings(BaseModel):
+    """运行时出口代理配置；proxies 为空表示清空列表。"""
+
+    enabled: bool = False
+    mode: str = "round-robin"
+    proxies: list[ProxyEntryInput] = Field(default_factory=list)
+
+
+class ProxyEntryView(BaseModel):
+    id: str
+    url: str
+    enabled: bool
+
+
+class ProxyConfigResponse(BaseModel):
+    enabled: bool
+    mode: str
+    proxies: list[ProxyEntryView]
+    count: int
+    total: int
+    enabled_count: int
+    active: bool
+    persisted: bool
 
 
 def _validate_proxy_url(text: str) -> str:

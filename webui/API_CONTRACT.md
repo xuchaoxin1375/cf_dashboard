@@ -1,12 +1,12 @@
 ## WebUI 后端 API 契约
 
-本文件定义 WebUI 后端的通用接口约定，以及批量建域(zone batch)任务的完整契约。存量接口在迁移前保持现有行为，未列出的字段以当前实现与契约测试为准。
+本文件定义 WebUI 后端的通用接口约定，以及批量建域(zone batch)任务的完整契约。既有接口的字段以当前实现、领域 Pydantic 模型与契约测试为准；所有 JSON 响应均在 FastAPI 路由上声明 `response_model`，完整结构可从 OpenAPI 查看。
 
 ### 适用范围与原则
 
 - 本项目是独立项目，引擎代码是仓库自有模块，不再要求与外部仓库逐字同步，也不受旧 CLI 语义约束；按当前定位和用户需求持续拆分或替换，不以历史兼容或“遗留”标签拒绝重构。
-- 新功能一律先写契约再实现；请求与响应都使用 Pydantic 模型，FastAPI 路由声明 `response_model`，让 OpenAPI 与本文档一致。
-- 新功能不直接向引擎堆逻辑；引擎能力按领域封装到独立网关模块，路由只做鉴权、校验与响应映射，不直接拼装引擎对象或访问私有方法。
+- 新功能一律先写契约再实现；请求与响应都使用靠近领域的 Pydantic 模型，FastAPI 路由声明 `response_model`，让 OpenAPI 与本文档一致。领域模型放在 `services/records.py`、`services/proxy.py`、`services/find.py`、`services/email_routing.py`、`jobs/contracts.py`、`zone_batches/contracts.py` 或对应路由模块中；旧的共享 `schemas.py`/`validate.py`/`common.py` 壳已移除。
+- 新功能不直接向引擎堆逻辑；引擎能力在 `cf_engine/` 包内按领域实现并导出，后端只经 `engine_adapter` 或领域网关访问，路由只做鉴权、校验与响应映射，不直接导入 `cf_engine`、拼装引擎对象或访问私有方法。
 - 所有接口统一挂在 `/api/v1`；不再保留 `/api` 旧别名或同步兼容入口。破坏性变更直接更新契约、契约测试与前端调用。
 - 行为变更先更新契约、契约测试与前端路径检查，再改实现。
 

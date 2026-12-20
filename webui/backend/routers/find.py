@@ -9,8 +9,8 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from .. import deps, engine_adapter
 from ..auth import require_auth
-from ..schemas import FindScanRequest
 from ..services import find as find_service
+from ..services.find import FindScanRequest, FindScanSnapshot
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -42,7 +42,7 @@ def _speed_or_400(speed: str, max_retries: int) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/api/v1/find/scans")
+@router.post("/api/v1/find/scans", response_model=FindScanSnapshot)
 def start_find_scan(body: FindScanRequest) -> dict[str, Any]:
     """创建跨账号扫描，立即返回可轮询快照。"""
     target = _target_or_400(body.domain)
@@ -58,7 +58,7 @@ def start_find_scan(body: FindScanRequest) -> dict[str, Any]:
     return scan.snapshot()
 
 
-@router.get("/api/v1/find/scans/{scan_id}")
+@router.get("/api/v1/find/scans/{scan_id}", response_model=FindScanSnapshot)
 def get_find_scan(scan_id: str) -> dict[str, Any]:
     """读取扫描进度与部分结果。"""
     scan = deps.get_find_manager().get(scan_id)
@@ -67,7 +67,7 @@ def get_find_scan(scan_id: str) -> dict[str, Any]:
     return scan.snapshot()
 
 
-@router.post("/api/v1/find/scans/{scan_id}/cancel")
+@router.post("/api/v1/find/scans/{scan_id}/cancel", response_model=FindScanSnapshot)
 def cancel_find_scan(scan_id: str) -> dict[str, Any]:
     """请求取消扫描；已结束时返回 409。"""
     manager = deps.get_find_manager()
@@ -79,7 +79,7 @@ def cancel_find_scan(scan_id: str) -> dict[str, Any]:
     return scan.snapshot()
 
 
-@router.post("/api/v1/find/scans/{scan_id}/continue")
+@router.post("/api/v1/find/scans/{scan_id}/continue", response_model=FindScanSnapshot)
 def continue_find_scan(scan_id: str) -> dict[str, Any]:
     """在命中即停或取消后，继续检查剩余未检查账号。"""
     accounts = _accounts_or_502()

@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """FastAPI 组装：挂载 /api/v1 路由组 + SPA 回退。
 
-路由按资源拆到 `routers/`，业务编排在 `services/`；本文件只保留应用级组装，
-URL、JSON 字段与旧实现保持一致。
+路由按资源拆到 `routers/`，业务编排在 `services/` 与领域包；本文件只保留应用级组装、
+异常映射与 SPA 静态回退。
 """
 
 from __future__ import annotations

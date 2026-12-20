@@ -1,6 +1,6 @@
 # Cloudflare DNS Dashboard
 
-Cloudflare DNS WebUI：FastAPI 后端 + React/Vite 单工作台，独立维护前端、后端、领域模块、测试与文档。根目录 `cloudflare_dns_tool.py` 是仓库自有的引擎模块，存量任务与领域网关经适配层调用它；新能力按契约与领域模块实现，不直接向引擎堆逻辑，并按当前需求持续拆分与重构。
+Cloudflare DNS WebUI：FastAPI 后端 + React/Vite 单工作台，独立维护前端、后端、领域模块、测试与文档。根目录 `cf_engine/` 是仓库自有的 Cloudflare 引擎包，任务与领域网关经适配层调用它；新能力按契约与领域模块实现，不直接向引擎堆逻辑，并按当前需求持续重构。
 
 ## 能力
 
@@ -16,7 +16,7 @@ Cloudflare DNS WebUI：FastAPI 后端 + React/Vite 单工作台，独立维护�
 | --- | --- |
 | `AGENTS.md` | 代理协作入口：项目定位、验证命令、文档入口与改动约束 |
 | `pyproject.toml` | Ruff 与 Pyright 工具配置 |
-| `cloudflare_dns_tool.py` | 仓库自有的引擎模块，提供 Cloudflare API、DNS 与 zone 操作 |
+| `cf_engine/` | 仓库自有的引擎包：账号配置、传输重试、限流/代理、DNS/zone/邮箱操作、批量任务与 provision |
 | `start_web_ui.py` | FastAPI 启动入口 |
 | `serve-webui.ps1` | Windows 后台服务管理 |
 | `webui/backend/` | FastAPI 路由、任务、领域模块与 SQLite |
@@ -31,9 +31,9 @@ Cloudflare DNS WebUI：FastAPI 后端 + React/Vite 单工作台，独立维护�
 
 ## 引擎模块
 
-`cloudflare_dns_tool.py` 是本仓库自有的引擎模块，版本标识见文件内 `VERSION`。本项目按独立项目维护，按当前产品需求持续重构与演进，不再沿用外部仓库的同步或旧兼容约束。
+`cf_engine/` 是本仓库自有的引擎包，版本标识见 `cf_engine/constants.py` 的 `VERSION`。内部按领域拆分为配置、日志总线、领域规则、模型、失败汇总、限速重试、代理、传输客户端、zone/DNS/邮箱操作、批量任务、provision 与快照导出模块；公开 API 从 `cf_engine/__init__.py` 导出。本项目按独立项目维护，按当前产品需求持续演进。
 
-- 存量任务经 `webui/backend/engine_adapter.py` 调用引擎方法。
+- 任务、服务与领域网关经 `webui/backend/engine_adapter.py` 调用 `cf_engine`，后端其他模块不直接导入引擎包。
 - 新能力先按 [webui/API_CONTRACT.md](webui/API_CONTRACT.md) 定义契约与契约测试，再由领域模块（如 `webui/backend/zone_batches/`）通过网关封装引擎调用，不在路由或存量服务层继续堆逻辑。
 - 启动时建议显式传 `-Config` 或设置 `CF_CONFIG_PATH`。
 
@@ -93,10 +93,10 @@ powershell -File tools/verify.ps1               # 追加 Playwright 浏览器验
 单独跑后端契约测试：
 
 ```powershell
-python -m unittest tests.test_webui tests.test_webui_extra tests.test_db_migrate `
-  tests.test_records_api tests.test_find_scan tests.test_log_events `
+python -m unittest tests.test_webui tests.test_webui_extra tests.test_webui_auth `
+  tests.test_db_migrate tests.test_records_api tests.test_find_scan tests.test_log_events `
   tests.test_webui_api_paths tests.test_webui_email_routing tests.test_webui_proxy `
-  tests.test_zones_api tests.test_zone_batch_tasks
+  tests.test_zones_api tests.test_zone_batch_tasks tests.test_jobs_runner tests.test_cf_engine
 ```
 
 浏览器验收需要安装开发依赖与 Chromium：
@@ -133,7 +133,7 @@ python -m playwright install chromium
 
 - 配置文件 `cf_config.csv` / `cf_config.json`、`cf_web.db`、日志、导出与快照目录均不入库。
 - 页面口令走请求头 `X-Auth-Token`；401 时页面显示访问口令输入框，成功后写入浏览器 `localStorage`。登录后可在顶栏修改口令，新口令以 PBKDF2 哈希写入 `%LOCALAPPDATA%\cf_dashboard\auth.json`（仓库外，不存明文）。命令行口令不会写入日志，`-Status` 的进程命令行会对 `--password` 脱敏。
-- 账号、域名与业务数据示例统一使用 `example.com` 等保留域名与 RFC 5737 文档地址；引擎模块中原有历史帮助示例按原样保留，新增示例使用保留域名。
+- 账号、域名与业务数据示例统一使用 `example.com` 等保留域名与 RFC 5737 文档地址。
 - 生产使用前请确认配置文件的存放位置与访问权限；漏洞报告方式见 [SECURITY.md](SECURITY.md)。
 
 ## 许可证
@@ -143,4 +143,4 @@ Apache License 2.0，版权归 `xuchaoxin1375`，详见 [LICENSE](LICENSE)。
 ## 项目边界
 
 - 本仓库独立维护 WebUI、领域模块、测试与文档，不依赖其他仓库的同步流程。
-- 历史背景：项目最初从 `scripts` 仓库拆分而来，现作为独立项目维护；`cloudflare_dns_tool.py` 是仓库自有引擎，按当前定位持续重构与演进，不保留过时的外部仓库约束。
+- 历史背景：项目最初从 `scripts` 仓库拆分而来，现作为独立项目维护；`cf_engine/` 是仓库自有引擎包，按当前定位持续演进，不保留过时的外部仓库约束。

@@ -5,8 +5,22 @@ from __future__ import annotations
 
 from typing import Any
 
+from pydantic import BaseModel
+
 from .. import deps, engine_adapter
 from ..errors import InvalidInputError
+
+
+class AccountItem(BaseModel):
+    name: str
+    auth: str
+    email: str
+    secret: str
+    has_secret: bool
+
+
+class AccountsResponse(BaseModel):
+    items: list[AccountItem]
 
 
 def lookup_accounts(names: list[str]) -> list[dict]:

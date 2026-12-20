@@ -1,9 +1,22 @@
 # -*- coding: utf-8 -*-
-"""路由层通用小工具。"""
+"""服务端分页模型与分页辅助。"""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Generic, TypeVar
+
+from pydantic import BaseModel
+
+T = TypeVar("T")
+
+
+class Page(BaseModel, Generic[T]):
+    """分页响应公共字段；领域响应模型可继承并补充额外字段。"""
+
+    total: int
+    page: int
+    per_page: int
+    items: list[T]
 
 
 def paginate(items: list[Any], page: int, per_page: int) -> dict[str, Any]:

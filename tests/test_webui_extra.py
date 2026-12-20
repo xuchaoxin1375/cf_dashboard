@@ -277,7 +277,7 @@ class ExtraContractTest(unittest.TestCase):
 
         from webui.backend import errors
         from webui.backend.jobs import Job
-        from webui.backend.schemas import JobSubmit
+        from webui.backend.jobs.contracts import JobSubmit
         from webui.backend.services import accounts, jobs, zones
 
         with self.assertRaises(errors.InvalidInputError) as ctx:
@@ -359,13 +359,14 @@ class ExtraContractTest(unittest.TestCase):
         import tempfile
 
         from webui.backend import engine_adapter
-        from webui.backend import jobs as jobs_module
+        from webui.backend.jobs import Job, JobManager
+        from webui.backend.jobs.context import _job_local
 
         received: list[str] = []
         engine_adapter.add_log_listener(received.append)
-        manager = jobs_module.JobManager()
-        job = jobs_module.Job(id="job-log-test", label="log", kind="preview")
-        jobs_module._job_local.current = job
+        manager = JobManager()
+        job = Job(id="job-log-test", label="log", kind="preview")
+        _job_local.current = job
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 path = os.path.join(tmp, "whitelist.txt")
@@ -373,7 +374,7 @@ class ExtraContractTest(unittest.TestCase):
                     fh.write("example.com\n")
                 self.assertEqual(engine_adapter.load_whitelist_strict(path), ["example.com"])
         finally:
-            jobs_module._job_local.current = None
+            _job_local.current = None
             manager._pool.shutdown(wait=False)
         self.assertTrue(
             any("解析到白名单域名: example.com" in line for line in received)

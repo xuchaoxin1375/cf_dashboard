@@ -21,7 +21,7 @@ from .auth_store import (
     save_record,
     validate_password,
 )
-from .jobs import JobManager
+from .jobs.manager import JobManager
 
 
 @dataclass
@@ -67,7 +67,7 @@ def configure(
 ) -> None:
     """设置全局依赖并初始化 sqlite（WAL，库文件在配置同目录 cf_web.db）。
 
-    password 是兼容旧启动方式的运行时口令，优先级高于 auth_file；
+    password 是运行时口令，优先级高于 auth_file；
     只传 auth_file 时从哈希文件恢复口令。auth_file 不存在时视为未启用，
     但保留路径供页面修改口令时写入。
     """
@@ -100,11 +100,6 @@ def configure(
 
 def get_config_path() -> str:
     return _config_path
-
-
-def get_password() -> str:
-    """兼容旧调用：返回运行时口令；口令文件模式没有明文可返回。"""
-    return _password
 
 
 def has_password() -> bool:

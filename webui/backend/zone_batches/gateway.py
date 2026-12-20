@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """批量建域的引擎网关。
 
-把当前遗留引擎的能力收敛到本文件：域名规范化、失败分类、账号客户端构造、
-zone 字段提取。任务状态机与路由不直接接触遗留引擎对象；未来替换引擎时
-只需要替换这里的实现。
+把 `cf_engine` 能力收敛到本文件：域名规范化、失败分类、账号客户端构造、
+zone 字段提取。任务状态机与路由不直接接触引擎对象；引擎实现变化时
+只需要更新这里的网关。
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from .. import engine_adapter
 
 
 class ZoneAccountClient:
-    """单账号 zone 客户端；封装遗留 updater，只暴露建域所需能力。"""
+    """单账号 zone 客户端；封装引擎 updater，只暴露建域所需能力。"""
 
     def __init__(self, updater: Any) -> None:
         self._updater = updater
@@ -46,7 +46,7 @@ def create_zone_client(
 ) -> ZoneAccountClient:
     """为一次批量建域构造账号客户端。
 
-    与旧任务执行器不同，这里即使 interval=0 也保留限速器实例：没有固定间隔时
+    批量建域即使 interval=0 也保留限速器实例：没有固定间隔时
     不额外限速，但触发 429 或可重试错误后仍可叠加自适应退避。
     """
     updater = engine_adapter.build_updater(

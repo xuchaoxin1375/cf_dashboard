@@ -166,7 +166,7 @@ npm --prefix webui/v2 run build
 .\serve-webui.ps1 -Status
 ```
 
-- 后端代码（`webui/backend/`、`start_web_ui.py`、`cloudflare_dns_tool.py`）在进程启动时加载，升级后必须 `-Restart`。
+- 后端代码（`cf_engine/`、`webui/backend/`、`start_web_ui.py`）在进程启动时加载，升级后必须 `-Restart`。
 - 前端 `dist` 每次请求从磁盘读取，只改前端时重新构建后刷新页面即可；升级流程统一重启更省判断。
 - `cf_web.db` 的缺列由后端启动时自动补齐；仍建议升级前备份。旧库结构升级后不保证能被更旧代码直接读取，回滚时如遇数据库错误，恢复备份的 `cf_web.db` 后再启动。
 

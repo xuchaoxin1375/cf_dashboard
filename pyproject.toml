@@ -5,4 +5,4 @@ target-version = "py310"
 select = ["F401", "F811", "E9"]
 
 [tool.pyright]
-include = ["cloudflare_dns_tool.py"]
+include = ["cf_engine", "webui/backend", "start_web_ui.py"]

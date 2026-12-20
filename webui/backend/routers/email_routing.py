@@ -9,10 +9,17 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from .. import deps, engine_adapter
 from ..auth import require_auth
-from ..schemas import EmailRoutingAddressBody, EmailRoutingCompleteBody
 from ..services import email_routing
 from ..services import records as records_service
 from ..services.accounts import lookup_accounts
+from ..services.email_routing import (
+    EmailRoutingAddAddressResponse,
+    EmailRoutingAddressBody,
+    EmailRoutingAddressesResponse,
+    EmailRoutingCompleteBody,
+    EmailRoutingCompleteResponse,
+    EmailRoutingStatusResponse,
+)
 from ..services.zones import resolve_zone
 
 router = APIRouter(dependencies=[Depends(require_auth)])
@@ -25,7 +32,10 @@ def _updater(account: dict[str, Any]) -> Any:
     )
 
 
-@router.get("/api/v1/email-routing/addresses")
+@router.get(
+    "/api/v1/email-routing/addresses",
+    response_model=EmailRoutingAddressesResponse,
+)
 def addresses(account: str, email: str = "") -> dict[str, Any]:
     """账号级目标地址；email 可选，用于返回单条目标的验证状态。"""
     matched = lookup_accounts([account])
@@ -43,7 +53,10 @@ def addresses(account: str, email: str = "") -> dict[str, Any]:
     }
 
 
-@router.get("/api/v1/email-routing/status")
+@router.get(
+    "/api/v1/email-routing/status",
+    response_model=EmailRoutingStatusResponse,
+)
 def status(account: str, zone: str) -> dict[str, Any]:
     """zone 的路由开关、catch-all、所需记录与 MX 冲突。"""
     matched = lookup_accounts([account])
@@ -57,7 +70,10 @@ def status(account: str, zone: str) -> dict[str, Any]:
     return data
 
 
-@router.post("/api/v1/email-routing/addresses")
+@router.post(
+    "/api/v1/email-routing/addresses",
+    response_model=EmailRoutingAddAddressResponse,
+)
 def add_address(payload: EmailRoutingAddressBody) -> dict[str, Any]:
     """添加目标地址；新地址会触发 Cloudflare 验证邮件。"""
     matched = lookup_accounts([payload.account])
@@ -72,7 +88,10 @@ def add_address(payload: EmailRoutingAddressBody) -> dict[str, Any]:
     return result
 
 
-@router.post("/api/v1/email-routing/complete")
+@router.post(
+    "/api/v1/email-routing/complete",
+    response_model=EmailRoutingCompleteResponse,
+)
 def complete(payload: EmailRoutingCompleteBody) -> dict[str, Any]:
     """目标邮箱验证通过后，启用路由并设置 catch-all。"""
     matched = lookup_accounts([payload.account])

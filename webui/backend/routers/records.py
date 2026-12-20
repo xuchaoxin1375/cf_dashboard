@@ -4,29 +4,42 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Optional
+from typing import Any, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 
 from .. import db, engine_adapter
 from ..auth import require_auth
-from ..common import paginate
-from ..schemas import (
+from ..pagination import paginate
+from ..services.accounts import lookup_accounts
+from ..services.records import (
     BulkDelete,
+    BulkDeleteResponse,
     BulkRestore,
+    BulkRestoreResponse,
     BulkUpdate,
-    RecordBody,
+    BulkUpdateResponse,
+    ImportPreviewResponse,
+    RecordAllResponse,
+    RecordDeleteResponse,
     RecordExport,
     RecordImport,
+    RecordImportResponse,
+    RecordListResponse,
     RecordPatch,
+    RecordPatchResponse,
+    RecordRefreshRequest,
+    RecordRefreshResponse,
+    RecordUpsertResponse,
     SingleRecord,
+    canon_name,
+    import_item_error,
+    load_records,
+    validate_single_record,
 )
-from ..services.accounts import lookup_accounts
-from ..services.records import canon_name, import_item_error, load_records
 from ..services.records import invalidate as invalidate_records
 from ..services.zones import get_zones, resolve_zone
-from ..validate import validate_single_record
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -65,7 +78,10 @@ def _filtered_records(
     return rows
 
 
-@router.get("/api/v1/records")
+@router.get(
+    "/api/v1/records",
+    response_model=Union[RecordListResponse, RecordAllResponse],
+)
 def records(
     account: str,
     zone: str,
@@ -91,10 +107,10 @@ def records(
     if not zone_id:
         raise HTTPException(status_code=404, detail=f"域名不在该账号中: {zone}")
     try:
-        all_records = load_records(matched[0], zone_id, "ALL", refresh=refresh)
+        loaded_records = load_records(matched[0], zone_id, "ALL", refresh=refresh)
     except engine_adapter.EngineError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    rows = _filtered_records(all_records, type, search, proxied)
+    rows = _filtered_records(loaded_records, type, search, proxied)
     skey = (sort or "").strip()
     if skey in {"type", "-type", "name", "-name", "content", "-content"}:
         rev = skey.startswith("-")
@@ -119,11 +135,11 @@ def records(
     return data
 
 
-@router.post("/api/v1/records/refresh")
-def refresh_records(body: dict[str, Any]) -> dict[str, Any]:
+@router.post("/api/v1/records/refresh", response_model=RecordRefreshResponse)
+def refresh_records(body: RecordRefreshRequest) -> dict[str, Any]:
     """显式绕过记录缓存：前端“刷新”按钮先清缓存再重新读取。"""
-    account = str(body.get("account", "")).strip()
-    zone = str(body.get("zone", "")).strip()
+    account = str(body.account or "").strip()
+    zone = str(body.zone or "").strip()
     if not account or not zone:
         raise HTTPException(status_code=400, detail="缺少账号或域名")
     matched = lookup_accounts([account])
@@ -159,7 +175,7 @@ def export_records(body: RecordExport) -> Response:
     )
 
 
-@router.post("/api/v1/records")
+@router.post("/api/v1/records", response_model=RecordUpsertResponse)
 def single_record(body: SingleRecord) -> dict[str, Any]:
     err = validate_single_record(body.model_dump())
     if err:
@@ -253,7 +269,7 @@ def single_record(body: SingleRecord) -> dict[str, Any]:
     return {"status": status, "message": msg}
 
 
-@router.patch("/api/v1/records")
+@router.patch("/api/v1/records", response_model=RecordPatchResponse)
 def patch_record(body: RecordPatch) -> dict[str, Any]:
     if not body.id.strip():
         raise HTTPException(status_code=400, detail="缺少记录 id")
@@ -349,7 +365,7 @@ def patch_record(body: RecordPatch) -> dict[str, Any]:
     }
 
 
-@router.delete("/api/v1/records")
+@router.delete("/api/v1/records", response_model=RecordDeleteResponse)
 def delete_record(account: str, zone: str, id: str) -> dict[str, Any]:
     if not id.strip():
         raise HTTPException(status_code=400, detail="缺少记录 id")
@@ -368,12 +384,7 @@ def delete_record(account: str, zone: str, id: str) -> dict[str, Any]:
     return {"status": "deleted"}
 
 
-def _import_item_error(index: int, item: RecordBody) -> Optional[str]:
-    """兼容旧名称；实际校验在 services.records。"""
-    return import_item_error(index, item)
-
-
-@router.post("/api/v1/records/bulk-delete")
+@router.post("/api/v1/records/bulk-delete", response_model=BulkDeleteResponse)
 def bulk_delete(body: BulkDelete) -> dict[str, Any]:
     ids = [str(i).strip() for i in (body.ids or []) if str(i).strip()]
     ids = list(dict.fromkeys(ids))
@@ -414,7 +425,7 @@ def bulk_delete(body: BulkDelete) -> dict[str, Any]:
     return {"deleted": deleted, "failed": failed, "total": len(ids)}
 
 
-@router.post("/api/v1/records/bulk-update")
+@router.post("/api/v1/records/bulk-update", response_model=BulkUpdateResponse)
 def bulk_update(body: BulkUpdate) -> dict[str, Any]:
     ids = [str(i).strip() for i in (body.ids or []) if str(i).strip()]
     ids = list(dict.fromkeys(ids))
@@ -435,7 +446,7 @@ def bulk_update(body: BulkUpdate) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"读取记录失败: {exc}") from exc
     by_id = {str(r.get("id", "")): r for r in existing if isinstance(r, dict)}
-    updated: list[dict[str, Any]] = []
+    updated: list[str] = []
     prev: list[dict[str, Any]] = []
     failed: list[dict[str, str]] = []
     for rid in ids:
@@ -496,7 +507,7 @@ def bulk_update(body: BulkUpdate) -> dict[str, Any]:
     return {"updated": updated, "prev": prev, "failed": failed, "total": len(ids)}
 
 
-@router.post("/api/v1/records/bulk-restore")
+@router.post("/api/v1/records/bulk-restore", response_model=BulkRestoreResponse)
 def bulk_restore(body: BulkRestore) -> dict[str, Any]:
     items = list(body.records or [])
     if not items:
@@ -504,7 +515,7 @@ def bulk_restore(body: BulkRestore) -> dict[str, Any]:
     if len(items) > 200:
         raise HTTPException(status_code=400, detail="单次批量恢复至多 200 条")
     for index, item in enumerate(items, start=1):
-        err = _import_item_error(index, item)
+        err = import_item_error(index, item)
         if err:
             raise HTTPException(status_code=400, detail=f"恢复前校验失败，零写入：{err}")
     matched = lookup_accounts([body.account])
@@ -548,7 +559,10 @@ def bulk_restore(body: BulkRestore) -> dict[str, Any]:
     return {"restored": restored, "failed": failed, "total": len(items)}
 
 
-@router.post("/api/v1/records/import")
+@router.post(
+    "/api/v1/records/import",
+    response_model=Union[ImportPreviewResponse, RecordImportResponse],
+)
 def import_records(body: RecordImport) -> dict[str, Any]:
     items = list(body.records or [])
     if len(items) > 200:
@@ -557,7 +571,7 @@ def import_records(body: RecordImport) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="导入载荷超过 1MB 上限")
     seen: set[tuple[str, str, str]] = set()
     for index, item in enumerate(items, start=1):
-        err = _import_item_error(index, item)
+        err = import_item_error(index, item)
         if err:
             raise HTTPException(status_code=400, detail=f"导入拒绝，零写入：{err}")
         key = (

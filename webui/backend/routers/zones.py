@@ -12,17 +12,23 @@ from fastapi.responses import Response
 
 from .. import engine_adapter
 from ..auth import require_auth
-from ..common import paginate
+from ..pagination import paginate
 from ..services.accounts import lookup_accounts
-from ..services.zones import get_zones, resolve_zone
+from ..services.zones import (
+    ZoneActivationCheckRequest,
+    ZoneActivationCheckResponse,
+    ZoneListResponse,
+    get_zones,
+    resolve_zone,
+)
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
 
-@router.get("/api/v1/zones")
+@router.get("/api/v1/zones", response_model=ZoneListResponse)
 def zones(
     account: str,
-    filter: str = "",  # noqa: A002 - 与历史查询参数名保持兼容
+    filter: str = "",  # noqa: A002 - 查询参数名与接口契约一致
     status: str = "all",
     page: int = 1,
     per_page: int = 50,
@@ -79,7 +85,7 @@ def zones_csv(
                 "account": account,
                 "name": z.get("name", ""),
                 "status": z.get("status", ""),
-                "zone_id": z.get("id", ""),
+                "id": z.get("id", ""),
                 "nameservers": ";".join(z.get("name_servers") or []),
             }
         )
@@ -93,15 +99,13 @@ def zones_csv(
     )
 
 
-@router.post("/api/v1/zones/activation-check")
-def activation_check(payload: dict[str, Any]) -> dict[str, Any]:
-    account = str(payload.get("account", ""))
-    zone = str(payload.get("zone", ""))
-    matched = lookup_accounts([account])
-    zone_id, zone_name = resolve_zone(matched[0], zone)
+@router.post("/api/v1/zones/activation-check", response_model=ZoneActivationCheckResponse)
+def activation_check(payload: ZoneActivationCheckRequest) -> dict[str, Any]:
+    matched = lookup_accounts([payload.account])
+    zone_id, zone_name = resolve_zone(matched[0], payload.zone)
     try:
         updater = engine_adapter.build_updater(matched[0])
         updater.trigger_activation_check(zone_id)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"催激活失败: {exc}") from exc
-    return {"account": account, "zone": zone_name, "triggered": True}
+    return {"account": payload.account, "zone": zone_name, "triggered": True}

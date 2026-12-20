@@ -10,6 +10,7 @@ import tempfile
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from pydantic import BaseModel
 
 from .. import engine_adapter
 from ..auth import require_auth
@@ -17,7 +18,29 @@ from ..auth import require_auth
 router = APIRouter(dependencies=[Depends(require_auth)])
 
 
-@router.post("/api/v1/whitelist-upload")
+class WhitelistUploadResponse(BaseModel):
+    path: str
+    count: int
+    domains: list[str]
+
+
+class ResumePreviewItem(BaseModel):
+    account: str
+    zone: str
+
+
+class ResumePreviewResponse(BaseModel):
+    rows: int
+    preview: list[ResumePreviewItem]
+
+
+class ResumeUploadResponse(BaseModel):
+    path: str
+    rows: int
+    zones: list[str]
+
+
+@router.post("/api/v1/whitelist-upload", response_model=WhitelistUploadResponse)
 async def whitelist_upload(file: UploadFile) -> dict[str, Any]:
     data = await file.read()
     if len(data) > 2 * 1024 * 1024:
@@ -38,7 +61,7 @@ async def whitelist_upload(file: UploadFile) -> dict[str, Any]:
     return {"path": handle.name, "count": len(domains), "domains": domains[:200]}
 
 
-@router.post("/api/v1/resume-preview")
+@router.post("/api/v1/resume-preview", response_model=ResumePreviewResponse)
 async def resume_preview(request: Request) -> dict[str, Any]:
     data = await request.body()
     if len(data) > 2 * 1024 * 1024:
@@ -64,7 +87,7 @@ async def resume_preview(request: Request) -> dict[str, Any]:
     return {"rows": len(rows), "preview": preview}
 
 
-@router.post("/api/v1/resume-upload")
+@router.post("/api/v1/resume-upload", response_model=ResumeUploadResponse)
 async def resume_upload(file: UploadFile) -> dict[str, Any]:
     data = await file.read()
     if len(data) > 2 * 1024 * 1024:

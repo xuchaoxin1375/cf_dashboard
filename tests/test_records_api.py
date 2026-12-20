@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from webui.backend import engine_adapter  # noqa: E402
 from webui.backend.services import records as records_service  # noqa: E402
-from webui.backend.validate import validate_single_record  # noqa: E402
+from webui.backend.services.records import validate_single_record  # noqa: E402
 
 
 class RecordValidateTest(unittest.TestCase):

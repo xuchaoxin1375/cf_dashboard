@@ -10,9 +10,91 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
+from pydantic import BaseModel
+
 from .. import engine_adapter
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class EmailRoutingAddressBody(BaseModel):
+    """添加邮箱转发目标。"""
+
+    account: str = ""
+    email: str = ""
+
+
+class EmailRoutingCompleteBody(BaseModel):
+    """验证通过后启用路由并设置 catch-all。"""
+
+    account: str = ""
+    zone: str = ""
+    email: str = ""
+
+
+class EmailRoutingAddressItem(BaseModel):
+    id: str
+    email: str
+    verified: bool
+    created: str
+    modified: str
+
+
+class EmailRoutingAddressesResponse(BaseModel):
+    account: str
+    total: int
+    items: list[EmailRoutingAddressItem]
+    target: Optional[EmailRoutingAddressItem] = None
+
+
+class EmailRoutingAddAddressResponse(BaseModel):
+    email: str
+    found: bool
+    verified: bool
+    created: bool
+    message: str
+    account: str = ""
+
+
+class EmailRoutingCatchAll(BaseModel):
+    enabled: bool
+    forward_to: list[str]
+    name: str
+
+
+class EmailRoutingRequiredRecord(BaseModel):
+    type: str
+    name: str
+    content: str
+    priority: Optional[int] = None
+
+
+class EmailRoutingMXRecord(BaseModel):
+    name: str
+    content: str
+    priority: Optional[int] = None
+
+
+class EmailRoutingStatusResponse(BaseModel):
+    zone: str
+    zone_id: str
+    zone_status: str
+    routing_enabled: bool
+    catch_all: EmailRoutingCatchAll
+    required_records: list[EmailRoutingRequiredRecord]
+    mx_records: list[EmailRoutingMXRecord]
+    non_cloudflare_mx: list[str]
+    records_error: str
+    account: str = ""
+
+
+class EmailRoutingCompleteResponse(BaseModel):
+    email: str
+    status: str
+    message: str
+    records: list[str]
+    account: str = ""
+    zone: str = ""
 
 
 def normalize_email(raw: str) -> str:

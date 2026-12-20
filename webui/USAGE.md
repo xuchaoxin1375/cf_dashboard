@@ -185,7 +185,7 @@ python start_web_ui.py --port 8601 --config <cf_config.csv|json>
 ```
 
 也可用 `.\serve-webui.ps1 -Port 8601 -Config <cf_config.csv|json>` 由后台服务管理。
-改了后端代码（`webui/backend/`、`start_web_ui.py`、`cloudflare_dns_tool.py`）后必须 `-Restart`；
+改了后端代码（`cf_engine/`、`webui/backend/`、`start_web_ui.py`）后必须 `-Restart`；
 `-Status` 发现进程早于代码更新时会提示，否则浏览器可能加载新界面却调用到旧接口。
 
 浏览器打开 `http://127.0.0.1:8601`。

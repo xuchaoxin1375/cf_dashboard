@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""记录读取缓存、名称归一化与导入预检。"""
+"""记录领域：读取缓存、名称归一化、记录校验与请求/响应模型。"""
 
 from __future__ import annotations
 
@@ -7,14 +7,210 @@ import time
 from threading import Lock
 from typing import Any, Optional
 
+from pydantic import BaseModel, Field
+
 from .. import engine_adapter
-from ..validate import validate_single_record
+from ..pagination import Page
 
 # 排序/筛选/翻页不应反复向 Cloudflare 拉取同一 zone 的全量记录。
 # 缓存只驻内存，写入与任务结束由调用方失效；显式刷新可绕过。
 _CACHE_TTL = 30.0
 _cache: dict[tuple[str, str, str], tuple[float, list[dict[str, Any]]]] = {}
 _lock = Lock()
+
+RECORD_TYPES = {
+    "A",
+    "AAAA",
+    "CNAME",
+    "TXT",
+    "MX",
+    "NS",
+    "CAA",
+    "SRV",
+    "PTR",
+    "HTTPS",
+    "SVCB",
+}
+
+PROXIABLE_TYPES = {"A", "AAAA", "CNAME"}
+
+
+class RecordPatch(BaseModel):
+    """单条 PATCH：省略字段沿用原值（与 Cloudflare 网页版对齐）。"""
+
+    account: str = ""
+    zone: str = ""
+    id: str = ""
+    name: Optional[str] = None
+    type: Optional[str] = None
+    content: Optional[str] = None
+    proxied: Optional[bool] = None
+    ttl: Optional[int] = None
+    comment: Optional[str] = None
+    priority: Optional[int] = None
+
+
+class SingleRecord(BaseModel):
+    account: str = ""
+    zone: str = ""
+    name: str = ""
+    type: str = "A"
+    content: str = ""
+    proxied: bool = False
+    ttl: int = 1
+    comment: str = ""
+    priority: Optional[int] = None
+
+
+class RecordBody(BaseModel):
+    """批量恢复与导入的单条载荷（不含账号域名，目标由路径参数给出）。"""
+
+    name: str = ""
+    type: str = "A"
+    content: str = ""
+    proxied: bool = False
+    ttl: int = 1
+    comment: str = ""
+    priority: Optional[int] = None
+
+
+class BulkDelete(BaseModel):
+    account: str = ""
+    zone: str = ""
+    ids: list[str] = Field(default_factory=list)
+
+
+class BulkUpdate(BaseModel):
+    """按记录 ID 批量改属性或内容；content 为选中记录精确改写。"""
+
+    account: str = ""
+    zone: str = ""
+    ids: list[str] = Field(default_factory=list)
+    proxied: Optional[bool] = None
+    ttl: Optional[int] = None
+    content: Optional[str] = None
+
+
+class RecordExport(BaseModel):
+    """记录导出：有 ids 导出选中项，否则按筛选条件导出当前范围。"""
+
+    account: str = ""
+    zone: str = ""
+    ids: list[str] = Field(default_factory=list)
+    type: str = "ALL"
+    search: str = ""
+    proxied: str = "all"
+
+
+class BulkRestore(BaseModel):
+    account: str = ""
+    zone: str = ""
+    records: list[RecordBody] = Field(default_factory=list)
+
+
+class RecordImport(BaseModel):
+    account: str = ""
+    zone: str = ""
+    records: list[RecordBody] = Field(default_factory=list)
+    dry_run: bool = True
+
+
+class RecordRefreshRequest(BaseModel):
+    account: str = ""
+    zone: str = ""
+
+
+class SlimRecord(BaseModel):
+    id: str
+    type: str
+    name: str
+    content: str
+    ttl: int = 1
+    proxied: bool = False
+    comment: str = ""
+    priority: Optional[int] = None
+
+
+class RecordListResponse(Page[SlimRecord]):
+    account: str
+    zone: str
+
+
+class RecordAllResponse(RecordListResponse):
+    truncated: bool
+
+
+class RecordRefreshResponse(BaseModel):
+    account: str
+    zone: str
+    refreshed: bool
+
+
+class RecordUpsertResponse(BaseModel):
+    status: str
+    message: str
+
+
+class RecordPatchResponse(BaseModel):
+    status: str
+    message: str
+    record: SlimRecord
+
+
+class RecordDeleteResponse(BaseModel):
+    status: str
+
+
+class BulkItemError(BaseModel):
+    id: str
+    error: str
+
+
+class BulkDeleteResponse(BaseModel):
+    deleted: list[SlimRecord]
+    failed: list[BulkItemError]
+    total: int
+
+
+class BulkUpdateResponse(BaseModel):
+    updated: list[str]
+    prev: list[SlimRecord]
+    failed: list[BulkItemError]
+    total: int
+
+
+class RestoreItem(BaseModel):
+    index: int
+    id: str
+
+
+class RestoreFailed(BaseModel):
+    index: int
+    error: str
+
+
+class BulkRestoreResponse(BaseModel):
+    restored: list[RestoreItem]
+    failed: list[RestoreFailed]
+    total: int
+
+
+class ImportPreviewResponse(BaseModel):
+    checked: int
+    errors: list[str]
+
+
+class ImportFailed(BaseModel):
+    index: int
+    error: str
+
+
+class RecordImportResponse(BaseModel):
+    added: int
+    updated: int
+    unchanged: int
+    failed: list[ImportFailed]
+    total: int
 
 
 def _account_key(account: dict[str, Any]) -> str:
@@ -79,6 +275,48 @@ def canon_name(name: str, zone_name: str) -> str:
     if "." not in short:
         return f"{short}.{zone}"
     return short
+
+
+def validate_single_record(payload: dict[str, Any]) -> Optional[str]:
+    """单条记录校验，返回错误信息；与 Cloudflare 网页版对齐。"""
+    rtype = str(payload.get("type", "")).upper().strip()
+    if rtype not in RECORD_TYPES:
+        return f"不支持的记录类型: {rtype or '(空)'}"
+    content = str(payload.get("content", "") or "").strip()
+    if not content:
+        return "记录内容不能为空"
+    try:
+        proxied = bool(payload.get("proxied", False))
+    except Exception:
+        return "proxied 必须为布尔值"
+    if proxied and rtype not in PROXIABLE_TYPES:
+        return f"{rtype} 不可开代理，仅 A/AAAA/CNAME 可开"
+    try:
+        ttl = int(payload.get("ttl", 1) or 1)
+    except (TypeError, ValueError):
+        return "TTL 必须为整数"
+    if proxied and ttl != 1:
+        return "代理开时 TTL 锁定为 1（自动）"
+    if ttl != 1 and not 60 <= ttl <= 86400:
+        return "TTL 仅允许 1（自动）或 60~86400"
+    comment = payload.get("comment", "")
+    if comment is None:
+        comment = ""
+    if not isinstance(comment, str):
+        return "备注必须为文本"
+    if len(comment) > 100:
+        return f"备注至多 100 字（当前 {len(comment)} 字）：请删减后重试"
+    prio = payload.get("priority", None)
+    if prio is not None:
+        try:
+            prio = int(prio)
+        except (TypeError, ValueError):
+            return "优先级必须为整数"
+        if not 0 <= prio <= 65535:
+            return f"优先级须为 0~65535（当前 {prio}）"
+        if rtype != "MX":
+            return f"优先级仅 MX 记录可用，{rtype} 记录请勿填写"
+    return None
 
 
 def import_item_error(index: int, item: Any) -> Optional[str]:

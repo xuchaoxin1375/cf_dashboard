@@ -1,72 +1,76 @@
 # -*- coding: utf-8 -*-
-"""引擎适配层：按文件路径加载 cloudflare_dns_tool.py，提供 Web 所需原语。
+"""引擎适配层：把 `cf_engine` 能力整理为 Web 后端受控原语。
 
 设计原则：
-- 遗留引擎保持向后兼容，本层只做转接；引擎内 sys.exit 路径全部转换为 EngineError。
-- 密钥永不原文返回界面层，一律经引擎 mask_secret 脱敏。
+- 后端服务、领域网关与任务执行器只依赖本层，不直接拼接引擎对象或访问私有状态。
+- 引擎配置、文件解析与协议错误在本层转换为 `EngineError`，由应用层统一映射为 502。
+- 密钥永不原文返回界面层，一律经 `mask_secret` 脱敏。
 """
 
 from __future__ import annotations
 
-import importlib.util
 import os
-import sys
 from threading import Event, Lock
 from typing import Any, Callable, Optional
 
-ENGINE_FILENAME = "cloudflare_dns_tool.py"
+from cf_engine import (
+    CF_CONFIG_PATH,
+    DEFAULT_API_MAX_RETRIES,
+    DEFAULT_API_RETRY_BASE_DELAY,
+    DEFAULT_API_RETRY_MAX_SLEEP,
+    FAILURE_CSV_FIELDNAMES,
+    RETRY_CSV_FIELDNAMES,
+    SPEED_PRESETS,
+    VERSION,
+    ZONES_CSV_FIELDNAMES,
+    ApiRateLimiter,
+    BatchRunResult,
+    CloudflareDNSUpdater,
+    DNSOperationResult,
+    OperationStats,
+    ProxyPool,
+    ZoneProvisionOptions,
+    classify_failure as _classify_failure,
+    failure_rows_for_results as _failure_rows_for_results,
+    get_cf_accounts,
+    get_main_domain_name_from_str,
+    load_proxy_file as _load_proxy_file,
+    load_resume_entries,
+    load_whitelist,
+    mask_secret,
+    parse_add_record_spec as _parse_add_record_spec,
+    provision_zone as _provision_zone,
+    resume_filter_for_account as _resume_filter_for_account,
+    sanitize_proxy_url as _sanitize_proxy_url,
+    utc_now_iso as _utc_now_iso,
+    validate_proxy_url as _validate_proxy_url,
+    add_log_listener as _add_log_listener,
+    remove_log_listener as _remove_log_listener,
+    build_final_verdict as _build_final_verdict,
+    build_records_for_domain as _build_records_for_domain,
+)
 
 
 class EngineError(Exception):
     """引擎调用失败（配置无效、认证失败、网络异常等）。"""
 
 
-_engine_module: Any = None
-
-
-def engine_path() -> str:
-    here = os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(os.path.dirname(os.path.dirname(here)), ENGINE_FILENAME)
-
-
 def default_config_path() -> str:
-    """Web/CLI 共用的账号配置文件预设（与引擎 CF_CONFIG_PATH 同源）。"""
-    try:
-        mod = engine()
-        preset = str(getattr(mod, "CF_CONFIG_PATH", "") or "").strip()
-        if preset:
-            return preset
-    except Exception:
-        pass
+    """Web/引擎共用的账号配置文件预设（与引擎 CF_CONFIG_PATH 同源）。"""
+    preset = str(CF_CONFIG_PATH or "").strip()
+    if preset:
+        return preset
     return os.getenv("CF_CONFIG_PATH", "").strip()
 
 
-def engine() -> Any:
-    """加载并缓存引擎模块。"""
-    global _engine_module
-    if _engine_module is None:
-        path = engine_path()
-        if not os.path.exists(path):
-            raise EngineError(f"引擎文件不存在: {path}")
-        spec = importlib.util.spec_from_file_location("cf_engine", path)
-        if spec is None or spec.loader is None:
-            raise EngineError("引擎模块加载失败")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules["cf_engine"] = module
-        spec.loader.exec_module(module)
-        _engine_module = module
-    return _engine_module
-
-
 def engine_version() -> str:
-    """返回遗留引擎版本标识。"""
-    return str(getattr(engine(), "VERSION", ""))
+    """返回引擎版本标识。"""
+    return str(VERSION)
 
 
 def speed_presets() -> dict[str, Any]:
     """返回速度档位定义（浅拷贝，避免调用方修改引擎常量）。"""
-    presets = getattr(engine(), "SPEED_PRESETS", {})
-    return dict(presets) if isinstance(presets, dict) else {}
+    return dict(SPEED_PRESETS)
 
 
 def speed_preset(name: str) -> Optional[dict[str, Any]]:
@@ -77,122 +81,88 @@ def speed_preset(name: str) -> Optional[dict[str, Any]]:
 
 def default_api_max_retries() -> int:
     """返回默认最大重试次数。"""
-    return int(getattr(engine(), "DEFAULT_API_MAX_RETRIES", 5))
+    return int(DEFAULT_API_MAX_RETRIES)
 
 
 def default_api_retry_base_delay() -> float:
     """返回默认重试基础退避秒数。"""
-    return float(getattr(engine(), "DEFAULT_API_RETRY_BASE_DELAY", 2.0))
+    return float(DEFAULT_API_RETRY_BASE_DELAY)
 
 
 def default_api_retry_max_sleep() -> float:
     """返回默认单次重试最大等待秒数。"""
-    return float(getattr(engine(), "DEFAULT_API_RETRY_MAX_SLEEP", 300.0))
+    return float(DEFAULT_API_RETRY_MAX_SLEEP)
 
 
 def zones_csv_fieldnames() -> list[str]:
     """zone CSV 导出列顺序。"""
-    return [
-        str(item) for item in (getattr(engine(), "ZONES_CSV_FIELDNAMES", []) or [])
-    ]
+    return [str(item) for item in ZONES_CSV_FIELDNAMES]
 
 
 def failure_csv_fieldnames() -> list[str]:
-    """失败清单 CSV 列名；引擎未定义时使用兼容默认值。"""
-    fieldnames = list(getattr(engine(), "FAILURE_CSV_FIELDNAMES", []) or [])
-    if fieldnames:
-        return [str(item) for item in fieldnames]
-    return [
-        "account",
-        "zone",
-        "record_id",
-        "name",
-        "type",
-        "old_content",
-        "new_content",
-        "action",
-        "status",
-        "attempts",
-        "error",
-        "timestamp",
-    ]
+    """失败清单 CSV 列名。"""
+    return [str(item) for item in FAILURE_CSV_FIELDNAMES]
 
 
 def retry_csv_fieldnames() -> list[str]:
-    """请求异常 CSV 列名；引擎未定义时使用兼容默认值。"""
-    fieldnames = list(getattr(engine(), "RETRY_CSV_FIELDNAMES", []) or [])
-    if fieldnames:
-        return [str(item) for item in fieldnames]
-    return [
-        "account",
-        "zone",
-        "zone_id",
-        "method",
-        "endpoint",
-        "kind",
-        "http_status",
-        "attempts",
-        "resolved",
-        "error",
-        "timestamp",
-    ]
+    """请求异常 CSV 列名。"""
+    return [str(item) for item in RETRY_CSV_FIELDNAMES]
 
 
 def main_domain_name(value: str) -> str:
     """从输入文本提取根域名；无法解析时返回空字符串。"""
-    result = engine().get_main_domain_name_from_str(str(value or ""))
+    result = get_main_domain_name_from_str(str(value or ""))
     return str(result or "")
 
 
 def parse_add_record_spec(spec: str) -> tuple[str, str, str]:
     """解析添加记录规格；格式错误时由引擎抛 ValueError。"""
-    return engine().parse_add_record_spec(spec)
+    return _parse_add_record_spec(spec)
 
 
 def classify_failure(message: str) -> tuple[str, bool]:
     """调用引擎失败分类，返回(分类文案, 是否可重试)。"""
-    label, retryable = engine().classify_failure(message)
+    label, retryable = _classify_failure(message)
     return str(label or ""), bool(retryable)
 
 
 def validate_proxy_url(url: str) -> str:
     """校验代理 URL；格式错误时抛 ValueError。"""
-    return str(engine().validate_proxy_url(url))
+    return str(_validate_proxy_url(url))
 
 
 def sanitize_proxy_url(url: str) -> str:
     """返回代理 URL 的脱敏展示形式。"""
-    return str(engine().sanitize_proxy_url(url))
+    return str(_sanitize_proxy_url(url))
 
 
 def load_proxy_file(path: str) -> list[str]:
     """读取代理列表文件；文件不存在或格式错误时抛 EngineError。"""
     try:
-        return list(engine().load_proxy_file(path))
+        return list(_load_proxy_file(path))
     except (OSError, ValueError) as exc:
         raise EngineError(f"代理文件无效: {exc}") from exc
 
 
 def create_proxy_pool(urls: list[str], mode: str = "round-robin") -> Any:
     """构造引擎代理池。"""
-    return engine().ProxyPool(list(urls), mode=mode)
+    return ProxyPool(list(urls), mode=mode)
 
 
 def add_log_listener(listener: Callable[[str], None]) -> None:
     """注册全局引擎日志监听器；回调异常不影响引擎输出。"""
-    engine().add_log_listener(listener)
+    _add_log_listener(listener)
 
 
 def remove_log_listener(listener: Callable[[str], None]) -> None:
     """移除全局引擎日志监听器。"""
-    engine().remove_log_listener(listener)
+    _remove_log_listener(listener)
 
 
 def get_accounts(config_path: str) -> list[dict]:
     """读取账号列表，失败抛 EngineError。"""
-    mod = engine()
     try:
-        accounts = mod.get_cf_accounts(config_path)
+        accounts = get_cf_accounts(config_path)
     except (OSError, ValueError) as exc:
         raise EngineError(f"配置文件无效或无可用账号: {config_path}") from exc
     if not accounts:
@@ -202,7 +172,6 @@ def get_accounts(config_path: str) -> list[dict]:
 
 def masked_accounts(accounts: list[dict]) -> list[dict[str, Any]]:
     """返回脱敏后的账号摘要，供界面展示（含 has_secret，不含原文）。"""
-    mod = engine()
     rows: list[dict[str, Any]] = []
     for account in accounts:
         auth = account.get("auth_method", "")
@@ -212,7 +181,7 @@ def masked_accounts(accounts: list[dict]) -> list[dict[str, Any]]:
                 "name": account.get("name") or account.get("email") or "unknown",
                 "auth": auth,
                 "email": account.get("email") or "不可用",
-                "secret": mod.mask_secret(secret, show=False),
+                "secret": mask_secret(secret, show=False),
                 "has_secret": bool(secret),
             }
         )
@@ -223,7 +192,7 @@ def build_updater(
     account: dict,
     workers: int = 2,
     interval: float = 0.5,
-    scope: str = "account",  # noqa: ARG001 - 作用域由调用方限速器体现，保持签名兼容
+    scope: str = "account",  # 作用域由调用方限速器体现
     max_retries: int = 5,
     proxy_pool: Any = None,
     stop_event: Optional[Event] = None,
@@ -239,11 +208,10 @@ def build_updater(
     触发 429/临时错误后自适应退避的调用方；重试退避与显式域名仅在传入时
     覆盖引擎默认值。
     """
-    mod = engine()
     stop = stop_event or Event()
     limiter = None
     if (interval and interval > 0) or always_rate_limit:
-        limiter = mod.ApiRateLimiter(
+        limiter = ApiRateLimiter(
             min_interval=max(0.0, float(interval)), stop_event=stop
         )
     kwargs: dict[str, Any] = {
@@ -265,7 +233,7 @@ def build_updater(
         kwargs["api_retry_max_sleep"] = float(retry_max_sleep)
     if explicit_domains:
         kwargs["explicit_domains"] = list(explicit_domains)
-    return mod.CloudflareDNSUpdater(**kwargs)
+    return CloudflareDNSUpdater(**kwargs)
 
 
 def get_zones(account: dict, **updater_kwargs: Any) -> list[dict]:
@@ -290,19 +258,17 @@ def get_records(
 
 def load_whitelist_strict(path: str) -> list[str]:
     """读取白名单文件，失败抛 EngineError。"""
-    mod = engine()
     try:
-        return mod.load_whitelist(path)
+        return load_whitelist(path)
     except (OSError, ValueError) as exc:
         raise EngineError(f"白名单文件无效: {path}") from exc
 
 
 def load_resume_entries_strict(path: str) -> list[tuple[str, str]]:
-    """读取重跑清单，失败抛 EngineError（不直接退出进程）。"""
-    mod = engine()
+    """读取重跑清单，失败抛 EngineError。"""
     try:
-        return mod.load_resume_entries(path)
-    except (FileNotFoundError, ValueError) as exc:
+        return load_resume_entries(path)
+    except (OSError, ValueError) as exc:
         raise EngineError(f"重跑清单无效: {exc}") from exc
 
 
@@ -310,19 +276,19 @@ def resume_filter_for_account(
     entries: Optional[list[tuple[str, str]]], account_name: str
 ) -> Optional[set[str]]:
     """计算账号的重跑过滤集合；None 表示不过滤。"""
-    return engine().resume_filter_for_account(entries, account_name)
+    return _resume_filter_for_account(entries, account_name)
 
 
 def failure_rows_for_results(
     account_name: str, results: list[Any]
 ) -> list[dict[str, Any]]:
     """提取失败/取消结果行并补齐账号。"""
-    return list(engine().failure_rows_for_results(account_name, results))
+    return list(_failure_rows_for_results(account_name, results))
 
 
 def utc_now_iso() -> str:
     """返回当前 UTC ISO8601 时间字符串。"""
-    return str(engine().utc_now_iso())
+    return str(_utc_now_iso())
 
 
 def build_final_verdict(
@@ -333,7 +299,7 @@ def build_final_verdict(
     interrupted: bool,
 ) -> tuple[int, list[str]]:
     """构建任务最终结论（退出码与输出行）。"""
-    code, lines = engine().build_final_verdict(
+    code, lines = _build_final_verdict(
         success,
         failed,
         cancelled_accounts,
@@ -345,7 +311,7 @@ def build_final_verdict(
 
 def operation_stats() -> Any:
     """创建引擎操作统计对象。"""
-    return engine().OperationStats()
+    return OperationStats()
 
 
 def operation_result(
@@ -360,7 +326,7 @@ def operation_result(
     account: str = "",
 ) -> Any:
     """构造单条操作结果（DNSOperationResult）。"""
-    return engine().DNSOperationResult(
+    return DNSOperationResult(
         zone=zone,
         name=name,
         record_type=record_type,
@@ -374,7 +340,7 @@ def operation_result(
 
 def batch_run_result(results: list[Any], stats: Any) -> Any:
     """构造单账号批处理结果（BatchRunResult）。"""
-    return engine().BatchRunResult(results=results, stats=stats)
+    return BatchRunResult(results=results, stats=stats)
 
 
 def build_records_for_domain(
@@ -384,10 +350,8 @@ def build_records_for_domain(
     proxied: bool,
     ttl: int,
 ) -> list[dict[str, Any]]:
-    """按旧表格/默认 IP 生成典型记录。"""
-    return list(
-        engine().build_records_for_domain(domain, table, server_ip, proxied, ttl)
-    )
+    """按表格/默认 IP 生成典型记录。"""
+    return list(_build_records_for_domain(domain, table, server_ip, proxied, ttl))
 
 
 def zone_provision_options(
@@ -406,7 +370,7 @@ def zone_provision_options(
     verbose: bool = False,
 ) -> Any:
     """构造引擎 zone provision 选项（ZoneProvisionOptions）。"""
-    return engine().ZoneProvisionOptions(
+    return ZoneProvisionOptions(
         records=records,
         forward_email=forward_email,
         ssl_mode=ssl_mode,
@@ -430,7 +394,7 @@ def provision_zone(
     options: Any,
 ) -> dict[str, str]:
     """对单个 zone 执行 provision，返回各步骤状态。"""
-    result = engine().provision_zone(updater, zone_id, zone_name, domain, options)
+    result = _provision_zone(updater, zone_id, zone_name, domain, options)
     return dict(result or {})
 
 
@@ -459,7 +423,7 @@ def write_record_full(
     """全量改写单条记录（含 comment/priority）。
 
     引擎 `update_dns_record` 的 payload 固定，不含 Cloudflare 新增字段；
-    本函数经引擎传输层直发 PUT，引擎文件本身零改动。调用方须先完成校验。
+    本函数经引擎传输入口直发 PUT。调用方须先完成校验。
     """
     allowed = {"type", "name", "content", "proxied", "ttl", "comment", "priority"}
     body = {k: v for k, v in payload.items() if k in allowed}

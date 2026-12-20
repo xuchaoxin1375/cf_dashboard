@@ -19,7 +19,64 @@ from datetime import datetime, timezone
 from threading import Event, Lock
 from typing import Any, Callable, Optional
 
+from pydantic import BaseModel
+
 from .. import engine_adapter
+
+class FindScanRequest(BaseModel):
+    """跨账号查找扫描请求。"""
+
+    domain: str = ""
+    speed: str = "eco"
+    max_retries: int = 5
+    stop_on_first: bool = True
+
+
+class FindScanResultRow(BaseModel):
+    account: str
+    zone: str
+    zone_id: str
+    status: str
+    elapsed_ms: int
+    nameservers: list[str]
+
+
+class FindScanErrorRow(BaseModel):
+    account: str
+    error: str
+    elapsed_ms: int
+
+
+class FindScanEvent(BaseModel):
+    ts: str
+    level: str
+    account: str
+    message: str
+
+
+class FindScanSnapshot(BaseModel):
+    scan_id: str
+    domain: str
+    status: str
+    stop_on_first: bool
+    stopped_early: bool
+    stop_reason: str
+    total: int
+    checked: int
+    unchecked: int
+    hits: int
+    misses: int
+    failed: int
+    results: list[FindScanResultRow]
+    errors: list[FindScanErrorRow]
+    missed_accounts: list[str]
+    unchecked_accounts: list[str]
+    events: list[FindScanEvent]
+    in_flight: list[str]
+    started_at: str
+    finished_at: str
+    elapsed_ms: int
+    complete: bool
 
 MAX_SCANS = 20
 MAX_EVENTS = 400

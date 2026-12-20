@@ -248,12 +248,14 @@ function Get-ServerDetail([int]$Port) {
 function Get-BackendStamp {
   # 只统计启动时会被加载的后端源码；前端 dist 每次请求从磁盘读，不需要重启。
   $files = @()
-  foreach ($path in @((Join-Path $here 'start_web_ui.py'), (Join-Path $here 'cloudflare_dns_tool.py'))) {
-    if (Test-Path -LiteralPath $path) { $files += Get-Item -LiteralPath $path }
+  if (Test-Path -LiteralPath (Join-Path $here 'start_web_ui.py')) {
+    $files += Get-Item -LiteralPath (Join-Path $here 'start_web_ui.py')
   }
-  $backend = Join-Path $here 'webui/backend'
-  if (Test-Path -LiteralPath $backend) {
-    $files += @(Get-ChildItem -LiteralPath $backend -Recurse -File -Filter '*.py')
+  foreach ($dir in @('cf_engine', 'webui/backend')) {
+    $path = Join-Path $here $dir
+    if (Test-Path -LiteralPath $path) {
+      $files += @(Get-ChildItem -LiteralPath $path -Recurse -File -Filter '*.py')
+    }
   }
   if (-not $files.Count) { return $null }
   return ($files | Sort-Object -Property LastWriteTime -Descending)[0].LastWriteTime

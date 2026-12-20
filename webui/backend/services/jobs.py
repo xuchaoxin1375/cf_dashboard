@@ -9,16 +9,15 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from .. import db, deps, engine_adapter
-from .. import jobs as job_runner
 from ..errors import InvalidInputError, StateConflictError
-from ..jobs import Job
-from ..schemas import JobSubmit
-from ..validate import validate_job_params
+from ..jobs import runner as job_runner
+from ..jobs.contracts import JobSubmit, validate_job_params
+from ..jobs.models import Job
 from .accounts import lookup_accounts
 
 
 def build_job_params(body: JobSubmit, matched: list[dict]) -> dict[str, Any]:
-    """把请求体转换为引擎任务参数，保留旧接口的默认值与校验顺序。"""
+    """把请求体转换为引擎任务参数，保持表单默认值与校验顺序。"""
     resume_entries = None
     if body.resume_csv:
         try:
@@ -84,7 +83,7 @@ def build_job_params(body: JobSubmit, matched: list[dict]) -> dict[str, Any]:
 
 
 def build_speed(body: JobSubmit) -> dict[str, Any]:
-    """解析速度档位与显式覆盖参数，范围与旧实现一致。"""
+    """解析速度档位与显式覆盖参数，校验并规范化范围。"""
     preset = engine_adapter.speed_preset(body.speed)
     if preset is None:
         raise InvalidInputError(f"不支持的速度档位: {body.speed}")

@@ -71,18 +71,19 @@ try {
       tests.test_webui_proxy `
       tests.test_zones_api `
       tests.test_zone_batch_tasks `
-      tests.test_jobs_runner
+      tests.test_jobs_runner `
+      tests.test_cf_engine
   }
 
   # Python 语法编译
   Invoke-Step 'backend-compile' {
-    & python -m compileall -q start_web_ui.py cloudflare_dns_tool.py webui/backend tests
+    & python -m compileall -q start_web_ui.py cf_engine webui/backend tests
   }
 
   # Ruff（规则在 pyproject.toml；缺失则 SKIP 并给出安装指引）
   if (Get-Command ruff -ErrorAction SilentlyContinue) {
     Invoke-Step 'backend-ruff' {
-      & ruff check webui/backend tests start_web_ui.py
+      & ruff check cf_engine webui/backend tests start_web_ui.py
     }
   }
   else {
@@ -129,7 +130,7 @@ try {
   else {
     Invoke-Step 'whitespace-tracked' {
       & git -c core.whitespace=cr-at-eol diff --check -- `
-        cloudflare_dns_tool.py start_web_ui.py serve-webui.ps1 tests webui tools
+        cf_engine start_web_ui.py serve-webui.ps1 tests webui tools
     }
   }
 }

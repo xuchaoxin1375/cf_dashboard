@@ -44,7 +44,7 @@ $env:CF_WEB_PASSWORD = '<pwd>'
   可修改口令，新口令以 PBKDF2 哈希写入 `%LOCALAPPDATA%\cf_dashboard\auth.json`（仓库外），
   重启后仍生效，其他设备旧口令立即失效。服务是 HTTP 明文，只应在可信局域网使用；
   防火墙、忘记口令与切换回本机见 [USAGE.md](USAGE.md#1-打开) 的“局域网访问”。
-- 改了后端代码（`webui/backend/`、`start_web_ui.py`、`cloudflare_dns_tool.py`）后必须 `-Restart`；
+- 改了后端代码（`cf_engine/`、`webui/backend/`、`start_web_ui.py`）后必须 `-Restart`；
   `-Status` 或复用已有服务时会对比代码修改时间与进程启动时间，可能过期时给出提示。
   前端 `dist` 每次请求从磁盘读取，重新构建后刷新页面即可，不必重启。
 - 日志 `webui.log`（`--log-file` 追加，超 512KB 转 `.1` 备份，无 ANSI 着色）；Hidden 进程不保证跨会话存活，每次先 `-Status` 确认。
@@ -68,10 +68,10 @@ python start_web_ui.py --host 0.0.0.0 --port 8600 --auth-file <path>/auth.json
 
 ```mermaid
 flowchart LR
-    UI["单工作台<br>webui/frontend/dist"] --> API["FastAPI /api/v1"]
-    API --> MGR["JobManager 线程池<br>log 分流/三级进度/verdict"]
+    UI["单工作台<br>webui/v2/dist"] --> API["FastAPI /api/v1"]
+    API --> MGR["jobs 包：JobManager 线程池<br>log 分流/三级进度/verdict"]
     API --> ZB["ZoneBatchManager<br>后台建域任务/逐项快照"]
-    MGR --> ENG["engine_adapter 按路径加载<br>cloudflare_dns_tool.py"]
+    MGR --> ENG["engine_adapter 受控适配<br>cf_engine 包"]
     ZB --> GW["zone_batches 领域网关<br>限速/重试/错误分类"]
     GW --> ENG
     ENG --> CF["Cloudflare REST API"]
@@ -107,8 +107,8 @@ sequenceDiagram
 
 ## 约束
 
-- 契约先行与模块边界：新能力先更新 [API_CONTRACT.md](API_CONTRACT.md) 与契约测试，再实现；批量建域放在独立的 `webui/backend/zone_batches/` 领域模块，路由只做鉴权、校验与响应映射，经网关封装引擎模块调用。详细边界、扩展步骤与现存债务见 [BACKEND.md](BACKEND.md)；路由、服务与任务执行器通过 `engine_adapter` 受控函数访问引擎，服务层使用领域异常而非 `HTTPException`，`cloudflare_dns_tool.py` 是本仓库自有引擎模块，按当前定位持续重构，不以历史同步或“遗留”标签拒绝拆分与替换。
-- `engine_adapter` 按路径加载 `cloudflare_dns_tool.py`，`sys.exit` 转 `EngineError`，密钥脱敏。
-- 提交校验与 CLI 对齐：删除类限定范围，删域名需快照目录 + `DELETE` 确认，`add_records` 预检，清单 2MB 上限。
+- 契约先行与模块边界：新能力先更新 [API_CONTRACT.md](API_CONTRACT.md) 与契约测试，再实现；批量建域放在独立的 `webui/backend/zone_batches/` 领域包，任务状态与执行放在 `webui/backend/jobs/` 领域包，路由只做鉴权、校验与响应映射，经网关封装引擎调用。详细边界、扩展步骤与现存债务见 [BACKEND.md](BACKEND.md)；后端其他模块不直接导入 `cf_engine`，统一经 `engine_adapter` 访问，服务层使用领域异常而非 `HTTPException`。
+- `engine_adapter` 直接导入 `cf_engine` 公开 API，配置/文件错误转 `EngineError`，密钥脱敏；请求与 JSON 响应由领域 Pydantic 模型和 `response_model` 声明。
+- 提交校验：删除类限定范围，删域名需快照目录 + `DELETE` 确认，`add_records` 预检，清单 2MB 上限。
 - 单条校验与网页版对齐：仅 A/AAAA/CNAME 可开代理，代理开时 TTL 锁定 1，TTL 仅 1 或 60~86400。
 - 任务三级进度：任务 → 账号卡 → 域名明细（`progress_cb`），结论复用 `build_final_verdict`。

@@ -5,18 +5,14 @@
 
 ## 一、必须保留的后端设计
 
-1. 引擎经受控适配层访问：`engine_adapter` 以 `importlib` 按路径加载 `cloudflare_dns_tool.py`；
-   引擎内 `sys.exit` 全部转为 `EngineError`，密钥经 `mask_secret` 脱敏后才返给界面；
-   传输请求走 `api_request`，日志监听走 `set_output_listener` / `add_log_listener`；
-   旧任务执行器的 updater 构造、重跑过滤与结果/provision 辅助也统一走 `engine_adapter`。
-2. 任务模型：`jobs.JobManager` 线程池执行，`threading.local` 绑定当前任务，
-   通过引擎显式日志监听器分流一份到任务日志，同时保留控制台输出；取消走 `stop_event`，
-   与 CLI 语义一致；结果集上限 `max_results=2000`，日志 `deque(maxlen=2000)`。
+1. 引擎经受控适配层访问：后端只由 `engine_adapter` 导入 `cf_engine` 包；账号配置、文件解析等失败统一转为 `EngineError`，密钥经 `mask_secret` 脱敏后才返给界面；传输请求走 `api_request`，日志监听走 `set_output_listener` / `add_log_listener`；任务执行器的 updater 构造、重跑过滤与结果/provision 辅助也统一走 `engine_adapter`。
+2. 任务模型：`jobs` 包内 `Job`、`JobManager`、执行器与契约分层；`JobManager` 线程池执行，`threading.local` 绑定当前任务，
+   通过引擎显式日志监听器分流一份到任务日志，同时保留控制台输出；取消走 `stop_event`；结果集上限 `max_results=2000`，日志 `deque(maxlen=2000)`。
 3. 三级进度：任务（账号完成数）→ 账号卡（`account_status`）→ 域名明细
   （`zone_order`/`zone_states`，`progress_cb` 回调上报 `done/error/cancelled`）。
    结论复用引擎 `build_final_verdict`，失败清单复用 `FAILURE_CSV_FIELDNAMES`。
-4. 接口分层：`/api` 兼容旧端，`/api/v1` 为主接口；`Deps` 注入
-  （`get_accounts/get_manager/get_password/get_proxy_pool`）保证可测试性。
+4. 接口分层：统一使用 `/api/v1`，不保留旧前缀兼容；`Deps` 注入
+  （`get_accounts/get_manager/get_proxy_pool` 等）保证可测试性；所有 JSON 响应经领域 Pydantic 模型与 `response_model` 声明。
 5. 分页一律服务端：`_paginate` 上限 200/页；`records` 先全量取再过滤分页，
    大账号不再全量下发 JSON。日志增量拉取 `offset/limit`，SSE 用标准库
    `StreamingResponse` 实现，无新增依赖。
@@ -25,13 +21,13 @@
    任务级代理仅驻内存，不落盘、不进审计与日志（审计只记数量与模式）。
 7. 持久化：标准库 `sqlite3`（WAL），`jobs_history` 终态 `upsert`，
    `audit_log` 记录 `execute` 提交与单条增删改；库文件放账号配置同目录 `cf_web.db`。
-8. 预设同源：`/api/meta` 下发 `SPEED_PRESETS`、默认值与快照/导出目录
+8. 预设同源：`/api/v1/meta` 下发 `SPEED_PRESETS`、默认值与快照/导出目录
    （派生自配置文件所在目录 `cf_backup`/`cf_export`），前端只读展示，档位解析不由前端算。
 9. SPA 回退防穿越：`candidate.startswith(base + os.sep)` 校验，未命中回退 `index.html`。
 10. 单条记录校验（与 Cloudflare 网页版对齐）：`RECORD_TYPES` 允许到 `TXT/MX/NS/CAA/SRV`；
     仅 `A/AAAA/CNAME` 可开代理；代理开时 `TTL` 锁定 `1`；`TTL` 仅 `1` 或 `60~86400`；
     `@` 展开为根域名，短名自动补 zone 后缀；`PATCH` 省略字段沿用原值。
-11. 提交校验与 CLI 对齐（`validate_job_params`）：删除类必须限定范围
+11. 提交校验（`jobs/contracts.py` 的 `validate_job_params`）：删除类必须限定范围
     （白名单或指定域名）；删域名必须填快照目录；添加模式必须有目标
     （新域名或指定域名首个）；`add_records` 服务端预检 `parse_add_record_spec`；
     上传重跑清单上限 2MB，存临时文件。
@@ -50,9 +46,9 @@
 
 ## 三、重设计约束
 
-- 后端路由与字段不随意改名；新增接口先加 `/api/v1`，旧 `/api` 保留兼容。
+- 后端路由与字段不随意改名；所有接口统一使用 `/api/v1`，破坏性变更同步更新契约、契约测试与前端调用。
 - 任何变更仍跑 `tools/verify.ps1`（单测、编译、Ruff、前端构建与冒烟）。
-  根目录 `cloudflare_dns_tool.py` 是本仓库自有的引擎模块，按项目独立维护并持续重构；改动后重跑契约测试与完整验证。
+  根目录 `cf_engine/` 是本仓库自有的引擎包，按项目独立维护并持续重构；改动后重跑契约测试与完整验证。
 - 重设计的新前端以上述后端契约为依据，单一前端，不再双轨。
 
 ## 四、重建记录（2026-10 单一前端已落地，本节与实现同步维护）
@@ -67,8 +63,8 @@ flowchart TB
         OP --> J[任务 进度头+verdict+清单]
     end
     subgraph 后端[FastAPI webui/backend]
-        API[/api/v1 + /api 兼容/] --> MGR[JobManager]
-        MGR --> ENG[engine_adapter→引擎 batch_*]
+        API[/api/v1] --> MGR[JobManager]
+        MGR --> ENG[engine_adapter→cf_engine 批量任务]
         API --> DB[(cf_web.db)]
     end
     前端 --> 后端

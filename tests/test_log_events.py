@@ -28,7 +28,7 @@ class LogEventsTest(unittest.TestCase):
             ),
             entry("=" * 70),
             entry("账号 acct-demo 下共 5 个域名"),
-            entry("[命令行指定域名] 目标域名数: 1, 匹配到账号内域名: 1"),
+            entry("[指定域名] 目标域名数: 1, 匹配到账号内域名: 1"),
             entry("  [INFO] 使用已有域名: example.com (zone_id=abc123)"),
             entry("  [DRY-ADD-RECORD] A 3 -> 1.2.3.4"),
             entry("    A 3 -> 1.2.3.4 (proxied)"),
@@ -42,7 +42,7 @@ class LogEventsTest(unittest.TestCase):
             [
                 "任务开始",
                 "账号域名",
-                "命令行指定域名",
+                "指定域名",
                 "使用已有域名",
                 "预演：添加记录",
                 "账号完成",

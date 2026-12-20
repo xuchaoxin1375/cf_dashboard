@@ -11,10 +11,35 @@ import time
 from threading import Lock
 from typing import Optional
 
+from pydantic import BaseModel
+
 from .. import engine_adapter
 from ..errors import NotFoundError
+from ..pagination import Page
 
 _CACHE_TTL = 30.0
+
+
+class ZoneItem(BaseModel):
+    name: str
+    status: str
+    id: str
+    name_servers: list[str]
+
+
+class ZoneListResponse(Page[ZoneItem]):
+    account: str
+
+
+class ZoneActivationCheckRequest(BaseModel):
+    account: str = ""
+    zone: str = ""
+
+
+class ZoneActivationCheckResponse(BaseModel):
+    account: str
+    zone: str
+    triggered: bool
 _cache: dict[str, tuple[float, list[dict]]] = {}
 _lock = Lock()
 
