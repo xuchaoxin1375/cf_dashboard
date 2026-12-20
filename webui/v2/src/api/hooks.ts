@@ -23,6 +23,7 @@ import {
 } from "../data/mock";
 import { fullName } from "../shared/names";
 import {
+  ApiError,
   apiGet,
   apiPatch,
   apiPost,
@@ -60,7 +61,10 @@ import type {
   ApiResumeUpload,
   ApiWhitelistUpload,
   ApiZone,
-  ApiZonesBatchResult,
+  ApiZoneBatchCreatePayload,
+  ApiZoneBatchItem,
+  ApiZoneBatchItemStatus,
+  ApiZoneBatchSnapshot,
   JobSubmitPayload,
 } from "./types";
 
@@ -507,56 +511,85 @@ export function useZones(account: string, enabled = true) {
   });
 }
 
-function mockCreateZones(payload: {
-  account: string;
-  domains: string[];
-  skipExisting: boolean;
-}): ApiZonesBatchResult {
-  const existing = new Set(
-    (zonesByAccount[payload.account] ?? []).map((zone) => zone.name),
+let mockZoneBatchSeq = 0;
+const mockZoneBatchTasks = new Map<string, ApiZoneBatchSnapshot>();
+
+function mockZoneBatchItem(
+  index: number,
+  domain: string,
+  status: ApiZoneBatchItemStatus,
+  patch: Partial<ApiZoneBatchItem> = {},
+): ApiZoneBatchItem {
+  const now = new Date().toISOString();
+  return {
+    index,
+    domain,
+    status,
+    message: "",
+    zone_id: "",
+    zone_status: "",
+    nameservers: [],
+    retryable: false,
+    error_kind: "",
+    attempts: 0,
+    retry_delay: 0,
+    retry_until: "",
+    retry_kind: "",
+    started_at: status === "queued" ? "" : now,
+    finished_at: status === "queued" ? "" : now,
+    elapsed_ms: 0,
+    ...patch,
+  };
+}
+
+function mockStartZoneBatchTask(
+  payload: ApiZoneBatchCreatePayload,
+): ApiZoneBatchSnapshot {
+  const existing = new Map(
+    (zonesByAccount[payload.account] ?? []).map((zone) => [zone.name, zone]),
   );
   const seen = new Set<string>();
-  const results: ApiZonesBatchResult["results"] = [];
+  const items: ApiZoneBatchItem[] = [];
   let created = 0;
   let skipped = 0;
   let failed = 0;
-  for (const domain of payload.domains) {
-    const name = domain.trim().toLowerCase();
+  for (const raw of payload.domains) {
+    const name = raw.trim().toLowerCase();
     if (!name) continue;
+    const index = items.length;
     if (seen.has(name)) {
       skipped += 1;
-      results.push({
-        domain: name,
-        status: "skipped",
-        zone_id: "",
-        zone_status: "",
-        nameservers: [],
-        message: "列表内重复，已跳过",
-      });
+      items.push(
+        mockZoneBatchItem(index, name, "skipped", {
+          message: "列表内重复，已跳过",
+        }),
+      );
       continue;
     }
     seen.add(name);
-    if (existing.has(name)) {
-      if (payload.skipExisting) {
+    const current = existing.get(name);
+    if (current) {
+      if (payload.skip_existing) {
         skipped += 1;
-        results.push({
-          domain: name,
-          status: "skipped",
-          zone_id: `mock-${name}`,
-          zone_status: "active",
-          nameservers: [`ns1.${name}`, `ns2.${name}`],
-          message: "域名已在该账号中，已跳过",
-        });
+        items.push(
+          mockZoneBatchItem(index, name, "skipped", {
+            message: "域名已在该账号中，已跳过",
+            zone_id: current.id,
+            zone_status: current.status,
+            nameservers: current.nameservers ?? [],
+          }),
+        );
       } else {
         failed += 1;
-        results.push({
-          domain: name,
-          status: "error",
-          zone_id: `mock-${name}`,
-          zone_status: "active",
-          nameservers: [`ns1.${name}`, `ns2.${name}`],
-          message: "域名已在该账号中",
-        });
+        items.push(
+          mockZoneBatchItem(index, name, "error", {
+            message: "域名已在该账号中",
+            zone_id: current.id,
+            zone_status: current.status,
+            nameservers: current.nameservers ?? [],
+            error_kind: "already_exists",
+          }),
+        );
       }
       continue;
     }
@@ -568,51 +601,170 @@ function mockCreateZones(payload: {
       nameservers: [`ns1.${name}`, `ns2.${name}`],
     };
     (zonesByAccount[payload.account] ??= []).push(zone);
-    results.push({
-      domain: name,
-      status: "created",
-      zone_id: zone.id,
-      zone_status: zone.status,
-      nameservers: zone.nameservers,
-      message: "已创建；请在注册商把 NS 改为下方地址",
-    });
+    items.push(
+      mockZoneBatchItem(index, name, "created", {
+        message: "已创建；请在注册商把 NS 改为下方地址",
+        zone_id: zone.id,
+        zone_status: zone.status,
+        nameservers: zone.nameservers,
+      }),
+    );
   }
-  return {
+  mockZoneBatchSeq += 1;
+  const now = new Date().toISOString();
+  const batchId = `zb-mock-${String(mockZoneBatchSeq).padStart(4, "0")}`;
+  const status =
+    failed > 0 ? (created + skipped > 0 ? "partial" : "failed") : "done";
+  const retryableFailed = items.filter(
+    (item) => item.status === "error" && item.retryable,
+  ).length;
+  const snapshot: ApiZoneBatchSnapshot = {
+    batch_id: batchId,
     account: payload.account,
-    results,
+    status,
+    phase: "finished",
+    params: {
+      workers: payload.workers,
+      interval: payload.interval,
+      max_retries: payload.max_retries,
+    },
+    skip_existing: payload.skip_existing,
+    total: items.length,
+    processed: created + skipped + failed,
     created,
     skipped,
     failed,
-    total: results.length,
+    cancelled: 0,
+    retryable_failed: retryableFailed,
+    queued: 0,
+    retrying: 0,
+    in_flight: [],
+    can_cancel: false,
+    can_continue: false,
+    can_retry: retryableFailed > 0,
+    items,
+    events: [
+      {
+        ts: now,
+        level: "info",
+        domain: "",
+        message: `任务已创建，共 ${items.length} 个域名`,
+      },
+      {
+        ts: now,
+        level: status === "done" ? "success" : "warning",
+        domain: "",
+        message: `模拟模式完成：创建 ${created}，跳过 ${skipped}，失败 ${failed}`,
+      },
+    ],
+    error: "",
+    started_at: now,
+    finished_at: now,
+    elapsed_ms: 0,
+    run_seq: 1,
+    create_total: created + failed,
+    create_done: created + failed,
+    create_elapsed_ms: 0,
   };
+  mockZoneBatchTasks.set(batchId, snapshot);
+  return snapshot;
 }
 
-export function useCreateZonesBatch() {
+function mockGetZoneBatchTask(batchId: string): ApiZoneBatchSnapshot {
+  const snapshot = mockZoneBatchTasks.get(batchId);
+  if (!snapshot) {
+    throw new ApiError(`批量建域任务不存在: ${batchId}`, 404);
+  }
+  return snapshot;
+}
+
+export function useStartZoneBatchTask() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (payload: {
-      account: string;
-      domains: string[];
-      skipExisting: boolean;
-    }): Promise<ApiZonesBatchResult> => {
-      if (USE_MOCK) return mockCreateZones(payload);
-      return apiPost<ApiZonesBatchResult>(
-        "/api/v1/zones/batch",
-        {
-          account: payload.account,
-          domains: payload.domains,
-          skip_existing: payload.skipExisting,
-        },
-        { timeoutMs: 300_000 },
+    mutationFn: async (
+      payload: ApiZoneBatchCreatePayload,
+    ): Promise<ApiZoneBatchSnapshot> => {
+      if (USE_MOCK) return mockStartZoneBatchTask(payload);
+      return apiPost<ApiZoneBatchSnapshot>(
+        "/api/v1/zones/batch-tasks",
+        payload,
+        { timeoutMs: 30_000 },
       );
     },
-    onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({
-        queryKey: ["zones", variables.account],
-      });
-      void queryClient.invalidateQueries({ queryKey: ["accounts"] });
+    onSuccess: (data) => {
+      queryClient.setQueryData(["zone-batch", data.batch_id], data);
     },
   });
+}
+
+export function useZoneBatchTask(batchId: string | null) {
+  return useQuery({
+    queryKey: ["zone-batch", batchId] as const,
+    queryFn: async ({ signal }): Promise<ApiZoneBatchSnapshot | null> => {
+      if (!batchId) return null;
+      if (USE_MOCK) return mockGetZoneBatchTask(batchId);
+      return apiGet<ApiZoneBatchSnapshot>(
+        `/api/v1/zones/batch-tasks/${encodeURIComponent(batchId)}`,
+        { signal },
+      );
+    },
+    enabled: Boolean(batchId),
+    retry: (failureCount, error) => {
+      if (error instanceof ApiError && error.status === 404) return false;
+      return failureCount < 2;
+    },
+    refetchInterval: (query) => {
+      const error = query.state.error;
+      if (error instanceof ApiError && error.status === 404) return false;
+      const data = query.state.data;
+      if (
+        data &&
+        ["pending", "running", "cancelling"].includes(data.status)
+      ) {
+        return 1_000;
+      }
+      return false;
+    },
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    staleTime: 300,
+  });
+}
+
+function useZoneBatchAction(endpoint: (batchId: string) => string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (batchId: string): Promise<ApiZoneBatchSnapshot> => {
+      if (USE_MOCK) {
+        return mockGetZoneBatchTask(batchId);
+      }
+      return apiPost<ApiZoneBatchSnapshot>(endpoint(batchId));
+    },
+    onSuccess: (data) => {
+      queryClient.setQueryData(["zone-batch", data.batch_id], data);
+    },
+  });
+}
+
+export function useCancelZoneBatchTask() {
+  return useZoneBatchAction(
+    (batchId) =>
+      `/api/v1/zones/batch-tasks/${encodeURIComponent(batchId)}/cancel`,
+  );
+}
+
+export function useContinueZoneBatchTask() {
+  return useZoneBatchAction(
+    (batchId) =>
+      `/api/v1/zones/batch-tasks/${encodeURIComponent(batchId)}/continue`,
+  );
+}
+
+export function useRetryZoneBatchTask() {
+  return useZoneBatchAction(
+    (batchId) =>
+      `/api/v1/zones/batch-tasks/${encodeURIComponent(batchId)}/retry`,
+  );
 }
 
 export function useZoneActivationCheck() {

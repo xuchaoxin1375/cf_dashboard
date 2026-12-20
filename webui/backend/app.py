@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import os
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 
 from .routers import (
     auth,
@@ -22,17 +23,40 @@ from .routers import (
     proxy,
     records,
     uploads,
+    zone_batches,
     zones,
 )
+
+
+def _validation_detail(exc: RequestValidationError) -> str:
+    """把 Pydantic 校验错误压成单行中文可读信息，保持 detail 为字符串。"""
+    parts: list[str] = []
+    for error in exc.errors()[:3]:
+        loc = ".".join(
+            str(part) for part in error.get("loc", ()) if part not in {"body", "query", "path"}
+        )
+        message = str(error.get("msg") or "格式错误")
+        parts.append(f"{loc}: {message}" if loc else message)
+    return "请求参数格式错误：" + "；".join(parts or ["请求体不合法"])
 
 
 def create_app(frontend: str = "") -> FastAPI:
     """构建 FastAPI 应用（测试与启动共用）。"""
     app = FastAPI(title="Cloudflare DNS WebUI")
 
+    @app.exception_handler(RequestValidationError)
+    async def request_validation_error_handler(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": _validation_detail(exc)},
+        )
+
     app.include_router(auth.router)
     app.include_router(meta.router)
     app.include_router(proxy.router)
+    app.include_router(zone_batches.router)
     app.include_router(zones.router)
     app.include_router(records.router)
     app.include_router(email_routing.router)

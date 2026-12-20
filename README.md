@@ -1,53 +1,39 @@
 # Cloudflare DNS Dashboard
 
-Cloudflare DNS WebUI：FastAPI 后端 + React/Vite 单工作台。项目从
-`scripts` 仓库的 `wp/woocommerce/woo_df/pys/cf_api` 拆分而来，原 Python 主脚本
-`cloudflare_dns_tool.py` 仍以副本形式保留在本仓库根目录，便于独立运行。
+Cloudflare DNS WebUI：FastAPI 后端 + React/Vite 单工作台，独立维护前端、后端、领域模块、测试与文档。根目录 `cloudflare_dns_tool.py` 是仓库自有的遗留引擎模块，存量任务与领域网关继续复用它；新能力按契约与领域模块实现，不直接向遗留引擎堆逻辑。
 
 ## 能力
 
 - 多账号、多域名 DNS 记录的查询、预览、批量更新、删除、导入与导出
-- 域名管理：账号级批量创建 zone、默认跳过已存在、查看/复制/导出 nameservers；顶栏账号与域名分开选择，账号需显式选中；侧栏“域名”二级菜单支持直接添加，默认不加载已有域名列表
+- 域名管理：账号级批量创建 zone、默认跳过已存在、查看/复制/导出 nameservers；批量建域为后台异步任务，支持并发与重试参数调整、真实进度、逐项状态、限流退避、取消、继续未处理项与重试失败项；顶栏账号与域名分开选择，账号需显式选中；侧栏“域名”二级菜单支持直接添加，默认不加载已有域名列表
 - 失败清单重跑、请求异常报告、任务进度与日志
 - 邮箱转发、跨账号查找、代理池与速度档位
 - 服务端分页与前端本地筛选/排序，桌面与窄屏布局
 
 ## 目录
 
-```text
-cf_dashboard/
-├─ cloudflare_dns_tool.py   # 引擎副本，来源见下节
-├─ start_web_ui.py          # FastAPI 启动入口
-├─ serve-webui.ps1          # Windows 后台服务管理
-├─ webui/
-│  ├─ backend/              # FastAPI 路由、任务与 SQLite
-│  ├─ v2/                   # React + TypeScript 前端
-│  ├─ drafts/               # 交互设计稿，静态 mock
-│  └─ *.md                  # 部署、使用、决策与优化记录
-├─ tests/                   # WebUI 后端契约与回归测试
-├─ tools/                   # 验证、冒烟与引擎同步脚本
-└─ WEBUI_LESSONS.md         # 设计约束与历史教训
-```
+| 路径 | 职责 |
+| --- | --- |
+| `cloudflare_dns_tool.py` | 仓库自有的遗留引擎模块，提供 Cloudflare API、DNS 与 zone 操作 |
+| `start_web_ui.py` | FastAPI 启动入口 |
+| `serve-webui.ps1` | Windows 后台服务管理 |
+| `webui/backend/` | FastAPI 路由、任务、领域模块与 SQLite |
+| `webui/v2/` | React + TypeScript 前端 |
+| `webui/drafts/` | 交互设计稿，静态 mock |
+| `webui/*.md` | 接口契约、功能清单、部署、使用与决策文档 |
+| `tests/` | WebUI 后端契约与回归测试 |
+| `tools/` | 验证与冒烟脚本 |
+| `WEBUI_LESSONS.md` | 设计约束与历史教训 |
 
-## 引擎副本
+实时文件列表可用 `tree`、`ls` 或 `fd` 查看。
 
-`cloudflare_dns_tool.py` 是 scripts 仓库同名文件的**逐字副本**，拆分时版本为
-`20260929`。本仓库的 `webui/backend/engine_adapter.py` 直接加载根目录这份副本。
+## 遗留引擎模块
 
-升级引擎时从 scripts 仓库同步，不要在本仓库单独改引擎实现：
+`cloudflare_dns_tool.py` 是本仓库自有的遗留引擎模块，版本标识见文件内 `VERSION`。本项目按独立项目维护，不要求它与外部仓库保持逐字同步。
 
-```powershell
-powershell -File tools/sync-engine.ps1 -Source <scripts-repo>/wp/woocommerce/woo_df/pys/cf_api/cloudflare_dns_tool.py
-```
-
-只检查是否漂移、不写入：
-
-```powershell
-powershell -File tools/sync-engine.ps1 -Source <scripts-repo>/wp/woocommerce/woo_df/pys/cf_api/cloudflare_dns_tool.py -Check
-```
-
-同步后执行 `tools/verify.ps1 -SkipVisual`，确认后端契约仍然通过。引擎副本保留上游的
-默认配置路径；启动时建议显式传 `-Config` 或设置 `CF_CONFIG_PATH`。
+- 存量任务继续经 `webui/backend/engine_adapter.py` 调用引擎既有方法。
+- 新能力先按 [webui/API_CONTRACT.md](webui/API_CONTRACT.md) 定义契约与契约测试，再由领域模块（如 `webui/backend/zone_batches/`）通过网关封装引擎调用，不在路由或旧服务层继续堆逻辑。
+- 引擎保留原 CLI 的默认配置路径；启动时建议显式传 `-Config` 或设置 `CF_CONFIG_PATH`。
 
 ## 环境
 
@@ -108,7 +94,7 @@ powershell -File tools/verify.ps1               # 追加 Playwright 浏览器验
 python -m unittest tests.test_webui tests.test_webui_extra tests.test_db_migrate `
   tests.test_records_api tests.test_find_scan tests.test_log_events `
   tests.test_webui_api_paths tests.test_webui_email_routing tests.test_webui_proxy `
-  tests.test_zones_api
+  tests.test_zones_api tests.test_zone_batch_tasks
 ```
 
 浏览器验收需要安装开发依赖与 Chromium：
@@ -121,6 +107,8 @@ python -m playwright install chromium
 ## 文档
 
 - [webui/README.md](webui/README.md)：架构、接口与启动方式
+- [webui/API_CONTRACT.md](webui/API_CONTRACT.md)：后端 API 契约与批量建域任务状态模型
+- [webui/FEATURES.md](webui/FEATURES.md)：独立项目功能清单与批量建域功能点
 - [webui/DEPLOY.md](webui/DEPLOY.md)：依赖、首次部署、升级与排障
 - [webui/USAGE.md](webui/USAGE.md)：页面操作
 - [webui/DECISIONS.md](webui/DECISIONS.md)：关键决策
@@ -133,15 +121,14 @@ python -m playwright install chromium
 
 - 配置文件 `cf_config.csv` / `cf_config.json`、`cf_web.db`、日志、导出与快照目录均不入库。
 - 页面口令走请求头 `X-Auth-Token`；401 时页面显示访问口令输入框，成功后写入浏览器 `localStorage`。登录后可在顶栏修改口令，新口令以 PBKDF2 哈希写入 `%LOCALAPPDATA%\cf_dashboard\auth.json`（仓库外，不存明文）。命令行口令不会写入日志，`-Status` 的进程命令行会对 `--password` 脱敏。
-- 账号、域名与业务数据示例统一使用 `example.com` 等保留域名与 RFC 5737 文档地址；引擎副本保留上游的帮助示例。
+- 账号、域名与业务数据示例统一使用 `example.com` 等保留域名与 RFC 5737 文档地址；遗留引擎模块保留其原有帮助示例。
 - 生产使用前请确认配置文件的存放位置与访问权限；漏洞报告方式见 [SECURITY.md](SECURITY.md)。
 
 ## 许可证
 
 Apache License 2.0，版权归 `xuchaoxin1375`，详见 [LICENSE](LICENSE)。
 
-## 与 scripts 仓库的关系
+## 项目边界
 
-- 本仓库负责 WebUI 与引擎副本；scripts 仓库保留 CLI、引擎测试与其他工具。
-- 引擎公共 API 变化会影响本仓库，修改 scripts 侧引擎后应同步副本并重跑本仓库测试。
-- 本仓库不反向修改 scripts 仓库；跨仓库变更分别提交。
+- 本仓库独立维护 WebUI、领域模块、测试与文档，不依赖其他仓库的同步流程。
+- 历史背景：项目最初从 `scripts` 仓库拆分而来；`cloudflare_dns_tool.py` 作为遗留引擎保留在本仓库，可随本仓库独立演进。

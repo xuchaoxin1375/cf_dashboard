@@ -13,22 +13,118 @@ export type ApiZone = {
   name_servers?: string[];
 };
 
-export type ApiZoneCreateResult = {
+export type ApiZoneBatchTaskStatus =
+  | "pending"
+  | "running"
+  | "cancelling"
+  | "done"
+  | "partial"
+  | "failed"
+  | "cancelled";
+
+export type ApiZoneBatchPhase =
+  | "queued"
+  | "checking_existing"
+  | "creating"
+  | "cancelling"
+  | "finished";
+
+export type ApiZoneBatchItemStatus =
+  | "queued"
+  | "in_flight"
+  | "retrying"
+  | "created"
+  | "skipped"
+  | "error"
+  | "cancelled";
+
+export type ApiZoneBatchErrorKind =
+  | ""
+  | "invalid_domain"
+  | "already_exists"
+  | "rate_limit"
+  | "server_error"
+  | "network_error"
+  | "cancelled"
+  | "manual";
+
+export type ApiZoneBatchRetryKind =
+  | ""
+  | "rate_limit"
+  | "server_error"
+  | "network_error";
+
+export type ApiZoneBatchParams = {
+  workers: number;
+  interval: number;
+  max_retries: number;
+};
+
+export type ApiZoneBatchItem = {
+  index: number;
   domain: string;
-  status: string;
+  status: ApiZoneBatchItemStatus;
+  message: string;
   zone_id: string;
   zone_status: string;
   nameservers: string[];
+  retryable: boolean;
+  error_kind: ApiZoneBatchErrorKind;
+  attempts: number;
+  retry_delay: number;
+  retry_until: string;
+  retry_kind: ApiZoneBatchRetryKind;
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+};
+
+export type ApiZoneBatchEvent = {
+  ts: string;
+  level: "info" | "success" | "warning" | "error" | string;
+  domain: string;
   message: string;
 };
 
-export type ApiZonesBatchResult = {
+export type ApiZoneBatchSnapshot = {
+  batch_id: string;
   account: string;
-  results: ApiZoneCreateResult[];
+  status: ApiZoneBatchTaskStatus;
+  phase: ApiZoneBatchPhase;
+  params: ApiZoneBatchParams;
+  skip_existing: boolean;
+  total: number;
+  processed: number;
   created: number;
   skipped: number;
   failed: number;
-  total: number;
+  cancelled: number;
+  retryable_failed: number;
+  queued: number;
+  retrying: number;
+  in_flight: string[];
+  can_cancel: boolean;
+  can_continue: boolean;
+  can_retry: boolean;
+  items: ApiZoneBatchItem[];
+  events: ApiZoneBatchEvent[];
+  error: string;
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+  run_seq: number;
+  create_total: number;
+  create_done: number;
+  create_elapsed_ms: number;
+};
+
+export type ApiZoneBatchCreatePayload = {
+  account: string;
+  domains: string[];
+  skip_existing: boolean;
+  workers: number;
+  interval: number;
+  max_retries: number;
 };
 
 export type ApiRecord = {

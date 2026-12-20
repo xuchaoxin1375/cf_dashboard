@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 
 ROOT = os.path.dirname(
@@ -423,6 +424,582 @@ def main() -> None:
             and not stopped_early,
         }
 
+    zone_batch_state = {
+        "seq": 0,
+        "tasks": {},
+        "scenario": "normal",
+        "missing": set(),
+        "actions": [],
+    }
+
+    def zb_iso(offset: float = 0.0) -> str:
+        return (datetime.now(timezone.utc) + timedelta(seconds=offset)).isoformat(
+            timespec="milliseconds"
+        )
+
+    def zb_item(index: int, domain: str, **patch) -> dict:
+        item = {
+            "index": index,
+            "domain": domain,
+            "status": "queued",
+            "message": "",
+            "zone_id": "",
+            "zone_status": "",
+            "nameservers": [],
+            "retryable": False,
+            "error_kind": "",
+            "attempts": 0,
+            "retry_delay": 0.0,
+            "retry_until": "",
+            "retry_kind": "",
+            "started_at": "",
+            "finished_at": "",
+            "elapsed_ms": 0,
+        }
+        item.update(patch)
+        return item
+
+    def zb_event(task: dict, level: str, message: str, domain: str = "") -> None:
+        task["events"].append(
+            {"ts": zb_iso(), "level": level, "domain": domain, "message": message}
+        )
+
+    def zb_counts(items: list[dict]) -> dict:
+        return {
+            "created": sum(1 for it in items if it["status"] == "created"),
+            "skipped": sum(1 for it in items if it["status"] == "skipped"),
+            "failed": sum(1 for it in items if it["status"] == "error"),
+            "cancelled": sum(1 for it in items if it["status"] == "cancelled"),
+            "queued": sum(1 for it in items if it["status"] == "queued"),
+            "retrying": sum(1 for it in items if it["status"] == "retrying"),
+            "retryable_failed": sum(
+                1 for it in items if it["status"] == "error" and it["retryable"]
+            ),
+            "processed": sum(
+                1
+                for it in items
+                if it["status"] in {"created", "skipped", "error", "cancelled"}
+            ),
+        }
+
+    def zb_assign_zone(item: dict, *, create: bool = False) -> None:
+        domain = item["domain"]
+        zone = next((z for z in ZONES["items"] if z["name"] == domain), None)
+        if zone is None and create:
+            zone = {
+                "name": domain,
+                "status": "pending",
+                "id": f"z{len(ZONES['items']) + 1}",
+                "name_servers": [f"ns1.{domain}", f"ns2.{domain}"],
+            }
+            ZONES["items"].append(zone)
+            ZONES["total"] = len(ZONES["items"])
+        if zone is not None:
+            item["zone_id"] = zone["id"]
+            item["zone_status"] = zone["status"]
+            item["nameservers"] = list(zone.get("name_servers") or [])
+
+    def zb_snapshot(task: dict) -> dict:
+        items = task["items"]
+        counts = zb_counts(items)
+        status = task["status"]
+        terminal = status in {"done", "partial", "failed", "cancelled"}
+        return {
+            "batch_id": task["batch_id"],
+            "account": task["account"],
+            "status": status,
+            "phase": task["phase"],
+            "params": dict(task["params"]),
+            "skip_existing": task["skip_existing"],
+            "total": len(items),
+            **counts,
+            "in_flight": [
+                it["domain"]
+                for it in items
+                if it["status"] in {"in_flight", "retrying"}
+            ],
+            "can_cancel": status in {"pending", "running"},
+            "can_continue": terminal
+            and any(it["status"] in {"queued", "cancelled"} for it in items),
+            "can_retry": terminal
+            and any(it["status"] == "error" and it["retryable"] for it in items),
+            "items": [
+                {**it, "nameservers": list(it["nameservers"])} for it in items
+            ],
+            "events": [dict(event) for event in task["events"]],
+            "error": task["error"],
+            "started_at": task["started_at"],
+            "finished_at": task["finished_at"],
+            "elapsed_ms": task["elapsed_ms"],
+            "run_seq": task["run_seq"],
+            "create_total": task["create_total"],
+            "create_done": task["create_done"],
+            "create_elapsed_ms": task["create_elapsed_ms"],
+        }
+
+    def zb_reset_item(item: dict) -> None:
+        item.update(
+            status="queued",
+            message="",
+            zone_id="",
+            zone_status="",
+            nameservers=[],
+            retryable=False,
+            error_kind="",
+            attempts=0,
+            retry_delay=0.0,
+            retry_until="",
+            retry_kind="",
+            started_at="",
+            finished_at="",
+            elapsed_ms=0,
+        )
+
+    def zb_finish_task(task: dict, status: str, summary: str) -> None:
+        counts = zb_counts(task["items"])
+        task["status"] = status
+        task["phase"] = "finished"
+        task["finished_at"] = zb_iso()
+        level = (
+            "success"
+            if status == "done"
+            else ("error" if status == "failed" else "warning")
+        )
+        zb_event(task, level, summary)
+        task["_last_counts"] = counts
+
+    def zb_progress(task: dict) -> None:
+        if task["status"] in {"done", "partial", "failed", "cancelled"}:
+            return
+        items = task["items"]
+        scenario = task["_scenario"]
+        if task["_cancel_requested"]:
+            for it in items:
+                if it["status"] == "queued":
+                    it.update(
+                        status="cancelled",
+                        message="任务已取消，未执行",
+                        started_at="",
+                        finished_at=zb_iso(),
+                    )
+                elif it["status"] in {"in_flight", "retrying"}:
+                    it.update(
+                        status="cancelled",
+                        message="已取消：请求未完成",
+                        retryable=False,
+                        retry_delay=0.0,
+                        retry_until="",
+                        retry_kind="",
+                        finished_at=zb_iso(),
+                    )
+            counts = zb_counts(items)
+            task["create_done"] = task["create_total"]
+            zb_finish_task(
+                task,
+                "cancelled",
+                f"任务已取消：创建 {counts['created']}，跳过 {counts['skipped']}，"
+                f"失败 {counts['failed']}，已取消 {counts['cancelled']}；已创建的域名保留在账号中",
+            )
+            return
+
+        if scenario == "hold":
+            if task["_continued"]:
+                for it in items:
+                    if it["status"] == "queued":
+                        zb_assign_zone(it, create=True)
+                        it.update(
+                            status="created",
+                            message="已创建；请在注册商把 NS 改为下方地址",
+                            started_at=zb_iso(),
+                            finished_at=zb_iso(),
+                            elapsed_ms=800,
+                        )
+                        zb_event(
+                            task,
+                            "success",
+                            f"已创建（Zone {it['zone_id']}，状态 pending）",
+                            it["domain"],
+                        )
+                counts = zb_counts(items)
+                task["run_seq"] += 1
+                task["elapsed_ms"] += 900
+                task["create_total"] = 1
+                task["create_done"] = 1
+                task["create_elapsed_ms"] = 800
+                zb_finish_task(
+                    task,
+                    "done" if counts["failed"] == 0 else "partial",
+                    f"建域完成：创建 {counts['created']}，跳过 {counts['skipped']}，失败 0",
+                )
+                return
+            if not task["_started"]:
+                task["_started"] = True
+                task["status"] = "running"
+                task["phase"] = "creating"
+                task["run_seq"] = 1
+                task["started_at"] = zb_iso()
+                params = task["params"]
+                zb_event(
+                    task,
+                    "info",
+                    f"开始创建 {len(items)} 个域名（并发 {params['workers']}，"
+                    f"间隔 {params['interval']:g} 秒，最大重试 {params['max_retries']} 次）",
+                )
+                zb_event(task, "info", "正在读取账号已有域名，预判已存在项…")
+                first_done = False
+                for it in items:
+                    if it["status"] != "queued":
+                        continue
+                    if not first_done:
+                        first_done = True
+                        zb_assign_zone(it, create=True)
+                        it.update(
+                            status="created",
+                            message="已创建；请在注册商把 NS 改为下方地址",
+                            started_at=zb_iso(),
+                            finished_at=zb_iso(),
+                            elapsed_ms=1100,
+                        )
+                        zb_event(
+                            task,
+                            "success",
+                            f"已创建（Zone {it['zone_id']}，状态 pending）",
+                            it["domain"],
+                        )
+                    else:
+                        it.update(
+                            status="retrying",
+                            message="触发 Cloudflare 限流：2 秒后重试（第 1/5 次）",
+                            retryable=True,
+                            attempts=1,
+                            retry_delay=2.0,
+                            retry_until=zb_iso(2),
+                            retry_kind="rate_limit",
+                            started_at=zb_iso(),
+                            elapsed_ms=1400,
+                        )
+                        zb_event(
+                            task,
+                            "warning",
+                            "触发 Cloudflare 限流，2 秒后重试（第 1/5 次）",
+                            it["domain"],
+                        )
+                task["create_total"] = 2
+                task["create_done"] = 1
+                task["create_elapsed_ms"] = 1400
+                task["elapsed_ms"] = 2400
+            return
+
+        if scenario == "retry":
+            if task["_retry_requested"]:
+                task["_retry_requested"] = False
+                for it in items:
+                    if it["status"] == "queued":
+                        if it["domain"].startswith("rate"):
+                            zb_assign_zone(it, create=True)
+                            it.update(
+                                status="created",
+                                message="已创建；请在注册商把 NS 改为下方地址",
+                                started_at=zb_iso(),
+                                finished_at=zb_iso(),
+                                elapsed_ms=900,
+                            )
+                            zb_event(
+                                task,
+                                "success",
+                                f"已创建（Zone {it['zone_id']}，状态 pending）",
+                                it["domain"],
+                            )
+                        else:
+                            it.update(
+                                status="error",
+                                message="HTTP 400, API 请求失败: invalid domain request",
+                                error_kind="manual",
+                                retryable=False,
+                                started_at=zb_iso(),
+                                finished_at=zb_iso(),
+                                elapsed_ms=400,
+                            )
+                counts = zb_counts(items)
+                task["run_seq"] += 1
+                task["elapsed_ms"] = task["elapsed_ms"] + 700
+                task["create_total"] = counts["created"] + counts["failed"]
+                task["create_done"] = task["create_total"]
+                task["create_elapsed_ms"] = 700
+                status = (
+                    "done"
+                    if counts["failed"] == 0
+                    else ("partial" if counts["created"] + counts["skipped"] > 0 else "failed")
+                )
+                zb_finish_task(
+                    task,
+                    status,
+                    f"建域部分完成：创建 {counts['created']}，跳过 {counts['skipped']}，"
+                    f"失败 {counts['failed']}；其中 {counts['retryable_failed']} 项可重试",
+                )
+                return
+            if not task["_started"]:
+                task["_started"] = True
+                task["status"] = "running"
+                task["phase"] = "creating"
+                task["run_seq"] = 1
+                task["started_at"] = zb_iso()
+                for index, it in enumerate(items):
+                    if index == 0:
+                        it.update(
+                            status="error",
+                            message="HTTP 429: rate limit exceeded",
+                            retryable=True,
+                            error_kind="rate_limit",
+                            attempts=5,
+                            started_at=zb_iso(),
+                            finished_at=zb_iso(),
+                            elapsed_ms=4200,
+                        )
+                        zb_event(
+                            task,
+                            "warning",
+                            "触发 Cloudflare 限流，2.0 秒后重试（第 1/5 次）",
+                            it["domain"],
+                        )
+                    else:
+                        it.update(
+                            status="error",
+                            message="HTTP 400, API 请求失败: invalid domain request",
+                            error_kind="manual",
+                            retryable=False,
+                            started_at=zb_iso(),
+                            finished_at=zb_iso(),
+                            elapsed_ms=400,
+                        )
+                counts = zb_counts(items)
+                task["elapsed_ms"] = 4600
+                task["create_total"] = len(items)
+                task["create_done"] = len(items)
+                task["create_elapsed_ms"] = 4500
+                zb_finish_task(
+                    task,
+                    "failed",
+                    f"建域失败：创建 {counts['created']}，跳过 {counts['skipped']}，失败 {counts['failed']}",
+                )
+            return
+
+        # normal 场景：预检并创建，直接收敛到终态供结果页断言。
+        if not task["_started"]:
+            task["_started"] = True
+            task["status"] = "running"
+            task["phase"] = "checking_existing"
+            task["run_seq"] = 1
+            task["started_at"] = zb_iso()
+            params = task["params"]
+            zb_event(
+                task,
+                "info",
+                f"开始创建 {len(items)} 个域名（并发 {params['workers']}，"
+                f"间隔 {params['interval']:g} 秒，最大重试 {params['max_retries']} 次）",
+            )
+            existing = {z["name"]: z for z in ZONES["items"]}
+            created_count = 0
+            for it in items:
+                if it["status"] != "queued":
+                    continue
+                if it["domain"] in existing:
+                    zone = existing[it["domain"]]
+                    if task["skip_existing"]:
+                        it.update(
+                            status="skipped",
+                            message="域名已在该账号中，已跳过",
+                            zone_id=zone["id"],
+                            zone_status=zone["status"],
+                            nameservers=list(zone.get("name_servers") or []),
+                            started_at="",
+                            finished_at=zb_iso(),
+                        )
+                        zb_event(task, "info", "已存在，已跳过", it["domain"])
+                    else:
+                        it.update(
+                            status="error",
+                            message="域名已在该账号中",
+                            error_kind="already_exists",
+                            retryable=False,
+                            zone_id=zone["id"],
+                            zone_status=zone["status"],
+                            nameservers=list(zone.get("name_servers") or []),
+                            started_at="",
+                            finished_at=zb_iso(),
+                        )
+                        zb_event(task, "error", "域名已在该账号中", it["domain"])
+                else:
+                    created_count += 1
+                    zb_assign_zone(it, create=True)
+                    it.update(
+                        status="created",
+                        message="已创建；请在注册商把 NS 改为下方地址",
+                        started_at=zb_iso(),
+                        finished_at=zb_iso(),
+                        elapsed_ms=1100,
+                    )
+                    zb_event(
+                        task,
+                        "success",
+                        f"已创建（Zone {it['zone_id']}，状态 pending）",
+                        it["domain"],
+                    )
+            counts = zb_counts(items)
+            if counts["failed"] > 0 and counts["created"] + counts["skipped"] == 0:
+                status = "failed"
+            elif counts["failed"] > 0:
+                status = "partial"
+            else:
+                status = "done"
+            task["elapsed_ms"] = 1400
+            task["create_total"] = created_count
+            task["create_done"] = created_count
+            task["create_elapsed_ms"] = 1100
+            summary = (
+                f"建域完成：创建 {counts['created']}，跳过 {counts['skipped']}，失败 0"
+                if status == "done"
+                else f"建域部分完成：创建 {counts['created']}，跳过 {counts['skipped']}，失败 {counts['failed']}"
+            )
+            zb_finish_task(task, status, summary)
+
+    def zb_api(method: str, path: str, request) -> tuple[int, dict]:
+        prefix = "/api/v1/zones/batch-tasks"
+        tail = path[len(prefix):].strip("/")
+        parts = [part for part in tail.split("/") if part]
+        batch_id = parts[0] if parts else ""
+        action = parts[1] if len(parts) > 1 else ""
+        if method == "POST" and not parts:
+            payload = json.loads(request.post_data or "{}")
+            scenario = zone_batch_state["scenario"]
+            zone_batch_state["scenario"] = "normal"
+            zone_batch_state["seq"] += 1
+            batch_id = f"zb-{zone_batch_state['seq']:04d}"
+            items: list[dict] = []
+            seen: set[str] = set()
+            for raw in payload.get("domains") or []:
+                domain = str(raw).strip().lower()
+                if not domain or domain in seen:
+                    continue
+                seen.add(domain)
+                items.append(zb_item(len(items), domain))
+            task = {
+                "batch_id": batch_id,
+                "account": str(payload.get("account") or "t1"),
+                "params": {
+                    "workers": int(payload.get("workers", 2)),
+                    "interval": float(payload.get("interval", 0.5)),
+                    "max_retries": int(payload.get("max_retries", 5)),
+                },
+                "skip_existing": bool(payload.get("skip_existing", True)),
+                "items": items,
+                "events": [],
+                "status": "pending",
+                "phase": "queued",
+                "error": "",
+                "started_at": "",
+                "finished_at": "",
+                "elapsed_ms": 0,
+                "run_seq": 0,
+                "create_total": 0,
+                "create_done": 0,
+                "create_elapsed_ms": 0,
+                "_scenario": scenario,
+                "_started": False,
+                "_cancel_requested": False,
+                "_retry_requested": False,
+                "_continued": False,
+            }
+            zb_event(task, "info", f"任务已创建，共 {len(items)} 个域名")
+            zone_batch_state["tasks"][batch_id] = task
+            return 200, zb_snapshot(task)
+        if not batch_id or batch_id in zone_batch_state["missing"]:
+            return 404, {"detail": f"批量建域任务不存在: {batch_id}"}
+        task = zone_batch_state["tasks"].get(batch_id)
+        if task is None:
+            return 404, {"detail": f"批量建域任务不存在: {batch_id}"}
+        if method == "GET" and not action:
+            zb_progress(task)
+            return 200, zb_snapshot(task)
+        if method == "POST" and action in {"cancel", "continue", "retry"}:
+            zone_batch_state["actions"].append((batch_id, action))
+            items = task["items"]
+            if action == "cancel":
+                if task["status"] not in {"pending", "running", "cancelling"}:
+                    return 409, {"detail": "任务已结束，不能取消"}
+                if task["status"] != "cancelling":
+                    task["_cancel_requested"] = True
+                    task["status"] = "cancelling"
+                    task["phase"] = "cancelling"
+                    zb_event(
+                        task,
+                        "warning",
+                        "已请求取消，等待进行中的请求返回；已创建的域名会保留",
+                    )
+                return 200, zb_snapshot(task)
+            if action == "continue":
+                if task["status"] in {"pending", "running", "cancelling"}:
+                    return 409, {"detail": "任务仍在运行，不能继续"}
+                targets = [
+                    it for it in items if it["status"] in {"queued", "cancelled"}
+                ]
+                if not targets:
+                    return 409, {"detail": "没有未处理的域名"}
+                for it in targets:
+                    zb_reset_item(it)
+                task.update(
+                    status="pending",
+                    phase="queued",
+                    error="",
+                    finished_at="",
+                    create_total=0,
+                    create_done=0,
+                    create_elapsed_ms=0,
+                    _cancel_requested=False,
+                    _retry_requested=False,
+                    _continued=True,
+                    _started=True,
+                )
+                params = task["params"]
+                zb_event(
+                    task,
+                    "info",
+                    f"继续处理剩余 {len(targets)} 个域名（并发 {params['workers']}，"
+                    f"间隔 {params['interval']:g} 秒，最大重试 {params['max_retries']} 次）",
+                )
+                return 200, zb_snapshot(task)
+            if task["status"] in {"pending", "running", "cancelling"}:
+                return 409, {"detail": "任务仍在运行，不能重试"}
+            targets = [
+                it
+                for it in items
+                if it["status"] == "error" and it["retryable"]
+            ]
+            if not targets:
+                return 409, {"detail": "没有可重试的失败项"}
+            for it in targets:
+                zb_reset_item(it)
+            task.update(
+                status="pending",
+                phase="queued",
+                error="",
+                finished_at="",
+                create_total=0,
+                create_done=0,
+                create_elapsed_ms=0,
+                _retry_requested=True,
+                _cancel_requested=False,
+            )
+            params = task["params"]
+            zb_event(
+                task,
+                "info",
+                f"重试 {len(targets)} 个可重试失败项（并发 {params['workers']}，"
+                f"间隔 {params['interval']:g} 秒，最大重试 {params['max_retries']} 次）",
+            )
+            return 200, zb_snapshot(task)
+        return 404, {"detail": f"not mocked: {method} {path}"}
+
     def api(route) -> None:
         request = route.request
         parsed = urlparse(request.url)
@@ -496,87 +1073,15 @@ def main() -> None:
             body = meta_state
         elif path.endswith("/api/v1/accounts"):
             body = ACCOUNTS
-        elif path.endswith("/api/v1/zones/batch") and method == "POST":
-            payload = json.loads(request.post_data or "{}")
-            domains = [
-                str(item).strip().lower()
-                for item in payload.get("domains") or []
-                if str(item).strip()
-            ]
-            skip_existing = bool(payload.get("skip_existing", True))
-            existing = {zone["name"]: zone for zone in ZONES["items"]}
-            seen: set[str] = set()
-            results = []
-            created = skipped = failed = 0
-            for domain in domains:
-                if domain in seen:
-                    skipped += 1
-                    results.append(
-                        {
-                            "domain": domain,
-                            "status": "skipped",
-                            "zone_id": "",
-                            "zone_status": "",
-                            "nameservers": [],
-                            "message": "列表内重复，已跳过",
-                        }
-                    )
-                    continue
-                seen.add(domain)
-                if domain in existing:
-                    zone = existing[domain]
-                    if skip_existing:
-                        skipped += 1
-                        results.append(
-                            {
-                                "domain": domain,
-                                "status": "skipped",
-                                "zone_id": zone["id"],
-                                "zone_status": zone["status"],
-                                "nameservers": zone.get("name_servers", []),
-                                "message": "域名已在该账号中，已跳过",
-                            }
-                        )
-                    else:
-                        failed += 1
-                        results.append(
-                            {
-                                "domain": domain,
-                                "status": "error",
-                                "zone_id": zone["id"],
-                                "zone_status": zone["status"],
-                                "nameservers": zone.get("name_servers", []),
-                                "message": "域名已在该账号中",
-                            }
-                        )
-                    continue
-                zone = {
-                    "name": domain,
-                    "status": "pending",
-                    "id": f"z{len(ZONES['items']) + 1}",
-                    "name_servers": [f"ns1.{domain}", f"ns2.{domain}"],
-                }
-                ZONES["items"].append(zone)
-                ZONES["total"] = len(ZONES["items"])
-                created += 1
-                results.append(
-                    {
-                        "domain": domain,
-                        "status": "created",
-                        "zone_id": zone["id"],
-                        "zone_status": "pending",
-                        "nameservers": zone["name_servers"],
-                        "message": "已创建；请在注册商把 NS 改为下方地址",
-                    }
+        elif path.startswith("/api/v1/zones/batch-tasks"):
+            status_code, body = zb_api(method, path, request)
+            if status_code != 200:
+                route.fulfill(
+                    status=status_code,
+                    content_type="application/json",
+                    body=json.dumps(body),
                 )
-            body = {
-                "account": payload.get("account", "t1"),
-                "results": results,
-                "created": created,
-                "skipped": skipped,
-                "failed": failed,
-                "total": len(results),
-            }
+                return
         elif path.endswith("/api/v1/zones"):
             body = ZONES
         elif path.endswith("/api/v1/records/refresh") and method == "POST":
@@ -1892,16 +2397,26 @@ def main() -> None:
                 raise AssertionError("域名管理页未显示 nameservers")
             page.locator("[data-add-zone]").click()
             page.wait_for_selector(".zone-add-modal", timeout=10_000)
+            param_inputs = page.locator(".zone-params-grid input")
+            if (
+                param_inputs.nth(0).input_value() != "2"
+                or param_inputs.nth(1).input_value() != "0.5"
+                or param_inputs.nth(2).input_value() != "5"
+            ):
+                raise AssertionError("批量建域默认执行参数不符合保守档位")
             page.locator(".zone-add-modal textarea").fill(
                 "new.example.org\nexample.com"
             )
+            zone_batch_state["scenario"] = "normal"
             page.locator('.zone-add-modal button[type="submit"]').click()
-            page.wait_for_selector(".zone-result-table", timeout=10_000)
+            page.wait_for_selector(".zone-batch-body.is-result", timeout=10_000)
             result_text = page.locator(".zone-add-modal").inner_text()
             if "创建 1" not in result_text or "跳过 1" not in result_text:
                 raise AssertionError(f"建域结果汇总异常: {result_text[:300]}")
             if "ns1.new.example.org" not in result_text:
                 raise AssertionError("建域结果未显示新 nameservers")
+            if "并发 2" not in result_text or "请求间隔 0.5 秒" not in result_text:
+                raise AssertionError("建域结果未保留执行参数展示")
             page.screenshot(path=os.path.join(shots, "zones_add_1440.png"))
             page.locator(".zone-add-modal").get_by_role(
                 "button", name="完成", exact=True
@@ -2345,59 +2860,99 @@ def main() -> None:
                     timeout=10_000,
                 )
 
-                # 批量建域执行中。
-                hold_paths.add("/api/v1/zones/batch")
+                # 批量建域执行中：真实进度、并发参数、当前项与限流退避；取消后继续完成。
                 loading.locator("[data-add-zone]").click()
                 loading.wait_for_selector(".zone-add-modal", timeout=10_000)
                 loading.locator(".zone-add-modal textarea").fill(
                     "new.example.org\nnew2.example.org"
                 )
+                zone_batch_state["scenario"] = "hold"
                 loading.locator('.zone-add-modal button[type="submit"]').click()
-                loading.wait_for_selector(".zone-busy-panel", timeout=10_000)
+                loading.wait_for_selector(".zone-batch-body.is-running", timeout=10_000)
+                loading.wait_for_selector(".zone-batch-chip.is-retrying", timeout=10_000)
                 busy_text = loading.locator(".zone-add-modal").inner_text()
-                if "正在创建 2 个域名" not in busy_text or "已等待" not in busy_text:
-                    raise AssertionError(f"建域执行中状态文案缺失: {busy_text[:200]}")
-                if loading.locator(".zone-busy-item").count() != 2:
-                    raise AssertionError("建域执行中未显示待处理域名清单")
+                if "正在创建域名" not in busy_text or "已用时" not in busy_text:
+                    raise AssertionError(f"建域执行中状态文案缺失: {busy_text[:300]}")
+                params_text = loading.locator(".zone-batch-params").inner_text()
                 if (
-                    loading.locator(
-                        ".zone-add-modal .progress-track.indeterminate"
-                    ).count()
-                    != 1
+                    "并发 2" not in params_text
+                    or "请求间隔 0.5 秒" not in params_text
+                    or "最大重试 5 次" not in params_text
                 ):
-                    raise AssertionError("建域执行中缺少不确定进度条")
-                if not loading.locator('.zone-add-modal button[type="submit"]').is_disabled():
-                    raise AssertionError("建域执行中提交按钮应禁用")
+                    raise AssertionError(f"建域执行中未展示执行参数: {params_text}")
+                counts_text = loading.locator(".zone-batch-counts").inner_text()
+                if "已处理" not in counts_text or "进行中" not in counts_text:
+                    raise AssertionError(f"建域执行中计数不完整: {counts_text}")
+                chips = loading.locator(".zone-batch-chip")
+                if chips.count() != 1 or "new2.example.org" not in chips.first.inner_text():
+                    raise AssertionError("正在处理区域未显示当前域名")
+                chip_text = chips.first.inner_text()
+                if "重试" not in chip_text:
+                    raise AssertionError(f"限流退避项缺少重试提示: {chip_text}")
+                active_note = loading.locator(".zone-batch-retry-note").inner_text()
+                if "限流" not in active_note or "退避重试" not in active_note:
+                    raise AssertionError(f"缺少限流退避说明: {active_note}")
+                table_text = loading.locator(".zone-batch-table").inner_text()
+                if "已创建" not in table_text or "限流退避" not in table_text:
+                    raise AssertionError(f"逐项明细未实时展示状态: {table_text[:200]}")
+                if loading.locator(".zone-batch-filter").count() != 0:
+                    raise AssertionError("执行中不应显示结果筛选")
+                if loading.locator('.zone-add-modal button[type="submit"]').count() != 0:
+                    raise AssertionError("建域执行中不应保留创建提交按钮")
                 if loading.locator(".zone-add-modal .icon-button").is_enabled():
                     raise AssertionError("建域执行中不应允许关闭弹窗")
+                if loading.locator(".zone-add-modal").get_attribute("aria-busy") != "true":
+                    raise AssertionError("建域执行中弹窗未标记 aria-busy")
+                progress_now = loading.locator(
+                    ".zone-batch-body .progress-track"
+                ).get_attribute("aria-valuenow")
+                if progress_now != "1":
+                    raise AssertionError(f"真实进度未按已处理项推进: {progress_now}")
+                loading.locator(".zone-batch-events summary").click()
+                loading.wait_for_selector(
+                    ".zone-batch-events .scan-event.warning", timeout=5_000
+                )
+                events_text = loading.locator(".zone-batch-events").inner_text()
+                if "触发 Cloudflare 限流" not in events_text or "第 1/5 次" not in events_text:
+                    raise AssertionError(f"执行记录缺少限流重试事件: {events_text[:300]}")
                 loading.screenshot(
-                    path=os.path.join(shots, "loading_add_zones_1440.png")
+                    path=os.path.join(shots, "zone_batch_running_1440.png")
                 )
-                batch_results = [
-                    {
-                        "domain": domain,
-                        "status": "created",
-                        "zone_id": f"znew{i}",
-                        "zone_status": "pending",
-                        "nameservers": [f"ns1.{domain}", f"ns2.{domain}"],
-                        "message": "已创建",
-                    }
-                    for i, domain in enumerate(
-                        ["new.example.org", "new2.example.org"], 1
-                    )
-                ]
-                release_held(
-                    "/api/v1/zones/batch",
-                    {
-                        "account": "t1",
-                        "results": batch_results,
-                        "created": 2,
-                        "skipped": 0,
-                        "failed": 0,
-                        "total": 2,
-                    },
+
+                loading.get_by_role("button", name="取消任务", exact=True).click()
+                loading.wait_for_selector(".zone-batch-body.is-result", timeout=10_000)
+                cancelled_text = loading.locator(".zone-add-modal").inner_text()
+                if "任务已取消" not in cancelled_text or "继续剩余（1）" not in cancelled_text:
+                    raise AssertionError(f"取消结果缺少继续入口: {cancelled_text[:300]}")
+                if loading.locator(".zone-batch-table tbody tr.is-cancelled").count() != 1:
+                    raise AssertionError("取消结果未标记已取消行")
+                if loading.locator(".zone-batch-filter").count() != 1:
+                    raise AssertionError("取消结果缺少需关注筛选")
+                loading.locator(".zone-batch-filter").get_by_role(
+                    "button", name="需关注 1"
+                ).click()
+                if loading.locator(".zone-batch-table tbody tr").count() != 1:
+                    raise AssertionError("需关注筛选未只保留异常项")
+                loading.screenshot(
+                    path=os.path.join(shots, "zone_batch_cancelled_1440.png")
                 )
-                loading.wait_for_selector(".zone-result-table", timeout=10_000)
+                loading.locator(".zone-batch-filter").get_by_role(
+                    "button", name="全部 2"
+                ).click()
+                loading.get_by_role("button", name="继续剩余（1）", exact=True).click()
+                loading.wait_for_selector(".zone-batch-body.is-running", timeout=10_000)
+                loading.wait_for_function(
+                    "document.querySelector('.zone-batch-body')?.classList.contains('is-result')",
+                    timeout=10_000,
+                )
+                done_text = loading.locator(".zone-add-modal").inner_text()
+                if "建域完成" not in done_text or "创建 2" not in done_text:
+                    raise AssertionError(f"继续处理后结果异常: {done_text[:300]}")
+                if loading.get_by_role("button", name="继续剩余（1）", exact=True).count() != 0:
+                    raise AssertionError("全部完成后仍显示继续按钮")
+                loading.screenshot(
+                    path=os.path.join(shots, "zone_batch_continue_done_1440.png")
+                )
                 loading.locator(".zone-add-modal").get_by_role(
                     "button", name="完成", exact=True
                 ).click()
@@ -2469,6 +3024,177 @@ def main() -> None:
                     held_routes.pop(held_path, None)
                 hold_paths.clear()
                 loading.close()
+
+            # 批量建域失败重试与 390 窄屏结果弹窗。
+            batch_retry = browser.new_page(viewport={"width": 1440, "height": 900})
+            batch_retry.on(
+                "pageerror", lambda exc: errors.append(f"zone-retry pageerror: {exc}")
+            )
+            batch_retry.on("console", on_console)
+            batch_retry.route("**/api/v1/**", api)
+            try:
+                batch_retry.goto(base, wait_until="networkidle")
+                pick_account(batch_retry)
+                batch_retry.locator("[data-domain-menu]").click()
+                batch_retry.wait_for_selector(
+                    "[data-domain-add]", state="visible", timeout=5_000
+                )
+                batch_retry.locator("[data-domain-add]").click()
+                batch_retry.wait_for_selector(".zone-add-modal", timeout=10_000)
+                batch_retry.locator(".zone-add-modal textarea").fill(
+                    "rate.example.org\nperm.example.org"
+                )
+                zone_batch_state["scenario"] = "retry"
+                batch_retry.locator('.zone-add-modal button[type="submit"]').click()
+                batch_retry.wait_for_selector(".zone-batch-body.is-result", timeout=10_000)
+                failed_text = batch_retry.locator(".zone-add-modal").inner_text()
+                if "建域失败" not in failed_text or "重试失败项（1）" not in failed_text:
+                    raise AssertionError(f"失败结果缺少重试入口: {failed_text[:300]}")
+                if "需关注 2" not in failed_text:
+                    raise AssertionError("失败结果缺少需关注筛选计数")
+                if batch_retry.locator(".zone-batch-retryable").count() != 1:
+                    raise AssertionError("可重试失败项未标记可重试")
+                if batch_retry.locator(".zone-batch-nonretryable").count() != 1:
+                    raise AssertionError("不可重试失败项未标记需人工处理")
+                batch_retry.locator(".zone-batch-filter").get_by_role(
+                    "button", name="需关注 2"
+                ).click()
+                if batch_retry.locator(".zone-batch-table tbody tr").count() != 2:
+                    raise AssertionError("失败结果需关注筛选数量异常")
+                batch_retry.screenshot(
+                    path=os.path.join(shots, "zone_batch_failed_1440.png")
+                )
+                batch_retry.get_by_role(
+                    "button", name="重试失败项（1）", exact=True
+                ).click()
+                batch_retry.wait_for_selector("text=部分域名未完成", timeout=10_000)
+                retried_text = batch_retry.locator(".zone-add-modal").inner_text()
+                if "创建 1，跳过 0，失败 1" not in retried_text:
+                    raise AssertionError(f"重试后结果计数异常: {retried_text[:300]}")
+                if (
+                    batch_retry.get_by_role(
+                        "button", name="重试失败项（1）", exact=True
+                    ).count()
+                    != 0
+                ):
+                    raise AssertionError("重试完成后仍显示重试按钮")
+                if "ns1.rate.example.org" not in retried_text:
+                    raise AssertionError("重试成功后未显示新 nameserver")
+                if not any(
+                    action == "retry"
+                    for _batch_id, action in zone_batch_state["actions"]
+                ):
+                    raise AssertionError("未调用 retry 接口")
+                batch_retry.screenshot(
+                    path=os.path.join(shots, "zone_batch_retried_1440.png")
+                )
+
+                batch_retry.set_viewport_size({"width": 390, "height": 844})
+                batch_retry.wait_for_timeout(250)
+                modal_box = batch_retry.locator(".zone-add-modal").bounding_box()
+                if (
+                    not modal_box
+                    or modal_box["x"] < -1
+                    or modal_box["x"] + modal_box["width"] > 391
+                ):
+                    raise AssertionError(f"390 建域弹窗超出视口: {modal_box}")
+                if (
+                    batch_retry.evaluate(
+                        "document.documentElement.scrollWidth - window.innerWidth"
+                    )
+                    > 1
+                ):
+                    raise AssertionError("390 建域弹窗出现页面横滚")
+                body_overflow = batch_retry.locator(
+                    ".zone-add-modal .modal-body"
+                ).evaluate("el => el.scrollWidth - el.clientWidth")
+                if body_overflow > 1:
+                    raise AssertionError(
+                        f"390 建域弹窗正文横向溢出 {body_overflow}px"
+                    )
+                table_overflow = batch_retry.locator(
+                    ".zone-batch-table-wrap"
+                ).evaluate("el => el.scrollWidth - el.clientWidth")
+                if table_overflow <= 1:
+                    raise AssertionError("390 建域明细表未在自身容器内横向滚动")
+                batch_retry.screenshot(
+                    path=os.path.join(shots, "zone_batch_result_390.png")
+                )
+                batch_retry.get_by_role("button", name="完成", exact=True).click()
+                batch_retry.wait_for_selector(
+                    ".zone-add-modal", state="detached", timeout=5_000
+                )
+            finally:
+                zone_batch_state["scenario"] = "normal"
+                batch_retry.close()
+
+            # 批量建域会话恢复：刷新后重新打开弹窗；服务端任务失效后明确提示并允许重填。
+            batch_restore = browser.new_page(viewport={"width": 1440, "height": 900})
+            batch_restore.on(
+                "pageerror", lambda exc: errors.append(f"zone-restore pageerror: {exc}")
+            )
+            batch_restore.on("console", on_console)
+            batch_restore.route("**/api/v1/**", api)
+            try:
+                batch_restore.goto(base, wait_until="networkidle")
+                pick_account(batch_restore)
+                batch_restore.locator("[data-domain-menu]").click()
+                batch_restore.wait_for_selector(
+                    "[data-domain-add]", state="visible", timeout=5_000
+                )
+                batch_restore.locator("[data-domain-add]").click()
+                batch_restore.wait_for_selector(".zone-add-modal", timeout=10_000)
+                batch_restore.locator(".zone-add-modal textarea").fill(
+                    "resume.example.org\nresume2.example.org"
+                )
+                zone_batch_state["scenario"] = "hold"
+                batch_restore.locator('.zone-add-modal button[type="submit"]').click()
+                batch_restore.wait_for_selector(
+                    ".zone-batch-chip.is-retrying", timeout=10_000
+                )
+                stored_batch_id = batch_restore.evaluate(
+                    "sessionStorage.getItem('cfv2-zone-batch')"
+                )
+                if not stored_batch_id:
+                    raise AssertionError("批量建域任务未写入会话恢复标识")
+                batch_restore.reload(wait_until="networkidle")
+                batch_restore.wait_for_selector(".zone-add-modal", timeout=10_000)
+                batch_restore.wait_for_selector(
+                    ".zone-batch-body.is-running", timeout=10_000
+                )
+                if batch_restore.locator(".zone-batch-chip").count() != 1:
+                    raise AssertionError("刷新后未恢复正在处理的域名")
+                expected_resource_errors["remaining"] += 1
+                zone_batch_state["missing"].add(stored_batch_id)
+                batch_restore.wait_for_selector("text=任务记录已失效", timeout=10_000)
+                if (
+                    batch_restore.get_by_role(
+                        "button", name="继续剩余（1）", exact=True
+                    ).count()
+                    != 0
+                ):
+                    raise AssertionError("任务失效后仍显示继续操作")
+                batch_restore.screenshot(
+                    path=os.path.join(shots, "zone_batch_expired_1440.png")
+                )
+                batch_restore.get_by_role(
+                    "button", name="重新填写", exact=True
+                ).click()
+                batch_restore.wait_for_selector(".zone-add-modal textarea", timeout=5_000)
+                if (
+                    batch_restore.evaluate(
+                        "sessionStorage.getItem('cfv2-zone-batch')"
+                    )
+                    is not None
+                ):
+                    raise AssertionError("重新填写后未清除失效任务标识")
+                batch_restore.locator(".zone-add-modal .icon-button").click()
+                batch_restore.wait_for_selector(
+                    ".zone-add-modal", state="detached", timeout=5_000
+                )
+            finally:
+                zone_batch_state["scenario"] = "normal"
+                batch_restore.close()
 
             # 查找详情弹窗：加载态、失败与重试。
             def detail_console(msg, bucket: list[str]) -> None:

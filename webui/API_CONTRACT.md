@@ -1,0 +1,392 @@
+## WebUI 后端 API 契约
+
+本文件定义 WebUI 后端的通用接口约定，以及批量建域(zone batch)任务的完整契约。存量接口在迁移前保持现有行为，未列出的字段以当前实现与契约测试为准。
+
+### 适用范围与原则
+
+- 本项目是独立项目，`cloudflare_dns_tool.py` 是仓库内自有遗留引擎模块，不再要求与外部仓库逐字同步，也不受旧 CLI 语义约束；是否拆分或替换由本仓库按收益决定。
+- 新功能一律先写契约再实现；请求与响应都使用 Pydantic 模型，FastAPI 路由声明 `response_model`，让 OpenAPI 与本文档一致。
+- 新功能不直接向遗留引擎堆逻辑；引擎能力按领域封装到独立网关模块，路由只做鉴权、校验与响应映射，不直接拼装引擎对象或访问私有方法。
+- 存量 `/api/v1` 与兼容 `/api` 路径不因规范化而改名或删除；新能力优先新增路径，旧路径标记为兼容入口。
+- 行为变更先更新契约、契约测试与前端路径检查，再改实现。
+
+### 通用约定
+
+- **基础路径**：`/api/v1`；兼容旧端保留 `/api/meta` 与 `/api/accounts`。
+- **数据格式**：请求与响应均为 UTF-8 JSON，字段名使用 `snake_case`。
+- **鉴权**：启用访问口令时，所有 `/api/v1` 请求携带请求头 `X-Auth-Token`；缺失或错误返回 `401`。
+- **成功状态码**：成功统一返回 `200`，沿用现有 WebUI 约定，不新增 `201` 或 `202`。
+- **时间**：ISO 8601 UTC 字符串，带时区偏移，例如 `2026-12-20T09:30:00+00:00`；未发生的时间点为空字符串 `""`。
+- **耗时与数量**：时间跨度用毫秒整数 `*_ms`，秒数用浮点或整数并带语义后缀，例如 `retry_delay` 的单位是秒；计数均为非负整数。
+- **任务标识**：由服务端生成的不透明字符串，例如 `zb-0001`；客户端只存储与回传，不解析其结构。
+- **错误响应**：统一为 `{"detail": "中文可读错误"}`。`400` 表示业务校验失败，`401` 表示未认证，`404` 表示资源不存在或已失效，`409` 表示当前状态不允许该操作，`422` 表示请求体格式或类型错误，`502` 表示账号配置或引擎初始化失败。
+- **422 规范化**：FastAPI 请求体校验失败时，`detail` 也转成字符串，不向前端返回结构化错误数组。
+- **不伪造结果**：任务或上游失败必须体现为错误状态、`error` 字段或逐项失败，不用 `200` 包裹失败语义。
+
+### 批量建域任务状态模型
+
+批量建域任务是异步后台任务：创建接口立即返回初始快照，前端按固定间隔轮询快照，直到进入终态。任务与其逐项结果保存在进程内存中，服务重启后失效并返回 `404`。
+
+```mermaid
+flowchart LR
+    P["pending<br>排队待执行"] --> R["running<br>执行中"]
+    R --> C["cancelling<br>取消中"]
+    C --> X["cancelled<br>已取消"]
+    R --> D["done<br>完成"]
+    R --> A["partial<br>部分失败"]
+    R --> F["failed<br>失败"]
+    D -->|"continue / retry"| P
+    A -->|"continue / retry"| P
+    F -->|"continue / retry"| P
+    X -->|"continue"| P
+```
+
+- **活跃状态**：`pending`、`running`、`cancelling`，此时前端继续轮询，`can_cancel` 仅在 `pending` 与 `running` 时为 `true`。
+- **终态**：`done`、`partial`、`failed`、`cancelled`，此时前端停止自动轮询。
+- **任务级 `error`**：仅用于任务级致命错误，例如读取账号已有域名失败、构建账号客户端失败；逐项创建失败只写入对应 `items[].message` 与 `error_kind`，不设置任务级 `error`。
+- **终态判定**：
+  - `cancelled`：用户请求取消且任务收敛；已创建、已跳过、失败项保留，尚未开始的排队项转为 `cancelled`。
+  - `partial`：未取消，存在失败项，且至少有 `created` 或 `skipped` 项。
+  - `failed`：未取消，存在失败项，且没有任何 `created` 或 `skipped` 项；或任务级致命错误且没有已创建、已跳过项。
+  - `done`：未取消且没有失败项，包括全部跳过或全部创建成功。
+- **继续与重试**：`continue` 处理 `queued` 与 `cancelled` 项；`retry` 只处理 `status=error` 且 `retryable=true` 的项。两者都复用同一 `batch_id`，`run_seq` 递增，已有 `created`、`skipped` 与不符合条件的失败项保持不变，并重新读取账号已有域名后再创建。
+
+#### 第一阶段字段
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `batch_id` | string | 任务标识，例如 `zb-0001` |
+| `account` | string | 目标账号名 |
+| `status` | enum | `pending` / `running` / `cancelling` / `done` / `partial` / `failed` / `cancelled` |
+| `phase` | enum | `queued` / `checking_existing` / `creating` / `cancelling` / `finished` |
+| `params` | object | 本轮实际生效的 `workers`、`interval`、`max_retries` |
+| `skip_existing` | boolean | 已存在域名是否跳过 |
+| `total` | integer | 域名总数，等于 `items` 长度 |
+| `processed` | integer | 已到终态的项数，等于 `created + skipped + failed + cancelled` |
+| `created` | integer | 已创建数量 |
+| `skipped` | integer | 已跳过数量 |
+| `failed` | integer | 失败数量，包含可重试与不可重试失败 |
+| `cancelled` | integer | 已取消数量 |
+| `retryable_failed` | integer | 失败项中 `retryable=true` 的数量 |
+| `queued` | integer | 仍在排队的数量，不含 `in_flight` 中的项 |
+| `retrying` | integer | 正在限流或临时错误退避重试的数量，是 `in_flight` 的子集 |
+| `in_flight` | string[] | 当前占用工作槽位的域名，包含 `in_flight` 与 `retrying` 项 |
+| `can_cancel` | boolean | 是否可调用取消 |
+| `can_continue` | boolean | 终态且存在 `queued` 或 `cancelled` 项时为 `true` |
+| `can_retry` | boolean | 终态且存在 `status=error` 且 `retryable=true` 的项时为 `true` |
+| `items` | object[] | 逐项状态，按输入顺序排列，见下文 |
+| `events` | object[] | 结构化事件，按时间顺序排列，最多保留最近 400 条 |
+| `error` | string | 任务级错误，无错误为空字符串 |
+| `started_at` | string | 首次开始执行时间，未开始为空字符串 |
+| `finished_at` | string | 最近一次进入终态的时间，活跃时为空字符串 |
+| `elapsed_ms` | integer | 各轮执行累计活跃耗时，不含两轮之间的空闲时间 |
+| `run_seq` | integer | 执行轮次；尚未开始时为 `0`，首次执行后为 `1`，`continue` 与 `retry` 递增 |
+| `create_total` | integer | 本轮预检后实际提交创建的域名数 |
+| `create_done` | integer | 本轮提交创建的域名中已到终态的数量 |
+| `create_elapsed_ms` | integer | 本轮创建阶段的活跃耗时，用于估算剩余时间 |
+
+快照满足以下不变量：
+
+- `total == len(items)`
+- `processed == created + skipped + failed + cancelled`
+- `processed + queued + len(in_flight) == total`
+- `retrying <= len(in_flight)`
+- `retryable_failed <= failed`
+
+#### 逐项状态
+
+| 状态 | 含义 | 是否终态 |
+| --- | --- | --- |
+| `queued` | 等待执行；`continue` 重置的项先进入此状态 | 否 |
+| `in_flight` | 已占用工作槽位，正在请求 Cloudflare | 否 |
+| `retrying` | 请求遇到限流或临时错误，正在等待退避后重试；仍占用工作槽位 | 否 |
+| `created` | 创建成功 | 是 |
+| `skipped` | 列表内重复、账号内已存在或重试前核对已存在而跳过 | 是 |
+| `error` | 创建失败，见 `message`、`error_kind`、`retryable` | 是 |
+| `cancelled` | 任务取消导致未完成或未开始 | 是 |
+
+逐项字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `index` | integer | 输入顺序下标，从 `0` 开始 |
+| `domain` | string | 规范化后的域名；格式无效时为原始文本 |
+| `status` | enum | 见逐项状态 |
+| `message` | string | 面向用户的说明或错误原文 |
+| `zone_id` | string | 已存在或已创建时的 Zone ID，否则为空 |
+| `zone_status` | string | Zone 状态，例如 `pending`、`active`，未知为空 |
+| `nameservers` | string[] | Zone 的 nameservers，未知为空数组 |
+| `retryable` | boolean | 仅 `status=error` 时可能为 `true`，表示限流、服务端临时错误或网络错误 |
+| `error_kind` | string | 失败分类，见错误分类表；非失败项为空字符串 |
+| `attempts` | integer | 本轮在该项上观测到的自动重试次数，重置后从 `0` 开始 |
+| `retry_delay` | number | 当前退避等待秒数，`status=retrying` 时有效，否则为 `0` |
+| `retry_until` | string | 当前退避预计结束时间，`status=retrying` 时有效，否则为空字符串 |
+| `retry_kind` | string | 当前退避原因：`rate_limit` / `server_error` / `network_error`，非重试状态为空字符串 |
+| `started_at` | string | 本轮开始处理时间，排队中为空字符串 |
+| `finished_at` | string | 进入终态的时间，未终态为空字符串 |
+| `elapsed_ms` | integer | 本轮处理耗时；进行中或重试中为快照时刻的已用时间，排队中为 `0` |
+
+错误分类表：
+
+| `error_kind` | 含义 | `retryable` | 典型来源 |
+| --- | --- | --- | --- |
+| `invalid_domain` | 域名格式无效，例如只有一级标签或非法字符 | `false` | 输入预检，不请求 Cloudflare |
+| `already_exists` | 域名已在该账号且 `skip_existing=false` | `false` | 预检或创建前核对 |
+| `rate_limit` | Cloudflare 限流，例如 HTTP 429 或限流载荷 | `true` | 重试耗尽后的失败 |
+| `server_error` | Cloudflare 5xx 或可重试的源站临时错误 | `true` | 重试耗尽后的失败 |
+| `network_error` | 网络错误或请求超时 | `true` | 重试耗尽后的失败 |
+| `cancelled` | 取消导致请求中断；对外该项记为 `status=cancelled` 且 `error_kind` 为空字符串 | `false` | 取消时正在执行的请求 |
+| `manual` | 其余被 Cloudflare 拒绝的语义错误，例如权限不足、域名冲突 | `false` | 上游返回不可重试错误 |
+
+#### 结构化事件
+
+`events[]` 每项包含：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `ts` | string | 事件时间 |
+| `level` | enum | `info` / `success` / `warning` / `error` |
+| `domain` | string | 关联域名；任务级事件为空字符串 |
+| `message` | string | 可读事件说明 |
+
+典型事件包括：开始读取账号已有域名、开始并发创建及本轮参数、限流或临时错误退避(带域名、等待秒数与第几次重试)、单项创建成功或失败、取消请求、任务终态汇总。事件用于界面时间线展示，不替代计数与逐项状态。
+
+### 批量建域接口
+
+#### 创建批量建域任务
+
+`POST /api/v1/zones/batch-tasks`
+
+请求体：
+
+| 字段 | 类型 | 必填 | 默认 | 约束与说明 |
+| --- | --- | --- | --- | --- |
+| `account` | string | 是 | — | 目标账号名，去除首尾空白后不能为空，且必须存在于当前配置 |
+| `domains` | string[] | 是 | — | 去除空白与空串后为 1 到 50 项；可传 URL 或带 `www.` 的写法，由后端规范化；格式无效的项保留为失败项 |
+| `skip_existing` | boolean | 否 | `true` | `true` 时账号内已存在域名记为 `skipped`；`false` 时记为 `error` 且 `error_kind=already_exists` |
+| `workers` | integer | 否 | `2` | 并发创建数，范围 `1` 到 `20` |
+| `interval` | number | 否 | `0.5` | 请求最小间隔秒数，范围 `0` 到 `60`；`0` 表示不设固定间隔，但仍保留触发限流或临时错误后的自适应退避 |
+| `max_retries` | integer | 否 | `5` | 单个 Cloudflare 请求的最大自动重试次数，范围 `0` 到 `10`；每次重试优先遵循 `Retry-After` 或 `Ratelimit` 重置头，否则指数退避 |
+
+请求示例：
+
+```json
+{
+  "account": "t1",
+  "domains": ["example.org", "https://www.example.net/path", "bad domain"],
+  "skip_existing": true,
+  "workers": 2,
+  "interval": 0.5,
+  "max_retries": 5
+}
+```
+
+响应：`200`，返回完整的 `ZoneBatchSnapshot`；任务已进入队列，后续通过查询接口轮询。`items` 中格式无效或列表内重复的项在创建响应中即可为终态，其余为 `queued`。
+
+响应示例：
+
+```json
+{
+  "batch_id": "zb-0001",
+  "account": "t1",
+  "status": "pending",
+  "phase": "queued",
+  "params": { "workers": 2, "interval": 0.5, "max_retries": 5 },
+  "skip_existing": true,
+  "total": 3,
+  "processed": 2,
+  "created": 0,
+  "skipped": 1,
+  "failed": 1,
+  "cancelled": 0,
+  "retryable_failed": 0,
+  "queued": 1,
+  "retrying": 0,
+  "in_flight": [],
+  "can_cancel": true,
+  "can_continue": false,
+  "can_retry": false,
+  "items": [
+    {
+      "index": 0,
+      "domain": "example.org",
+      "status": "queued",
+      "message": "",
+      "zone_id": "",
+      "zone_status": "",
+      "nameservers": [],
+      "retryable": false,
+      "error_kind": "",
+      "attempts": 0,
+      "retry_delay": 0.0,
+      "retry_until": "",
+      "retry_kind": "",
+      "started_at": "",
+      "finished_at": "",
+      "elapsed_ms": 0
+    },
+    {
+      "index": 1,
+      "domain": "example.net",
+      "status": "skipped",
+      "message": "列表内重复，已跳过",
+      "zone_id": "",
+      "zone_status": "",
+      "nameservers": [],
+      "retryable": false,
+      "error_kind": "",
+      "attempts": 0,
+      "retry_delay": 0.0,
+      "retry_until": "",
+      "retry_kind": "",
+      "started_at": "",
+      "finished_at": "2026-12-20T09:30:00+00:00",
+      "elapsed_ms": 0
+    },
+    {
+      "index": 2,
+      "domain": "bad domain",
+      "status": "error",
+      "message": "域名格式无效，请填写根域名，例如 example.com",
+      "zone_id": "",
+      "zone_status": "",
+      "nameservers": [],
+      "retryable": false,
+      "error_kind": "invalid_domain",
+      "attempts": 0,
+      "retry_delay": 0.0,
+      "retry_until": "",
+      "retry_kind": "",
+      "started_at": "",
+      "finished_at": "2026-12-20T09:30:00+00:00",
+      "elapsed_ms": 0
+    }
+  ],
+  "events": [
+    {
+      "ts": "2026-12-20T09:30:00+00:00",
+      "level": "info",
+      "domain": "",
+      "message": "任务已创建，共 3 个域名"
+    }
+  ],
+  "error": "",
+  "started_at": "",
+  "finished_at": "",
+  "elapsed_ms": 0,
+  "run_seq": 0,
+  "create_total": 0,
+  "create_done": 0,
+  "create_elapsed_ms": 0
+}
+```
+
+说明：上例为字段形状示意；`run_seq` 在任务真正开始执行时递增为 `1`。
+
+错误：
+
+| 状态码 | `detail` | 触发条件 |
+| --- | --- | --- |
+| `400` | `请选择目标账号` | `account` 去除空白后为空 |
+| `400` | `至少填写一个域名` | 去除空白与空串后 `domains` 为空 |
+| `400` | `单次最多添加 50 个域名，请分批提交` | 去除空白与空串后 `domains` 超过 50 项，重复项也计入上限 |
+| `400` | `未知账号: <name>` | 目标账号不在当前配置中 |
+| `400` | `并发数需为 1~20 的整数` | `workers` 超出范围 |
+| `400` | `请求间隔需为 0~60 秒` | `interval` 超出范围或不是有限数 |
+| `400` | `最大重试次数需为 0~10 的整数` | `max_retries` 超出范围 |
+| `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
+| `422` | `请求参数格式错误：...` | JSON 字段缺失、类型错误或结构非法 |
+| `502` | 账号配置或引擎初始化错误说明 | 读取账号配置失败或引擎无法加载 |
+
+#### 查询批量建域任务
+
+`GET /api/v1/zones/batch-tasks/{batch_id}`
+
+响应：`200`，返回 `ZoneBatchSnapshot`。任务活跃时客户端建议每 `1000ms` 轮询一次，进入终态后停止自动轮询；页面重新获得焦点时可立即刷新一次。
+
+错误：
+
+| 状态码 | `detail` | 触发条件 |
+| --- | --- | --- |
+| `404` | `批量建域任务不存在: {batch_id}` | 任务不存在、已被淘汰或服务已重启 |
+| `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
+
+#### 取消批量建域任务
+
+`POST /api/v1/zones/batch-tasks/{batch_id}/cancel`
+
+无请求体。响应：`200`，返回取消请求生效后的 `ZoneBatchSnapshot`；通常 `status=cancelling`、`phase=cancelling`、`can_cancel=false`。worker 会在当前请求返回或可中断等待点退出后收敛为 `cancelled`。
+
+取消语义：
+
+- 不再启动任何新的域名创建；排队中的项在终态时转为 `cancelled`，`message` 为 `任务已取消，未执行`。
+- 已在进行的请求尽力在引擎的可中断等待点退出；如果请求已经成功返回，该项仍记为 `created`；如果请求被中断，该项记为 `cancelled`。
+- 已创建的 zone 不会回滚；已跳过与失败结果保留。
+- 重复调用取消接口：任务仍为活跃或 `cancelling` 时幂等返回当前快照；任务已到终态时返回 `409`。
+
+错误：
+
+| 状态码 | `detail` | 触发条件 |
+| --- | --- | --- |
+| `404` | `批量建域任务不存在: {batch_id}` | 任务不存在或已失效 |
+| `409` | `任务已结束，不能取消` | 任务已进入终态 |
+| `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
+
+#### 继续未处理项
+
+`POST /api/v1/zones/batch-tasks/{batch_id}/continue`
+
+无请求体。把 `queued` 与 `cancelled` 项重置为 `queued`，`status` 回到 `pending`，`phase` 回到 `queued`，`run_seq` 在 worker 启动时递增；重新读取账号已有域名后按相同 `params` 创建。已创建的项不会重复创建；已跳过的项保持跳过；失败项保持原状，需要重试时走 `retry`。
+
+响应：`200`，返回任务快照，通常 `status=pending`。
+
+错误：
+
+| 状态码 | `detail` | 触发条件 |
+| --- | --- | --- |
+| `404` | `批量建域任务不存在: {batch_id}` | 任务不存在或已失效 |
+| `409` | `任务仍在运行，不能继续` | 任务处于 `pending` / `running` / `cancelling` |
+| `409` | `没有未处理的域名` | 终态但没有 `queued` 或 `cancelled` 项 |
+| `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
+
+#### 重试可重试失败项
+
+`POST /api/v1/zones/batch-tasks/{batch_id}/retry`
+
+无请求体。只选中 `status=error` 且 `retryable=true` 的项重置为 `queued`；`status` 回到 `pending`，`phase` 回到 `queued`，`run_seq` 在 worker 启动时递增。执行前同样重新读取账号已有域名：如果某项在重试前已经存在于账号中，`skip_existing=true` 时记为新 `skipped` 并返回该 zone 的 ID、状态与 nameservers，`skip_existing=false` 时记为 `error` 且 `error_kind=already_exists`。不可重试失败项不会被选中，也不会被改写。
+
+响应：`200`，返回任务快照，通常 `status=pending`。
+
+错误：
+
+| 状态码 | `detail` | 触发条件 |
+| --- | --- | --- |
+| `404` | `批量建域任务不存在: {batch_id}` | 任务不存在或已失效 |
+| `409` | `任务仍在运行，不能重试` | 任务处于 `pending` / `running` / `cancelling` |
+| `409` | `没有可重试的失败项` | 终态但没有 `status=error` 且 `retryable=true` 的项 |
+| `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
+
+### 执行语义
+
+- **域名规范化**：每轮创建前，后端先对输入去空白、提取根域名并转小写；同一批内规范化后重复的项记为 `skipped`，格式无效项记为 `error` 且 `error_kind=invalid_domain`。`domains` 的 1 到 50 上限按调用方传入的非空原始项计算。
+- **预检**：每轮开始时调用一次账号 zone 列表读取，得到账号内已有域名集合；预检也走同一限速器。读取失败属于任务级错误：`status=failed`、`phase=finished`、`error` 写入 `读取账号域名失败: <原因>`，未开始的项保持 `queued`，之后可用 `continue` 重试。
+- **并发与限速**：`workers` 是并发创建的工作槽位数；`interval` 是 Cloudflare API 请求之间的最小间隔，所有请求共用同一限速器，因此实际请求速率受二者共同约束。触发 429 或可重试临时错误后，限速器临时放大间隔，重试按 `Retry-After`、`Ratelimit` 重置头或指数退避等待。
+- **重试状态回传**：引擎每次自动重试都会在日志中输出 `[RETRY]`；适配层按执行线程绑定到当前域名，把该项更新为 `retrying`，写入 `attempts`、`retry_delay`、`retry_until`、`retry_kind` 与一条 `warning` 事件。重试成功或最终失败后清除退避字段；最终失败按错误分类表写入 `retryable` 与 `error_kind`。
+- **代理**：任务创建时使用当前进程已启用的全局代理池；任务进行中修改代理配置只影响之后新建的任务。
+- **缓存失效**：每轮结束且本轮存在 `created` 项时，失效目标账号的 zone 列表缓存；前端在任务进入终态时刷新域名与账号数据。
+- **审计**：每轮进入终态写一条 `audit_log`，`kind=execute`，`account=目标账号`，`detail` 含 `create_zones` 与 `created/skipped/failed/cancelled` 计数及 `batch_id`、`run_seq`；审计失败不影响任务结果。
+- **内存与淘汰**：进程内最多同时执行 2 个批量任务，保留最近 20 个任务；超过上限时优先淘汰最早进入终态的任务，活跃任务不淘汰。
+- **结果顺序**：`items` 始终按初始输入顺序返回；并发完成顺序不影响 `index` 与排序。
+- **取消延迟**：正在等待 `Retry-After` 或限速器放行的请求会在可中断等待点尽快退出；正在进行的 HTTP 请求最多等待其请求超时。界面在 `cancelling` 阶段显示仍在进行的域名，不提前显示已取消。
+
+### 兼容接口
+
+`POST /api/v1/zones/batch` 保留为同步兼容接口，契约不变：请求 `{account, domains, skip_existing}`，响应包含 `account`、`results`、`created`、`skipped`、`failed`、`total`，`results` 每项包含 `domain`、`status`、`zone_id`、`zone_status`、`nameservers`、`message`，其中 `status` 仅取 `created` / `skipped` / `error`。WebUI v2 不再调用该接口；外部调用继续可用，新前端与自动化应使用 `/api/v1/zones/batch-tasks`。
+
+### 契约测试要求
+
+- 请求校验覆盖空账号、空域名、超过 50 个、未知账号、参数边界(含 `workers=1/20`、`interval=0/60`、`max_retries=0/10`)与越界值、类型错误 `422` 字符串 `detail`。
+- 任务生命周期覆盖：创建后轮询到终态、并发数上限、已有域名跳过与严格模式、重复与无效域名、取消(排队项与进行中项)、取消后继续、重试可重试失败、不可重试失败不被重试、重试前核对已存在域名、任务级预检失败与继续、取消/继续/重试的 `404` 与 `409`。
+- 快照不变量覆盖：`total == len(items)`、`processed == created + skipped + failed + cancelled`、`processed + queued + len(in_flight) == total`、`retrying <= len(in_flight)`、`retryable_failed <= failed`。
+- 限流回传覆盖：模拟引擎 `[RETRY]` 日志时，对应线程的域名进入 `retrying`，事件含等待秒数与重试序号，最终成功或失败后字段清理正确。
+- 前端 API 路径检查覆盖新增接口；浏览器验收用路由拦截覆盖执行中、限流退避、失败重试、取消继续与结果态，不访问真实 Cloudflare。

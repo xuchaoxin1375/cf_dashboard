@@ -3,7 +3,8 @@
 后端 `webui/backend/`，前端 `webui/v2/`（Vite + React + TypeScript，单工作台）。旧 v1 四页前端已移除。
 
 前端源码与构建产物在 `webui/v2/`；依赖、首次部署、升级与回滚见
-[DEPLOY.md](DEPLOY.md)。状态与功能对照见 [v2/README.md](v2/README.md) 与 [REDESIGN.md](REDESIGN.md)。
+[DEPLOY.md](DEPLOY.md)。后端接口契约见 [API_CONTRACT.md](API_CONTRACT.md)，独立项目功能清单见
+[FEATURES.md](FEATURES.md)，状态与功能对照见 [v2/README.md](v2/README.md) 与 [REDESIGN.md](REDESIGN.md)。
 
 交互方案草稿见 [drafts/index.html](drafts/index.html)：三版静态 mock，不接后端。
 已选定草稿 B（全局侧栏 + 顶栏资源切换 + 弹窗编辑 + 右侧批量抽屉）并在
@@ -66,13 +67,18 @@ python start_web_ui.py --host 0.0.0.0 --port 8600 --auth-file <path>/auth.json
 
 ```mermaid
 flowchart LR
-    UI[v2 单工作台<br>webui/v2/dist] --> API[FastAPI /api/v1<br>+ /api 兼容]
-    API --> MGR[JobManager 线程池<br>log 分流/三级进度/verdict]
-    MGR --> ENG[engine_adapter 按路径加载<br>cloudflare_dns_tool.py]
-    ENG --> CF[Cloudflare REST API]
-    API --> DB[(sqlite cf_web.db<br>jobs_history/audit_log)]
-    API --> SPA[SPA 回退防穿越]
+    UI["v2 单工作台<br>webui/v2/dist"] --> API["FastAPI /api/v1<br>+ /api 兼容"]
+    API --> MGR["JobManager 线程池<br>log 分流/三级进度/verdict"]
+    API --> ZB["ZoneBatchManager<br>后台建域任务/逐项快照"]
+    MGR --> ENG["engine_adapter 按路径加载<br>cloudflare_dns_tool.py"]
+    ZB --> GW["zone_batches 领域网关<br>限速/重试/错误分类"]
+    GW --> ENG
+    ENG --> CF["Cloudflare REST API"]
+    API --> DB[("sqlite cf_web.db<br>jobs_history/audit_log")]
+    API --> SPA["SPA 回退防穿越"]
 ```
+
+批量建域任务由 `ZoneBatchManager` 在进程内管理，`zone_batches` 领域网关把并发、请求间隔与重试参数传给遗留引擎并映射逐项状态；任务与逐项结果不落库，服务重启后失效并返回 `404`。
 
 ```mermaid
 sequenceDiagram
@@ -90,10 +96,10 @@ sequenceDiagram
 
 ## 接口
 
-- 主接口 `/api/v1`：`meta/auth/password(POST)/accounts/proxy(GET|PUT)/zones(status|csv|batch)/records(GET/POST/PATCH/DELETE/bulk-delete/bulk-update/bulk-restore/import/export/refresh)/email-routing(addresses|status|complete)/find/scans(POST|GET|cancel|continue)/find?domain=/zones/activation-check/jobs/jobs/{id}[/logs|results|failures|anomalies|failures.csv|anomalies.csv|cancel|zones|exports|exports/{n}|rerun|execute]/resume-preview/resume-upload/whitelist-upload/history/audit`。
+- 主接口 `/api/v1`：`meta/auth/password(POST)/accounts/proxy(GET|PUT)/zones(status|csv|batch|batch-tasks[POST|GET]|batch-tasks/{id}[/cancel|continue|retry])/records(GET/POST/PATCH/DELETE/bulk-delete/bulk-update/bulk-restore/import/export/refresh)/email-routing(addresses|status|complete)/find/scans(POST|GET|cancel|continue)/find?domain=/zones/activation-check/jobs/jobs/{id}[/logs|results|failures|anomalies|failures.csv|anomalies.csv|cancel|zones|exports|exports/{n}|rerun|execute]/resume-preview/resume-upload/whitelist-upload/history/audit`。
 - 兼容旧端 `/api/meta`、`/api/accounts`。
 - 分页一律服务端，上限 200/页；日志增量 `offset/limit`，同时返回原始 `logs` 与结构化 `events`；失败清单 CSV 含 BOM。
-- 域名管理：`/zones` 账号级列表与批量建 zone；`POST /api/v1/zones/batch` 只创建 zone、默认跳过已存在，返回 zone id/状态/nameservers；不写 DNS 记录。顶栏账号与域名拆成两个选择器，账号需显式选中；侧栏“域名”二级菜单默认折叠，含“添加域名”和“域名管理”；账号域名列表默认不读取，打开顶栏域名选择器或进入 `/zones` 时才按需加载。建域成功后失效后端 zone 缓存。
+- 域名管理：`/zones` 账号级列表与后台批量建 zone。批量建域使用 `POST/GET /api/v1/zones/batch-tasks` 与 `POST /api/v1/zones/batch-tasks/{id}/cancel|continue|retry`，快照包含实时进度、生效参数、逐项状态、限流退避字段与结构化事件，完整契约见 [API_CONTRACT.md](API_CONTRACT.md)；任务由进程内 `ZoneBatchManager` 管理，服务重启后失效并返回 `404`。`POST /api/v1/zones/batch` 保留为同步兼容入口，WebUI v2 不再调用。批量建域只创建 zone、默认跳过已存在，返回 zone id/状态/nameservers，不写 DNS 记录。顶栏账号与域名拆成两个选择器，账号需显式选中；侧栏“域名”二级菜单默认折叠，含“添加域名”和“域名管理”；账号域名列表默认不读取，打开顶栏域名选择器或进入 `/zones` 时才按需加载。每轮建域收敛且存在新建项时失效后端 zone 缓存。
 - 记录表按总量分档：首请求 50 条；`total <= 50` 直接本地，`51–500` 再用 `all=true` 取一次全量，`>500` 保持服务端分页。小 zone 的筛选/排序/翻页在前端本地完成，其他列表仍服务端分页。
 - 记录读取在进程内缓存 30 秒，减少切换域名/刷新时的重复 Cloudflare 请求；单条/批量/导入/任务执行与邮箱转发写入后自动失效，`POST /api/v1/records/refresh` 供前端“刷新”显式绕过。
 - 持久化 `sqlite3`（WAL），库文件在配置同目录 `cf_web.db`；旧库缺列自动迁移。
@@ -101,7 +107,8 @@ sequenceDiagram
 
 ## 约束
 
-- 引擎零侵入：`engine_adapter` 按路径加载 `cloudflare_dns_tool.py`，`sys.exit` 转 `EngineError`，密钥脱敏。
+- 契约先行与模块边界：新能力先更新 [API_CONTRACT.md](API_CONTRACT.md) 与契约测试，再实现；批量建域放在独立的 `webui/backend/zone_batches/` 领域模块，路由只做鉴权、校验与响应映射，经网关封装遗留引擎调用。存量 `engine_adapter` 与旧服务层暂不改写，`cloudflare_dns_tool.py` 作为本仓库自有遗留引擎不再要求与外部仓库逐字同步。
+- `engine_adapter` 按路径加载 `cloudflare_dns_tool.py`，`sys.exit` 转 `EngineError`，密钥脱敏。
 - 提交校验与 CLI 对齐：删除类限定范围，删域名需快照目录 + `DELETE` 确认，`add_records` 预检，清单 2MB 上限。
 - 单条校验与网页版对齐：仅 A/AAAA/CNAME 可开代理，代理开时 TTL 锁定 1，TTL 仅 1 或 60~86400。
 - 任务三级进度：任务 → 账号卡 → 域名明细（`progress_cb`），结论复用 `build_final_verdict`。

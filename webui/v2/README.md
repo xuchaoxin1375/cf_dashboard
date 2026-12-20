@@ -29,7 +29,7 @@ Windows PowerShell 设置 mock：`$env:VITE_USE_MOCK='true'; npm run dev`。
 
 - 路由页面 `Workspace`、`ZonesPage`、`Advanced` 使用 `React.lazy` + `Suspense` 按路由加载；入口只保留应用壳、认证、顶栏、侧栏与公共弹窗。
 - 入口预算：≤450 kB minified / ≤140 kB gzip。`npm run build` 末尾由 `scripts/check-bundle.mjs` 检查，超限直接失败；不通过调高 `chunkSizeWarningLimit` 静音。
-- 当前基线（2026-12-14）：入口 384.91 kB / gzip 119.77 kB；`Workspace` 71.02 kB、`Advanced` 59.45 kB、`ZonesPage` 8.49 kB。新增顶层依赖、路由或重面板后重跑构建；超预算先拆首屏不需要的依赖或按需加载，再考虑调整预算并记录理由。
+- 当前基线（2026-12-20）：入口 413.94 kB / gzip 126.15 kB；`Workspace` 76.95 kB、`Advanced` 67.01 kB、`ZonesPage` 11.20 kB。新增顶层依赖、路由或重面板后重跑构建；超预算先拆首屏不需要的依赖或按需加载，再考虑调整预算并记录理由。
 
 ## 加载策略
 
@@ -50,7 +50,8 @@ Windows PowerShell 设置 mock：`$env:VITE_USE_MOCK='true'; npm run dev`。
 - 高级页按分区路由加载，只请求当前分区需要的数据；离开工作台后不再加载记录。
 - 账号默认不选中，需在顶栏账号选择器显式选择；域名列表默认不读取，打开顶栏域名选择器、进入 `/zones` 或邮箱转发面板时才按账号加载。添加域名直接打开建域弹窗，不依赖已有域名列表，也不会自动选中第一个域名。
 - 域名列表加载态：顶栏账号/域名选择器与域名管理页使用骨架行/骨架卡片，加载中不显示误导性的 0 计数并显示读取中状态；刷新时保留旧列表并显示刷新中，刷新失败保留上次结果并可就地重试；邮箱转发域名下拉在加载中显示“正在读取域名…”。定稿加载样式收在 `styles.css` 的 loading states 段，复用 `.skeleton-line`、`.progress-track` 等现有原语。
-- 批量操作执行反馈：添加域名批量建 zone 弹窗显示执行中面板（目标账号、已等待秒数、待处理域名清单、不确定进度条，执行中禁止关闭）；批量改内容/删除在弹窗顶部显示忙态条并给按钮加 spinner；批量设代理在批量条按钮上显示“设置中…”并防重入；预览任务与任务详情用真实进度条、中文状态与骨架占位，提交执行/重跑/取消在请求期间禁用并显示忙态。
+- 批量建域改为后台任务：提交后弹窗进入执行/结果面板，按 1 秒轮询 `GET /api/v1/zones/batch-tasks/{id}`（页面进入后台时暂停轮询，恢复焦点时立即刷新），展示真实进度、已用时与估算剩余、本轮生效参数、“正在处理”域名（含限流退避倒计时与重试次数）、结构化执行记录与逐项明细表；支持需关注筛选、取消、继续未处理项、重试可重试失败项、复制 NS 与导出 CSV，执行中禁止关闭，终态聚焦完成。任务标识写入 `sessionStorage`（`cfv2-zone-batch`），刷新后自动恢复弹窗与轮询；服务重启导致任务 `404` 时保留最后快照并提示重新填写。上次参数写入 `cfv2-zone-batch-params`。
+- 其他批量操作执行反馈：批量改内容/删除在弹窗顶部显示忙态条并给按钮加 spinner；批量设代理在批量条按钮上显示“设置中…”并防重入；预览任务与任务详情用真实进度条、中文状态与骨架占位，提交执行/重跑/取消在请求期间禁用并显示忙态。
 - 局域网/口令模式：后端要求 `X-Auth-Token` 时，前端在 401 后显示访问口令页；验证成功写入 `localStorage`（`cf_token`），刷新免输。登录后顶栏钥匙图标可修改口令，校验当前口令后把新口令写入后端口令文件（PBKDF2 哈希），本浏览器自动改用新口令，其他设备旧口令立即失效。服务为 HTTP 明文，只用于可信局域网。
 - 跨账号查找创建后台扫描后每 1 秒轮询进度；默认“找到第一个就停止”，可切换
   “扫描全部账号”，命中后也可“继续查询剩余账号”；离开页面扫描继续，返回时按
@@ -72,7 +73,7 @@ Windows PowerShell 设置 mock：`$env:VITE_USE_MOCK='true'; npm run dev`。
 - 任务详情：结构化执行时间线 + 折叠的原始日志；`/api/v1/jobs/{id}/logs`
   同时返回 `events` 与 `logs`。
 - 单条记录编辑（`PATCH /api/v1/records`）与新增（`POST /api/v1/records`）都在弹窗内直接写入，不经过预览任务。
-- 域名管理（`/zones`）：账号级批量创建 zone（`POST /api/v1/zones/batch`），只创建域名、不写 DNS 记录；默认跳过已存在域名，返回 zone id、状态与 nameservers，可复制或导出 CSV；待激活域名可催激活。侧栏“域名”→“添加域名”直接打开同一弹窗，不需要先加载已有域名。
+- 域名管理（`/zones`）：账号级后台批量建 zone（`/api/v1/zones/batch-tasks`），只创建域名、不写 DNS 记录；弹窗可调并发、请求间隔与最大重试次数，执行中展示真实进度、限流退避、逐项状态与执行记录，支持取消、继续、重试失败项，结果包含 zone id、状态与 nameservers，可复制或导出 CSV；待激活域名可催激活。侧栏“域名”→“添加域名”直接打开同一弹窗，不需要先加载已有域名。旧同步接口 `POST /api/v1/zones/batch` 保留在后端但前端不再调用。
 - 选中记录批量设置代理、按 ID 批量改内容、按 ID 批量删除
   （`POST /api/v1/records/bulk-update` / `bulk-delete`）。
 - 记录 JSON 导出（`POST /api/v1/records/export`）与 zone CSV 导出。
@@ -91,7 +92,7 @@ Windows PowerShell 设置 mock：`$env:VITE_USE_MOCK='true'; npm run dev`。
   `cftest` 当前没有 zone，账号级只读与任务链已验收。
 - 运行参数只保存本机浏览器，不写回账号配置文件。
 - 超过 500 条的 zone 仍走服务端分页；超大 zone 的上游分页/分段加载需要引擎支持。
-- 账号级批量建 zone 已通过后端契约测试与浏览器 mock 验收；尚未在真实账号创建域名，首次使用请先用测试域名确认 nameservers 与注册商流程。
+- 账号级批量建 zone 已通过后端契约测试与浏览器 mock 验收（执行中、限流退避、取消继续、失败重试、刷新恢复与失效流程通过路由拦截模拟）；尚未在真实账号创建域名，首次使用请先用测试域名确认 nameservers 与注册商流程。
 
 ## 结构
 
@@ -102,7 +103,9 @@ Windows PowerShell 设置 mock：`$env:VITE_USE_MOCK='true'; npm run dev`。
 - `src/components/Sidebar.tsx`：全局导航（桌面默认展开 264，页脚按钮收起为 Rail 64；Rail 悬停/键盘进入临时展开，只覆盖不推挤主内容；第一段无标题、后续分组标题槽固定高度，折叠态用分隔线；折叠态点击导航保持到指针离开，固定展开时不收起；高级工具按分区列出；“域名”二级菜单默认折叠；窄屏抽屉）。
 - `src/components/ResourceSwitcher.tsx`：顶栏账号与域名两个独立选择器（搜索、加载与重试、空态）；账号显式选择，打开域名选择器后才读取当前账号域名，域名菜单可添加或进入域名管理。
 - `src/pages/ZonesPage.tsx`：账号级域名管理页（状态/NS 列表、搜索筛选、催激活、导出）。
-- `src/components/AddZonesDialog.tsx`：批量建 zone 弹窗（账号、域名列表/文件、默认跳过已存在、结果与 NS 导出）。
+- `src/components/AddZonesDialog.tsx`：批量建 zone 弹窗（账号、域名列表/文件、默认跳过已存在、执行参数档位与自定义值、提交/恢复后台任务、取消/继续/重试、NS 复制与 CSV 导出、会话恢复与失效提示）。
+- `src/components/ZoneBatchTaskView.tsx`：批量建域执行/结果面板（进度、计数、参数条、正在处理与限流退避、执行记录、需关注筛选、逐项明细表与滚动提示）。
+- `src/shared/zoneBatch.ts`：批量建域的前端辅助函数（状态判断、参数解析与校验、耗时/秒数/时间格式化、剩余时间估算、会话与参数存储键）。
 - `src/components/OperationsDrawer.tsx`：右侧批量抽屉、操作/任务页签、焦点与遮罩。
 - `src/components/Inspector.tsx`：动作选择、参数、真实 Diff 预览、任务详情。
 - `src/components/RecordDialogs.tsx`：单条编辑与新增记录弹窗，都在弹窗内直接写入。
@@ -125,7 +128,7 @@ Windows PowerShell 设置 mock：`$env:VITE_USE_MOCK='true'; npm run dev`。
 ```bash
 npm run build
 python webui/v2/tests/browser_accept.py
-python -m unittest tests.test_webui_email_routing tests.test_webui_api_paths tests.test_zones_api
+python -m unittest tests.test_webui_email_routing tests.test_webui_api_paths tests.test_zones_api tests.test_zone_batch_tasks
 ```
 
 浏览器验收启动新的 FastAPI 进程托管真实 `dist`，但用 Playwright 拦截 `/api/v1` 返回固定 JSON；
@@ -133,10 +136,10 @@ python -m unittest tests.test_webui_email_routing tests.test_webui_api_paths tes
 `test_webui_api_paths.py` 比对前端源码里的 `/api/v1` 路径与后端 OpenAPI 路由表，补上路径漂移；
 `serve-webui.ps1 -Status` 会提示后端进程早于代码更新的情况。
 
-覆盖记录分页、默认不选账号与不读取域名、顶栏账号/域名选择器分离、按需加载、空态入口、加载态（域名选择器与管理页骨架、刷新保留旧数据、批量建域/设代理/预览执行忙态）、访问口令页与错误口令、登录后修改口令（错误当前口令、两次输入不一致、成功后新令牌、旧口令 401、刷新免输、390 入口）、侧栏域名二级菜单默认折叠、资源切换、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
+覆盖记录分页、默认不选账号与不读取域名、顶栏账号/域名选择器分离、按需加载、空态入口、加载态（域名选择器与管理页骨架、刷新保留旧数据、批量建域执行中面板/取消继续/失败重试/会话恢复/过期提示、设代理/预览执行忙态）、访问口令页与错误口令、登录后修改口令（错误当前口令、两次输入不一致、成功后新令牌、旧口令 401、刷新免输、390 入口）、侧栏域名二级菜单默认折叠、资源切换、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
 新增与编辑弹窗焦点、批量抽屉真实预览、任务详情与日志、批量内容/删除、侧栏高级工具分区与查找/历史/上传、
 查找命中详情弹窗（行单击与域名按钮、Zone 信息与 NS、DNS 记录加载/失败重试/空态、不离开查找页、Escape 回焦、390 无横滚）、
-邮箱转发目标验证与完成 catch-all（账号级/域名级双列在 1024/768/390 下堆叠）、Provision/Inspector 只选已验证目标、域名管理批量建 zone 与 NS 结果（1023px 以下转卡片），1440/1024/768/390 无页面横滚、390 侧栏与抽屉、零 pageerror。
+邮箱转发目标验证与完成 catch-all（账号级/域名级双列在 1024/768/390 下堆叠）、Provision/Inspector 只选已验证目标、域名管理批量建 zone（默认参数、结果与 NS、执行中真实进度/限流退避事件与当前项、需关注筛选、取消与继续、失败结果与重试、390 弹窗与表格容器横滚、刷新恢复与 404 失效重填）、1023px 以下域名列表转卡片，1440/1024/768/390 无页面横滚、390 侧栏与抽屉、零 pageerror。
 
 ## 邮箱转发限制
 

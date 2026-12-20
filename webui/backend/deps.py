@@ -56,6 +56,7 @@ _proxy_pool: Any = None
 _proxy_config: ProxyConfig = ProxyConfig()
 _manager: Optional[JobManager] = None
 _find_manager: Any = None
+_zone_batch_manager: Any = None
 
 
 def configure(
@@ -212,6 +213,27 @@ def reset_find_manager() -> None:
         except Exception:
             pass
         _find_manager = None
+
+
+def get_zone_batch_manager() -> Any:
+    """批量建域任务注册表单例；延迟导入避免与路由循环依赖。"""
+    global _zone_batch_manager
+    if _zone_batch_manager is None:
+        from .zone_batches.manager import ZoneBatchManager
+
+        _zone_batch_manager = ZoneBatchManager()
+    return _zone_batch_manager
+
+
+def reset_zone_batch_manager() -> None:
+    """测试或重新配置时释放批量建域线程池与任务。"""
+    global _zone_batch_manager
+    if _zone_batch_manager is not None:
+        try:
+            _zone_batch_manager.shutdown()
+        except Exception:
+            pass
+        _zone_batch_manager = None
 
 
 def get_accounts() -> list[dict]:

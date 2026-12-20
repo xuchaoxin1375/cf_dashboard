@@ -69,7 +69,8 @@ try {
       tests.test_webui_api_paths `
       tests.test_webui_email_routing `
       tests.test_webui_proxy `
-      tests.test_zones_api
+      tests.test_zones_api `
+      tests.test_zone_batch_tasks
   }
 
   # Python 语法编译

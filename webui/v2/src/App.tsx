@@ -23,6 +23,7 @@ import type {
 import type { ApiProxyUpdate } from "./api/types";
 import { buildJobPayload } from "./shared/actions";
 import { loadRuntime, saveRuntime } from "./shared/runtime";
+import { readStoredZoneBatchId } from "./shared/zoneBatch";
 import {
   downloadAnomaliesCsv,
   downloadFailuresCsv,
@@ -118,7 +119,9 @@ export default function App() {
   const [account, setAccount] = useState("");
   const [zone, setZone] = useState("");
   const [zonesWanted, setZonesWanted] = useState(false);
-  const [addZonesOpen, setAddZonesOpen] = useState(false);
+  const [addZonesOpen, setAddZonesOpen] = useState(() =>
+    Boolean(readStoredZoneBatchId()),
+  );
   const [filters, setFilters] = useState<RecordFilters>(DEFAULT_FILTERS);
   const [selected, setSelected] = useState<Map<string, DnsRecord>>(new Map());
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("action");

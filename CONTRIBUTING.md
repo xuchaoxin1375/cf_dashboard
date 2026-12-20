@@ -31,12 +31,6 @@ powershell -File tools/verify.ps1
 - 一个提交只处理一个完整目的；界面改动请在验收确认后提交。
 - 不提交真实配置、凭据、客户数据、导出文件与日志；示例统一使用 `example.com` 等保留域名和 RFC 5737 文档地址。
 
-## 引擎副本
+## 遗留引擎与模块边界
 
-根目录 `cloudflare_dns_tool.py` 是 `scripts` 仓库的逐字副本。不要直接修改本仓库副本；引擎改动先在 `scripts` 仓库完成，再执行：
-
-```powershell
-powershell -File tools/sync-engine.ps1 -Source <scripts-repo>/wp/woocommerce/woo_df/pys/cf_api/cloudflare_dns_tool.py
-```
-
-同步后重跑本仓库验证。
+根目录 `cloudflare_dns_tool.py` 是本仓库自有的遗留引擎模块，可随本仓库独立演进。新增能力先更新 [webui/API_CONTRACT.md](webui/API_CONTRACT.md) 与契约测试，再经领域网关（如 `webui/backend/zone_batches/`）封装引擎调用，不在路由或旧服务层继续堆逻辑；改动遗留引擎后重跑完整验证。
