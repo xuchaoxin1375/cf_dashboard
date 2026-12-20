@@ -14,6 +14,7 @@ import {
 import { useEffect, useState } from "react";
 import type { DnsRecord, RecordFilters } from "../types";
 import { shortName, zoneSuffix } from "../shared/names";
+import { recordTypeClass as typeClass } from "../shared/recordTypes";
 import {
   ResizeHandle,
   useColumnWidths,
@@ -74,16 +75,6 @@ const FIXED_EXTRA = CHECK_W + ACTION_W;
 
 function isSortKey(id: string): id is SortKey {
   return SORTABLE_COLUMNS.some((column) => column.id === id);
-}
-
-function typeClass(type: string) {
-  const key = type.toLowerCase();
-  if (key === "a") return "type-a";
-  if (key === "aaaa") return "type-aaaa";
-  if (key === "cname") return "type-cname";
-  if (key === "txt") return "type-txt";
-  if (key === "mx") return "type-mx";
-  return "type-other";
 }
 
 function SkeletonRows({ count = 6 }: { count?: number }) {

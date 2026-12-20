@@ -56,6 +56,10 @@ Windows PowerShell 设置 mock：`$env:VITE_USE_MOCK='true'; npm run dev`。
   “扫描全部账号”，命中后也可“继续查询剩余账号”；离开页面扫描继续，返回时按
   `sessionStorage`（`cfv2-find-scan`）恢复。扫描结果只保留在服务端内存，重启后失效；
   页面会自动清理失效的扫描 ID，并提示重新查找。
+- 跨账号查找命中行可单击（或点域名按钮/键盘 Enter）在弹窗查看域名详情：Zone 信息
+  （账号、状态、Zone ID、扫描耗时、nameservers）与 DNS 记录；记录复用工作台相同的
+  分档加载与缓存（加载态、失败重试、空态；超过 500 条只显示前 50 条并提示打开工作台）。
+  行内“打开工作台”保留原跳转行为，弹窗底部也可直接打开工作台；弹窗不提供记录编辑。
 - 记录、域名、账号分别显示加载/失败状态，失败可单独重试，不会互相遮住。
 
 ## 已接真实 API
@@ -107,7 +111,8 @@ Windows PowerShell 设置 mock：`$env:VITE_USE_MOCK='true'; npm run dev`。
 - `src/components/RecordsTable.tsx`：按总量分档的记录表、两态排序与工具栏重置、可调列宽与 1023px 以下记录卡片。
 - `src/components/ColumnResize.tsx`：列宽拖动/键盘/持久化单元，`<colgroup>` 与填充列配合。
 - `src/components/EmailRoutingPanel.tsx`：邮箱转发面板；账号级目标地址库与域名级启用双列分层，已验证地址默认选中，待验证地址折叠，风险确认内联，技术详情折叠。
-- `src/components/FindPanel.tsx`：跨账号扫描的创建、进度轮询、取消、命中表、未找到账号与结构化扫描记录。
+- `src/components/FindPanel.tsx`：跨账号扫描的创建、进度轮询、取消、命中表（行单击/域名按钮打开详情）、未找到账号与结构化扫描记录。
+- `src/components/FindDetailDialog.tsx`：命中域名详情弹窗（Zone 信息与 nameservers、DNS 记录只读表、加载/失败重试/空态、打开工作台）。
 - `src/components/EmailRoutingNotes.tsx`：展开式邮箱转发注意事项（验证、Gmail、MX 冲突、限制）。
 - `src/pages/Advanced.tsx`：高级页各分区、跨账号查找、provision、邮箱转发、导入导出、范围附件、历史审计、运行参数。
 - `src/shared/advancedSections.ts`：侧栏与高级页共用的分区名称、说明与图标。
@@ -130,6 +135,7 @@ python -m unittest tests.test_webui_email_routing tests.test_webui_api_paths tes
 
 覆盖记录分页、默认不选账号与不读取域名、顶栏账号/域名选择器分离、按需加载、空态入口、加载态（域名选择器与管理页骨架、刷新保留旧数据、批量建域/设代理/预览执行忙态）、访问口令页与错误口令、登录后修改口令（错误当前口令、两次输入不一致、成功后新令牌、旧口令 401、刷新免输、390 入口）、侧栏域名二级菜单默认折叠、资源切换、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
 新增与编辑弹窗焦点、批量抽屉真实预览、任务详情与日志、批量内容/删除、侧栏高级工具分区与查找/历史/上传、
+查找命中详情弹窗（行单击与域名按钮、Zone 信息与 NS、DNS 记录加载/失败重试/空态、不离开查找页、Escape 回焦、390 无横滚）、
 邮箱转发目标验证与完成 catch-all（账号级/域名级双列在 1024/768/390 下堆叠）、Provision/Inspector 只选已验证目标、域名管理批量建 zone 与 NS 结果（1023px 以下转卡片），1440/1024/768/390 无页面横滚、390 侧栏与抽屉、零 pageerror。
 
 ## 邮箱转发限制

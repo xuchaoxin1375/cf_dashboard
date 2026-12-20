@@ -146,6 +146,11 @@ class FindScan:
                     "zone_id": str(result.get("zone_id") or ""),
                     "status": str(result.get("status") or ""),
                     "elapsed_ms": int(result.get("elapsed_ms") or 0),
+                    "nameservers": [
+                        str(item)
+                        for item in (result.get("nameservers") or [])
+                        if str(item).strip()
+                    ],
                 }
                 self.results.append(row)
                 if self.stop_on_first:
@@ -369,6 +374,11 @@ def _query_account_zone(
                 "zone_id": zone.get("id") or "",
                 "status": zone.get("status") or "",
                 "elapsed_ms": elapsed_ms,
+                "nameservers": [
+                    str(item)
+                    for item in (zone.get("name_servers") or [])
+                    if str(item).strip()
+                ],
             }
         return {"account": name, "kind": "miss", "elapsed_ms": elapsed_ms}
     except KeyboardInterrupt:
@@ -514,6 +524,7 @@ def find_sync(
                 "zone_id": row["zone_id"],
                 "status": row["status"],
                 "elapsed_ms": row["elapsed_ms"],
+                "nameservers": list(row.get("nameservers") or []),
             }
             for row in snap["results"]
         ],

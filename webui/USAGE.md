@@ -82,7 +82,7 @@
 
 | CLI | Web |
 |---|---|
-| `-f` 查找域名 | 高级页“跨账号查找” → 创建扫描 `POST /api/v1/find/scans`，轮询进度；默认命中一个即停止，可切换扫描全部，或命中后“继续查询剩余账号”（`POST /api/v1/find/scans/{id}/continue`）；旧 `GET /api/v1/find?domain=` 保留全量语义 |
+| `-f` 查找域名 | 高级页“跨账号查找” → 创建扫描 `POST /api/v1/find/scans`，轮询进度；默认命中一个即停止，可切换扫描全部，或命中后“继续查询剩余账号”（`POST /api/v1/find/scans/{id}/continue`）；命中行单击或域名按钮在弹窗查看 Zone 信息与 DNS 记录，行内“打开工作台”仍跳转工作台；旧 `GET /api/v1/find?domain=` 保留全量语义 |
 | `--list-dns` | 工作台记录表 → `GET /api/v1/records`（小 zone 全量本地，大 zone 服务端分页） |
 | 单条增改 | 记录编辑器 → `PATCH /api/v1/records`；新增/导入 → `POST`；按 id 删 → `DELETE` |
 | `--add-domain` / 只建 zone | 侧栏“域名管理” → “添加域名” → `POST /api/v1/zones/batch`；逐域创建，默认跳过已存在，只建 zone 并返回 NS |
@@ -138,7 +138,7 @@ flowchart TD
 - 任务页签里可看进度、结构化执行时间线、折叠的原始日志、失败清单、异常 CSV、失败域重跑、执行预览、导出文件。
 - 1023px 以下记录表转卡片，1024px 及以上保留表格；页面无横向滚动。
 - 域名管理页（`/zones`）已接：账号切换、域名状态与 NS 列表、批量建 zone、催激活、zone CSV 导出；侧栏“域名”菜单在列表加载后显示当前账号域名数徽标。
-- 高级页已接：跨账号查找、provision 预览/执行、邮箱转发、JSON 导入预检/写入、记录 JSON / zone CSV 导出、服务器导出任务、白名单/重跑清单上传、任务历史与审计、运行参数。
+- 高级页已接：跨账号查找（命中行单击打开详情弹窗：Zone 信息 + DNS 记录，保留“打开工作台”跳转）、provision 预览/执行、邮箱转发、JSON 导入预检/写入、记录 JSON / zone CSV 导出、服务器导出任务、白名单/重跑清单上传、任务历史与审计、运行参数。
 - 侧栏“高级工具”下直接列出各分区；每个分区使用独立路由（如 `/advanced/history`），切换时只加载当前分区。
 
 ### 出口代理

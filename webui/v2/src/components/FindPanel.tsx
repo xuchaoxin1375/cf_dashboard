@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  ChevronRight,
   Clock3,
   Info,
   Loader2,
@@ -13,7 +14,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { Account, RuntimeSettings } from "../types";
-import type { ApiFindScan, ApiFindEvent } from "../api/types";
+import type { ApiFindScan, ApiFindEvent, ApiFindHit } from "../api/types";
 import { ApiError } from "../api/client";
 import {
   useCancelFindScan,
@@ -21,29 +22,14 @@ import {
   useFindScan,
   useStartFindScan,
 } from "../api/hooks";
+import { apiErrorText } from "../shared/errors";
+import { formatElapsed } from "../shared/format";
+import { zoneStatusInfo } from "../shared/zoneStatus";
+import FindDetailDialog from "./FindDetailDialog";
 
 const SCAN_STORAGE_KEY = "cfv2-find-scan";
 const STOP_ON_FIRST_KEY = "cfv2-find-stop-on-first";
 const RUNNING = new Set(["pending", "running", "cancelling"]);
-
-const ZONE_STATUS: Record<string, { label: string; tone: string }> = {
-  active: { label: "已激活", tone: "done" },
-  pending: { label: "待激活", tone: "warning" },
-  initializing: { label: "初始化中", tone: "running" },
-  moved: { label: "已移出", tone: "failed" },
-  deactivated: { label: "已停用", tone: "muted" },
-  deleted: { label: "已删除", tone: "muted" },
-};
-
-function zoneStatus(status: string) {
-  const key = (status || "").toLowerCase();
-  return ZONE_STATUS[key] ?? { label: status || "未知", tone: "muted" };
-}
-
-function formatElapsed(ms: number): string {
-  if (!ms) return "0 秒";
-  return ms >= 1000 ? `${(ms / 1000).toFixed(1)} 秒` : `${ms} 毫秒`;
-}
 
 function formatTime(value: string): string {
   if (!value) return "";
@@ -53,22 +39,10 @@ function formatTime(value: string): string {
 }
 
 function errorText(error: unknown): string {
-  if (error instanceof ApiError) {
-    if (error.status === 404) {
-      return "扫描记录已失效（WebUI 服务可能已重启），请重新查找";
-    }
-    return error.message;
+  if (error instanceof ApiError && error.status === 404) {
+    return "扫描记录已失效（WebUI 服务可能已重启），请重新查找";
   }
-  if (error instanceof TypeError) {
-    return "无法连接后端，请确认 WebUI 服务正在运行（可能已停止或重启）";
-  }
-  if (error instanceof DOMException && error.name === "AbortError") {
-    return "请求已取消";
-  }
-  const message = error instanceof Error ? error.message : String(error);
-  return /failed to fetch|networkerror|load failed/i.test(message)
-    ? "无法连接后端，请确认 WebUI 服务正在运行（可能已停止或重启）"
-    : message;
+  return apiErrorText(error);
 }
 
 function isScanExpired(error: unknown): boolean {
@@ -173,6 +147,7 @@ export default function FindPanel({
   const [stopOnFirst, setStopOnFirst] = useState(readStopOnFirst);
   const [error, setError] = useState("");
   const [scanExpired, setScanExpired] = useState(false);
+  const [detailHit, setDetailHit] = useState<ApiFindHit | null>(null);
   const queryClient = useQueryClient();
   const startScan = useStartFindScan();
   const cancelScan = useCancelFindScan();
@@ -265,6 +240,7 @@ export default function FindPanel({
     }
     setError("");
     setScanExpired(false);
+    setDetailHit(null);
     try {
       const data = await startScan.mutateAsync({
         domain: target,
@@ -311,6 +287,11 @@ export default function FindPanel({
     setScanId(null);
     setScanExpired(false);
     setError("");
+    setDetailHit(null);
+  }
+
+  function openDetail(hit: ApiFindHit) {
+    setDetailHit(hit);
   }
 
   return (
@@ -384,8 +365,9 @@ export default function FindPanel({
         </span>
       </div>
       <p id="find-domain-hint" className="form-hint">
-        填根域名，不要填子域名；扫描只检查 zone 是否存在，不读取 DNS
-        记录，记录数在打开工作台后查看。
+        填根域名，不要填子域名；扫描只检查 zone
+        是否存在，不读取 DNS 记录。点击命中结果可在弹窗查看 Zone 信息与 DNS
+        记录，或打开工作台管理。
       </p>
       {error && <div className="error-inline">{error}</div>}
       {scanExpired && (
@@ -489,11 +471,34 @@ export default function FindPanel({
                 </thead>
                 <tbody>
                   {scan.results.map((item) => {
-                    const state = zoneStatus(item.status);
+                    const state = zoneStatusInfo(item.status);
+                    const hitZone = item.zone || scan.domain;
                     return (
-                      <tr key={`${item.account}-${item.zone_id || item.zone}`}>
+                      <tr
+                        key={`${item.account}-${item.zone_id || item.zone}`}
+                        className="find-result-row"
+                        title="点击查看域名详情"
+                        onClick={(event) => {
+                          if (event.defaultPrevented) return;
+                          if (window.getSelection()?.toString()) return;
+                          openDetail(item);
+                        }}
+                      >
                         <td>{item.account}</td>
-                        <td>{item.zone || scan.domain}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="find-domain-link"
+                            aria-label={`查看详情：${item.account} / ${hitZone}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              openDetail(item);
+                            }}
+                          >
+                            <span>{hitZone}</span>
+                            <ChevronRight size={13} aria-hidden="true" />
+                          </button>
+                        </td>
                         <td>
                           <span className={`status-pill ${state.tone}`}>
                             {state.label}
@@ -504,15 +509,11 @@ export default function FindPanel({
                           <button
                             type="button"
                             className="table-action"
-                            aria-label={`打开工作台：${item.account} / ${
-                              item.zone || scan.domain
-                            }`}
-                            onClick={() =>
-                              onOpenScope(
-                                item.account,
-                                item.zone || scan.domain,
-                              )
-                            }
+                            aria-label={`打开工作台：${item.account} / ${hitZone}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onOpenScope(item.account, hitZone);
+                            }}
                           >
                             <ArrowUpRight size={13} aria-hidden="true" />
                             打开工作台
@@ -666,6 +667,17 @@ export default function FindPanel({
             </div>
           )}
         </>
+      )}
+
+      {detailHit && (
+        <FindDetailDialog
+          hit={detailHit}
+          onClose={() => setDetailHit(null)}
+          onOpenWorkspace={(account, hitZone) => {
+            setDetailHit(null);
+            onOpenScope(account, hitZone);
+          }}
+        />
       )}
     </section>
   );

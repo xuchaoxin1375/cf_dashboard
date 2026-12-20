@@ -203,6 +203,7 @@ export type ApiFindHit = {
   zone_id: string;
   status: string;
   elapsed_ms: number;
+  nameservers?: string[];
 };
 
 export type ApiFindError = {

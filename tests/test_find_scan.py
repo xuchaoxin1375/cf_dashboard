@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from threading import Event
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -35,6 +36,7 @@ def fake_query(account, domain, **kwargs):
             "zone_id": "z1",
             "status": "active",
             "elapsed_ms": 1,
+            "nameservers": ["ns1.example.com", "ns2.example.com"],
         }
     if name == "pending":
         return {
@@ -44,6 +46,7 @@ def fake_query(account, domain, **kwargs):
             "zone_id": "z2",
             "status": "pending",
             "elapsed_ms": 2,
+            "nameservers": ["ns1.example.net", "ns2.example.net"],
         }
     if name.startswith("error"):
         return {
@@ -86,6 +89,10 @@ class FindScanServiceTest(unittest.TestCase):
         self.assertEqual(
             sorted(item["status"] for item in data["results"]),
             ["active", "pending"],
+        )
+        hit = next(item for item in data["results"] if item["account"] == "hit")
+        self.assertEqual(
+            hit["nameservers"], ["ns1.example.com", "ns2.example.com"]
         )
         self.assertEqual(data["missed_accounts"], ["miss"])
         self.assertEqual(data["errors"][0]["account"], "error")
@@ -257,7 +264,44 @@ class FindScanServiceTest(unittest.TestCase):
         self.assertEqual(data["missed"], 1)
         self.assertEqual(data["failed"], 1)
         self.assertEqual(data["results"][0]["zone"], "example.com")
+        self.assertEqual(
+            data["results"][0]["nameservers"],
+            ["ns1.example.com", "ns2.example.com"],
+        )
         self.assertIn("errors", data)
+
+    def test_query_account_zone_reads_nameservers(self):
+        class FakeUpdater:
+            def get_zone_by_name(self, domain: str) -> dict:
+                return {
+                    "id": "z9",
+                    "name": domain,
+                    "status": "pending",
+                    "name_servers": [
+                        "ns1.example.com",
+                        "",
+                        "ns2.example.com",
+                    ],
+                }
+
+        with patch.object(
+            find_service.engine_adapter,
+            "build_updater",
+            return_value=FakeUpdater(),
+        ):
+            result = find_service._query_account_zone(
+                {"name": "hit"},
+                "example.com",
+                request_interval=0.0,
+                max_retries=1,
+                proxy_pool=None,
+                stop_event=Event(),
+            )
+        self.assertEqual(result["kind"], "hit")
+        self.assertEqual(result["status"], "pending")
+        self.assertEqual(
+            result["nameservers"], ["ns1.example.com", "ns2.example.com"]
+        )
 
     def test_normalize_domain(self):
         self.assertEqual(find_service.normalize_domain("example.com"), "example.com")

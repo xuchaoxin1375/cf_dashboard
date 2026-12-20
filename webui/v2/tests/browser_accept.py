@@ -4,7 +4,7 @@
 不访问 Cloudflare：所有 /api/v1 请求由 Playwright 用固定 JSON 响应。
 覆盖：默认不选账号/不读取域名、顶栏账号与域名选择器分离并按需读取、加载态（域名选择器/管理页骨架、刷新保留旧数据、批量建域/设代理/预览执行忙态）、侧栏域名二级菜单默认折叠、从侧栏直接建 zone 不加载已有域名、
 记录按总量分档（小 zone 本地、大 zone 服务端分页）、两态排序与工具栏重置、列宽键盘调整/还原/刷新持久化、复选框单元格无省略号、
-搜索、预览真实结果、任务详情、单条编辑、批量内容/删除、侧栏高级工具分区与查找/历史/上传、
+搜索、预览真实结果、任务详情、单条编辑、批量内容/删除、侧栏高级工具分区与查找/历史/上传、查找命中详情弹窗（Zone 信息、DNS 记录加载/失败重试、390 无横滚）、
 邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、域名管理批量建 zone 与 NS 结果、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
 390 窄屏无横滚与零 pageerror。
 """
@@ -341,6 +341,7 @@ def main() -> None:
     find_scan_posts: list[dict] = []
     find_continue_posts: list[int] = []
     find_scan_polls = {"count": 0}
+    records_failures = {"remaining": 0}
     meta_state = json.loads(json.dumps(META))
     proxy_state = {
         "enabled": False,
@@ -371,6 +372,7 @@ def main() -> None:
                     "zone_id": "z1",
                     "status": "active",
                     "elapsed_ms": 1400,
+                    "nameservers": ["ns1.example.com", "ns2.example.com"],
                 }
             ]
             if hits
@@ -580,6 +582,14 @@ def main() -> None:
         elif path.endswith("/api/v1/records/refresh") and method == "POST":
             body = {"account": "t1", "zone": "example.com", "refreshed": True}
         elif path.endswith("/api/v1/records") and method == "GET":
+            if records_failures["remaining"] > 0:
+                records_failures["remaining"] -= 1
+                route.fulfill(
+                    status=502,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "模拟读取失败"}),
+                )
+                return
             records = RECORDS
             wanted = query.get("type", ["ALL"])[0]
             if wanted != "ALL":
@@ -1527,6 +1537,59 @@ def main() -> None:
                 or find_scan_posts[-1].get("stop_on_first") is not True
             ):
                 raise AssertionError("跨账号查找默认未启用命中即停")
+
+            # 命中结果单击打开详情弹窗：Zone 信息 + DNS 记录，不离开查找页。
+            find_rows = page.locator(
+                '[aria-label="跨账号查找结果"] tbody tr.find-result-row'
+            )
+            if find_rows.count() != 1:
+                raise AssertionError("跨账号查找命中结果行数量异常")
+            if find_rows.first.locator(".table-action", has_text="打开工作台").count() != 1:
+                raise AssertionError("命中结果缺少原有“打开工作台”操作")
+            find_rows.first.locator("td").first.click()
+            page.wait_for_selector("#find-detail-title", timeout=10_000)
+            if page.locator("#find-detail-title").inner_text().strip() != "example.com":
+                raise AssertionError("详情弹窗标题不是命中域名")
+            page.wait_for_selector(".domain-records-table tbody tr", timeout=10_000)
+            if page.locator(".domain-records-table tbody tr").count() != 3:
+                raise AssertionError("详情弹窗 DNS 记录行数异常")
+            detail_text = page.locator(".domain-detail-modal").inner_text()
+            for expected in [
+                "账号",
+                "t1",
+                "Zone ID",
+                "z1",
+                "已激活",
+                "扫描耗时",
+                "1.4 秒",
+                "Nameservers",
+                "ns1.example.com",
+                "ns2.example.com",
+                "DNS 记录",
+                "共 3 条",
+                "203.0.113.10",
+                "origin.example.net",
+            ]:
+                if expected not in detail_text:
+                    raise AssertionError(f"详情弹窗缺少内容: {expected}")
+            if page.evaluate("window.location.pathname") != "/advanced/find":
+                raise AssertionError("打开详情弹窗不应离开查找页")
+            page.screenshot(path=os.path.join(shots, "find_detail_1440.png"))
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#find-detail-title", state="detached", timeout=5_000)
+
+            # 域名按钮可键盘聚焦；关闭后焦点回到触发按钮。
+            domain_link = page.locator(".find-domain-link").first
+            domain_link.focus()
+            page.keyboard.press("Enter")
+            page.wait_for_selector("#find-detail-title", timeout=10_000)
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#find-detail-title", state="detached", timeout=5_000)
+            if not page.evaluate(
+                "document.activeElement?.classList.contains('find-domain-link')"
+            ):
+                raise AssertionError("详情弹窗关闭后焦点未回到域名按钮")
+
             page.locator("button", has_text="继续查询剩余").click()
             page.wait_for_selector("text=已检查 59/59 个账号", timeout=10_000)
             if not find_continue_posts:
@@ -2010,6 +2073,37 @@ def main() -> None:
             )
             if mobile_overflow > 1:
                 raise AssertionError(f"390 高级页横滚 {mobile_overflow}px")
+
+            # 390 查找命中详情弹窗：宽度贴合视口，表格只在自身容器内横滚。
+            mobile.get_by_placeholder("example.com").first.fill("example.com")
+            mobile.get_by_role("button", name="查找", exact=True).click()
+            mobile.wait_for_selector(".find-result-row", timeout=10_000)
+            mobile.locator(".find-result-row td").first.click()
+            mobile.wait_for_selector("#find-detail-title", timeout=10_000)
+            mobile.wait_for_selector(".domain-records-table tbody tr", timeout=10_000)
+            detail_box = mobile.locator(".domain-detail-modal").bounding_box()
+            if not detail_box or detail_box["x"] < 0 or detail_box["width"] > 390:
+                raise AssertionError(f"390 详情弹窗宽度异常: {detail_box}")
+            if (
+                mobile.evaluate(
+                    "document.documentElement.scrollWidth - window.innerWidth"
+                )
+                > 1
+            ):
+                raise AssertionError("390 详情弹窗出现页面横滚")
+            if (
+                mobile.locator(".domain-detail-modal .modal-body").evaluate(
+                    "el => el.scrollWidth - el.clientWidth"
+                )
+                > 1
+            ):
+                raise AssertionError("390 详情弹窗正文出现横向溢出")
+            mobile.screenshot(path=os.path.join(shots, "find_detail_390.png"))
+            mobile.keyboard.press("Escape")
+            mobile.wait_for_selector(
+                "#find-detail-title", state="detached", timeout=5_000
+            )
+
             mobile.get_by_role("button", name="打开导航", exact=True).click()
             mobile.wait_for_timeout(220)
             mobile.get_by_role("link", name="运行参数", exact=True).click()
@@ -2375,6 +2469,99 @@ def main() -> None:
                     held_routes.pop(held_path, None)
                 hold_paths.clear()
                 loading.close()
+
+            # 查找详情弹窗：加载态、失败与重试。
+            def detail_console(msg, bucket: list[str]) -> None:
+                if msg.type == "error" and "Failed to load resource" not in msg.text:
+                    bucket.append(f"detail console-{msg.type}: {msg.text}")
+
+            detail_page = browser.new_page(viewport={"width": 1440, "height": 900})
+            detail_errors: list[str] = []
+            detail_page.on(
+                "pageerror",
+                lambda exc: detail_errors.append(f"detail pageerror: {exc}"),
+            )
+            detail_page.on(
+                "console", lambda msg: detail_console(msg, detail_errors)
+            )
+            detail_page.route("**/api/v1/**", api)
+            try:
+                detail_page.goto(base + "/advanced/find", wait_until="networkidle")
+                detail_page.wait_for_selector("text=查找域名", timeout=10_000)
+                detail_page.get_by_placeholder("example.com").first.fill("example.com")
+                detail_page.get_by_role("button", name="查找", exact=True).click()
+                detail_page.wait_for_selector(".find-result-row", timeout=10_000)
+                hold_paths.add("/api/v1/records")
+                detail_page.locator(".find-result-row td").first.click()
+                detail_page.wait_for_selector("#find-detail-title", timeout=10_000)
+                detail_page.wait_for_selector(".domain-record-loading", timeout=10_000)
+                if "正在读取记录…" not in detail_page.locator(
+                    ".domain-detail-modal"
+                ).inner_text():
+                    raise AssertionError("详情弹窗缺少 DNS 记录加载文案")
+                if (
+                    detail_page.locator(
+                        ".domain-detail-records .data-table-wrap"
+                    ).get_attribute("aria-busy")
+                    != "true"
+                ):
+                    raise AssertionError("详情弹窗 DNS 记录加载区未标记 aria-busy")
+                detail_page.screenshot(
+                    path=os.path.join(shots, "loading_find_detail_1440.png")
+                )
+                release_held("/api/v1/records", RECORDS)
+                detail_page.wait_for_selector(
+                    ".domain-records-table tbody tr", timeout=10_000
+                )
+                if detail_page.locator(".domain-record-loading").count() != 0:
+                    raise AssertionError("详情弹窗记录返回后骨架未移除")
+            finally:
+                for held_path in list(hold_paths):
+                    held_routes.pop(held_path, None)
+                hold_paths.clear()
+                detail_page.close()
+            if detail_errors:
+                errors.extend(detail_errors[:3])
+
+            error_page = browser.new_page(viewport={"width": 1440, "height": 900})
+            error_errors: list[str] = []
+            error_page.on(
+                "pageerror",
+                lambda exc: error_errors.append(f"detail pageerror: {exc}"),
+            )
+            error_page.on(
+                "console", lambda msg: detail_console(msg, error_errors)
+            )
+            error_page.route("**/api/v1/**", api)
+            try:
+                error_page.goto(base + "/advanced/find", wait_until="networkidle")
+                error_page.wait_for_selector("text=查找域名", timeout=10_000)
+                error_page.get_by_placeholder("example.com").first.fill("example.com")
+                error_page.get_by_role("button", name="查找", exact=True).click()
+                error_page.wait_for_selector(".find-result-row", timeout=10_000)
+                records_failures["remaining"] = 2
+                error_page.locator(".find-result-row td").first.click()
+                error_page.wait_for_selector("text=DNS 记录读取失败", timeout=10_000)
+                if "模拟读取失败" not in error_page.locator(
+                    ".domain-detail-modal"
+                ).inner_text():
+                    raise AssertionError("详情弹窗失败态未显示错误原因")
+                error_page.screenshot(
+                    path=os.path.join(shots, "find_detail_error_1440.png")
+                )
+                error_page.locator(".domain-record-empty").get_by_role(
+                    "button", name="重试"
+                ).click()
+                error_page.wait_for_selector(
+                    ".domain-records-table tbody tr", timeout=10_000
+                )
+                if error_page.get_by_text("DNS 记录读取失败").count():
+                    raise AssertionError("详情弹窗重试成功后仍显示失败态")
+            finally:
+                records_failures["remaining"] = 0
+                error_page.close()
+            if error_errors:
+                errors.extend(error_errors[:3])
 
             # 局域网口令：401 -> 口令页；错误口令提示；正确口令进入；刷新免输；页面修改口令。
             auth_password = "lan-test-pass"

@@ -1099,6 +1099,7 @@ function mockFindScanSnapshot(
             zone_id: zone.id,
             status: zone.status,
             elapsed_ms: 120,
+            nameservers: zone.nameservers ?? [],
           },
         ]
       : [];
