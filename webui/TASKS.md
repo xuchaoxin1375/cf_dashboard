@@ -40,5 +40,5 @@
 - [x] 访问口令修改与持久化（2026-12-14）：登录后顶栏钥匙入口，校验当前口令；PBKDF2 哈希写用户配置目录 `cf_dashboard/auth.json`（仓库外），原子替换；成功后本浏览器改用新令牌，其他设备旧口令 401；启动优先使用口令文件，`-NoPassword` 归档；后端单测覆盖错误当前口令、长度、旧令牌失效、损坏文件与明文检查，浏览器验收覆盖修改弹窗、两次输入不一致、刷新免输与 390 入口
 - [x] 前端入口体积优化（2026-12-14）：Workspace/ZonesPage/Advanced 改为路由懒加载，入口从 524.46 kB 降到 384.91 kB（gzip 152.82→119.77）；`npm run build` 增加 `scripts/check-bundle.mjs`，入口预算 450 kB / gzip 140 kB，超限失败
 - [x] 批量建域后台任务与契约文档（2026-12-20）：新增 `API_CONTRACT.md`/`FEATURES.md` 与 `webui/backend/zone_batches/` 领域模块，提供 `/api/v1/zones/batch-tasks` 创建/查询/取消/继续/重试；前端弹窗支持参数调整、真实进度、限流退避、逐项明细、失败重试、会话恢复与失效提示；旧同步 `/api/v1/zones/batch` 保留兼容；新增后端契约测试与浏览器 mock 验收
-- [x] 工程基线规范化第 1 波（2026-12-20）：新增 `AGENTS.md`、`webui/BACKEND.md` 与根 README 文档归属地图；Ruff/Pyright 配置收敛到 `pyproject.toml` 并由 `verify.ps1` 读取；记录服务层去框架化、引擎访问收敛、CI 等技术债触发条件
+- [x] 工程基线规范化第 1 波（2026-12-20）：新增 `AGENTS.md`、`webui/BACKEND.md` 与根 README 文档归属地图；Ruff/Pyright 配置收敛到 `pyproject.toml` 并由 `verify.ps1` 读取；记录服务层去除 FastAPI `HTTPException` 依赖(保留 FastAPI 作为 HTTP 框架)、引擎访问收敛、CI 等技术债触发条件
 - [ ] 有意未做：配置切换、任务级代理、日志文件（见 WEBUI_LESSONS 第五节）；配额上限数（见 DECISIONS 最新节）

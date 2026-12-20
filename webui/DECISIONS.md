@@ -184,4 +184,4 @@ sequenceDiagram
 - 决定：按“存量维护与增量规范化”定位补齐工程基线：新增根目录 `AGENTS.md` 作为代理协作入口(项目档位、验证命令、文档入口、改动约束)，新增 `webui/BACKEND.md` 统一说明后端模块职责、依赖方向、状态归属、扩展步骤、测试入口与当前技术债的触发条件；根 `README.md` 的文档表作为唯一文档归属地图；Ruff 与 Pyright 配置收敛到 `pyproject.toml`，`tools/verify.ps1` 直接读取该配置。
 - 为什么：上一阶段完成后，接口契约、决策与前后端说明已较完整，但缺少统一入口和文档主从关系；Ruff 规则写死在验证脚本参数里，Pyright 检查范围不显式；后端边界债务(旧服务使用 FastAPI 异常、直接访问遗留引擎内部、单文件引擎等)只散落在对话和决策中，缺少可复查的触发条件与处理方向。
 - 范围：只改文档、代理入口与工具配置，不改运行时行为、API 契约或前端构建产物。`pyproject.toml` 保持原有 Ruff 检查项(`F401`、`F811`、`E9`)并声明 Python 3.10 目标版本，Pyright 保持只检查遗留引擎文件；`tools/verify.ps1` 步骤与验收范围不变。历史优化清单 `OPTIMIZE.md` 标注为历史记录，现行后端约束指向 `BACKEND.md`。
-- 后果：后续新增后端能力先读 `AGENTS.md` 与 `BACKEND.md`，债务整改按 `BACKEND.md` 的债务表触发条件排期；本波不包含服务层去框架化、引擎访问收敛或 CI 引入(均已登记在 `BACKEND.md` 的技术债表，触发时再做)。
+- 后果：后续新增后端能力先读 `AGENTS.md` 与 `BACKEND.md`，债务整改按 `BACKEND.md` 的债务表触发条件排期；本波不包含服务层去除 FastAPI `HTTPException` 依赖(仅清理服务层的框架异常依赖，FastAPI 继续作为唯一 HTTP 框架)、引擎访问收敛或 CI 引入(均已登记在 `BACKEND.md` 的技术债表，触发时再做)。
