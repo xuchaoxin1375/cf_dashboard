@@ -1,0 +1,3459 @@
+# -*- coding: utf-8 -*-
+"""WebUI 浏览器验收：真实 FastAPI 静态托管 + Playwright 拦截 API 契约。
+
+不访问 Cloudflare：所有 /api/v1 请求由 Playwright 用固定 JSON 响应。
+覆盖：默认不选账号/不读取域名、顶栏账号与域名选择器分离并按需读取、加载态（域名选择器/管理页骨架、刷新保留旧数据、批量建域/设代理/预览执行忙态）、侧栏域名二级菜单默认折叠、从侧栏直接建 zone 不加载已有域名、
+记录按总量分档（小 zone 本地、大 zone 服务端分页）、两态排序与工具栏重置、列宽键盘调整/还原/刷新持久化、复选框单元格无省略号、
+搜索、预览真实结果、任务详情、单条编辑、批量内容/删除、侧栏高级工具分区与查找/历史/上传、查找命中详情弹窗（Zone 信息、DNS 记录加载/失败重试、390 无横滚）、
+邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、域名管理批量建 zone 与 NS 结果、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
+390 窄屏无横滚与零 pageerror。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlparse
+
+ROOT = os.path.dirname(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+)
+START_PY = os.path.join(ROOT, "start_web_ui.py")
+DIST = os.path.join(ROOT, "webui", "frontend", "dist", "index.html")
+
+ACCOUNTS = {
+    "items": [
+        {
+            "name": "t1",
+            "auth": "token",
+            "email": "不可用",
+            "secret": "secr...",
+            "has_secret": True,
+        }
+    ]
+}
+ZONES = {
+    "total": 2,
+    "page": 1,
+    "per_page": 200,
+    "items": [
+        {
+            "name": "example.com",
+            "status": "active",
+            "id": "z1",
+            "name_servers": ["ns1.example.com", "ns2.example.com"],
+        },
+        {
+            "name": "shop.example.net",
+            "status": "active",
+            "id": "z2",
+            "name_servers": ["ns1.example.net", "ns2.example.net"],
+        },
+    ],
+    "account": "t1",
+}
+RECORDS = {
+    "total": 3,
+    "page": 1,
+    "per_page": 50,
+    "items": [
+        {
+            "id": "r1",
+            "type": "A",
+            "name": "example.com",
+            "content": "203.0.113.10",
+            "ttl": 1,
+            "proxied": True,
+            "comment": "",
+            "priority": None,
+        },
+        {
+            "id": "r2",
+            "type": "A",
+            "name": "www.example.com",
+            "content": "203.0.113.10",
+            "ttl": 1,
+            "proxied": True,
+            "comment": "",
+            "priority": None,
+        },
+        {
+            "id": "r3",
+            "type": "CNAME",
+            "name": "api.example.com",
+            "content": "origin.example.net",
+            "ttl": 300,
+            "proxied": False,
+            "comment": "api",
+            "priority": None,
+        },
+    ],
+    "account": "t1",
+    "zone": "example.com",
+}
+JOB = {
+    "job_id": "job-9001",
+    "id": "job-9001",
+    "label": "预览 update",
+    "kind": "preview",
+    "mode": "update",
+    "status": "running",
+    "accounts_done": 0,
+    "accounts_total": 1,
+    "current_account": "t1",
+    "account_status": {"t1": "running"},
+    "zone_summary": {"t1": {"total": 1, "done": 0}},
+    "result_count": 0,
+    "failure_count": 0,
+    "anomaly_count": 0,
+    "dry_run": True,
+    "scope": {
+        "accounts": ["t1"],
+        "domains": ["example.com"],
+        "whitelist_count": 0,
+        "add_domain": None,
+        "delete_ip": None,
+    },
+    "exit_code": None,
+    "error": "",
+    "created_at": "2026-11-15T17:00:00+08:00",
+    "finished_at": "",
+    "verdict": [],
+}
+PREVIEW_JOB = {
+    **JOB,
+    "job_id": "job-9002",
+    "id": "job-9002",
+    "status": "done",
+    "accounts_done": 1,
+    "zone_summary": {"t1": {"total": 1, "done": 1}},
+    "failure_count": 0,
+    "result_count": 3,
+    "finished_at": "2026-11-15T17:00:10+08:00",
+    "verdict": ["预览完成：将更新 3 条记录"],
+}
+PREVIEW_RESULTS = [
+    {
+        "account": "t1",
+        "zone": "example.com",
+        "name": "example.com",
+        "type": "A",
+        "old": "203.0.113.10",
+        "new": "198.51.100.77",
+        "status": "dry_run_update",
+        "message": "预览",
+    },
+    {
+        "account": "t1",
+        "zone": "example.com",
+        "name": "www.example.com",
+        "type": "A",
+        "old": "203.0.113.10",
+        "new": "198.51.100.77",
+        "status": "dry_run_update",
+        "message": "预览",
+    },
+    {
+        "account": "t1",
+        "zone": "example.com",
+        "name": "api.example.com",
+        "type": "CNAME",
+        "old": "origin.example.net",
+        "new": "198.51.100.77",
+        "status": "dry_run_update",
+        "message": "预览",
+    },
+]
+HISTORY = [
+    {
+        "id": "job-9002",
+        "mode": "update",
+        "status": "done",
+        "label": "预览 update x1账号",
+        "accounts": "t1",
+        "exit_code": 0,
+        "created_at": "2026-11-15T17:00:00+08:00",
+        "finished_at": "2026-11-15T17:00:10+08:00",
+    },
+    {
+        "id": "job-9001",
+        "mode": "update",
+        "status": "failed",
+        "label": "执行 update x1账号",
+        "accounts": "t1",
+        "exit_code": 1,
+        "created_at": "2026-11-15T16:00:00+08:00",
+        "finished_at": "2026-11-15T16:01:00+08:00",
+    },
+]
+AUDIT = [
+    {
+        "id": 1,
+        "ts": "2026-11-15T17:00:10+08:00",
+        "kind": "bulk_update",
+        "account": "t1",
+        "detail": "example.com 更新 2 条，失败 0 条",
+    }
+]
+META = {
+    "version": "20260929",
+    "speed_presets": {
+        "eco": {"account_workers": 3, "workers": 2, "request_interval": 0.5}
+    },
+    "defaults": {},
+    "dirs": {"backup_dir": "./cf_backup", "export_dir": "./cf_export"},
+    "requires_auth": False,
+    "config_path": os.path.join(
+        os.path.expanduser("~"), "Desktop", "deploy_configs", "cf_config.csv"
+    ).replace("\\", "/"),
+    "proxy": {
+        "mode": "round-robin",
+        "count": 0,
+        "total": 0,
+        "enabled": False,
+        "enabled_count": 0,
+    },
+}
+EMAIL_ADDRESSES = [
+    {
+        "id": "a1",
+        "email": "owner@example.com",
+        "verified": True,
+        "created": "",
+        "modified": "",
+    },
+    {
+        "id": "a2",
+        "email": "pending@example.net",
+        "verified": False,
+        "created": "",
+        "modified": "",
+    },
+]
+EMAIL_STATUS = {
+    "zone": "example.com",
+    "zone_id": "z1",
+    "zone_status": "active",
+    "routing_enabled": True,
+    "catch_all": {
+        "enabled": False,
+        "forward_to": [],
+        "name": "catch-all",
+    },
+    "required_records": [
+        {
+            "type": "MX",
+            "name": "example.com",
+            "content": "route1.mx.cloudflare.net",
+            "priority": 10,
+        }
+    ],
+    "mx_records": [
+        {
+            "name": "example.com",
+            "content": "route1.mx.cloudflare.net",
+            "priority": 10,
+        }
+    ],
+    "non_cloudflare_mx": [],
+    "records_error": "",
+}
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def wait_ready(base: str, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"{base}/api/v1/meta", timeout=2) as resp:
+                if resp.status == 200:
+                    return
+        except Exception:
+            time.sleep(0.4)
+    raise RuntimeError("server not ready")
+
+
+def main() -> None:
+    if not os.path.exists(DIST):
+        raise SystemExit(
+            "缺少 dist/index.html：先执行 npm ci --prefix webui/frontend 与 "
+            "npm --prefix webui/frontend run build"
+        )
+    from playwright.sync_api import sync_playwright
+
+    shots = tempfile.mkdtemp(prefix="cf_ui_accept_")
+    tmp = tempfile.mkdtemp(prefix="cf_ui_cfg_")
+    cfg = os.path.join(tmp, "cf_config.json")
+    with open(cfg, "w", encoding="utf-8") as handle:
+        handle.write('{"accounts":{"smoke":{"cf_api_token":"dummy"}}}')
+    port = free_port()
+    base = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "start_web_ui.py",
+            "--port",
+            str(port),
+            "--config",
+            cfg,
+        ],
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    errors: list[str] = []
+    expected_resource_errors = {"remaining": 0}
+    email_addresses = [dict(item) for item in EMAIL_ADDRESSES]
+    email_status = {
+        **EMAIL_STATUS,
+        "catch_all": {
+            **EMAIL_STATUS["catch_all"],
+            "forward_to": list(EMAIL_STATUS["catch_all"]["forward_to"]),
+        },
+    }
+    data_requests: list[tuple[str, str]] = []
+    hold_paths: set[str] = set()
+    held_routes: dict[str, list] = {}
+
+    def release_held(path: str, body: dict) -> None:
+        """放行被挂起的路由并返回固定 JSON，用于验证加载中界面。"""
+        hold_paths.discard(path)
+        for held in held_routes.pop(path, []):
+            held.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(body),
+            )
+
+    job_posts: list[dict] = []
+    record_posts: list[dict] = []
+    find_scan_posts: list[dict] = []
+    find_continue_posts: list[int] = []
+    find_scan_polls = {"count": 0}
+    records_failures = {"remaining": 0}
+    meta_state = json.loads(json.dumps(META))
+    proxy_state = {
+        "enabled": False,
+        "mode": "round-robin",
+        "proxies": [],
+        "count": 0,
+        "total": 0,
+        "enabled_count": 0,
+        "active": False,
+        "persisted": False,
+    }
+    proxy_seq = {"n": 0}
+
+    def find_scan_body(
+        status: str,
+        checked: int,
+        hits: int,
+        misses: int,
+        stopped_early: bool = False,
+    ) -> dict:
+        """固定扫描快照：先 running 再 done，覆盖进度、命中与提前停止。"""
+        missed = [f"t{n}" for n in range(2, 2 + misses)]
+        results = (
+            [
+                {
+                    "account": "t1",
+                    "zone": "example.com",
+                    "zone_id": "z1",
+                    "status": "active",
+                    "elapsed_ms": 1400,
+                    "nameservers": ["ns1.example.com", "ns2.example.com"],
+                }
+            ]
+            if hits
+            else []
+        )
+        return {
+            "scan_id": "scan-9001",
+            "domain": "example.com",
+            "status": status,
+            "stop_on_first": True,
+            "stopped_early": stopped_early,
+            "stop_reason": "first_hit" if stopped_early else "",
+            "total": 59,
+            "checked": checked,
+            "unchecked": max(0, 59 - checked),
+            "hits": hits,
+            "misses": misses,
+            "failed": 0,
+            "results": results,
+            "errors": [],
+            "missed_accounts": missed,
+            "unchecked_accounts": [
+                f"u{n}" for n in range(checked + 1, 60)
+            ],
+            "events": [
+                {
+                    "ts": "2026-11-16T10:00:00+00:00",
+                    "level": "info",
+                    "account": "",
+                    "message": "开始扫描 59 个账号",
+                },
+                {
+                    "ts": "2026-11-16T10:00:01+00:00",
+                    "level": "success",
+                    "account": "t1",
+                    "message": "找到 example.com（active）",
+                },
+            ],
+            "in_flight": ["t2", "t3"]
+            if status in {"running", "cancelling"}
+            else [],
+            "started_at": "2026-11-16T10:00:00+00:00",
+            "finished_at": ""
+            if status in {"running", "cancelling"}
+            else "2026-11-16T10:00:02+00:00",
+            "elapsed_ms": 2000,
+            "complete": status in {"done", "partial", "failed"}
+            and not stopped_early,
+        }
+
+    zone_batch_state = {
+        "seq": 0,
+        "tasks": {},
+        "scenario": "normal",
+        "missing": set(),
+        "actions": [],
+    }
+
+    def zb_iso(offset: float = 0.0) -> str:
+        return (datetime.now(timezone.utc) + timedelta(seconds=offset)).isoformat(
+            timespec="milliseconds"
+        )
+
+    def zb_item(index: int, domain: str, **patch) -> dict:
+        item = {
+            "index": index,
+            "domain": domain,
+            "status": "queued",
+            "message": "",
+            "zone_id": "",
+            "zone_status": "",
+            "nameservers": [],
+            "retryable": False,
+            "error_kind": "",
+            "attempts": 0,
+            "retry_delay": 0.0,
+            "retry_until": "",
+            "retry_kind": "",
+            "started_at": "",
+            "finished_at": "",
+            "elapsed_ms": 0,
+        }
+        item.update(patch)
+        return item
+
+    def zb_event(task: dict, level: str, message: str, domain: str = "") -> None:
+        task["events"].append(
+            {"ts": zb_iso(), "level": level, "domain": domain, "message": message}
+        )
+
+    def zb_counts(items: list[dict]) -> dict:
+        return {
+            "created": sum(1 for it in items if it["status"] == "created"),
+            "skipped": sum(1 for it in items if it["status"] == "skipped"),
+            "failed": sum(1 for it in items if it["status"] == "error"),
+            "cancelled": sum(1 for it in items if it["status"] == "cancelled"),
+            "queued": sum(1 for it in items if it["status"] == "queued"),
+            "retrying": sum(1 for it in items if it["status"] == "retrying"),
+            "retryable_failed": sum(
+                1 for it in items if it["status"] == "error" and it["retryable"]
+            ),
+            "processed": sum(
+                1
+                for it in items
+                if it["status"] in {"created", "skipped", "error", "cancelled"}
+            ),
+        }
+
+    def zb_assign_zone(item: dict, *, create: bool = False) -> None:
+        domain = item["domain"]
+        zone = next((z for z in ZONES["items"] if z["name"] == domain), None)
+        if zone is None and create:
+            zone = {
+                "name": domain,
+                "status": "pending",
+                "id": f"z{len(ZONES['items']) + 1}",
+                "name_servers": [f"ns1.{domain}", f"ns2.{domain}"],
+            }
+            ZONES["items"].append(zone)
+            ZONES["total"] = len(ZONES["items"])
+        if zone is not None:
+            item["zone_id"] = zone["id"]
+            item["zone_status"] = zone["status"]
+            item["nameservers"] = list(zone.get("name_servers") or [])
+
+    def zb_snapshot(task: dict) -> dict:
+        items = task["items"]
+        counts = zb_counts(items)
+        status = task["status"]
+        terminal = status in {"done", "partial", "failed", "cancelled"}
+        return {
+            "batch_id": task["batch_id"],
+            "account": task["account"],
+            "status": status,
+            "phase": task["phase"],
+            "params": dict(task["params"]),
+            "skip_existing": task["skip_existing"],
+            "total": len(items),
+            **counts,
+            "in_flight": [
+                it["domain"]
+                for it in items
+                if it["status"] in {"in_flight", "retrying"}
+            ],
+            "can_cancel": status in {"pending", "running"},
+            "can_continue": terminal
+            and any(it["status"] in {"queued", "cancelled"} for it in items),
+            "can_retry": terminal
+            and any(it["status"] == "error" and it["retryable"] for it in items),
+            "items": [
+                {**it, "nameservers": list(it["nameservers"])} for it in items
+            ],
+            "events": [dict(event) for event in task["events"]],
+            "error": task["error"],
+            "started_at": task["started_at"],
+            "finished_at": task["finished_at"],
+            "elapsed_ms": task["elapsed_ms"],
+            "run_seq": task["run_seq"],
+            "create_total": task["create_total"],
+            "create_done": task["create_done"],
+            "create_elapsed_ms": task["create_elapsed_ms"],
+        }
+
+    def zb_reset_item(item: dict) -> None:
+        item.update(
+            status="queued",
+            message="",
+            zone_id="",
+            zone_status="",
+            nameservers=[],
+            retryable=False,
+            error_kind="",
+            attempts=0,
+            retry_delay=0.0,
+            retry_until="",
+            retry_kind="",
+            started_at="",
+            finished_at="",
+            elapsed_ms=0,
+        )
+
+    def zb_finish_task(task: dict, status: str, summary: str) -> None:
+        counts = zb_counts(task["items"])
+        task["status"] = status
+        task["phase"] = "finished"
+        task["finished_at"] = zb_iso()
+        level = (
+            "success"
+            if status == "done"
+            else ("error" if status == "failed" else "warning")
+        )
+        zb_event(task, level, summary)
+        task["_last_counts"] = counts
+
+    def zb_progress(task: dict) -> None:
+        if task["status"] in {"done", "partial", "failed", "cancelled"}:
+            return
+        items = task["items"]
+        scenario = task["_scenario"]
+        if task["_cancel_requested"]:
+            for it in items:
+                if it["status"] == "queued":
+                    it.update(
+                        status="cancelled",
+                        message="任务已取消，未执行",
+                        started_at="",
+                        finished_at=zb_iso(),
+                    )
+                elif it["status"] in {"in_flight", "retrying"}:
+                    it.update(
+                        status="cancelled",
+                        message="已取消：请求未完成",
+                        retryable=False,
+                        retry_delay=0.0,
+                        retry_until="",
+                        retry_kind="",
+                        finished_at=zb_iso(),
+                    )
+            counts = zb_counts(items)
+            task["create_done"] = task["create_total"]
+            zb_finish_task(
+                task,
+                "cancelled",
+                f"任务已取消：创建 {counts['created']}，跳过 {counts['skipped']}，"
+                f"失败 {counts['failed']}，已取消 {counts['cancelled']}；已创建的域名保留在账号中",
+            )
+            return
+
+        if scenario == "hold":
+            if task["_continued"]:
+                for it in items:
+                    if it["status"] == "queued":
+                        zb_assign_zone(it, create=True)
+                        it.update(
+                            status="created",
+                            message="已创建；请在注册商把 NS 改为下方地址",
+                            started_at=zb_iso(),
+                            finished_at=zb_iso(),
+                            elapsed_ms=800,
+                        )
+                        zb_event(
+                            task,
+                            "success",
+                            f"已创建（Zone {it['zone_id']}，状态 pending）",
+                            it["domain"],
+                        )
+                counts = zb_counts(items)
+                task["run_seq"] += 1
+                task["elapsed_ms"] += 900
+                task["create_total"] = 1
+                task["create_done"] = 1
+                task["create_elapsed_ms"] = 800
+                zb_finish_task(
+                    task,
+                    "done" if counts["failed"] == 0 else "partial",
+                    f"建域完成：创建 {counts['created']}，跳过 {counts['skipped']}，失败 0",
+                )
+                return
+            if not task["_started"]:
+                task["_started"] = True
+                task["status"] = "running"
+                task["phase"] = "creating"
+                task["run_seq"] = 1
+                task["started_at"] = zb_iso()
+                params = task["params"]
+                zb_event(
+                    task,
+                    "info",
+                    f"开始创建 {len(items)} 个域名（并发 {params['workers']}，"
+                    f"间隔 {params['interval']:g} 秒，最大重试 {params['max_retries']} 次）",
+                )
+                zb_event(task, "info", "正在读取账号已有域名，预判已存在项…")
+                first_done = False
+                for it in items:
+                    if it["status"] != "queued":
+                        continue
+                    if not first_done:
+                        first_done = True
+                        zb_assign_zone(it, create=True)
+                        it.update(
+                            status="created",
+                            message="已创建；请在注册商把 NS 改为下方地址",
+                            started_at=zb_iso(),
+                            finished_at=zb_iso(),
+                            elapsed_ms=1100,
+                        )
+                        zb_event(
+                            task,
+                            "success",
+                            f"已创建（Zone {it['zone_id']}，状态 pending）",
+                            it["domain"],
+                        )
+                    else:
+                        it.update(
+                            status="retrying",
+                            message="触发 Cloudflare 限流：2 秒后重试（第 1/5 次）",
+                            retryable=True,
+                            attempts=1,
+                            retry_delay=2.0,
+                            retry_until=zb_iso(2),
+                            retry_kind="rate_limit",
+                            started_at=zb_iso(),
+                            elapsed_ms=1400,
+                        )
+                        zb_event(
+                            task,
+                            "warning",
+                            "触发 Cloudflare 限流，2 秒后重试（第 1/5 次）",
+                            it["domain"],
+                        )
+                task["create_total"] = 2
+                task["create_done"] = 1
+                task["create_elapsed_ms"] = 1400
+                task["elapsed_ms"] = 2400
+            return
+
+        if scenario == "retry":
+            if task["_retry_requested"]:
+                task["_retry_requested"] = False
+                for it in items:
+                    if it["status"] == "queued":
+                        if it["domain"].startswith("rate"):
+                            zb_assign_zone(it, create=True)
+                            it.update(
+                                status="created",
+                                message="已创建；请在注册商把 NS 改为下方地址",
+                                started_at=zb_iso(),
+                                finished_at=zb_iso(),
+                                elapsed_ms=900,
+                            )
+                            zb_event(
+                                task,
+                                "success",
+                                f"已创建（Zone {it['zone_id']}，状态 pending）",
+                                it["domain"],
+                            )
+                        else:
+                            it.update(
+                                status="error",
+                                message="HTTP 400, API 请求失败: invalid domain request",
+                                error_kind="manual",
+                                retryable=False,
+                                started_at=zb_iso(),
+                                finished_at=zb_iso(),
+                                elapsed_ms=400,
+                            )
+                counts = zb_counts(items)
+                task["run_seq"] += 1
+                task["elapsed_ms"] = task["elapsed_ms"] + 700
+                task["create_total"] = counts["created"] + counts["failed"]
+                task["create_done"] = task["create_total"]
+                task["create_elapsed_ms"] = 700
+                status = (
+                    "done"
+                    if counts["failed"] == 0
+                    else ("partial" if counts["created"] + counts["skipped"] > 0 else "failed")
+                )
+                zb_finish_task(
+                    task,
+                    status,
+                    f"建域部分完成：创建 {counts['created']}，跳过 {counts['skipped']}，"
+                    f"失败 {counts['failed']}；其中 {counts['retryable_failed']} 项可重试",
+                )
+                return
+            if not task["_started"]:
+                task["_started"] = True
+                task["status"] = "running"
+                task["phase"] = "creating"
+                task["run_seq"] = 1
+                task["started_at"] = zb_iso()
+                for index, it in enumerate(items):
+                    if index == 0:
+                        it.update(
+                            status="error",
+                            message="HTTP 429: rate limit exceeded",
+                            retryable=True,
+                            error_kind="rate_limit",
+                            attempts=5,
+                            started_at=zb_iso(),
+                            finished_at=zb_iso(),
+                            elapsed_ms=4200,
+                        )
+                        zb_event(
+                            task,
+                            "warning",
+                            "触发 Cloudflare 限流，2.0 秒后重试（第 1/5 次）",
+                            it["domain"],
+                        )
+                    else:
+                        it.update(
+                            status="error",
+                            message="HTTP 400, API 请求失败: invalid domain request",
+                            error_kind="manual",
+                            retryable=False,
+                            started_at=zb_iso(),
+                            finished_at=zb_iso(),
+                            elapsed_ms=400,
+                        )
+                counts = zb_counts(items)
+                task["elapsed_ms"] = 4600
+                task["create_total"] = len(items)
+                task["create_done"] = len(items)
+                task["create_elapsed_ms"] = 4500
+                zb_finish_task(
+                    task,
+                    "failed",
+                    f"建域失败：创建 {counts['created']}，跳过 {counts['skipped']}，失败 {counts['failed']}",
+                )
+            return
+
+        # normal 场景：预检并创建，直接收敛到终态供结果页断言。
+        if not task["_started"]:
+            task["_started"] = True
+            task["status"] = "running"
+            task["phase"] = "checking_existing"
+            task["run_seq"] = 1
+            task["started_at"] = zb_iso()
+            params = task["params"]
+            zb_event(
+                task,
+                "info",
+                f"开始创建 {len(items)} 个域名（并发 {params['workers']}，"
+                f"间隔 {params['interval']:g} 秒，最大重试 {params['max_retries']} 次）",
+            )
+            existing = {z["name"]: z for z in ZONES["items"]}
+            created_count = 0
+            for it in items:
+                if it["status"] != "queued":
+                    continue
+                if it["domain"] in existing:
+                    zone = existing[it["domain"]]
+                    if task["skip_existing"]:
+                        it.update(
+                            status="skipped",
+                            message="域名已在该账号中，已跳过",
+                            zone_id=zone["id"],
+                            zone_status=zone["status"],
+                            nameservers=list(zone.get("name_servers") or []),
+                            started_at="",
+                            finished_at=zb_iso(),
+                        )
+                        zb_event(task, "info", "已存在，已跳过", it["domain"])
+                    else:
+                        it.update(
+                            status="error",
+                            message="域名已在该账号中",
+                            error_kind="already_exists",
+                            retryable=False,
+                            zone_id=zone["id"],
+                            zone_status=zone["status"],
+                            nameservers=list(zone.get("name_servers") or []),
+                            started_at="",
+                            finished_at=zb_iso(),
+                        )
+                        zb_event(task, "error", "域名已在该账号中", it["domain"])
+                else:
+                    created_count += 1
+                    zb_assign_zone(it, create=True)
+                    it.update(
+                        status="created",
+                        message="已创建；请在注册商把 NS 改为下方地址",
+                        started_at=zb_iso(),
+                        finished_at=zb_iso(),
+                        elapsed_ms=1100,
+                    )
+                    zb_event(
+                        task,
+                        "success",
+                        f"已创建（Zone {it['zone_id']}，状态 pending）",
+                        it["domain"],
+                    )
+            counts = zb_counts(items)
+            if counts["failed"] > 0 and counts["created"] + counts["skipped"] == 0:
+                status = "failed"
+            elif counts["failed"] > 0:
+                status = "partial"
+            else:
+                status = "done"
+            task["elapsed_ms"] = 1400
+            task["create_total"] = created_count
+            task["create_done"] = created_count
+            task["create_elapsed_ms"] = 1100
+            summary = (
+                f"建域完成：创建 {counts['created']}，跳过 {counts['skipped']}，失败 0"
+                if status == "done"
+                else f"建域部分完成：创建 {counts['created']}，跳过 {counts['skipped']}，失败 {counts['failed']}"
+            )
+            zb_finish_task(task, status, summary)
+
+    def zb_api(method: str, path: str, request) -> tuple[int, dict]:
+        prefix = "/api/v1/zones/batch-tasks"
+        tail = path[len(prefix):].strip("/")
+        parts = [part for part in tail.split("/") if part]
+        batch_id = parts[0] if parts else ""
+        action = parts[1] if len(parts) > 1 else ""
+        if method == "POST" and not parts:
+            payload = json.loads(request.post_data or "{}")
+            scenario = zone_batch_state["scenario"]
+            zone_batch_state["scenario"] = "normal"
+            zone_batch_state["seq"] += 1
+            batch_id = f"zb-{zone_batch_state['seq']:04d}"
+            items: list[dict] = []
+            seen: set[str] = set()
+            for raw in payload.get("domains") or []:
+                domain = str(raw).strip().lower()
+                if not domain or domain in seen:
+                    continue
+                seen.add(domain)
+                items.append(zb_item(len(items), domain))
+            task = {
+                "batch_id": batch_id,
+                "account": str(payload.get("account") or "t1"),
+                "params": {
+                    "workers": int(payload.get("workers", 2)),
+                    "interval": float(payload.get("interval", 0.5)),
+                    "max_retries": int(payload.get("max_retries", 5)),
+                },
+                "skip_existing": bool(payload.get("skip_existing", True)),
+                "items": items,
+                "events": [],
+                "status": "pending",
+                "phase": "queued",
+                "error": "",
+                "started_at": "",
+                "finished_at": "",
+                "elapsed_ms": 0,
+                "run_seq": 0,
+                "create_total": 0,
+                "create_done": 0,
+                "create_elapsed_ms": 0,
+                "_scenario": scenario,
+                "_started": False,
+                "_cancel_requested": False,
+                "_retry_requested": False,
+                "_continued": False,
+            }
+            zb_event(task, "info", f"任务已创建，共 {len(items)} 个域名")
+            zone_batch_state["tasks"][batch_id] = task
+            return 200, zb_snapshot(task)
+        if not batch_id or batch_id in zone_batch_state["missing"]:
+            return 404, {"detail": f"批量建域任务不存在: {batch_id}"}
+        task = zone_batch_state["tasks"].get(batch_id)
+        if task is None:
+            return 404, {"detail": f"批量建域任务不存在: {batch_id}"}
+        if method == "GET" and not action:
+            zb_progress(task)
+            return 200, zb_snapshot(task)
+        if method == "POST" and action in {"cancel", "continue", "retry"}:
+            zone_batch_state["actions"].append((batch_id, action))
+            items = task["items"]
+            if action == "cancel":
+                if task["status"] not in {"pending", "running", "cancelling"}:
+                    return 409, {"detail": "任务已结束，不能取消"}
+                if task["status"] != "cancelling":
+                    task["_cancel_requested"] = True
+                    task["status"] = "cancelling"
+                    task["phase"] = "cancelling"
+                    zb_event(
+                        task,
+                        "warning",
+                        "已请求取消，等待进行中的请求返回；已创建的域名会保留",
+                    )
+                return 200, zb_snapshot(task)
+            if action == "continue":
+                if task["status"] in {"pending", "running", "cancelling"}:
+                    return 409, {"detail": "任务仍在运行，不能继续"}
+                targets = [
+                    it for it in items if it["status"] in {"queued", "cancelled"}
+                ]
+                if not targets:
+                    return 409, {"detail": "没有未处理的域名"}
+                for it in targets:
+                    zb_reset_item(it)
+                task.update(
+                    status="pending",
+                    phase="queued",
+                    error="",
+                    finished_at="",
+                    create_total=0,
+                    create_done=0,
+                    create_elapsed_ms=0,
+                    _cancel_requested=False,
+                    _retry_requested=False,
+                    _continued=True,
+                    _started=True,
+                )
+                params = task["params"]
+                zb_event(
+                    task,
+                    "info",
+                    f"继续处理剩余 {len(targets)} 个域名（并发 {params['workers']}，"
+                    f"间隔 {params['interval']:g} 秒，最大重试 {params['max_retries']} 次）",
+                )
+                return 200, zb_snapshot(task)
+            if task["status"] in {"pending", "running", "cancelling"}:
+                return 409, {"detail": "任务仍在运行，不能重试"}
+            targets = [
+                it
+                for it in items
+                if it["status"] == "error" and it["retryable"]
+            ]
+            if not targets:
+                return 409, {"detail": "没有可重试的失败项"}
+            for it in targets:
+                zb_reset_item(it)
+            task.update(
+                status="pending",
+                phase="queued",
+                error="",
+                finished_at="",
+                create_total=0,
+                create_done=0,
+                create_elapsed_ms=0,
+                _retry_requested=True,
+                _cancel_requested=False,
+            )
+            params = task["params"]
+            zb_event(
+                task,
+                "info",
+                f"重试 {len(targets)} 个可重试失败项（并发 {params['workers']}，"
+                f"间隔 {params['interval']:g} 秒，最大重试 {params['max_retries']} 次）",
+            )
+            return 200, zb_snapshot(task)
+        return 404, {"detail": f"not mocked: {method} {path}"}
+
+    def api(route) -> None:
+        request = route.request
+        parsed = urlparse(request.url)
+        path = parsed.path
+        method = request.method
+        query = parse_qs(parsed.query)
+        data_requests.append((method, path))
+        if path in hold_paths:
+            held_routes.setdefault(path, []).append(route)
+            return
+        if path.endswith("/api/v1/proxy") and method == "GET":
+            body = proxy_state
+        elif path.endswith("/api/v1/proxy") and method == "PUT":
+            payload = json.loads(request.post_data or "{}")
+            enabled = bool(payload.get("enabled"))
+            mode = str(payload.get("mode") or "round-robin")
+            existing = {item["id"]: item for item in proxy_state["proxies"]}
+            proxies: list[dict] = []
+            for item in payload.get("proxies") or []:
+                item_id = str(item.get("id") or "").strip()
+                item_enabled = bool(item.get("enabled", True))
+                raw_url = item.get("url")
+                if item_id:
+                    current = existing.get(item_id)
+                    if current is None:
+                        errors.append(f"unknown proxy id: {item_id}")
+                        route.fulfill(
+                            status=400,
+                            content_type="application/json",
+                            body=json.dumps(
+                                {"detail": f"代理条目不存在: {item_id}"}
+                            ),
+                        )
+                        return
+                    url = (
+                        str(raw_url).strip()
+                        if raw_url and str(raw_url).strip()
+                        else str(current["url"])
+                    )
+                else:
+                    proxy_seq["n"] += 1
+                    item_id = f"p{proxy_seq['n']}"
+                    url = str(raw_url or "").strip()
+                proxies.append(
+                    {"id": item_id, "url": url, "enabled": item_enabled}
+                )
+            total = len(proxies)
+            enabled_count = sum(1 for item in proxies if item["enabled"])
+            count = enabled_count if enabled else 0
+            proxy_state.update(
+                {
+                    "enabled": enabled,
+                    "mode": mode,
+                    "proxies": proxies,
+                    "count": count,
+                    "total": total,
+                    "enabled_count": enabled_count,
+                    "active": count > 0,
+                    "persisted": False,
+                }
+            )
+            meta_state["proxy"] = {
+                "mode": proxy_state["mode"],
+                "count": proxy_state["count"],
+                "total": proxy_state["total"],
+                "enabled": proxy_state["enabled"],
+                "enabled_count": proxy_state["enabled_count"],
+            }
+            body = proxy_state
+        elif path.endswith("/api/v1/meta"):
+            body = meta_state
+        elif path.endswith("/api/v1/accounts"):
+            body = ACCOUNTS
+        elif path.startswith("/api/v1/zones/batch-tasks"):
+            status_code, body = zb_api(method, path, request)
+            if status_code != 200:
+                route.fulfill(
+                    status=status_code,
+                    content_type="application/json",
+                    body=json.dumps(body),
+                )
+                return
+        elif path.endswith("/api/v1/zones"):
+            body = ZONES
+        elif path.endswith("/api/v1/records/refresh") and method == "POST":
+            body = {"account": "t1", "zone": "example.com", "refreshed": True}
+        elif path.endswith("/api/v1/records") and method == "GET":
+            if records_failures["remaining"] > 0:
+                records_failures["remaining"] -= 1
+                route.fulfill(
+                    status=502,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "模拟读取失败"}),
+                )
+                return
+            records = RECORDS
+            wanted = query.get("type", ["ALL"])[0]
+            if wanted != "ALL":
+                records = {
+                    **RECORDS,
+                    "items": [r for r in RECORDS["items"] if r["type"] == wanted],
+                }
+            body = records
+        elif path.endswith("/api/v1/records") and method == "PATCH":
+            body = {"status": "updated", "message": "已更新"}
+        elif path.endswith("/api/v1/records") and method == "POST":
+            record_posts.append(json.loads(request.post_data or "{}"))
+            body = {"status": "added", "message": "已添加"}
+        elif path.endswith("/api/v1/records/bulk-update"):
+            body = {"updated": ["r1", "r2"], "failed": [], "total": 2}
+        elif path.endswith("/api/v1/records/bulk-delete"):
+            body = {"deleted": [{"id": "r1"}], "failed": [], "total": 1}
+        elif path.endswith("/api/v1/records/import"):
+            payload = json.loads(request.post_data or "{}")
+            body = (
+                {"checked": len(payload.get("records", [])), "errors": [], "failed": [], "total": 0}
+                if payload.get("dry_run")
+                else {
+                    "added": 1,
+                    "updated": 0,
+                    "unchanged": 0,
+                    "failed": [],
+                    "errors": [],
+                    "total": 1,
+                }
+            )
+        elif path.endswith("/api/v1/email-routing/addresses") and method == "GET":
+            account_name = query.get("account", [""])[0]
+            wanted = query.get("email", [""])[0].strip().lower()
+            target = next(
+                (
+                    item
+                    for item in email_addresses
+                    if item["email"].lower() == wanted
+                ),
+                None,
+            )
+            body = {
+                "account": account_name,
+                "total": len(email_addresses),
+                "items": email_addresses,
+                "target": target,
+            }
+        elif path.endswith("/api/v1/email-routing/status"):
+            body = {
+                **email_status,
+                "account": query.get("account", [""])[0],
+                "zone": query.get("zone", ["example.com"])[0],
+            }
+        elif path.endswith("/api/v1/email-routing/addresses") and method == "POST":
+            payload = json.loads(request.post_data or "{}")
+            account_name = str(payload.get("account", ""))
+            wanted = str(payload.get("email", "")).strip().lower()
+            existing = next(
+                (
+                    item
+                    for item in email_addresses
+                    if item["email"].lower() == wanted
+                ),
+                None,
+            )
+            if existing is not None:
+                body = {
+                    "account": account_name,
+                    "email": wanted,
+                    "found": True,
+                    "verified": bool(existing["verified"]),
+                    "created": False,
+                    "message": "目标邮箱已存在；请检查验证状态。",
+                }
+            else:
+                item = {
+                    "id": f"a{len(email_addresses) + 1}",
+                    "email": wanted,
+                    "verified": False,
+                    "created": "",
+                    "modified": "",
+                }
+                email_addresses.append(item)
+                body = {
+                    "account": account_name,
+                    "email": wanted,
+                    "found": True,
+                    "verified": False,
+                    "created": True,
+                    "message": "已添加目标邮箱，Cloudflare 已发送验证邮件。",
+                }
+        elif path.endswith("/api/v1/email-routing/complete"):
+            payload = json.loads(request.post_data or "{}")
+            target_email = str(payload.get("email", ""))
+            email_status["catch_all"] = {
+                "enabled": True,
+                "forward_to": [target_email],
+                "name": "catch-all",
+            }
+            body = {
+                "account": str(payload.get("account", "")),
+                "zone": str(payload.get("zone", "")),
+                "email": target_email,
+                "status": "ok",
+                "message": f"邮箱转发已配置到 {target_email}",
+                "records": ["MX example.com: ok"],
+            }
+        elif path.endswith("/api/v1/jobs") and method == "GET":
+            body = {"jobs": [JOB, PREVIEW_JOB]}
+        elif path.endswith("/api/v1/jobs") and method == "POST":
+            job_posts.append(json.loads(request.post_data or "{}"))
+            body = {"job_id": "job-9002"}
+        elif path.endswith("/api/v1/jobs/job-9002/results"):
+            body = {
+                "total": len(PREVIEW_RESULTS),
+                "page": int(query.get("page", ["1"])[0]),
+                "per_page": int(query.get("per_page", ["50"])[0]),
+                "items": PREVIEW_RESULTS,
+            }
+        elif path.endswith("/api/v1/jobs/job-9002/logs"):
+            body = {
+                "job_id": "job-9002",
+                "total": 2,
+                "offset": 0,
+                "logs": ["[job] job-9002 已创建", "[progress] 3/3"],
+                "events": [
+                    {
+                        "ts": "2026-11-16T10:00:00+00:00",
+                        "level": "info",
+                        "title": "任务开始",
+                        "detail": "Cloudflare DNS 预览任务",
+                        "account": "t1",
+                        "zone": "example.com",
+                        "meta": {"dry_run": "True"},
+                    },
+                    {
+                        "ts": "2026-11-16T10:00:02+00:00",
+                        "level": "success",
+                        "title": "账号完成",
+                        "detail": "",
+                        "account": "t1",
+                        "zone": "example.com",
+                        "meta": {"updated": "3", "errors": "0"},
+                    },
+                ],
+            }
+        elif path.endswith("/api/v1/jobs/job-9002/exports"):
+            body = {"job_id": "job-9002", "total": 0, "items": []}
+        elif path.endswith("/api/v1/jobs/job-9002"):
+            body = PREVIEW_JOB
+        elif path.endswith("/api/v1/jobs/job-9001/logs"):
+            body = {
+                "job_id": "job-9001",
+                "total": 1,
+                "offset": 0,
+                "logs": ["[job] running"],
+                "events": [
+                    {
+                        "ts": "2026-11-16T10:00:00+00:00",
+                        "level": "info",
+                        "title": "任务开始",
+                        "detail": "执行任务运行中",
+                        "account": "t1",
+                        "zone": "example.com",
+                        "meta": {},
+                    }
+                ],
+            }
+        elif path.endswith("/api/v1/jobs/job-9001"):
+            body = JOB
+        elif path.endswith("/api/v1/jobs/job-9001/execute"):
+            body = {"job_id": "job-9003"}
+        elif path.endswith("/api/v1/jobs/job-9001/rerun"):
+            body = {"job_id": "job-9004"}
+        elif path.endswith("/api/v1/history"):
+            body = {"items": HISTORY, "total": len(HISTORY), "limit": 50, "offset": 0}
+        elif path.endswith("/api/v1/audit"):
+            body = {"items": AUDIT, "total": len(AUDIT), "limit": 50, "offset": 0}
+        elif path.endswith("/api/v1/find/scans") and method == "POST":
+            find_scan_posts.append(json.loads(request.post_data or "{}"))
+            body = find_scan_body("running", checked=5, hits=0, misses=5)
+        elif path.endswith("/api/v1/find/scans/scan-9001"):
+            find_scan_polls["count"] += 1
+            if find_scan_polls["count"] == 1:
+                body = find_scan_body("running", checked=5, hits=0, misses=5)
+            else:
+                body = find_scan_body(
+                    "done",
+                    checked=6,
+                    hits=1,
+                    misses=5,
+                    stopped_early=True,
+                )
+        elif path.endswith("/api/v1/find/scans/scan-9001/continue"):
+            find_continue_posts.append(1)
+            body = find_scan_body(
+                "done",
+                checked=59,
+                hits=1,
+                misses=58,
+            )
+        elif path.endswith("/api/v1/find/scans/scan-9001/cancel"):
+            body = find_scan_body("cancelled", checked=5, hits=0, misses=5)
+        elif path.endswith("/api/v1/find/scans/scan-expired"):
+            route.fulfill(
+                status=404,
+                content_type="application/json",
+                body=json.dumps({"detail": "扫描不存在: scan-expired"}),
+            )
+            return
+        elif path.endswith("/api/v1/find/scans/scan-offline"):
+            route.abort()
+            return
+        elif path.endswith("/api/v1/find"):
+            body = {
+                "domain": query.get("domain", [""])[0],
+                "found": 1,
+                "checked": 1,
+                "missed": 0,
+                "failed": 0,
+                "complete": True,
+                "results": [
+                    {
+                        "account": "t1",
+                        "zone": "example.com",
+                        "zone_id": "z1",
+                        "status": "active",
+                        "elapsed_ms": 1400,
+                    }
+                ],
+                "errors": [],
+            }
+        elif path.endswith("/api/v1/whitelist-upload"):
+            body = {
+                "path": "/tmp/w.txt",
+                "count": 2,
+                "domains": ["example.com", "shop.example.net"],
+            }
+        elif path.endswith("/api/v1/resume-upload"):
+            body = {"path": "/tmp/r.csv", "rows": 1, "zones": ["example.com"]}
+        else:
+            errors.append(f"not mocked: {method} {path}")
+            route.fulfill(
+                status=404,
+                content_type="application/json",
+                body=json.dumps({"detail": f"not mocked: {method} {path}"}),
+            )
+            return
+        route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(body)
+        )
+
+    try:
+        wait_ready(base)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
+
+            def on_console(msg) -> None:
+                if msg.type != "error":
+                    return
+                if (
+                    expected_resource_errors["remaining"] > 0
+                    and "Failed to load resource" in msg.text
+                ):
+                    expected_resource_errors["remaining"] -= 1
+                    return
+                errors.append(f"console-{msg.type}: {msg.text}")
+
+            page.on("console", on_console)
+            page.route("**/api/v1/**", api)
+
+            def pick_account(target, account_name: str = "t1") -> None:
+                """打开账号选择器并显式选中账号。"""
+                target.locator("[data-account-picker]").click()
+                target.wait_for_selector("[data-account-menu]", timeout=10_000)
+                option = target.locator(
+                    '[data-resource-kind="account"]', has_text=account_name
+                ).first
+                option.wait_for(timeout=10_000)
+                option.click()
+                target.wait_for_selector(
+                    "[data-account-menu]", state="detached", timeout=5_000
+                )
+
+            def pick_zone(
+                target,
+                zone_name: str = "example.com",
+                selector: str | None = None,
+            ) -> None:
+                """打开域名选择器并按需读取域名列表，选中指定域名。"""
+                target.locator("[data-zone-picker]").click()
+                target.wait_for_selector("[data-zone-menu]", timeout=10_000)
+                option = target.locator(
+                    '[data-resource-kind="zone"]', has_text=zone_name
+                ).first
+                option.wait_for(timeout=10_000)
+                option.click()
+                if selector:
+                    target.wait_for_selector(selector, timeout=10_000)
+                target.wait_for_selector(
+                    "[data-zone-menu]", state="detached", timeout=5_000
+                )
+
+            page.goto(base, wait_until="networkidle")
+            page.wait_for_selector("[data-account-picker]", timeout=10_000)
+            if "选择账号" not in page.locator("[data-account-picker]").inner_text():
+                raise AssertionError("账号不应默认选中")
+            if "选择域名" not in page.locator("[data-zone-picker]").inner_text():
+                raise AssertionError("域名不应默认选中")
+            if any(path.endswith("/api/v1/zones") for _m, path in data_requests):
+                raise AssertionError("默认加载不应读取账号域名列表")
+            if not page.get_by_text("未选择域名", exact=True).first.is_visible():
+                raise AssertionError("默认工作台应提示未选择域名")
+            if not page.get_by_role(
+                "button", name="选择已有域名", exact=True
+            ).is_visible():
+                raise AssertionError("未选择域名时缺少选择已有域名入口")
+            page.screenshot(path=os.path.join(shots, "workspace_empty_1440.png"))
+            if page.locator("[data-domain-manage]").is_visible():
+                raise AssertionError("侧栏域名二级菜单默认应收起")
+            page.locator("[data-domain-menu]").click()
+            page.wait_for_selector(
+                "[data-domain-manage]", state="visible", timeout=5_000
+            )
+            page.locator("[data-domain-add]").click()
+            page.wait_for_selector(".zone-add-modal", timeout=10_000)
+            if any(path.endswith("/api/v1/zones") for _m, path in data_requests):
+                raise AssertionError("从侧栏添加域名不应读取已有域名列表")
+            page.locator(".zone-add-modal .icon-button").click()
+            page.wait_for_selector(
+                ".zone-add-modal", state="detached", timeout=5_000
+            )
+            pick_account(page)
+            if any(path.endswith("/api/v1/zones") for _m, path in data_requests):
+                raise AssertionError("仅选择账号不应读取域名列表")
+            pick_zone(page, selector=".records-table tbody tr:not(.skeleton-row)")
+            page.wait_for_function(
+                "document.querySelectorAll('.records-table tbody tr').length === 3",
+                timeout=10_000,
+            )
+            if page.locator(".sidebar .nav-link").count() < 3:
+                raise AssertionError("全局侧栏导航项数量不符合预期")
+            if page.locator(".app.rail").count() != 0:
+                raise AssertionError("桌面首次访问侧栏应默认展开")
+            if page.get_by_role("button", name="展开侧栏").count() != 0:
+                raise AssertionError("顶栏不应保留重复的侧栏折叠按钮")
+            expanded_width = page.locator(".sidebar").evaluate(
+                "el => Math.round(el.getBoundingClientRect().width)"
+            )
+            if expanded_width < 240:
+                raise AssertionError(f"桌面展开侧栏宽度异常: {expanded_width}")
+            sidebar_gaps = page.evaluate(
+                """() => {
+                  const groups = [...document.querySelectorAll('.sidebar .nav-group')];
+                  const link = groups[0]?.querySelector('.nav-link.active');
+                  const title = groups[1]?.querySelector('.nav-group-title');
+                  const first = groups[1]?.querySelector('.nav-link');
+                  if (!link || !title || !first) return null;
+                  const lr = link.getBoundingClientRect();
+                  const tr = title.getBoundingClientRect();
+                  const fr = first.getBoundingClientRect();
+                  const ts = getComputedStyle(title);
+                  return {
+                    above: Math.round(tr.top + parseFloat(ts.paddingTop) - lr.bottom),
+                    below: Math.round(fr.top - (tr.bottom - parseFloat(ts.paddingBottom))),
+                  };
+                }"""
+            )
+            if not sidebar_gaps or sidebar_gaps["above"] < 8 or sidebar_gaps["below"] < 6:
+                raise AssertionError(f"侧栏分组标题与相邻项间距不足: {sidebar_gaps}")
+            page.screenshot(path=os.path.join(shots, "sidebar_expanded_1440.png"))
+            # 切换器选中域名后焦点回到触发器；把焦点移回文档起点再验证 Tab 顺序。
+            page.evaluate(
+                "document.body.setAttribute('tabindex', '-1'); document.body.focus();"
+            )
+            page.keyboard.press("Tab")
+            if not page.evaluate(
+                "document.activeElement?.classList.contains('skip-link')"
+            ):
+                raise AssertionError("首个 Tab 未聚焦跳到主要内容")
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(50)
+            if not page.evaluate("document.activeElement?.id === 'main'"):
+                raise AssertionError("跳到主要内容未把焦点移到 main")
+            page.locator("[data-account-picker]").click()
+            page.wait_for_selector("[data-account-menu]", timeout=10_000)
+            if page.locator('[data-resource-kind="account"]').count() != 1:
+                raise AssertionError("账号数量不符合预期")
+            page.keyboard.press("Escape")
+            page.wait_for_selector(
+                "[data-account-menu]", state="detached", timeout=5_000
+            )
+            if not page.evaluate(
+                "document.activeElement === document.querySelector('[data-account-picker]')"
+            ):
+                raise AssertionError("账号选择器关闭后焦点未回到触发器")
+            page.locator("[data-zone-picker]").click()
+            page.wait_for_selector("[data-zone-menu]", timeout=10_000)
+            if page.locator('[data-resource-kind="zone"]').count() != 2:
+                raise AssertionError("域名数量不符合预期")
+            page.keyboard.press("Escape")
+            page.wait_for_selector(
+                "[data-zone-menu]", state="detached", timeout=5_000
+            )
+            if not page.evaluate(
+                "document.activeElement === document.querySelector('[data-zone-picker]')"
+            ):
+                raise AssertionError("域名选择器关闭后焦点未回到触发器")
+            if "共 3 条" not in page.locator(".records-footer span").first.inner_text():
+                raise AssertionError("记录总数未正确显示")
+
+            proxy_trigger = page.locator('[data-proxy-trigger="topbar"]')
+            proxy_trigger.click()
+            page.wait_for_selector("#proxy-settings-title", timeout=10_000)
+            page.wait_for_function(
+                'document.activeElement?.id === "proxy-add-url"',
+                timeout=5_000,
+            )
+            page.keyboard.press("Escape")
+            page.wait_for_selector(
+                "#proxy-settings-title", state="detached", timeout=5_000
+            )
+            if not page.evaluate(
+                'document.activeElement === document.querySelector(\'[data-proxy-trigger="topbar"]\')'
+            ):
+                raise AssertionError("代理设置弹窗关闭后焦点未回到顶栏徽标")
+
+            # 新增但未保存：关闭应提示丢弃，且不影响当前生效配置。
+            proxy_trigger.click()
+            page.wait_for_selector("#proxy-settings-title", timeout=10_000)
+            if page.locator(".proxy-edit-item").count() != 0:
+                raise AssertionError("初始代理列表应为空")
+            page.locator("#proxy-add-url").fill("http://127.0.0.1:7897")
+            page.locator(".proxy-add-row").get_by_role("button", name="添加").click()
+            if page.locator(".proxy-edit-item").count() != 1:
+                raise AssertionError("添加代理后列表未更新")
+            page.keyboard.press("Escape")
+            if not page.get_by_text("再次关闭或按 Esc 将丢弃").is_visible():
+                raise AssertionError("有未保存修改时关闭未提示")
+            if "代理 0" not in proxy_trigger.inner_text():
+                raise AssertionError("未保存的代理不应影响当前生效配置")
+            page.keyboard.press("Escape")
+            page.wait_for_selector(
+                "#proxy-settings-title", state="detached", timeout=5_000
+            )
+
+            proxy_trigger.click()
+            page.wait_for_selector("#proxy-settings-title", timeout=10_000)
+            if page.locator(".proxy-edit-item").count() != 0:
+                raise AssertionError("放弃修改后代理列表不应保留草稿")
+            page.locator("#proxy-add-url").fill("socks5://127.0.0.1:1080")
+            page.locator(".proxy-add-row").get_by_role("button", name="添加").click()
+            if not page.get_by_text(
+                "仅支持 http:// 或 https:// 代理"
+            ).is_visible():
+                raise AssertionError("非 http(s) 代理未在添加时拦截")
+
+            for proxy_url in (
+                "http://127.0.0.1:7897",
+                "http://127.0.0.1:7898",
+            ):
+                page.locator("#proxy-add-url").fill(proxy_url)
+                page.locator(".proxy-add-row").get_by_role(
+                    "button", name="添加"
+                ).click()
+            if page.locator(".proxy-edit-item").count() != 2:
+                raise AssertionError("批量添加代理后列表数量不符")
+            page.locator(".proxy-edit-item .switch").nth(1).click()
+            page.locator(".proxy-master .switch").click()
+            page.locator("#proxy-mode").select_option("failover")
+            page.wait_for_timeout(100)
+            if not page.locator(".proxy-master input[type=checkbox]").is_checked():
+                raise AssertionError("总开关未打开")
+            if page.locator(".proxy-edit-item input[type=checkbox]").nth(1).is_checked():
+                raise AssertionError("第二项单项开关未关闭")
+            if not page.get_by_role("button", name="保存配置").is_enabled():
+                raise AssertionError("有未保存修改时保存按钮应可用")
+            page.screenshot(path=os.path.join(shots, "proxy_dialog_1440.png"))
+            page.get_by_role("button", name="保存配置").click()
+            page.wait_for_selector(
+                "text=代理已启用：1/2 个（故障切换）", timeout=10_000
+            )
+            page.wait_for_selector(
+                "#proxy-settings-title", state="detached", timeout=5_000
+            )
+            if "代理 1/2" not in proxy_trigger.inner_text():
+                raise AssertionError("代理保存后顶栏数量未更新")
+
+            proxy_trigger.click()
+            page.wait_for_selector("#proxy-settings-title", timeout=10_000)
+            if (
+                "当前启用 1/2 · 故障切换"
+                not in page.locator(".proxy-state").inner_text()
+            ):
+                raise AssertionError("代理弹窗当前状态未显示")
+            if page.locator(".proxy-edit-item").count() != 2:
+                raise AssertionError("已保存代理未在列表中保留")
+            if not page.locator(".proxy-master input[type=checkbox]").is_checked():
+                raise AssertionError("总开关状态未保留")
+            if page.locator(".proxy-edit-item input[type=checkbox]").nth(1).is_checked():
+                raise AssertionError("单项关闭状态未保留")
+            if page.locator("#proxy-add-url").input_value() != "":
+                raise AssertionError("新增输入框不应回填已保存地址")
+            page.screenshot(path=os.path.join(shots, "proxy_active_1440.png"))
+
+            # 关闭总开关：列表与单项开关保留，但当前不生效。
+            page.locator(".proxy-master .switch").click()
+            page.get_by_role("button", name="保存配置").click()
+            page.wait_for_selector(
+                "text=代理配置已保存：2 个（未启用）", timeout=10_000
+            )
+            page.wait_for_selector(
+                "#proxy-settings-title", state="detached", timeout=5_000
+            )
+            if "代理 关" not in proxy_trigger.inner_text():
+                raise AssertionError("总开关关闭后顶栏未显示关闭")
+
+            proxy_trigger.click()
+            page.wait_for_selector("#proxy-settings-title", timeout=10_000)
+            if (
+                "当前关闭（已保存 2 个）"
+                not in page.locator(".proxy-state").inner_text()
+            ):
+                raise AssertionError("总开关关闭后已保存代理未保留")
+            if page.locator(".proxy-edit-item").count() != 2:
+                raise AssertionError("总开关关闭后代理列表丢失")
+            if page.locator(".proxy-master input[type=checkbox]").is_checked():
+                raise AssertionError("总开关关闭状态未保留")
+            page.screenshot(path=os.path.join(shots, "proxy_saved_off_1440.png"))
+
+            page.locator(".proxy-master .switch").click()
+            page.locator(".proxy-edit-item .switch").nth(1).click()
+            page.get_by_role("button", name="保存配置").click()
+            page.wait_for_selector(
+                "text=代理已启用：2/2 个（故障切换）", timeout=10_000
+            )
+            page.wait_for_selector(
+                "#proxy-settings-title", state="detached", timeout=5_000
+            )
+            if "代理 2/2" not in proxy_trigger.inner_text():
+                raise AssertionError("重新启用后顶栏数量未更新")
+
+            proxy_trigger.click()
+            page.wait_for_selector("#proxy-settings-title", timeout=10_000)
+            page.get_by_role("button", name="清空列表").click()
+            if page.locator(".proxy-edit-item").count() != 0:
+                raise AssertionError("清空列表未清空草稿")
+            page.get_by_role("button", name="保存配置").click()
+            page.wait_for_selector("text=代理配置已清空", timeout=10_000)
+            page.wait_for_selector(
+                "#proxy-settings-title", state="detached", timeout=5_000
+            )
+            if "代理 0" not in proxy_trigger.inner_text():
+                raise AssertionError("清空代理后顶栏数量未更新")
+            if not any(
+                method == "PUT" and path.endswith("/api/v1/proxy")
+                for method, path in data_requests
+            ):
+                raise AssertionError("代理设置未提交 PUT 请求")
+
+            check_cell = page.locator(".records-table tbody .check-cell").first
+            if check_cell.evaluate("el => getComputedStyle(el).textOverflow") != "clip":
+                raise AssertionError("复选框单元格仍在用省略号，会在右侧显示小点")
+
+            records_before_sort = sum(
+                1
+                for method, path in data_requests
+                if method == "GET" and path.endswith("/api/v1/records")
+            )
+            name_header = page.locator(".records-table thead th").filter(
+                has=page.get_by_role("button", name="名称", exact=True)
+            ).first
+            name_button = name_header.get_by_role("button", name="名称", exact=True)
+            if name_header.get_attribute("aria-sort") != "none":
+                raise AssertionError("初始未排序时 aria-sort 应为 none")
+            if page.locator(".sort-select").is_visible():
+                raise AssertionError("桌面表头存在时不应重复显示工具栏排序下拉")
+            name_button.click()
+            page.wait_for_timeout(80)
+            if name_header.get_attribute("aria-sort") != "ascending":
+                raise AssertionError("第一次点击排序应为升序")
+            page.screenshot(path=os.path.join(shots, "records_sorted_asc_1440.png"))
+            name_button.click()
+            page.wait_for_timeout(80)
+            if name_header.get_attribute("aria-sort") != "descending":
+                raise AssertionError("第二次点击排序应为降序")
+            name_button.click()
+            page.wait_for_timeout(80)
+            if name_header.get_attribute("aria-sort") != "ascending":
+                raise AssertionError("第三次点击排序应切回升序（两态，不回未排序）")
+            page.get_by_role("button", name="重置排序").click()
+            page.wait_for_timeout(80)
+            if name_header.get_attribute("aria-sort") != "none":
+                raise AssertionError("重置排序后 aria-sort 应回到 none")
+            records_after_sort = sum(
+                1
+                for method, path in data_requests
+                if method == "GET" and path.endswith("/api/v1/records")
+            )
+            if records_after_sort != records_before_sort:
+                raise AssertionError(
+                    "排序触发了记录接口请求，未使用本地数据"
+                )
+
+            resize_handle = page.locator('.col-resizer[data-column="name"]')
+            name_th = page.locator(".records-table thead th").nth(1)
+            width_before = name_th.bounding_box()["width"]
+            resize_handle.focus()
+            page.keyboard.press("ArrowRight")
+            page.wait_for_timeout(80)
+            width_after = name_th.bounding_box()["width"]
+            if width_after < width_before + 7:
+                raise AssertionError(
+                    f"方向键未增加列宽: {width_before} -> {width_after}"
+                )
+            saved_width = json.loads(
+                page.evaluate("localStorage.getItem('cf-records-cols')")
+            )["name"]
+            if saved_width != round(width_after):
+                raise AssertionError(
+                    f"列宽未持久化: 实际 {width_after}，存储 {saved_width}"
+                )
+            resize_handle.focus()
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(80)
+            if abs(name_th.bounding_box()["width"] - 220) > 1:
+                raise AssertionError("Enter 未把列宽恢复默认")
+
+            page.screenshot(path=os.path.join(shots, "workspace_1440.png"))
+            page.get_by_role("button", name="切换到深色主题").click()
+            page.wait_for_timeout(160)
+            page.screenshot(path=os.path.join(shots, "workspace_dark_1440.png"))
+            page.get_by_role("button", name="切换到浅色主题").click()
+
+            page.get_by_role("button", name="收起侧栏").click(
+                position={"x": 18, "y": 19}
+            )
+            page.wait_for_timeout(320)
+            if page.locator(".app.rail").count() != 1:
+                raise AssertionError("页脚收起侧栏失败")
+            if page.locator(".sidebar").get_attribute("data-state") != "rail":
+                raise AssertionError("手动收起后指针仍在 Rail 上，却立即弹回")
+            rail_main_left = page.locator(".main").bounding_box()["x"]
+            rail_width = page.locator(".sidebar").evaluate(
+                "el => Math.round(el.getBoundingClientRect().width)"
+            )
+            if rail_width > 80:
+                raise AssertionError(f"Rail 宽度异常: {rail_width}")
+            page.screenshot(path=os.path.join(shots, "sidebar_rail_1440.png"))
+            collapse_metrics = page.locator(".sidebar-collapse").evaluate(
+                """el => ({
+                  h: Math.round(el.getBoundingClientRect().height),
+                  icon: Math.round(el.querySelector('svg').getBoundingClientRect().width),
+                })"""
+            )
+            if collapse_metrics["h"] > 42 or collapse_metrics["icon"] < 16:
+                raise AssertionError(f"Rail 页脚折叠按钮尺寸异常: {collapse_metrics}")
+            rail_icon_y = page.locator(".sidebar .nav-link .nav-icon").first.evaluate(
+                "el => el.getBoundingClientRect().y"
+            )
+            rail_top = page.locator(".sidebar").bounding_box()["y"]
+            first_link_top = page.locator(".sidebar .nav-link").first.bounding_box()["y"]
+            if first_link_top - rail_top > 22:
+                raise AssertionError(
+                    f"Rail 首项顶部空白过大: {first_link_top - rail_top}px"
+                )
+            rail_groups = page.evaluate(
+                """() => {
+                  const groups = Array.from(document.querySelectorAll('.sidebar .nav-group'));
+                  if (groups.length < 2) return null;
+                  const leftLinks = groups[0].querySelectorAll('.nav-link');
+                  const rightLink = groups[1].querySelector('.nav-link');
+                  if (!leftLinks.length || !rightLink) return null;
+                  const a = leftLinks[leftLinks.length - 1].getBoundingClientRect();
+                  const b = rightLink.getBoundingClientRect();
+                  const line = getComputedStyle(groups[1], '::before');
+                  return {
+                    gap: Math.round(b.top - a.bottom),
+                    lineHeight: line.height,
+                    lineColor: line.backgroundColor,
+                    lineContent: line.content,
+                  };
+                }"""
+            )
+            if not rail_groups:
+                raise AssertionError("Rail 分组结构缺失")
+            # 焦点环需要 6px 项间距和 32px 标题槽；组间空白上限按当前结构放宽到 36px。
+            if rail_groups["gap"] > 36:
+                raise AssertionError(f"Rail 组间空白过大: {rail_groups['gap']}px")
+            if (
+                rail_groups["lineContent"] == "none"
+                or rail_groups["lineHeight"] != "1px"
+                or rail_groups["lineColor"] == "rgba(0, 0, 0, 0)"
+            ):
+                raise AssertionError(f"Rail 组间缺少可见分隔线: {rail_groups}")
+
+            page.mouse.move(900, 700)
+            page.wait_for_timeout(80)
+            page.locator(".sidebar").hover()
+            page.wait_for_timeout(480)
+            if page.locator(".sidebar").get_attribute("data-state") != "peek":
+                raise AssertionError("Rail 悬停未进入临时展开")
+            peek_width = page.locator(".sidebar").evaluate(
+                "el => Math.round(el.getBoundingClientRect().width)"
+            )
+            if peek_width < 240:
+                raise AssertionError(f"悬停展开宽度异常: {peek_width}")
+            if abs(page.locator(".main").bounding_box()["x"] - rail_main_left) > 1:
+                raise AssertionError("悬停展开推挤了主内容槽宽")
+            peek_icon_y = page.locator(".sidebar .nav-link .nav-icon").first.evaluate(
+                "el => el.getBoundingClientRect().y"
+            )
+            if abs(peek_icon_y - rail_icon_y) > 1:
+                raise AssertionError(
+                    f"悬停展开使导航图标位移: {rail_icon_y} -> {peek_icon_y}"
+                )
+            page.screenshot(path=os.path.join(shots, "sidebar_peek_1440.png"))
+            page.get_by_role("link", name="跨账号查找", exact=True).click()
+            page.wait_for_selector("text=查找域名", timeout=10_000)
+            if page.locator(".sidebar").get_attribute("data-state") != "peek":
+                raise AssertionError("点击导航后不应立即收起，应在鼠标离开后再收起")
+            page.get_by_role("link", name="DNS 记录", exact=True).click()
+            page.wait_for_selector(".records-table tbody tr", timeout=10_000)
+            page.locator("#main").focus()
+
+            page.mouse.move(900, 700)
+            page.wait_for_timeout(320)
+            if page.locator(".sidebar").get_attribute("data-state") != "rail":
+                raise AssertionError("指针离开后侧栏未回到 Rail")
+
+            page.get_by_role("button", name="保持展开").click()
+            page.wait_for_timeout(320)
+            if page.locator(".app.rail").count() != 0:
+                raise AssertionError("页脚保持展开失败")
+            page.get_by_role("link", name="跨账号查找", exact=True).click()
+            page.wait_for_selector("text=查找域名", timeout=10_000)
+            if page.locator(".sidebar").get_attribute("data-state") != "pinned":
+                raise AssertionError("固定展开时点击导航不应收起侧栏")
+            page.get_by_role("link", name="DNS 记录", exact=True).click()
+            page.wait_for_selector(".records-table tbody tr", timeout=10_000)
+            if page.locator(".sidebar").get_attribute("data-state") != "pinned":
+                raise AssertionError("固定展开时点击导航不应收起侧栏")
+
+            page.keyboard.press("[")
+            page.wait_for_timeout(320)
+            if page.locator(".app.rail").count() != 1:
+                raise AssertionError("快捷键 [ 未收起侧栏")
+
+            page.evaluate("document.activeElement?.blur()")
+            page.locator(".sidebar-collapse").focus()
+            page.wait_for_timeout(100)
+            if page.locator(".sidebar").get_attribute("data-state") != "peek":
+                raise AssertionError("键盘进入 Rail 未临时展开")
+
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(120)
+            if page.locator(".sidebar").get_attribute("data-state") != "rail":
+                raise AssertionError("Esc 未收起临时展开")
+            if not page.evaluate(
+                "document.activeElement?.classList.contains('sidebar-collapse')"
+            ):
+                raise AssertionError("Esc 收起后焦点未回到侧栏折叠按钮")
+
+            page.get_by_role("button", name="保持展开").click()
+            page.wait_for_timeout(320)
+            if page.locator(".app.rail").count() != 0:
+                raise AssertionError("恢复展开侧栏失败")
+
+            page.get_by_role("button", name="新增记录").click()
+            page.wait_for_selector("#add-record-title", timeout=10_000)
+            page.wait_for_timeout(80)
+            if not page.evaluate(
+                'document.activeElement?.id === "add-record-name"'
+            ):
+                raise AssertionError("新增记录弹窗首焦不在名称输入框")
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#add-record-title", state="detached", timeout=5_000)
+            page.wait_for_timeout(80)
+            if not page.evaluate(
+                'document.activeElement?.hasAttribute("data-add-record")'
+            ):
+                raise AssertionError("新增记录弹窗关闭后焦点未回到触发器")
+
+            boxes = page.locator(".records-table tbody input[type=checkbox]")
+            boxes.nth(0).check()
+            boxes.nth(1).check()
+            page.locator(".bulk-bar").get_by_role(
+                "button", name="改选中内容"
+            ).click()
+            page.locator("#bulk-content-input").fill("198.51.100.88")
+            page.get_by_role("button", name="确认写入").click()
+            page.wait_for_selector("text=已更新 2 条记录内容", timeout=10_000)
+            page.screenshot(path=os.path.join(shots, "bulk_content_1440.png"))
+
+            boxes.nth(0).check()
+            page.locator(".bulk-bar").get_by_role("button", name="删除", exact=True).click()
+            page.get_by_text("我已核对范围，确认删除").click()
+            page.get_by_role("button", name="删除 1 条").click()
+            page.wait_for_selector("text=已删除 1 条记录", timeout=10_000)
+
+            page.get_by_role("button", name="批量操作").click()
+            page.wait_for_selector(".drawer.open", timeout=10_000)
+            page.wait_for_timeout(80)
+            if page.locator(".drawer").get_attribute("aria-modal") is not None:
+                raise AssertionError("宽屏批量抽屉不应按模态打开")
+            if not page.evaluate(
+                'document.activeElement?.getAttribute("aria-label") === "关闭面板"'
+            ):
+                raise AssertionError("批量抽屉打开后首焦不在关闭按钮")
+            page.get_by_role("button", name="关闭面板", exact=True).click()
+            page.wait_for_timeout(240)
+            if page.locator(".drawer.open").count() != 0:
+                raise AssertionError("批量抽屉未关闭")
+            if not page.evaluate(
+                "document.activeElement?.textContent?.includes('批量操作')"
+            ):
+                raise AssertionError("批量抽屉关闭后焦点未回到触发器")
+            page.get_by_role("button", name="批量操作").click()
+            page.wait_for_selector(".drawer.open", timeout=10_000)
+            page.wait_for_timeout(240)
+            page.locator(".action-card", has_text="更新记录内容").click()
+            page.locator(".drawer .inspector-body").get_by_placeholder(
+                "198.51.100.10 或 target.example.net"
+            ).fill("198.51.100.77")
+            page.get_by_role("button", name="预览变更").click()
+            page.wait_for_selector("text=预览 · 尚未执行", timeout=10_000)
+            page.wait_for_selector("text=预览任务返回 3 条变更", timeout=10_000)
+            if "job-9002" not in page.locator(".preview-job").inner_text():
+                raise AssertionError("预览任务 ID 未显示")
+            page.screenshot(path=os.path.join(shots, "preview_1440.png"))
+
+            page.get_by_role("tab", name="任务").click()
+            page.locator(".task-row", has_text="job-9002").click()
+            page.wait_for_selector("text=TASK DETAIL", timeout=10_000)
+            page.wait_for_selector("text=执行时间线", timeout=10_000)
+            page.wait_for_selector("text=任务开始", timeout=10_000)
+            page.wait_for_selector("text=账号完成", timeout=10_000)
+            page.wait_for_selector("text=原始日志", timeout=10_000)
+            page.screenshot(path=os.path.join(shots, "task_1440.png"))
+
+            page.get_by_role("tab", name="操作").click()
+            records_before_edit = sum(
+                1
+                for method, path in data_requests
+                if method == "GET" and path.endswith("/api/v1/records")
+            )
+            page.locator(".records-table tbody .row-action").first.click()
+            page.wait_for_selector("#edit-record-title", timeout=10_000)
+            page.wait_for_timeout(80)
+            if not page.evaluate(
+                'document.activeElement?.id === "edit-record-name"'
+            ):
+                raise AssertionError("编辑记录弹窗首焦不在名称输入框")
+            page.get_by_role("button", name="保存记录").click()
+            page.wait_for_selector("text=记录已保存", timeout=10_000)
+            page.wait_for_selector("#edit-record-title", state="detached", timeout=5_000)
+            page.wait_for_timeout(80)
+            records_after_edit = sum(
+                1
+                for method, path in data_requests
+                if method == "GET" and path.endswith("/api/v1/records")
+            )
+            if records_after_edit != records_before_edit:
+                raise AssertionError("编辑保存后重新拉取了整表记录")
+            active_class = page.evaluate(
+                "document.activeElement?.className || ''"
+            )
+            if "row-action" not in active_class and "records-panel" not in active_class:
+                raise AssertionError("编辑记录弹窗关闭后焦点未回到行操作或记录区")
+
+            row = page.locator(".records-table tbody tr").first
+            row.locator(".row-action", has_text="删除").click()
+            page.wait_for_selector("#bulk-delete-title", timeout=10_000)
+            if page.locator("#bulk-delete-title").inner_text() != "删除记录":
+                raise AssertionError("单条删除确认标题不正确")
+            page.get_by_text("我已核对范围，确认删除").click()
+            page.get_by_role("button", name="删除 1 条").click()
+            page.wait_for_selector("text=已删除 1 条记录", timeout=10_000)
+            page.wait_for_selector("#bulk-delete-title", state="detached", timeout=5_000)
+
+            page.get_by_role("button", name="新增记录").click()
+            page.wait_for_selector("#add-record-title", timeout=10_000)
+            page.locator("#add-record-name").fill("_webui-accept-add")
+            page.locator("#add-record-content").fill("198.51.100.99")
+            jobs_before_add = len(job_posts)
+            page.get_by_role("button", name="保存记录").click()
+            page.wait_for_selector("text=记录已创建", timeout=10_000)
+            page.wait_for_selector("#add-record-title", state="detached", timeout=5_000)
+            if len(job_posts) != jobs_before_add:
+                raise AssertionError("新增记录仍然提交了预览任务")
+            if not record_posts:
+                raise AssertionError("新增记录未直接写入 /api/v1/records")
+            add_payload = record_posts[-1]
+            if add_payload.get("zone") != "example.com":
+                raise AssertionError("新增记录写入范围不是当前域名")
+            if add_payload.get("name") != "_webui-accept-add":
+                raise AssertionError("新增记录名称未提交")
+            if add_payload.get("type") != "A":
+                raise AssertionError("新增记录类型未提交")
+            if add_payload.get("content") != "198.51.100.99":
+                raise AssertionError("新增记录内容未提交")
+            if add_payload.get("proxied") is not True:
+                raise AssertionError("新增记录未提交代理状态")
+            page.screenshot(path=os.path.join(shots, "add_record_1440.png"))
+
+            page.screenshot(path=os.path.join(shots, "drawer_1440.png"))
+            page.get_by_role("link", name="跨账号查找", exact=True).click()
+            page.wait_for_function(
+                "window.location.pathname === '/advanced/find'", timeout=10_000
+            )
+            page.wait_for_function(
+                "document.querySelector('.sidebar .nav-link[aria-current=\"page\"]')?.textContent?.includes('跨账号查找')",
+                timeout=10_000,
+            )
+            if (
+                page.get_by_role("link", name="跨账号查找", exact=True).get_attribute(
+                    "aria-current"
+                )
+                != "page"
+            ):
+                raise AssertionError("侧栏高级工具默认项不是跨账号查找")
+            page.screenshot(path=os.path.join(shots, "advanced_1440.png"), full_page=True)
+
+            page.get_by_role("link", name="历史与审计", exact=True).click()
+            page.wait_for_function(
+                "window.location.pathname === '/advanced/history'", timeout=10_000
+            )
+            page.wait_for_selector("text=job-9002", timeout=10_000)
+            page.get_by_role("button", name="审计日志").click()
+            page.wait_for_selector("text=bulk_update", timeout=10_000)
+            page.screenshot(
+                path=os.path.join(shots, "advanced_history_1440.png"), full_page=True
+            )
+
+            page.get_by_role("link", name="跨账号查找", exact=True).click()
+            page.get_by_placeholder("example.com").first.fill("example.com")
+            page.get_by_role("button", name="查找", exact=True).click()
+            page.wait_for_selector("text=命中 1 个账号", timeout=10_000)
+            page.wait_for_selector("text=提前停止", timeout=10_000)
+            if (
+                not find_scan_posts
+                or find_scan_posts[-1].get("stop_on_first") is not True
+            ):
+                raise AssertionError("跨账号查找默认未启用命中即停")
+
+            # 命中结果单击打开详情弹窗：Zone 信息 + DNS 记录，不离开查找页。
+            find_rows = page.locator(
+                '[aria-label="跨账号查找结果"] tbody tr.find-result-row'
+            )
+            if find_rows.count() != 1:
+                raise AssertionError("跨账号查找命中结果行数量异常")
+            if find_rows.first.locator(".table-action", has_text="打开工作台").count() != 1:
+                raise AssertionError("命中结果缺少原有“打开工作台”操作")
+            find_rows.first.locator("td").first.click()
+            page.wait_for_selector("#find-detail-title", timeout=10_000)
+            if page.locator("#find-detail-title").inner_text().strip() != "example.com":
+                raise AssertionError("详情弹窗标题不是命中域名")
+            page.wait_for_selector(".domain-records-table tbody tr", timeout=10_000)
+            if page.locator(".domain-records-table tbody tr").count() != 3:
+                raise AssertionError("详情弹窗 DNS 记录行数异常")
+            detail_text = page.locator(".domain-detail-modal").inner_text()
+            for expected in [
+                "账号",
+                "t1",
+                "Zone ID",
+                "z1",
+                "已激活",
+                "扫描耗时",
+                "1.4 秒",
+                "Nameservers",
+                "ns1.example.com",
+                "ns2.example.com",
+                "DNS 记录",
+                "共 3 条",
+                "203.0.113.10",
+                "origin.example.net",
+            ]:
+                if expected not in detail_text:
+                    raise AssertionError(f"详情弹窗缺少内容: {expected}")
+            if page.evaluate("window.location.pathname") != "/advanced/find":
+                raise AssertionError("打开详情弹窗不应离开查找页")
+            page.screenshot(path=os.path.join(shots, "find_detail_1440.png"))
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#find-detail-title", state="detached", timeout=5_000)
+
+            # 域名按钮可键盘聚焦；关闭后焦点回到触发按钮。
+            domain_link = page.locator(".find-domain-link").first
+            domain_link.focus()
+            page.keyboard.press("Enter")
+            page.wait_for_selector("#find-detail-title", timeout=10_000)
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#find-detail-title", state="detached", timeout=5_000)
+            if not page.evaluate(
+                "document.activeElement?.classList.contains('find-domain-link')"
+            ):
+                raise AssertionError("详情弹窗关闭后焦点未回到域名按钮")
+
+            page.locator("button", has_text="继续查询剩余").click()
+            page.wait_for_selector("text=已检查 59/59 个账号", timeout=10_000)
+            if not find_continue_posts:
+                raise AssertionError("继续查询未调用后端")
+
+            # 服务重启后旧扫描记录失效：自动清理并提示重新查找。
+            expected_resource_errors["remaining"] = 1
+            page.evaluate(
+                "sessionStorage.setItem('cf-find-scan', 'scan-expired')"
+            )
+            page.reload(wait_until="networkidle")
+            page.wait_for_selector("text=上次扫描记录已失效", timeout=10_000)
+            if page.evaluate("sessionStorage.getItem('cf-find-scan')") is not None:
+                raise AssertionError("失效扫描 ID 未从 sessionStorage 清理")
+            if page.locator(".error-inline").count():
+                raise AssertionError("失效扫描仍显示红色错误")
+            if not page.get_by_placeholder("example.com").first.is_visible():
+                raise AssertionError("失效扫描后查找表单不可用")
+            page.screenshot(
+                path=os.path.join(shots, "find_expired_1440.png"),
+                full_page=True,
+            )
+            expected_resource_errors["remaining"] = 0
+
+            # 后端离线：显示中文连接提示，而不是原始 Failed to fetch。
+            expected_resource_errors["remaining"] = 4
+            page.evaluate(
+                "sessionStorage.setItem('cf-find-scan', 'scan-offline')"
+            )
+            page.reload(wait_until="networkidle")
+            page.wait_for_selector("text=无法连接后端", timeout=10_000)
+            if page.get_by_text("Failed to fetch").count():
+                raise AssertionError("仍显示原始 Failed to fetch")
+            if not page.get_by_placeholder("example.com").first.is_visible():
+                raise AssertionError("后端离线时查找表单不可用")
+            page.screenshot(
+                path=os.path.join(shots, "find_offline_1440.png"),
+                full_page=True,
+            )
+            expected_resource_errors["remaining"] = 0
+            pick_account(page)
+            pick_zone(page)
+
+            page.get_by_role("link", name="邮箱转发", exact=True).click()
+            page.wait_for_selector("text=邮箱转发（Email Routing）", timeout=10_000)
+            email_panel = page.locator("section.panel").filter(
+                has_text="邮箱转发（Email Routing）"
+            )
+            email_panel.get_by_text("邮箱转发注意事项（首次配置必看）").click()
+            if not email_panel.get_by_text("目标邮箱必须先验证").is_visible():
+                raise AssertionError("邮箱转发注意事项未展开")
+            if not email_panel.get_by_text(
+                "owner@example.com", exact=True
+            ).first.is_visible():
+                raise AssertionError("账号级目标地址未显示")
+            if not email_panel.get_by_text(
+                "已验证 · 本账号域名可直接复用", exact=True
+            ).first.is_visible():
+                raise AssertionError("已验证目标地址未标记可复用")
+            email_panel.get_by_role("button", name="添加新目标邮箱").click()
+            email_panel.get_by_placeholder("you@example.com").fill("new@example.com")
+            email_panel.get_by_role("button", name="添加并发送验证").click()
+            page.wait_for_selector("text=已添加目标邮箱，Cloudflare 已发送验证邮件", timeout=10_000)
+            email_panel.get_by_text("new@example.com", exact=True).first.wait_for(
+                timeout=10_000
+            )
+            if not email_panel.get_by_text(
+                "待验证 · 请检查收件箱和垃圾箱", exact=True
+            ).first.is_visible():
+                raise AssertionError("新目标邮箱未显示待验证状态")
+            if not email_panel.get_by_text(
+                "验证完成前不能完成 catch-all 配置；请不要先切换 MX。"
+            ).is_visible():
+                raise AssertionError("未启用的域名未阻止待验证目标")
+            email_panel.get_by_text("owner@example.com", exact=True).first.click()
+            page.wait_for_timeout(120)
+            if not email_panel.get_by_role(
+                "radio", name="选择 owner@example.com"
+            ).is_checked():
+                raise AssertionError("点击目标地址条目未选中对应单选")
+            if not email_panel.get_by_role(
+                "button", name="启用转发并设置 catch-all"
+            ).is_visible():
+                raise AssertionError("切回已验证地址后未恢复完成入口")
+            email_panel.get_by_role(
+                "button", name="启用转发并设置 catch-all"
+            ).click()
+            page.wait_for_selector("text=邮箱转发已配置到 owner@example.com", timeout=10_000)
+            if not email_panel.get_by_text(
+                "已启用", exact=True
+            ).first.is_visible():
+                raise AssertionError("完成配置后未显示已启用状态")
+            pending_details = email_panel.locator("details.email-routing-more")
+            if not pending_details.evaluate("el => el.open"):
+                email_panel.get_by_text("账号内待验证地址（2）").click()
+                page.wait_for_timeout(100)
+            email_panel.get_by_role(
+                "radio", name="选择 new@example.com"
+            ).check()
+            page.wait_for_timeout(120)
+            if not email_panel.get_by_text(
+                "尚未验证；验证完成前不会改动当前 catch-all。"
+            ).is_visible():
+                raise AssertionError("待验证目标邮箱未说明当前路由保持不变")
+            if not email_panel.get_by_text(
+                "catch-all → owner@example.com", exact=True
+            ).is_visible():
+                raise AssertionError("待验证目标邮箱未保留当前 catch-all 状态")
+            for width in (1024, 768):
+                page.set_viewport_size({"width": width, "height": 900})
+                page.wait_for_timeout(140)
+                panel_overflow = page.evaluate(
+                    "document.documentElement.scrollWidth - window.innerWidth"
+                )
+                if panel_overflow > 1:
+                    raise AssertionError(
+                        f"{width} 邮箱转发面板横滚 {panel_overflow}px"
+                    )
+                account_scope = email_panel.locator(
+                    ".email-routing-scope"
+                ).first.bounding_box()
+                domain_scope = email_panel.locator(
+                    ".email-routing-scope"
+                ).nth(1).bounding_box()
+                if (
+                    not account_scope
+                    or not domain_scope
+                    or domain_scope["y"] < account_scope["y"] + account_scope["height"]
+                ):
+                    raise AssertionError(f"{width} 邮箱转发面板未按单列堆叠")
+                page.screenshot(
+                    path=os.path.join(shots, f"email_routing_{width}.png"),
+                    full_page=True,
+                )
+            page.set_viewport_size({"width": 1440, "height": 900})
+            page.wait_for_timeout(140)
+            email_panel.scroll_into_view_if_needed()
+            page.wait_for_timeout(120)
+            page.screenshot(path=os.path.join(shots, "email_routing_view_1440.png"))
+            page.screenshot(
+                path=os.path.join(shots, "email_routing_1440.png"), full_page=True
+            )
+            page.get_by_role("button", name="切换到深色主题").click()
+            page.wait_for_timeout(160)
+            if page.locator("html").get_attribute("data-theme") != "dark":
+                raise AssertionError("邮箱转发面板深色主题未生效")
+            page.screenshot(
+                path=os.path.join(shots, "email_routing_dark_1440.png"),
+                full_page=True,
+            )
+            page.get_by_role("button", name="切换到浅色主题").click()
+            page.wait_for_timeout(160)
+            if page.locator("html").get_attribute("data-theme") != "light":
+                raise AssertionError("邮箱转发面板浅色主题未恢复")
+
+            page.get_by_role("link", name="配置向导", exact=True).click()
+            page.wait_for_selector("text=域名配置向导", timeout=10_000)
+            provision_panel = page.locator("section.panel").filter(
+                has_text="域名配置向导"
+            )
+            provision_target = provision_panel.get_by_label("邮箱转发目标")
+            provision_target.wait_for(timeout=10_000)
+            provision_target.locator(
+                'option[value="owner@example.com"]'
+            ).wait_for(state="attached", timeout=10_000)
+            option_texts = provision_target.locator("option").all_inner_texts()
+            if "owner@example.com" not in option_texts:
+                raise AssertionError("provision 未列出已验证目标地址")
+            if "new@example.com" in option_texts:
+                raise AssertionError("provision 列出了待验证目标地址")
+            preview_button = provision_panel.get_by_role(
+                "button", name="预览配置"
+            )
+            if not preview_button.is_disabled():
+                raise AssertionError("provision 缺少已验证目标时仍可预览")
+            if not provision_panel.get_by_text(
+                "邮箱步骤已开启，请选择一个已验证目标地址"
+            ).is_visible():
+                raise AssertionError("provision 未说明需要选择已验证目标")
+            if not provision_panel.get_by_role(
+                "button", name="使用 owner@example.com"
+            ).is_visible():
+                raise AssertionError("provision 未提供使用已验证目标的快捷操作")
+            page.screenshot(
+                path=os.path.join(shots, "provision_email_blocked_1440.png")
+            )
+            provision_panel.get_by_role(
+                "button", name="使用 owner@example.com"
+            ).click()
+            if provision_target.input_value() != "owner@example.com":
+                raise AssertionError("provision 快捷选择未写入目标地址")
+            if preview_button.is_disabled():
+                raise AssertionError("provision 选择已验证目标后仍不可预览")
+            provision_target.select_option("")
+            provision_panel.get_by_role(
+                "checkbox", name="邮箱", exact=True
+            ).uncheck()
+            if preview_button.is_disabled():
+                raise AssertionError("provision 关闭邮箱步骤后仍不可预览")
+            provision_panel.get_by_role(
+                "checkbox", name="邮箱", exact=True
+            ).check()
+            if not preview_button.is_disabled():
+                raise AssertionError("provision 重新开启邮箱步骤后未阻断")
+            provision_target.select_option("owner@example.com")
+            page.screenshot(
+                path=os.path.join(shots, "provision_email_target_1440.png")
+            )
+            preview_button.click()
+            page.wait_for_selector("text=provision 预览已提交", timeout=10_000)
+            if not job_posts or job_posts[-1].get("forward_email") != "owner@example.com":
+                raise AssertionError("provision 预览未携带已验证目标地址")
+            if not job_posts[-1].get("do_email"):
+                raise AssertionError("provision 预览未标记邮箱步骤")
+            if not any(
+                path.endswith("/api/v1/email-routing/complete")
+                for _method, path in data_requests
+            ):
+                raise AssertionError("未提交邮箱转发完成请求")
+
+            page.get_by_role("button", name="回到工作台").click()
+            page.wait_for_selector(".records-table tbody tr", timeout=10_000)
+            page.reload(wait_until="networkidle")
+            pick_account(page)
+            pick_zone(page, selector=".records-table tbody tr:not(.skeleton-row)")
+            page.get_by_role("button", name="批量操作", exact=True).click()
+            page.wait_for_selector(".drawer.open", timeout=10_000)
+            drawer = page.locator(".drawer.open")
+            drawer.locator(".action-card", has_text="域名配置向导").click()
+            inspector_target = drawer.get_by_label("邮箱转发目标")
+            inspector_target.wait_for(timeout=10_000)
+            inspector_target.locator(
+                'option[value="owner@example.com"]'
+            ).wait_for(state="attached", timeout=10_000)
+            inspector_options = inspector_target.locator("option").all_inner_texts()
+            if "owner@example.com" not in inspector_options:
+                raise AssertionError("Inspector 未列出已验证目标地址")
+            if "new@example.com" in inspector_options:
+                raise AssertionError("Inspector 列出了待验证目标地址")
+            if drawer.get_by_placeholder("admin@example.com").count():
+                raise AssertionError("Inspector 仍保留目标邮箱自由输入")
+            inspector_target.select_option("owner@example.com")
+            if drawer.get_by_role("button", name="预览变更").is_disabled():
+                raise AssertionError("Inspector 选择已验证目标后不可预览")
+            page.screenshot(path=os.path.join(shots, "inspector_provision_1440.png"))
+            drawer.get_by_role("button", name="关闭面板", exact=True).click()
+            page.wait_for_timeout(200)
+
+            page.get_by_role("link", name="范围附件", exact=True).click()
+            page.wait_for_selector("text=白名单 / 重跑清单", timeout=10_000)
+            file_input = page.locator(".drop-zone input[type=file]").first
+            with tempfile.NamedTemporaryFile(
+                "w", suffix=".txt", delete=False, encoding="utf-8"
+            ) as handle:
+                handle.write("example.com\nshop.example.net\n")
+                whitelist_file = handle.name
+            file_input.set_input_files(whitelist_file)
+            page.wait_for_selector("text=已附加 2 个域名", timeout=10_000)
+            os.unlink(whitelist_file)
+
+            page.get_by_role("button", name="回到工作台").click()
+            page.wait_for_selector("text=白名单 2 域", timeout=10_000)
+            page.screenshot(path=os.path.join(shots, "attachment_1440.png"))
+
+            page.wait_for_selector(".records-table tbody tr", timeout=10_000)
+            resize_handle = page.locator('.col-resizer[data-column="name"]')
+            resize_handle.focus()
+            page.keyboard.press("ArrowRight")
+            page.keyboard.press("ArrowRight")
+            page.wait_for_timeout(80)
+            resized_width = round(
+                page.locator(".records-table thead th").nth(1).bounding_box()["width"]
+            )
+            page.reload(wait_until="networkidle")
+            pick_account(page)
+            pick_zone(page, selector=".records-table tbody tr:not(.skeleton-row)")
+            reloaded_width = round(
+                page.locator(".records-table thead th").nth(1).bounding_box()["width"]
+            )
+            if reloaded_width != resized_width:
+                raise AssertionError(
+                    f"刷新后列宽未保持: {resized_width} -> {reloaded_width}"
+                )
+            page.locator('.col-resizer[data-column="name"]').focus()
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(80)
+
+            page.locator("[data-domain-menu]").click()
+            page.locator("[data-domain-manage]").click()
+            page.wait_for_function(
+                "window.location.pathname === '/zones'", timeout=10_000
+            )
+            page.wait_for_selector("[data-zones-page]", timeout=10_000)
+            page.wait_for_selector("[data-zone-row]", timeout=10_000)
+            if page.locator("[data-zone-row]").count() != 2:
+                raise AssertionError("域名管理页未显示账号域名")
+            if "ns1.example.com" not in page.locator(
+                '[data-zone-row="example.com"]'
+            ).inner_text():
+                raise AssertionError("域名管理页未显示 nameservers")
+            page.locator("[data-add-zone]").click()
+            page.wait_for_selector(".zone-add-modal", timeout=10_000)
+            param_inputs = page.locator(".zone-params-grid input")
+            if (
+                param_inputs.nth(0).input_value() != "2"
+                or param_inputs.nth(1).input_value() != "0.5"
+                or param_inputs.nth(2).input_value() != "5"
+            ):
+                raise AssertionError("批量建域默认执行参数不符合保守档位")
+            page.locator(".zone-add-modal textarea").fill(
+                "new.example.org\nexample.com"
+            )
+            zone_batch_state["scenario"] = "normal"
+            page.locator('.zone-add-modal button[type="submit"]').click()
+            page.wait_for_selector(".zone-batch-body.is-result", timeout=10_000)
+            result_text = page.locator(".zone-add-modal").inner_text()
+            if "创建 1" not in result_text or "跳过 1" not in result_text:
+                raise AssertionError(f"建域结果汇总异常: {result_text[:300]}")
+            if "ns1.new.example.org" not in result_text:
+                raise AssertionError("建域结果未显示新 nameservers")
+            if "并发 2" not in result_text or "请求间隔 0.5 秒" not in result_text:
+                raise AssertionError("建域结果未保留执行参数展示")
+            page.screenshot(path=os.path.join(shots, "zones_add_1440.png"))
+            page.locator(".zone-add-modal").get_by_role(
+                "button", name="完成", exact=True
+            ).click()
+            page.wait_for_selector(".zone-add-modal", state="detached", timeout=5_000)
+            page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 3",
+                timeout=10_000,
+            )
+            page.screenshot(path=os.path.join(shots, "zones_1440.png"))
+            page.get_by_role("link", name="DNS 记录", exact=True).click()
+            page.wait_for_function(
+                "window.location.pathname === '/'", timeout=10_000
+            )
+            page.wait_for_selector(".records-table tbody tr", timeout=10_000)
+
+            tablet = browser.new_page(viewport={"width": 768, "height": 900})
+            tablet.on("pageerror", lambda exc: errors.append(f"tablet pageerror: {exc}"))
+            tablet.route("**/api/v1/**", api)
+            tablet.goto(base, wait_until="networkidle")
+            pick_account(tablet)
+            pick_zone(tablet, selector=".record-card:not(.skeleton-card)")
+            tablet.wait_for_selector(".record-card", state="visible", timeout=10_000)
+            tablet_overflow = tablet.evaluate(
+                "document.documentElement.scrollWidth - window.innerWidth"
+            )
+            if tablet_overflow > 1:
+                raise AssertionError(f"768 页面横滚 {tablet_overflow}px")
+            tablet.screenshot(path=os.path.join(shots, "workspace_768.png"))
+            if not tablet.locator(".sort-select").is_visible():
+                raise AssertionError("768 卡片视图缺少工具栏排序入口")
+            tablet.locator(".sort-select select").select_option("-name")
+            tablet.wait_for_timeout(120)
+            first_card = tablet.locator(".record-card .record-name").first.inner_text()
+            if first_card != "www":
+                raise AssertionError(f"卡片视图按名称降序后首条应为 www，实际 {first_card}")
+            if not tablet.get_by_role("button", name="重置排序").is_visible():
+                raise AssertionError("卡片视图排序激活后缺少重置排序入口")
+            tablet.screenshot(path=os.path.join(shots, "records_sorted_768.png"))
+            tablet.close()
+
+            compact = browser.new_page(viewport={"width": 1024, "height": 900})
+            compact.on("pageerror", lambda exc: errors.append(f"1024 pageerror: {exc}"))
+            compact.route("**/api/v1/**", api)
+            compact.goto(base, wait_until="networkidle")
+            pick_account(compact)
+            pick_zone(compact)
+            compact.wait_for_selector(".records-table tbody tr", timeout=10_000)
+            if not compact.locator(".table-wrap").is_visible():
+                raise AssertionError("1024 记录表未显示")
+            compact_overflow = compact.evaluate(
+                "document.documentElement.scrollWidth - window.innerWidth"
+            )
+            if compact_overflow > 1:
+                raise AssertionError(f"1024 页面横滚 {compact_overflow}px")
+            compact.screenshot(path=os.path.join(shots, "workspace_1024.png"))
+            compact.close()
+
+            mobile = browser.new_page(viewport={"width": 390, "height": 900})
+            mobile.on("pageerror", lambda exc: errors.append(f"mobile pageerror: {exc}"))
+            mobile.route("**/api/v1/**", api)
+            mobile.goto(base, wait_until="networkidle")
+            pick_account(mobile)
+            pick_zone(mobile, selector=".record-card:not(.skeleton-card)")
+            mobile.wait_for_selector(".record-card", state="visible", timeout=10_000)
+            overflow = mobile.evaluate(
+                "document.documentElement.scrollWidth - window.innerWidth"
+            )
+            if overflow > 1:
+                raise AssertionError(f"390 页面横滚 {overflow}px")
+            mobile.screenshot(path=os.path.join(shots, "workspace_390.png"))
+
+            mobile.goto(f"{base}/zones", wait_until="networkidle")
+            if not mobile.get_by_text("先选择账号", exact=True).is_visible():
+                raise AssertionError("直接打开域名管理页时未选账号应提示先选择")
+            mobile.locator(".zones-account select").select_option("t1")
+            mobile.wait_for_selector(".zone-card", state="visible", timeout=10_000)
+            zones_overflow = mobile.evaluate(
+                "document.documentElement.scrollWidth - window.innerWidth"
+            )
+            if zones_overflow > 1:
+                raise AssertionError(f"390 域名管理横滚 {zones_overflow}px")
+            if mobile.locator(".zones-table-wrap").is_visible():
+                raise AssertionError("390 域名管理不应显示桌面表格")
+            mobile.screenshot(path=os.path.join(shots, "zones_390.png"))
+            mobile.goto(base, wait_until="networkidle")
+            pick_account(mobile)
+            pick_zone(mobile, selector=".record-card:not(.skeleton-card)")
+            mobile.wait_for_selector(".record-card", state="visible", timeout=10_000)
+
+            mobile.get_by_role("button", name="打开导航", exact=True).click()
+            mobile.wait_for_timeout(220)
+            if mobile.locator(".app.nav-open").count() != 1:
+                raise AssertionError("390 侧栏未打开")
+            if not mobile.get_by_role(
+                "link", name="DNS 记录", exact=True
+            ).is_visible():
+                raise AssertionError("390 侧栏展开后导航链接不可见")
+            mobile.screenshot(path=os.path.join(shots, "nav_390.png"))
+            mobile.get_by_role("button", name="关闭导航", exact=True).click()
+            mobile.wait_for_timeout(220)
+            if mobile.locator(".app.nav-open").count() != 0:
+                raise AssertionError("390 侧栏未关闭")
+            if (
+                mobile.locator(".sidebar").evaluate(
+                    "el => getComputedStyle(el).visibility"
+                )
+                != "hidden"
+            ):
+                raise AssertionError("390 侧栏关闭后仍可见")
+
+            mobile.get_by_role("button", name="打开导航", exact=True).click()
+            mobile.wait_for_timeout(220)
+            mobile.locator('[data-proxy-trigger="sidebar"]').click()
+            mobile.wait_for_selector("#proxy-settings-title", timeout=10_000)
+            mobile.screenshot(path=os.path.join(shots, "proxy_dialog_390.png"))
+            proxy_box = mobile.locator(".proxy-modal").bounding_box()
+            if (
+                not proxy_box
+                or proxy_box["x"] < 0
+                or proxy_box["x"] + proxy_box["width"] > 391
+            ):
+                raise AssertionError(f"390 代理弹窗超出视口: {proxy_box}")
+            mobile_proxy_overflow = mobile.evaluate(
+                "document.documentElement.scrollWidth - window.innerWidth"
+            )
+            if mobile_proxy_overflow > 1:
+                raise AssertionError(
+                    f"390 代理弹窗横滚 {mobile_proxy_overflow}px"
+                )
+            mobile.get_by_role("button", name="关闭代理设置").click()
+            mobile.wait_for_selector(
+                "#proxy-settings-title", state="detached", timeout=5_000
+            )
+            mobile.get_by_role("button", name="关闭导航", exact=True).click()
+            mobile.wait_for_timeout(220)
+            if mobile.locator(".app.nav-open").count() != 0:
+                raise AssertionError("390 代理弹窗关闭后侧栏未关闭")
+
+            mobile.get_by_role("button", name="批量操作", exact=True).click()
+            mobile.wait_for_selector(".drawer.open", timeout=10_000)
+            mobile.wait_for_timeout(240)
+            if mobile.locator(".drawer").get_attribute("aria-modal") != "true":
+                raise AssertionError("390 批量抽屉未按模态打开")
+            drawer_box = mobile.locator(".drawer").bounding_box()
+            if not drawer_box or drawer_box["width"] < 380:
+                raise AssertionError(f"390 批量抽屉宽度异常: {drawer_box}")
+            if drawer_box["x"] > 1:
+                raise AssertionError(f"390 批量抽屉未贴边: {drawer_box}")
+            mobile.screenshot(path=os.path.join(shots, "drawer_390.png"))
+            mobile.get_by_role("button", name="关闭面板", exact=True).click()
+            mobile.wait_for_timeout(220)
+            if mobile.locator(".drawer.open").count() != 0:
+                raise AssertionError("390 批量抽屉未关闭")
+
+            mobile.goto(base + "/advanced", wait_until="networkidle")
+            mobile.wait_for_function(
+                "window.location.pathname === '/advanced/find'", timeout=10_000
+            )
+            mobile.wait_for_selector("text=查找域名", timeout=10_000)
+            active_nav = (
+                mobile.locator('.sidebar .nav-link[aria-current="page"]').text_content()
+                or ""
+            )
+            if "跨账号查找" not in active_nav:
+                raise AssertionError("390 侧栏高级工具默认项不是跨账号查找")
+            mobile_overflow = mobile.evaluate(
+                "document.documentElement.scrollWidth - window.innerWidth"
+            )
+            if mobile_overflow > 1:
+                raise AssertionError(f"390 高级页横滚 {mobile_overflow}px")
+
+            # 390 查找命中详情弹窗：宽度贴合视口，表格只在自身容器内横滚。
+            mobile.get_by_placeholder("example.com").first.fill("example.com")
+            mobile.get_by_role("button", name="查找", exact=True).click()
+            mobile.wait_for_selector(".find-result-row", timeout=10_000)
+            mobile.locator(".find-result-row td").first.click()
+            mobile.wait_for_selector("#find-detail-title", timeout=10_000)
+            mobile.wait_for_selector(".domain-records-table tbody tr", timeout=10_000)
+            detail_box = mobile.locator(".domain-detail-modal").bounding_box()
+            if not detail_box or detail_box["x"] < 0 or detail_box["width"] > 390:
+                raise AssertionError(f"390 详情弹窗宽度异常: {detail_box}")
+            if (
+                mobile.evaluate(
+                    "document.documentElement.scrollWidth - window.innerWidth"
+                )
+                > 1
+            ):
+                raise AssertionError("390 详情弹窗出现页面横滚")
+            if (
+                mobile.locator(".domain-detail-modal .modal-body").evaluate(
+                    "el => el.scrollWidth - el.clientWidth"
+                )
+                > 1
+            ):
+                raise AssertionError("390 详情弹窗正文出现横向溢出")
+            mobile.screenshot(path=os.path.join(shots, "find_detail_390.png"))
+            mobile.keyboard.press("Escape")
+            mobile.wait_for_selector(
+                "#find-detail-title", state="detached", timeout=5_000
+            )
+
+            mobile.get_by_role("button", name="打开导航", exact=True).click()
+            mobile.wait_for_timeout(220)
+            mobile.get_by_role("link", name="运行参数", exact=True).click()
+            mobile.wait_for_function(
+                "window.location.pathname === '/advanced/runtime'", timeout=10_000
+            )
+            mobile.wait_for_selector("text=速度档位", timeout=10_000)
+            mobile.wait_for_function(
+                "document.querySelector('.sidebar .nav-link[aria-current=\"page\"]')?.textContent?.includes('运行参数')",
+                timeout=10_000,
+            )
+            mobile.wait_for_timeout(220)
+            if mobile.locator(".app.nav-open").count() != 0:
+                raise AssertionError("390 选择高级工具后侧栏未收起")
+            active_nav = (
+                mobile.locator('.sidebar .nav-link[aria-current="page"]').text_content()
+                or ""
+            )
+            if "运行参数" not in active_nav:
+                raise AssertionError("390 高级工具路由切换未生效")
+            mobile.screenshot(
+                path=os.path.join(shots, "advanced_390.png"), full_page=True
+            )
+
+            mobile.get_by_role("button", name="打开导航", exact=True).click()
+            mobile.wait_for_timeout(220)
+            mobile.get_by_role("link", name="邮箱转发", exact=True).click()
+            mobile.wait_for_function(
+                "window.location.pathname === '/advanced/email-routing'", timeout=10_000
+            )
+            mobile.wait_for_selector("text=邮箱转发（Email Routing）", timeout=10_000)
+            mobile.wait_for_timeout(220)
+            mobile_email_overflow = mobile.evaluate(
+                "document.documentElement.scrollWidth - window.innerWidth"
+            )
+            if mobile_email_overflow > 1:
+                raise AssertionError(
+                    f"390 邮箱转发面板横滚 {mobile_email_overflow}px"
+                )
+            mobile_email_panel = mobile.locator("section.panel").filter(
+                has_text="邮箱转发（Email Routing）"
+            )
+            account_box = mobile_email_panel.locator(
+                ".email-routing-scope"
+            ).first.bounding_box()
+            domain_box = mobile_email_panel.locator(
+                ".email-routing-scope"
+            ).nth(1).bounding_box()
+            if (
+                not account_box
+                or not domain_box
+                or domain_box["y"] < account_box["y"] + account_box["height"]
+            ):
+                raise AssertionError("390 邮箱转发面板未按单列堆叠")
+            mobile.screenshot(
+                path=os.path.join(shots, "email_routing_390.png"), full_page=True
+            )
+
+            legacy = browser.new_page(viewport={"width": 390, "height": 900})
+            legacy.on("pageerror", lambda exc: errors.append(f"legacy pageerror: {exc}"))
+            legacy.route("**/api/v1/**", api)
+            legacy.goto(
+                base + "/advanced/history#/advanced/transfer",
+                wait_until="networkidle",
+            )
+            legacy.wait_for_function(
+                "window.location.pathname === '/advanced/transfer'", timeout=10_000
+            )
+            legacy.wait_for_selector(".advanced-page h1", timeout=10_000)
+            if legacy.locator(".advanced-page h1").inner_text() != "导入 / 导出":
+                raise AssertionError("旧 hash 链接未迁移到对应分区")
+            legacy.close()
+
+            large_items = [
+                {
+                    "id": f"L{i}",
+                    "type": "A",
+                    "name": f"host{i}.example.com",
+                    "content": f"203.0.113.{i % 250}",
+                    "ttl": 1,
+                    "proxied": False,
+                    "comment": "",
+                    "priority": None,
+                }
+                for i in range(620)
+            ]
+
+            def large_records(route) -> None:
+                request = route.request
+                parsed = urlparse(request.url)
+                if not (
+                    request.method == "GET"
+                    and parsed.path.endswith("/api/v1/records")
+                ):
+                    route.fallback()
+                    return
+                data_requests.append((request.method, parsed.path))
+                query = parse_qs(parsed.query)
+                page_no = int(query.get("page", ["1"])[0])
+                per_page = int(query.get("per_page", ["50"])[0])
+                if "all" in query:
+                    items = large_items
+                else:
+                    start = (page_no - 1) * per_page
+                    items = large_items[start : start + per_page]
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "total": len(large_items),
+                            "page": page_no,
+                            "per_page": per_page,
+                            "items": items,
+                        }
+                    ),
+                )
+
+            large = browser.new_page(viewport={"width": 1440, "height": 900})
+            large.on("pageerror", lambda exc: errors.append(f"large pageerror: {exc}"))
+            large.route("**/api/v1/**", api)
+            large.route("**/api/v1/**", large_records)
+            large.goto(base, wait_until="networkidle")
+            pick_account(large)
+            pick_zone(large)
+            large.wait_for_function(
+                "document.querySelectorAll('.records-table tbody tr:not(.skeleton-row)').length === 50",
+                timeout=10_000,
+            )
+            if "共 620 条" not in large.locator(".records-footer span").first.inner_text():
+                raise AssertionError("大 zone 未进入服务端分页模式")
+            before_large_sort = sum(
+                1
+                for method, path in data_requests
+                if method == "GET" and path.endswith("/api/v1/records")
+            )
+            large.get_by_role("button", name="名称", exact=True).click()
+            large.wait_for_timeout(300)
+            after_large_sort = sum(
+                1
+                for method, path in data_requests
+                if method == "GET" and path.endswith("/api/v1/records")
+            )
+            if after_large_sort <= before_large_sort:
+                raise AssertionError("大 zone 排序未走服务端分页请求")
+            large.screenshot(
+                path=os.path.join(shots, "workspace_large_server_1440.png")
+            )
+            large.close()
+
+            # 加载态：域名列表（选择器/管理页）、批量建域、批量设代理、预览转执行。
+            loading = browser.new_page(viewport={"width": 1440, "height": 900})
+            loading.on(
+                "pageerror", lambda exc: errors.append(f"loading pageerror: {exc}")
+            )
+            loading.on("console", on_console)
+            loading.route("**/api/v1/**", api)
+            zone_count = len(ZONES["items"])
+            try:
+                hold_paths.add("/api/v1/zones")
+                loading.goto(base, wait_until="networkidle")
+                pick_account(loading)
+                loading.locator("[data-zone-picker]").click()
+                loading.wait_for_selector("[data-zone-menu]", timeout=10_000)
+                loading.wait_for_selector("text=正在读取该账号的域名…", timeout=10_000)
+                if loading.locator("[data-zone-menu] .resource-skeleton-row").count() < 4:
+                    raise AssertionError("域名选择器加载态缺少骨架行")
+                header_text = loading.locator(
+                    "[data-zone-menu] .resource-section-actions"
+                ).inner_text()
+                if "0" in header_text:
+                    raise AssertionError("域名选择器加载中不应显示 0")
+                if (
+                    loading.locator("[data-zone-menu] .resource-list").get_attribute(
+                        "aria-busy"
+                    )
+                    != "true"
+                ):
+                    raise AssertionError("域名选择器加载列表未标记 aria-busy")
+                if loading.locator('[data-resource-kind="zone"]').count() != 0:
+                    raise AssertionError("域名未返回前不应显示域名项")
+                loading.screenshot(
+                    path=os.path.join(shots, "loading_zone_picker_1440.png")
+                )
+                release_held("/api/v1/zones", ZONES)
+                loading.wait_for_function(
+                    f"document.querySelectorAll('[data-resource-kind=\"zone\"]').length === {zone_count}",
+                    timeout=10_000,
+                )
+                if loading.locator("[data-zone-menu] .resource-skeleton-row").count() != 0:
+                    raise AssertionError("域名返回后骨架行未移除")
+                if str(zone_count) not in loading.locator(
+                    "[data-zone-menu] .resource-section-actions"
+                ).inner_text():
+                    raise AssertionError("域名加载完成后数量未显示")
+                loading.keyboard.press("Escape")
+                loading.wait_for_selector("[data-zone-menu]", state="detached", timeout=5_000)
+
+                hold_paths.add("/api/v1/zones")
+                loading.goto(base + "/zones", wait_until="networkidle")
+                loading.wait_for_selector(".zones-account select", timeout=10_000)
+                loading.locator(".zones-account select").select_option("t1")
+                loading.wait_for_selector(".zones-loading", timeout=10_000)
+                if loading.locator(".zone-skeleton-row").count() != 5:
+                    raise AssertionError("域名管理页加载态缺少表格骨架")
+                context_text = loading.locator(".zones-context").inner_text()
+                if "正在读取账号域名" not in context_text or "0 个域名" in context_text:
+                    raise AssertionError(f"域名管理页加载态计数文案异常: {context_text}")
+                if loading.locator(".zones-count").inner_text().strip() != "读取中…":
+                    raise AssertionError("域名管理页加载态数量不应显示 0")
+                if not loading.locator(".zones-search input").is_disabled():
+                    raise AssertionError("域名加载中搜索框应禁用")
+                loading.screenshot(
+                    path=os.path.join(shots, "loading_zones_page_1440.png")
+                )
+                release_held("/api/v1/zones", ZONES)
+                loading.wait_for_function(
+                    f"document.querySelectorAll('[data-zone-row]').length === {zone_count}",
+                    timeout=10_000,
+                )
+                if loading.locator(".zones-loading").count() != 0:
+                    raise AssertionError("域名返回后表格骨架未移除")
+                if f"显示 {zone_count}/{zone_count}" not in loading.locator(
+                    ".zones-count"
+                ).inner_text():
+                    raise AssertionError("域名管理页加载完成后计数未恢复")
+
+                # 刷新保留旧数据并显示刷新中。
+                hold_paths.add("/api/v1/zones")
+                loading.get_by_role("button", name="刷新", exact=True).click()
+                loading.wait_for_selector("text=刷新中…", timeout=10_000)
+                if loading.locator("[data-zone-row]").count() != zone_count:
+                    raise AssertionError("域名列表刷新中不应清空旧数据")
+                if loading.locator(".zones-panel").get_attribute("aria-busy") != "true":
+                    raise AssertionError("域名列表刷新中未标记 aria-busy")
+                release_held("/api/v1/zones", ZONES)
+                loading.wait_for_function(
+                    "document.querySelector('.zones-panel')?.getAttribute('aria-busy') !== 'true'",
+                    timeout=10_000,
+                )
+
+                # 批量建域执行中：真实进度、并发参数、当前项与限流退避；取消后继续完成。
+                loading.locator("[data-add-zone]").click()
+                loading.wait_for_selector(".zone-add-modal", timeout=10_000)
+                loading.locator(".zone-add-modal textarea").fill(
+                    "new.example.org\nnew2.example.org"
+                )
+                zone_batch_state["scenario"] = "hold"
+                loading.locator('.zone-add-modal button[type="submit"]').click()
+                loading.wait_for_selector(".zone-batch-body.is-running", timeout=10_000)
+                loading.wait_for_selector(".zone-batch-chip.is-retrying", timeout=10_000)
+                busy_text = loading.locator(".zone-add-modal").inner_text()
+                if "正在创建域名" not in busy_text or "已用时" not in busy_text:
+                    raise AssertionError(f"建域执行中状态文案缺失: {busy_text[:300]}")
+                params_text = loading.locator(".zone-batch-params").inner_text()
+                if (
+                    "并发 2" not in params_text
+                    or "请求间隔 0.5 秒" not in params_text
+                    or "最大重试 5 次" not in params_text
+                ):
+                    raise AssertionError(f"建域执行中未展示执行参数: {params_text}")
+                counts_text = loading.locator(".zone-batch-counts").inner_text()
+                if "已处理" not in counts_text or "进行中" not in counts_text:
+                    raise AssertionError(f"建域执行中计数不完整: {counts_text}")
+                chips = loading.locator(".zone-batch-chip")
+                if chips.count() != 1 or "new2.example.org" not in chips.first.inner_text():
+                    raise AssertionError("正在处理区域未显示当前域名")
+                chip_text = chips.first.inner_text()
+                if "重试" not in chip_text:
+                    raise AssertionError(f"限流退避项缺少重试提示: {chip_text}")
+                active_note = loading.locator(".zone-batch-retry-note").inner_text()
+                if "限流" not in active_note or "退避重试" not in active_note:
+                    raise AssertionError(f"缺少限流退避说明: {active_note}")
+                table_text = loading.locator(".zone-batch-table").inner_text()
+                if "已创建" not in table_text or "限流退避" not in table_text:
+                    raise AssertionError(f"逐项明细未实时展示状态: {table_text[:200]}")
+                if loading.locator(".zone-batch-filter").count() != 0:
+                    raise AssertionError("执行中不应显示结果筛选")
+                if loading.locator('.zone-add-modal button[type="submit"]').count() != 0:
+                    raise AssertionError("建域执行中不应保留创建提交按钮")
+                if loading.locator(".zone-add-modal .icon-button").is_enabled():
+                    raise AssertionError("建域执行中不应允许关闭弹窗")
+                if loading.locator(".zone-add-modal").get_attribute("aria-busy") != "true":
+                    raise AssertionError("建域执行中弹窗未标记 aria-busy")
+                progress_now = loading.locator(
+                    ".zone-batch-body .progress-track"
+                ).get_attribute("aria-valuenow")
+                if progress_now != "1":
+                    raise AssertionError(f"真实进度未按已处理项推进: {progress_now}")
+                loading.locator(".zone-batch-events summary").click()
+                loading.wait_for_selector(
+                    ".zone-batch-events .scan-event.warning", timeout=5_000
+                )
+                events_text = loading.locator(".zone-batch-events").inner_text()
+                if "触发 Cloudflare 限流" not in events_text or "第 1/5 次" not in events_text:
+                    raise AssertionError(f"执行记录缺少限流重试事件: {events_text[:300]}")
+                loading.screenshot(
+                    path=os.path.join(shots, "zone_batch_running_1440.png")
+                )
+
+                loading.get_by_role("button", name="取消任务", exact=True).click()
+                loading.wait_for_selector(".zone-batch-body.is-result", timeout=10_000)
+                cancelled_text = loading.locator(".zone-add-modal").inner_text()
+                if "任务已取消" not in cancelled_text or "继续剩余（1）" not in cancelled_text:
+                    raise AssertionError(f"取消结果缺少继续入口: {cancelled_text[:300]}")
+                if loading.locator(".zone-batch-table tbody tr.is-cancelled").count() != 1:
+                    raise AssertionError("取消结果未标记已取消行")
+                if loading.locator(".zone-batch-filter").count() != 1:
+                    raise AssertionError("取消结果缺少需关注筛选")
+                loading.locator(".zone-batch-filter").get_by_role(
+                    "button", name="需关注 1"
+                ).click()
+                if loading.locator(".zone-batch-table tbody tr").count() != 1:
+                    raise AssertionError("需关注筛选未只保留异常项")
+                loading.screenshot(
+                    path=os.path.join(shots, "zone_batch_cancelled_1440.png")
+                )
+                loading.locator(".zone-batch-filter").get_by_role(
+                    "button", name="全部 2"
+                ).click()
+                loading.get_by_role("button", name="继续剩余（1）", exact=True).click()
+                loading.wait_for_selector(".zone-batch-body.is-running", timeout=10_000)
+                loading.wait_for_function(
+                    "document.querySelector('.zone-batch-body')?.classList.contains('is-result')",
+                    timeout=10_000,
+                )
+                done_text = loading.locator(".zone-add-modal").inner_text()
+                if "建域完成" not in done_text or "创建 2" not in done_text:
+                    raise AssertionError(f"继续处理后结果异常: {done_text[:300]}")
+                if loading.get_by_role("button", name="继续剩余（1）", exact=True).count() != 0:
+                    raise AssertionError("全部完成后仍显示继续按钮")
+                loading.screenshot(
+                    path=os.path.join(shots, "zone_batch_continue_done_1440.png")
+                )
+                loading.locator(".zone-add-modal").get_by_role(
+                    "button", name="完成", exact=True
+                ).click()
+                loading.wait_for_selector(
+                    ".zone-add-modal", state="detached", timeout=5_000
+                )
+
+                # 批量设代理执行中。
+                loading.goto(base, wait_until="networkidle")
+                pick_account(loading)
+                pick_zone(loading)
+                loading.wait_for_selector(
+                    ".records-table tbody tr:not(.skeleton-row)", timeout=10_000
+                )
+                loading.locator(
+                    ".records-table tbody tr .checkbox-hit input"
+                ).first.check()
+                loading.wait_for_selector(".bulk-bar", timeout=5_000)
+                hold_paths.add("/api/v1/records/bulk-update")
+                loading.locator(".bulk-bar").get_by_role(
+                    "button", name="设为已代理", exact=True
+                ).click()
+                loading.wait_for_selector(
+                    '.bulk-bar button[aria-busy="true"]', timeout=5_000
+                )
+                if "设置中…" not in loading.locator(
+                    '.bulk-bar button[aria-busy="true"]'
+                ).inner_text():
+                    raise AssertionError("批量设代理缺少执行中文案")
+                loading.screenshot(
+                    path=os.path.join(shots, "loading_bulk_proxy_1440.png")
+                )
+                release_held(
+                    "/api/v1/records/bulk-update",
+                    {"updated": ["r1"], "failed": [], "total": 1},
+                )
+                loading.wait_for_selector("text=已设置 1 条记录为已代理", timeout=10_000)
+                loading.wait_for_selector(".bulk-bar", state="detached", timeout=5_000)
+
+                # 预览转执行提交中。
+                loading.get_by_role("button", name="批量操作", exact=True).click()
+                loading.wait_for_selector(".drawer.open", timeout=10_000)
+                loading.locator(".action-card").first.click()
+                loading.locator(".drawer .inspector-body").get_by_placeholder(
+                    "198.51.100.10 或 target.example.net"
+                ).fill("198.51.100.77")
+                loading.get_by_role("button", name="预览变更", exact=True).click()
+                loading.wait_for_selector("text=预览任务返回 3 条变更", timeout=10_000)
+                hold_paths.add("/api/v1/jobs/job-9002/execute")
+                loading.get_by_role("button", name="执行变更", exact=True).click()
+                loading.wait_for_selector(
+                    '.drawer button[aria-busy="true"]', timeout=5_000
+                )
+                if "正在提交执行…" not in loading.locator(
+                    '.drawer button[aria-busy="true"]'
+                ).inner_text():
+                    raise AssertionError("预览执行提交中缺少忙态文案")
+                if loading.locator('.drawer button[aria-busy="true"]').is_enabled():
+                    raise AssertionError("预览执行提交中按钮应禁用")
+                loading.screenshot(
+                    path=os.path.join(shots, "loading_preview_execute_1440.png")
+                )
+                release_held(
+                    "/api/v1/jobs/job-9002/execute", {"job_id": "job-9001"}
+                )
+                loading.wait_for_selector("text=TASK DETAIL", timeout=10_000)
+            finally:
+                for held_path in list(hold_paths):
+                    held_routes.pop(held_path, None)
+                hold_paths.clear()
+                loading.close()
+
+            # 批量建域失败重试与 390 窄屏结果弹窗。
+            batch_retry = browser.new_page(viewport={"width": 1440, "height": 900})
+            batch_retry.on(
+                "pageerror", lambda exc: errors.append(f"zone-retry pageerror: {exc}")
+            )
+            batch_retry.on("console", on_console)
+            batch_retry.route("**/api/v1/**", api)
+            try:
+                batch_retry.goto(base, wait_until="networkidle")
+                pick_account(batch_retry)
+                batch_retry.locator("[data-domain-menu]").click()
+                batch_retry.wait_for_selector(
+                    "[data-domain-add]", state="visible", timeout=5_000
+                )
+                batch_retry.locator("[data-domain-add]").click()
+                batch_retry.wait_for_selector(".zone-add-modal", timeout=10_000)
+                batch_retry.locator(".zone-add-modal textarea").fill(
+                    "rate.example.org\nperm.example.org"
+                )
+                zone_batch_state["scenario"] = "retry"
+                batch_retry.locator('.zone-add-modal button[type="submit"]').click()
+                batch_retry.wait_for_selector(".zone-batch-body.is-result", timeout=10_000)
+                failed_text = batch_retry.locator(".zone-add-modal").inner_text()
+                if "建域失败" not in failed_text or "重试失败项（1）" not in failed_text:
+                    raise AssertionError(f"失败结果缺少重试入口: {failed_text[:300]}")
+                if "需关注 2" not in failed_text:
+                    raise AssertionError("失败结果缺少需关注筛选计数")
+                if batch_retry.locator(".zone-batch-retryable").count() != 1:
+                    raise AssertionError("可重试失败项未标记可重试")
+                if batch_retry.locator(".zone-batch-nonretryable").count() != 1:
+                    raise AssertionError("不可重试失败项未标记需人工处理")
+                batch_retry.locator(".zone-batch-filter").get_by_role(
+                    "button", name="需关注 2"
+                ).click()
+                if batch_retry.locator(".zone-batch-table tbody tr").count() != 2:
+                    raise AssertionError("失败结果需关注筛选数量异常")
+                batch_retry.screenshot(
+                    path=os.path.join(shots, "zone_batch_failed_1440.png")
+                )
+                batch_retry.get_by_role(
+                    "button", name="重试失败项（1）", exact=True
+                ).click()
+                batch_retry.wait_for_selector("text=部分域名未完成", timeout=10_000)
+                retried_text = batch_retry.locator(".zone-add-modal").inner_text()
+                if "创建 1，跳过 0，失败 1" not in retried_text:
+                    raise AssertionError(f"重试后结果计数异常: {retried_text[:300]}")
+                if (
+                    batch_retry.get_by_role(
+                        "button", name="重试失败项（1）", exact=True
+                    ).count()
+                    != 0
+                ):
+                    raise AssertionError("重试完成后仍显示重试按钮")
+                if "ns1.rate.example.org" not in retried_text:
+                    raise AssertionError("重试成功后未显示新 nameserver")
+                if not any(
+                    action == "retry"
+                    for _batch_id, action in zone_batch_state["actions"]
+                ):
+                    raise AssertionError("未调用 retry 接口")
+                batch_retry.screenshot(
+                    path=os.path.join(shots, "zone_batch_retried_1440.png")
+                )
+
+                batch_retry.set_viewport_size({"width": 390, "height": 844})
+                batch_retry.wait_for_timeout(250)
+                modal_box = batch_retry.locator(".zone-add-modal").bounding_box()
+                if (
+                    not modal_box
+                    or modal_box["x"] < -1
+                    or modal_box["x"] + modal_box["width"] > 391
+                ):
+                    raise AssertionError(f"390 建域弹窗超出视口: {modal_box}")
+                if (
+                    batch_retry.evaluate(
+                        "document.documentElement.scrollWidth - window.innerWidth"
+                    )
+                    > 1
+                ):
+                    raise AssertionError("390 建域弹窗出现页面横滚")
+                body_overflow = batch_retry.locator(
+                    ".zone-add-modal .modal-body"
+                ).evaluate("el => el.scrollWidth - el.clientWidth")
+                if body_overflow > 1:
+                    raise AssertionError(
+                        f"390 建域弹窗正文横向溢出 {body_overflow}px"
+                    )
+                table_overflow = batch_retry.locator(
+                    ".zone-batch-table-wrap"
+                ).evaluate("el => el.scrollWidth - el.clientWidth")
+                if table_overflow <= 1:
+                    raise AssertionError("390 建域明细表未在自身容器内横向滚动")
+                batch_retry.screenshot(
+                    path=os.path.join(shots, "zone_batch_result_390.png")
+                )
+                batch_retry.get_by_role("button", name="完成", exact=True).click()
+                batch_retry.wait_for_selector(
+                    ".zone-add-modal", state="detached", timeout=5_000
+                )
+            finally:
+                zone_batch_state["scenario"] = "normal"
+                batch_retry.close()
+
+            # 批量建域会话恢复：刷新后重新打开弹窗；服务端任务失效后明确提示并允许重填。
+            batch_restore = browser.new_page(viewport={"width": 1440, "height": 900})
+            batch_restore.on(
+                "pageerror", lambda exc: errors.append(f"zone-restore pageerror: {exc}")
+            )
+            batch_restore.on("console", on_console)
+            batch_restore.route("**/api/v1/**", api)
+            try:
+                batch_restore.goto(base, wait_until="networkidle")
+                pick_account(batch_restore)
+                batch_restore.locator("[data-domain-menu]").click()
+                batch_restore.wait_for_selector(
+                    "[data-domain-add]", state="visible", timeout=5_000
+                )
+                batch_restore.locator("[data-domain-add]").click()
+                batch_restore.wait_for_selector(".zone-add-modal", timeout=10_000)
+                batch_restore.locator(".zone-add-modal textarea").fill(
+                    "resume.example.org\nresume2.example.org"
+                )
+                zone_batch_state["scenario"] = "hold"
+                batch_restore.locator('.zone-add-modal button[type="submit"]').click()
+                batch_restore.wait_for_selector(
+                    ".zone-batch-chip.is-retrying", timeout=10_000
+                )
+                stored_batch_id = batch_restore.evaluate(
+                    "sessionStorage.getItem('cf-zone-batch')"
+                )
+                if not stored_batch_id:
+                    raise AssertionError("批量建域任务未写入会话恢复标识")
+                batch_restore.reload(wait_until="networkidle")
+                batch_restore.wait_for_selector(".zone-add-modal", timeout=10_000)
+                batch_restore.wait_for_selector(
+                    ".zone-batch-body.is-running", timeout=10_000
+                )
+                if batch_restore.locator(".zone-batch-chip").count() != 1:
+                    raise AssertionError("刷新后未恢复正在处理的域名")
+                expected_resource_errors["remaining"] += 1
+                zone_batch_state["missing"].add(stored_batch_id)
+                batch_restore.wait_for_selector("text=任务记录已失效", timeout=10_000)
+                if (
+                    batch_restore.get_by_role(
+                        "button", name="继续剩余（1）", exact=True
+                    ).count()
+                    != 0
+                ):
+                    raise AssertionError("任务失效后仍显示继续操作")
+                batch_restore.screenshot(
+                    path=os.path.join(shots, "zone_batch_expired_1440.png")
+                )
+                batch_restore.get_by_role(
+                    "button", name="重新填写", exact=True
+                ).click()
+                batch_restore.wait_for_selector(".zone-add-modal textarea", timeout=5_000)
+                if (
+                    batch_restore.evaluate(
+                        "sessionStorage.getItem('cf-zone-batch')"
+                    )
+                    is not None
+                ):
+                    raise AssertionError("重新填写后未清除失效任务标识")
+                batch_restore.locator(".zone-add-modal .icon-button").click()
+                batch_restore.wait_for_selector(
+                    ".zone-add-modal", state="detached", timeout=5_000
+                )
+            finally:
+                zone_batch_state["scenario"] = "normal"
+                batch_restore.close()
+
+            # 查找详情弹窗：加载态、失败与重试。
+            def detail_console(msg, bucket: list[str]) -> None:
+                if msg.type == "error" and "Failed to load resource" not in msg.text:
+                    bucket.append(f"detail console-{msg.type}: {msg.text}")
+
+            detail_page = browser.new_page(viewport={"width": 1440, "height": 900})
+            detail_errors: list[str] = []
+            detail_page.on(
+                "pageerror",
+                lambda exc: detail_errors.append(f"detail pageerror: {exc}"),
+            )
+            detail_page.on(
+                "console", lambda msg: detail_console(msg, detail_errors)
+            )
+            detail_page.route("**/api/v1/**", api)
+            try:
+                detail_page.goto(base + "/advanced/find", wait_until="networkidle")
+                detail_page.wait_for_selector("text=查找域名", timeout=10_000)
+                detail_page.get_by_placeholder("example.com").first.fill("example.com")
+                detail_page.get_by_role("button", name="查找", exact=True).click()
+                detail_page.wait_for_selector(".find-result-row", timeout=10_000)
+                hold_paths.add("/api/v1/records")
+                detail_page.locator(".find-result-row td").first.click()
+                detail_page.wait_for_selector("#find-detail-title", timeout=10_000)
+                detail_page.wait_for_selector(".domain-record-loading", timeout=10_000)
+                if "正在读取记录…" not in detail_page.locator(
+                    ".domain-detail-modal"
+                ).inner_text():
+                    raise AssertionError("详情弹窗缺少 DNS 记录加载文案")
+                if (
+                    detail_page.locator(
+                        ".domain-detail-records .data-table-wrap"
+                    ).get_attribute("aria-busy")
+                    != "true"
+                ):
+                    raise AssertionError("详情弹窗 DNS 记录加载区未标记 aria-busy")
+                detail_page.screenshot(
+                    path=os.path.join(shots, "loading_find_detail_1440.png")
+                )
+                release_held("/api/v1/records", RECORDS)
+                detail_page.wait_for_selector(
+                    ".domain-records-table tbody tr", timeout=10_000
+                )
+                if detail_page.locator(".domain-record-loading").count() != 0:
+                    raise AssertionError("详情弹窗记录返回后骨架未移除")
+            finally:
+                for held_path in list(hold_paths):
+                    held_routes.pop(held_path, None)
+                hold_paths.clear()
+                detail_page.close()
+            if detail_errors:
+                errors.extend(detail_errors[:3])
+
+            error_page = browser.new_page(viewport={"width": 1440, "height": 900})
+            error_errors: list[str] = []
+            error_page.on(
+                "pageerror",
+                lambda exc: error_errors.append(f"detail pageerror: {exc}"),
+            )
+            error_page.on(
+                "console", lambda msg: detail_console(msg, error_errors)
+            )
+            error_page.route("**/api/v1/**", api)
+            try:
+                error_page.goto(base + "/advanced/find", wait_until="networkidle")
+                error_page.wait_for_selector("text=查找域名", timeout=10_000)
+                error_page.get_by_placeholder("example.com").first.fill("example.com")
+                error_page.get_by_role("button", name="查找", exact=True).click()
+                error_page.wait_for_selector(".find-result-row", timeout=10_000)
+                records_failures["remaining"] = 2
+                error_page.locator(".find-result-row td").first.click()
+                error_page.wait_for_selector("text=DNS 记录读取失败", timeout=10_000)
+                if "模拟读取失败" not in error_page.locator(
+                    ".domain-detail-modal"
+                ).inner_text():
+                    raise AssertionError("详情弹窗失败态未显示错误原因")
+                error_page.screenshot(
+                    path=os.path.join(shots, "find_detail_error_1440.png")
+                )
+                error_page.locator(".domain-record-empty").get_by_role(
+                    "button", name="重试"
+                ).click()
+                error_page.wait_for_selector(
+                    ".domain-records-table tbody tr", timeout=10_000
+                )
+                if error_page.get_by_text("DNS 记录读取失败").count():
+                    raise AssertionError("详情弹窗重试成功后仍显示失败态")
+            finally:
+                records_failures["remaining"] = 0
+                error_page.close()
+            if error_errors:
+                errors.extend(error_errors[:3])
+
+            # 局域网口令：401 -> 口令页；错误口令提示；正确口令进入；刷新免输；页面修改口令。
+            auth_password = "lan-test-pass"
+            meta_state["requires_auth"] = True
+
+            def api_auth(route) -> None:
+                nonlocal auth_password
+                request = route.request
+                parsed = urlparse(request.url)
+                if (
+                    parsed.path.startswith("/api/v1/")
+                    and request.headers.get("x-auth-token") != auth_password
+                ):
+                    route.fulfill(
+                        status=401,
+                        content_type="application/json",
+                        body=json.dumps({"detail": "未授权"}),
+                    )
+                    return
+                if parsed.path.endswith("/api/v1/auth/password"):
+                    payload = request.post_data_json or {}
+                    if payload.get("current_password") != auth_password:
+                        route.fulfill(
+                            status=400,
+                            content_type="application/json",
+                            body=json.dumps({"detail": "当前口令不正确"}),
+                        )
+                        return
+                    new_password = str(payload.get("new_password") or "").strip()
+                    if len(new_password) < 8:
+                        route.fulfill(
+                            status=400,
+                            content_type="application/json",
+                            body=json.dumps({"detail": "口令至少 8 个字符"}),
+                        )
+                        return
+                    auth_password = new_password
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps({"ok": True, "requires_auth": True}),
+                    )
+                    return
+                api(route)
+
+            auth_errors: list[str] = []
+            auth_page = browser.new_page(viewport={"width": 1440, "height": 900})
+            auth_page.on(
+                "pageerror", lambda exc: auth_errors.append(f"auth pageerror: {exc}")
+            )
+
+            def auth_console(msg) -> None:
+                if msg.type == "error" and "Failed to load resource" not in msg.text:
+                    auth_errors.append(f"auth console-{msg.type}: {msg.text}")
+
+            auth_page.on("console", auth_console)
+            auth_page.route("**/api/v1/**", api_auth)
+            auth_page.goto(base, wait_until="networkidle")
+            auth_page.wait_for_selector('input[type="password"]', timeout=10_000)
+            if auth_page.locator(".app").count() != 0:
+                raise AssertionError("口令页不应同时渲染主界面")
+            auth_page.locator('input[type="password"]').fill("wrong-pass")
+            auth_page.get_by_role("button", name="进入控制台", exact=True).click()
+            auth_page.wait_for_selector("text=口令不正确，请重试", timeout=10_000)
+            if auth_page.evaluate("localStorage.getItem('cf_token')") is not None:
+                raise AssertionError("错误口令不应写入 localStorage")
+            auth_page.screenshot(path=os.path.join(shots, "auth_gate_1440.png"))
+            auth_page.locator('input[type="password"]').fill(auth_password)
+            auth_page.get_by_role("button", name="进入控制台", exact=True).click()
+            auth_page.wait_for_selector(".resource-pickers", timeout=10_000)
+            if (
+                auth_page.evaluate("localStorage.getItem('cf_token')")
+                != auth_password
+            ):
+                raise AssertionError("正确口令未写入 localStorage")
+
+            # 页面修改口令：本地确认、服务端校验当前口令、成功后写入新令牌。
+            auth_page.get_by_role(
+                "button", name="修改访问口令", exact=True
+            ).click()
+            auth_page.wait_for_selector(".password-modal", timeout=10_000)
+            auth_page.screenshot(
+                path=os.path.join(shots, "password_dialog_1440.png")
+            )
+            auth_page.get_by_role("button", name="显示", exact=True).click()
+            if auth_page.locator("#password-current").get_attribute("type") != "text":
+                raise AssertionError("显示口令未切换输入类型")
+            auth_page.get_by_role("button", name="隐藏", exact=True).click()
+            if (
+                auth_page.locator("#password-current").get_attribute("type")
+                != "password"
+            ):
+                raise AssertionError("隐藏口令未恢复输入类型")
+            auth_page.locator("#password-current").fill("wrong-pass")
+            auth_page.locator("#password-new").fill("lan-new-pass")
+            auth_page.locator("#password-confirm").fill("lan-new-pass")
+            auth_page.get_by_role(
+                "button", name="保存新口令", exact=True
+            ).click()
+            auth_page.wait_for_selector("text=当前口令不正确", timeout=10_000)
+            auth_page.locator("#password-current").fill(auth_password)
+            auth_page.locator("#password-confirm").fill("mismatch-pass")
+            auth_page.get_by_role(
+                "button", name="保存新口令", exact=True
+            ).click()
+            auth_page.wait_for_selector(
+                "text=两次输入的新口令不一致", timeout=10_000
+            )
+            auth_page.locator("#password-confirm").fill("lan-new-pass")
+            auth_page.get_by_role(
+                "button", name="保存新口令", exact=True
+            ).click()
+            auth_page.wait_for_selector(
+                ".password-modal", state="detached", timeout=10_000
+            )
+            if (
+                auth_page.evaluate("localStorage.getItem('cf_token')")
+                != "lan-new-pass"
+            ):
+                raise AssertionError("修改口令后未写入新令牌")
+            old_status = auth_page.evaluate(
+                """async () => {
+                  const response = await fetch('/api/v1/meta', {
+                    headers: { 'X-Auth-Token': 'lan-test-pass' },
+                  });
+                  return response.status;
+                }"""
+            )
+            if old_status != 401:
+                raise AssertionError("旧口令修改后仍可用")
+            auth_page.reload(wait_until="networkidle")
+            auth_page.wait_for_selector(".resource-pickers", timeout=10_000)
+            if auth_page.locator('input[type="password"]').count() != 0:
+                raise AssertionError("刷新后不应再次要求口令")
+            if auth_page.evaluate("localStorage.getItem('cf_token')") != "lan-new-pass":
+                raise AssertionError("刷新后新令牌丢失")
+            auth_page.screenshot(path=os.path.join(shots, "auth_after_1440.png"))
+            auth_page.set_viewport_size({"width": 390, "height": 844})
+            auth_page.wait_for_timeout(200)
+            if auth_page.evaluate(
+                "document.documentElement.scrollWidth > window.innerWidth + 1"
+            ):
+                raise AssertionError("口令模式 390 出现页面横滚")
+            if auth_page.get_by_role(
+                "button", name="修改访问口令", exact=True
+            ).count() != 1:
+                raise AssertionError("口令模式 390 缺少修改口令入口")
+            auth_page.screenshot(path=os.path.join(shots, "auth_390.png"))
+            auth_page.close()
+            if auth_errors:
+                errors.extend(auth_errors[:3])
+
+            browser.close()
+        if errors:
+            raise AssertionError("; ".join(errors[:6]))
+        if not any(path.endswith("/api/v1/records") for _m, path in data_requests):
+            raise AssertionError("没有请求记录接口")
+        print(f"BROWSER PASS shots={shots}")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+
+if __name__ == "__main__":
+    main()

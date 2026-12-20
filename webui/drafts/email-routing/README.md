@@ -1,9 +1,9 @@
 # 邮箱转发面板 · 方案 A 原型草稿
 
 静态、可点击的原型，用于确认“账号级目标邮箱 + 域名级启用转发”的布局、信息层级和交互方向。
-全部是 mock 数据，不调用 `/api/v1`，不写 Cloudflare，也不影响正式 `webui/v2` 页面。
+全部是静态演示数据，不调用 `/api/v1`，不写 Cloudflare，也不影响正式 `webui/frontend/` 页面。
 
-**已选定 A2 双列工作台**，并已在 `webui/v2/src/components/EmailRoutingPanel.tsx` 落地；A1 保留供回退。
+**已选定 A2 双列工作台**，并已落地为 `webui/frontend/src/components/EmailRoutingPanel.tsx` 与 `components/email-routing/`；A1 保留作设计对照。
 
 ## 怎么打开
 
@@ -46,7 +46,7 @@
 
 - 草稿只确认布局、信息层级和交互方向，**不是实现规格**；正式施工按 `frontend-design` /
   `admin-console-design` 补齐加载、空、错、成功、键盘焦点、确认弹窗、API 契约和验收。
-- 草稿使用真实 `webui/v2/src/styles.css` 令牌，但不代表正式页面已经改版；正式面板已按 A2 落地，见 `webui/v2/src/components/EmailRoutingPanel.tsx`。
+- 草稿引用正式前端 `webui/frontend/src/styles/index.css` 的令牌，但不代表正式页面会随草稿改动；正式面板见 `webui/frontend/src/components/EmailRoutingPanel.tsx`。
 - 草稿里的“添加 / 刷新验证 / 完成配置”都是本地 mock，不会发请求，也不会改变 Cloudflare。
 - 没有实现真实的异步等待、轮询、权限不足、API 错误和超时；这些要在正式施工时补。
 - 没有做按角色隐藏；当前 WebUI 只有单一访问口令，没有用户/角色模型。

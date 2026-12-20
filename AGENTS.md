@@ -1,6 +1,6 @@
 ## 项目定位
 
-- 独立维护的 Cloudflare DNS WebUI：FastAPI 后端 + React/Vite 单一前端(`webui/v2/`)，默认单机单用户，支持可信局域网访问与口令。
+- 独立维护的 Cloudflare DNS WebUI：FastAPI 后端 + React/Vite 单一前端(`webui/frontend/`)，默认单机单用户，支持可信局域网访问与口令。
 - 当前阶段：按独立项目的当前定位持续演进结构；新能力按“契约先行 + 领域模块”实现，引擎拆分在根目录 `cf_engine/` 包中，按领域边界继续重构，不以“遗留/兼容”为由拒绝调整。
 - 档位：个人/小团队单机运维工具；不预置多租户、分布式部署、独立任务队列平台或微服务拆分。
 - 定位原则：项目定位或用户意图变化时先对齐当前目标并更新文档/决策，历史拆分背景只作背景说明，不构成保留过时结构或旧兼容的理由。
@@ -25,7 +25,7 @@
   python -X utf8 -m unittest tests.test_zone_batch_tasks -v
   ```
 
-- 前端构建：`npm --prefix webui/v2 run build`。
+- 前端构建：`npm --prefix webui/frontend run build`。
 - Ruff 与 Pyright 规则统一在 [pyproject.toml](pyproject.toml)，由 `tools/verify.ps1` 调用；依赖安装与开发环境见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 文档入口
@@ -36,7 +36,7 @@
 - 后端模块职责、依赖方向、状态归属与扩展步骤：[webui/BACKEND.md](webui/BACKEND.md)
 - 架构与产品决策及取代关系：[webui/DECISIONS.md](webui/DECISIONS.md)
 - 启动、架构概览与接口索引：[webui/README.md](webui/README.md)
-- 前端结构、加载策略、已接 API 与验收覆盖：[webui/v2/README.md](webui/v2/README.md)
+- 前端结构、加载策略、已接 API 与验收覆盖：[webui/frontend/README.md](webui/frontend/README.md)
 - 部署、升级与排障：[webui/DEPLOY.md](webui/DEPLOY.md)；页面操作：[webui/USAGE.md](webui/USAGE.md)
 
 ## 改动约束

@@ -1,6 +1,6 @@
-# WebUI 重设计（v2）方案
+# WebUI 单工作台重设计方案（历史记录）
 
-状态：v2 是唯一前端。旧 v1 已于 2026-11-16 移除；本文保留重设计过程记录。
+状态：历史重设计记录，用于回看取舍；现行前端目录为 `webui/frontend/`。文中旧代际名称按当时语境保留。
 
 ## 1. 主张
 
@@ -216,8 +216,8 @@ webui/backend/
 - 路由：React Router；服务状态：TanStack Query；UI 状态：轻量 store/context。
 - 组件：Radix UI（对话框/弹出层/Combobox）+ Lucide 图标；样式用 CSS 变量 + CSS Modules（或 Tailwind，按实现时依赖情况定）。
 - 测试：Vitest + React Testing Library + Playwright。
-- 开发目录：`webui/v2/`；构建产物 `webui/v2/dist/`。
-- FastAPI 只服务 `v2/dist`；启动脚本不再提供前端切换参数。
+- 开发目录：`webui/frontend/`；构建产物 `webui/frontend/dist/`。
+- FastAPI 只服务 `webui/frontend/dist`；启动脚本不再提供前端切换参数。
 - 旧 `webui/v1/` 已删除，不再保留回退入口。
 
 ## 8. 验收
@@ -256,15 +256,15 @@ webui/backend/
 
 - 后端结构拆分已落地：`app.py` 只保留应用组装与 SPA 回退；路由拆到 `routers/`，schema 拆到 `schemas.py`，账号/zone/记录/任务编排在 `services/`。现有 29 个契约测试通过。
 - 任务模型已补 `params/speed/dry_run/anomalies`，新增 `anomalies`、`anomalies.csv`、`rerun`、`execute` 接口；zone 列表加 30 秒 TTL 缓存。
-- `webui/v2/` 已建立 Vite + React + TypeScript 单工作台：页头与范围条、记录表、单条编辑弹窗、批量/任务右侧抽屉、高级页、窄屏卡片；支持 mock 模式与真实 `/api/v1`。
+- `webui/frontend/` 已建立 Vite + React + TypeScript 单工作台：页头与范围条、记录表、单条编辑弹窗、批量/任务右侧抽屉、高级页、窄屏卡片；直接对接真实 `/api/v1`，不保留内置 mock 数据分支。
 - 交互重构已按草稿 B 落地：顶栏账号/域名切换、全局侧栏、单条记录弹窗、批量操作/任务右侧抽屉；保留预览、删除确认、快照、失败 CSV 与审计。草稿 B 只画了顶栏折叠与静态页脚，正式实现已补回 fable 外壳的页脚收起/展开、Rail 悬停与键盘临时展开、Esc、`[` 快捷键和覆盖式槽宽不变。
 - 加载策略已调整：记录表首次请求 50 条并按总量分档（≤50 本地、51–500 全量本地、>500 服务端分页，搜索 150ms 防抖），预览读取任务真实结果，任务/日志按运行状态轮询，抽屉关闭时停止详情/日志轮询，高级页按分区路由延迟加载。
 - 已接真实 API：账号/zone/记录/meta、任务列表与详情、预览提交、预览结果分页、预览转执行、失败域重跑、取消、失败/异常 CSV、单条 PATCH、批量代理、按 ID 批量内容/删除、记录 JSON 导出。
 - 高级页已接：跨账号查找、provision 预览/执行、邮箱转发目标验证/刷新/验证后完成 catch-all、JSON 导入预检/写入、zone CSV、服务器导出任务与文件下载、白名单/重跑清单上传、任务历史与审计分页、运行参数。
 - 邮箱转发按“先验证目标地址、再启用路由”设计：目标地址是账号级资源，未验证时面板只允许添加和刷新，不允许完成 catch-all；Provision 与 Inspector 的邮箱目标只列出账号内已验证地址，缺少已验证目标时预览/执行会被阻断。引擎在目标未验证时只创建地址并返回待验证，不切换 MX、DNS 或路由。当前只配置 catch-all，按前缀规则仍在 Cloudflare 控制台。
-- `start_web_ui.py` 只托管 `webui/v2/dist`；`serve-webui.ps1` 不再提供前端切换参数。
-- `webui/v2/tests/browser_accept.py` 用真实静态托管 + Playwright API 契约拦截，覆盖记录分页、资源切换、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、邮箱转发目标验证与完成 catch-all、新增与编辑弹窗焦点、批量抽屉真实预览、任务详情/日志、批量内容/删除、侧栏高级工具分区与查找/历史/上传、1440/1024/768/390 无横滚、390 侧栏/抽屉，零 pageerror。
-- 尚未完成：真实 59 账号只读验收；记录上游分页仍受引擎一次性读取限制；邮箱转发只用契约 mock 与假 updater 验收，真实账号首次配置需确认 API Token 的 Email Routing 权限和目标邮箱验证。
+- `start_web_ui.py` 只托管 `webui/frontend/dist`；`serve-webui.ps1` 不再提供前端切换参数。
+- `webui/frontend/tests/browser_accept.py` 用真实静态托管 + Playwright API 契约拦截，覆盖记录分页、资源切换、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、邮箱转发目标验证与完成 catch-all、新增与编辑弹窗焦点、批量抽屉真实预览、任务详情/日志、批量内容/删除、侧栏高级工具分区与查找/历史/上传、1440/1024/768/390 无横滚、390 侧栏/抽屉，零 pageerror。
+- 尚未完成：真实 59 账号只读验收；记录上游分页仍受引擎一次性读取限制；邮箱转发只用契约测试与假 updater 验收，真实账号首次配置需确认 API Token 的 Email Routing 权限和目标邮箱验证。
 
 ## 保留清单（重设计举证）
 

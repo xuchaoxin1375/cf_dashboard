@@ -1,25 +1,25 @@
 # WebUI（单一前端重建）
 
-后端 `webui/backend/`，前端 `webui/v2/`（Vite + React + TypeScript，单工作台）。旧 v1 四页前端已移除。
+后端 `webui/backend/`，前端 `webui/frontend/`（Vite + React + TypeScript，单工作台）。
 
-前端源码与构建产物在 `webui/v2/`；依赖、首次部署、升级与回滚见
+前端源码与构建产物在 `webui/frontend/`；依赖、首次部署、升级与回滚见
 [DEPLOY.md](DEPLOY.md)。后端模块职责、依赖方向与扩展步骤见 [BACKEND.md](BACKEND.md)，后端接口契约见
 [API_CONTRACT.md](API_CONTRACT.md)，独立项目功能清单见 [FEATURES.md](FEATURES.md)，状态与功能对照见
-[v2/README.md](v2/README.md) 与 [REDESIGN.md](REDESIGN.md)。
+[frontend/README.md](frontend/README.md) 与 [REDESIGN.md](REDESIGN.md)。
 
-交互方案草稿见 [drafts/index.html](drafts/index.html)：三版静态 mock，不接后端。
+交互方案草稿见 [drafts/index.html](drafts/index.html)：三版静态草稿，不接后端。
 已选定草稿 B（全局侧栏 + 顶栏资源切换 + 弹窗编辑 + 右侧批量抽屉）并在
-`webui/v2/` 落地；草稿只确认布局与交互方向，正式实现按 `admin-console-design`
+`webui/frontend/` 落地；草稿只确认布局与交互方向，正式实现按 `admin-console-design`
 补齐外壳细节（默认展开、页脚收起/展开、Rail 悬停与键盘临时展开、Esc、`[`）。
-A/C 保留供回退。
+A/C 保留作设计对照。
 
 功能级原型：邮箱转发面板（账号级目标邮箱 + 域名级启用转发）见
 [drafts/email-routing/index.html](drafts/email-routing/index.html)；A1 单列 / A2 双列两版，
-已选定 A2 并在 v2 落地，A1 保留供回退；草稿为静态 mock，不接后端。
+已选定 A2 并落地为当前邮箱转发面板，A1 保留作设计对照；草稿为静态页面，不接后端。
 
 ## 启动（后台，不占 shell）
 
-以下命令假定已按 [DEPLOY.md](DEPLOY.md) 安装 Python 依赖并构建 `webui/v2/dist/`。
+以下命令假定已按 [DEPLOY.md](DEPLOY.md) 安装 Python 依赖并构建 `webui/frontend/dist/`。
 
 ```powershell
 .\serve-webui.ps1                        # 启动 8600（Hidden 后台，shell 立即返回；已在跑则复用）
@@ -68,7 +68,7 @@ python start_web_ui.py --host 0.0.0.0 --port 8600 --auth-file <path>/auth.json
 
 ```mermaid
 flowchart LR
-    UI["单工作台<br>webui/v2/dist"] --> API["FastAPI /api/v1"]
+    UI["单工作台<br>webui/frontend/dist"] --> API["FastAPI /api/v1"]
     API --> MGR["jobs 包：JobManager 线程池<br>log 分流/三级进度/verdict"]
     API --> ZB["ZoneBatchManager<br>后台建域任务/逐项快照"]
     MGR --> ENG["engine_adapter 受控适配<br>cf_engine 包"]

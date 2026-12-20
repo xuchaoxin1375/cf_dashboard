@@ -1,4 +1,4 @@
-/* Email routing panel prototype. Draft-only styles; production tokens come from ../../v2/src/styles.css. */
+/* Email routing panel prototype. Draft-only styles; production tokens come from ../../frontend/src/styles/index.css. */
 
 .er-draft-shell {
   max-width: 1180px;

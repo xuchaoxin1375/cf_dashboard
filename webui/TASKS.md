@@ -1,6 +1,6 @@
 # 工程开发清单（需求对照/架构/功能/测试/效率预算）
 
-> 历史记录：本文对应已移除的 v1 四页前端；v2 现状见 [v2/README.md](v2/README.md)、[DECISIONS.md](DECISIONS.md)。
+> 历史记录：本文记录各阶段开发清单；现行前端见 [frontend/README.md](frontend/README.md)，决策见 [DECISIONS.md](DECISIONS.md)。
 
 - [x] 需求：仅自己本机用，浏览器本地 WebUI，全量 CLI 能力
 - [x] 架构：FastAPI + 单文件原生前端，引擎零侵入，/api/v1 主接口 + /api 兼容
@@ -47,4 +47,5 @@
 - [x] 旧任务执行器收敛到受控引擎适配（2026-12-20，第 2 波切片 4）：`engine_adapter` 补充任务构造、重试默认值、重跑过滤、结果/失败汇总与 provision 辅助；`jobs.py` 不再访问引擎模块对象，后端仅 `engine_adapter` 调用 `engine()`；新增 `tests/test_jobs_runner.py` 回归
 - [x] 移除兼容入口与 CLI（2026-12-20，重构第 1 阶段）：删除 `/api` 旧别名、同步建域/查找兼容接口；移除引擎 CLI 约 2500 行，配置错误改为异常；测试改为断言已删除路由返回 404
 - [x] 引擎包拆分与后端模型收敛（2026-12-20，重构第 2 阶段）：`cloudflare_dns_tool.py` 拆为 `cf_engine/` 领域包，`engine_adapter` 直接导入公开 API；移除 `schemas.py`/`validate.py`/`common.py` 旧共享壳并拆分 `jobs/` 领域包；全部 JSON 路由声明 `response_model`，新增引擎与 OpenAPI 契约测试
+- [x] 前端目录与结构重构（2026-12-20，重构第 3 阶段）：`webui/v2` 重命名为 `webui/frontend`，包名改为 `cf-webui`，存储键 `cfv2-*` 改为 `cf-*`；移除 `VITE_USE_MOCK` 与 `data/mock.ts`；`api/hooks.ts` 按领域拆分，`types.ts`/`api/types.ts` 合并为 `types/`；拆分 Inspector、EmailRoutingPanel、Advanced、AddZonesDialog、App、Workspace 与样式表，视觉与行为保持不变；修复移动端侧栏展开层级被遮罩拦截
 - [ ] 有意未做：配置切换、任务级代理、日志文件（见 WEBUI_LESSONS 第五节）；配额上限数（见 DECISIONS 最新节）

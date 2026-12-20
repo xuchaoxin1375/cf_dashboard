@@ -20,8 +20,8 @@ Cloudflare DNS WebUI：FastAPI 后端 + React/Vite 单工作台，独立维护�
 | `start_web_ui.py` | FastAPI 启动入口 |
 | `serve-webui.ps1` | Windows 后台服务管理 |
 | `webui/backend/` | FastAPI 路由、任务、领域模块与 SQLite |
-| `webui/v2/` | React + TypeScript 前端 |
-| `webui/drafts/` | 交互设计稿，静态 mock |
+| `webui/frontend/` | React + TypeScript 前端 |
+| `webui/drafts/` | 交互设计草稿，静态页面，不接后端 |
 | `webui/*.md` | 接口契约、功能清单、部署、使用与决策文档 |
 | `tests/` | WebUI 后端契约与回归测试 |
 | `tools/` | 验证与冒烟脚本 |
@@ -50,8 +50,8 @@ Cloudflare DNS WebUI：FastAPI 后端 + React/Vite 单工作台，独立维护�
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r webui/requirements.txt
-npm ci --prefix webui/v2
-npm --prefix webui/v2 run build
+npm ci --prefix webui/frontend
+npm --prefix webui/frontend run build
 .\serve-webui.ps1 -Config <config>
 ```
 
@@ -123,9 +123,9 @@ python -m playwright install chromium
 | [webui/README.md](webui/README.md) | 启动方式、架构概览与接口索引 |
 | [webui/DEPLOY.md](webui/DEPLOY.md) | 依赖、首次部署、升级、回滚与排障 |
 | [webui/USAGE.md](webui/USAGE.md) | 页面操作手册 |
-| [webui/v2/README.md](webui/v2/README.md) | 前端结构、加载策略、已接真实 API 与验收覆盖 |
+| [webui/frontend/README.md](webui/frontend/README.md) | 前端结构、加载策略、已接真实 API 与验收覆盖 |
 | [webui/OPTIMIZE.md](webui/OPTIMIZE.md) | 历史优化项与验收记录(含未完成旧项) |
-| [webui/REDESIGN.md](webui/REDESIGN.md) | v2 重设计方案与实施历史 |
+| [webui/REDESIGN.md](webui/REDESIGN.md) | 单工作台重设计方案与实施历史（历史记录） |
 | [webui/TASKS.md](webui/TASKS.md) | 历史开发清单与阶段记录 |
 | [WEBUI_LESSONS.md](WEBUI_LESSONS.md) | 设计约束与历史教训 |
 

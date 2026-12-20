@@ -99,7 +99,7 @@ try {
   }
 
   # 前端构建
-  Invoke-Step 'frontend-build-v2' { & npm --prefix webui/v2 run build }
+  Invoke-Step 'frontend-build' { & npm --prefix webui/frontend run build }
 
   # API 冒烟：临时假配置，不访问真实 Cloudflare 账号
   Invoke-Step 'api-smoke' {
@@ -112,7 +112,7 @@ try {
   }
   else {
     Invoke-Step 'visual-accept' {
-      & python -X utf8 (Join-Path $root 'webui/v2/tests/browser_accept.py')
+      & python -X utf8 (Join-Path $root 'webui/frontend/tests/browser_accept.py')
     }
   }
 

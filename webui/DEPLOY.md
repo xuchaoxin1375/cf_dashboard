@@ -15,7 +15,7 @@
 
 Python 运行时依赖固定在 [requirements.txt](requirements.txt)：`fastapi`、`uvicorn`、`python-multipart`（上传接口需要）、`requests`（引擎调用 Cloudflare API 需要）。
 
-前端依赖与锁文件在 [v2/package.json](v2/package.json)、[v2/package-lock.json](v2/package-lock.json)。`webui/v2/dist/` 是构建产物，已被 Git 忽略；干净检出后必须构建，不能只装 Python 依赖。
+前端依赖与锁文件在 [frontend/package.json](frontend/package.json)、[frontend/package-lock.json](frontend/package-lock.json)。`webui/frontend/dist/` 是构建产物，已被 Git 忽略；干净检出后必须构建，不能只装 Python 依赖。
 
 验证与测试依赖见 [requirements-dev.txt](requirements-dev.txt)：`httpx`（TestClient）、`playwright`（浏览器验收）、`ruff`。`pyright` 可选，未固定版本。
 
@@ -52,12 +52,12 @@ Python 运行时依赖固定在 [requirements.txt](requirements.txt)：`fastapi`
 3. 安装前端依赖并构建：
 
    ```powershell
-   npm ci --prefix webui/v2
-   npm --prefix webui/v2 run build
+   npm ci --prefix webui/frontend
+   npm --prefix webui/frontend run build
    ```
 
    `npm ci` 按锁文件重装，适合部署；只在有意升级依赖时用 `npm install`。
-   成功判据：生成 `webui/v2/dist/index.html`。
+   成功判据：生成 `webui/frontend/dist/index.html`。
 
 4. 准备账号配置。可从模板复制一份，放在仓库外，例如 `<config-dir>\cf_config.csv`：
 
@@ -108,8 +108,8 @@ Python 运行时依赖固定在 [requirements.txt](requirements.txt)：`fastapi`
 
 | 路径 | 作用 | 是否入库 |
 |---|---|---|
-| `webui/v2/dist/` | 前端构建产物，FastAPI 静态托管 | 否，必须构建 |
-| `webui/v2/node_modules/` | 前端构建依赖，仅构建时需要 | 否 |
+| `webui/frontend/dist/` | 前端构建产物，FastAPI 静态托管 | 否，必须构建 |
+| `webui/frontend/node_modules/` | 前端构建依赖，仅构建时需要 | 否 |
 | `webui.log`、`webui.log.1` | 服务日志，超过 512KB 轮转一份 | 否 |
 | `<config-dir>/cf_web.db` | 任务历史与审计 sqlite（WAL） | 否，运行时生成 |
 | `<config-dir>/cf_backup/` | 变更前快照默认目录 | 否，运行时生成 |
@@ -160,8 +160,8 @@ Copy-Item <config-dir>\cf_web.db <config-dir>\cf_web.db.bak
 git pull --ff-only
 .\.venv\Scripts\Activate.ps1
 pip install -r webui\requirements.txt
-npm ci --prefix webui/v2
-npm --prefix webui/v2 run build
+npm ci --prefix webui/frontend
+npm --prefix webui/frontend run build
 .\serve-webui.ps1 -Restart
 .\serve-webui.ps1 -Status
 ```
@@ -176,8 +176,8 @@ npm --prefix webui/v2 run build
 git checkout <previous-commit>
 .\.venv\Scripts\Activate.ps1
 pip install -r webui\requirements.txt
-npm ci --prefix webui/v2
-npm --prefix webui/v2 run build
+npm ci --prefix webui/frontend
+npm --prefix webui/frontend run build
 .\serve-webui.ps1 -Restart
 ```
 
@@ -188,7 +188,7 @@ npm --prefix webui/v2 run build
 | 服务状态与接口 | `.\serve-webui.ps1 -Status` | 服务已启动 |
 | API 冒烟（假配置） | `.\tools\web_smoke.ps1 -Port 8601` | Python 运行时依赖；端口空闲 |
 | 后端契约测试 | `python -m unittest tests.test_webui tests.test_webui_extra` | 在仓库根目录执行 |
-| 浏览器验收 | `python webui\v2\tests\browser_accept.py` | 已构建 `dist`；安装 `requirements-dev.txt` 与 Chromium |
+| 浏览器验收 | `python webui/frontend/tests/browser_accept.py` | 已构建 `dist`；安装 `requirements-dev.txt` 与 Chromium |
 | 全量门禁 | `.\tools\verify.ps1` | 开发依赖、Playwright Chromium、已执行 `npm ci` |
 
 `tools\verify.ps1 -SkipVisual` 可跳过浏览器验收，只跑单测、编译、lint、构建与 API 冒烟。
@@ -206,7 +206,7 @@ python -m playwright install chromium
 |---|---|---|
 | `ModuleNotFoundError: No module named 'fastapi'` | 当前窗口是否激活虚拟环境 | 激活 `.venv` 后重跑 `pip install -r webui\requirements.txt` |
 | `Python 版本过低` 或依赖预检失败 | `python --version` | 安装 Python 3.10+，在正确环境中安装依赖 |
-| `前端未构建：... npm run build` | `webui/v2/dist/index.html` 是否存在 | 执行 `npm ci --prefix webui/v2` 与 `npm --prefix webui/v2 run build` |
+| `前端未构建：... npm run build` | `webui/frontend/dist/index.html` 是否存在 | 执行 `npm ci --prefix webui/frontend` 与 `npm --prefix webui/frontend run build` |
 | `npm ci` 报 Node 版本不满足 `engines` | `node --version` | 升级到 Node `^20.19.0` 或 `>=22.12.0` |
 | 启动 5 秒未就绪 | `.\serve-webui.ps1 -Logs -Lines 100` | 按日志处理；常见为依赖缺失、配置路径错误或端口冲突 |
 | 端口被占用 | `.\serve-webui.ps1 -Port 8600 -Status`、`-Ports` | 停旧实例、换 `-Port`，或按提示选择空闲端口 |
@@ -215,7 +215,7 @@ python -m playwright install chromium
 | 启动报口令文件不可用 | 文件是否损坏或被手工编辑 | 把 `auth.json` 改名或删除后重新设置；不要手工改哈希 |
 | 修改口令失败 | 当前口令与目录权限 | 确认当前口令正确；检查 `%LOCALAPPDATA%\cf_dashboard` 是否可写。错误信息不会回显口令 |
 | 重启后仍是旧口令 | 是否显式传了 `-Password` 或设置 `CF_WEB_PASSWORD` | 显式 `-Password` 优先于口令文件；不带口令参数的 `-Restart` 才使用口令文件 |
-| `npm run build` 报入口体积超预算 | 首屏入口 JS 超过 450 kB / gzip 140 kB | 按 [v2 README](v2/README.md) 的“构建体积”拆路由/面板或移除重依赖；不要调高 `chunkSizeWarningLimit` 静音 |
+| `npm run build` 报入口体积超预算 | 首屏入口 JS 超过 450 kB / gzip 140 kB | 按 [前端 README](frontend/README.md) 的“构建体积”拆路由/面板或移除重依赖；不要调高 `chunkSizeWarningLimit` 静音 |
 | 上传文件返回 500 | `python-multipart` 是否安装 | 重装 `webui\requirements.txt` |
 | 局域网无法访问 | 是否使用 `-Lan` 且设置了口令 | 先在服务器本机访问 `http://<局域网IP>:8600/` 验证绑定，再检查 Windows 防火墙与访客/AP 隔离 |
 

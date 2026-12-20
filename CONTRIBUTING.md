@@ -6,13 +6,13 @@
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r webui/requirements.txt -r webui/requirements-dev.txt
-npm ci --prefix webui/v2
+npm ci --prefix webui/frontend
 ```
 
 前端改动后重新构建：
 
 ```powershell
-npm --prefix webui/v2 run build
+npm --prefix webui/frontend run build
 ```
 
 Ruff 与 Pyright 规则在 [pyproject.toml](pyproject.toml) 统一维护，`tools/verify.ps1` 直接读取该配置；新增检查规则前先验证能拦住真实错误。

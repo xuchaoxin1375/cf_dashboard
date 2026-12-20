@@ -1,0 +1,351 @@
+/* ---------- tasks ---------- */
+
+.task-list,
+.task-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.task-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  text-align: left;
+}
+
+.task-row:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.task-status {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--muted-2);
+}
+
+.task-status.running {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.task-status.failed {
+  background: var(--danger);
+}
+
+.task-status.done {
+  background: var(--success);
+}
+
+.task-copy {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.task-copy strong,
+.task-copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-copy strong {
+  font-size: 11px;
+}
+
+.task-copy small {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.task-meta {
+  color: var(--muted-2);
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.task-progress {
+  margin: 12px 0;
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.task-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.status-pill.running {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.status-pill.failed {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.status-pill.done {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.status-pill.warning {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.status-pill.muted {
+  background: var(--surface-3);
+  color: var(--muted-2);
+}
+
+.progress-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-3);
+}
+
+.progress-track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+.task-facts {
+  display: flex;
+  gap: 9px;
+  flex-wrap: wrap;
+  margin-top: 7px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.verdict-box {
+  padding: 9px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--surface-2);
+}
+
+.verdict-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.verdict-box p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: pre-wrap;
+}
+
+.cause-line {
+  margin-top: 4px !important;
+  color: var(--danger) !important;
+}
+
+.task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 12px 0;
+}
+
+.log-block {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: #0b0f14;
+  color: #c9d6e2;
+}
+
+.log-head {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-bottom: 1px solid #26323d;
+  color: #93a1b0;
+  font-size: 10px;
+}
+
+.log-head .muted {
+  color: #b6c3cf;
+}
+
+.log-block pre {
+  max-height: 130px;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.task-timeline-block {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.task-timeline {
+  max-height: 280px;
+  margin: 0;
+  padding: 0 9px 9px;
+  overflow: auto;
+  list-style: none;
+}
+
+.task-event {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+}
+
+.task-event:first-child {
+  border-top: 0;
+}
+
+.task-event-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--muted);
+}
+
+.task-event.success .task-event-icon {
+  color: var(--success);
+}
+
+.task-event.warning .task-event-icon {
+  color: var(--warning);
+}
+
+.task-event.error .task-event-icon {
+  color: var(--danger);
+}
+
+.task-event-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.task-event-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.task-event-head strong {
+  color: var(--ink);
+  font-size: 11px;
+}
+
+.task-event-head time {
+  color: var(--muted-2);
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.task-event-head .step-chip {
+  min-height: 18px;
+  padding: 0 5px;
+}
+
+.task-event-detail {
+  margin: 3px 0 0;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.task-event-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.task-event-meta span {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.task-event-meta em {
+  color: var(--muted-2);
+  font-style: normal;
+}
+
+.raw-log {
+  margin-top: 8px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: #0b0f14;
+  color: #c9d6e2;
+}
+
+.raw-log > summary {
+  padding: 6px 8px;
+  cursor: pointer;
+  color: #93a1b0;
+  font-size: 10px;
+}
+
+.raw-log > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.raw-log pre {
+  max-height: 200px;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  font-size: 10px;
+  line-height: 1.5;
+}

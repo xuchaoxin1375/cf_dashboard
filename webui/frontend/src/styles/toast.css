@@ -1,0 +1,15 @@
+/* ---------- toast ---------- */
+
+.toast {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 100;
+  max-width: 360px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bulk-bg);
+  color: var(--bulk-ink);
+  box-shadow: var(--shadow-2);
+  font-size: 12px;
+}

@@ -66,5 +66,5 @@ cf_export/
 cf_backup/
 
 # 页面图标是源码资产，显式放行
-!webui/v2/public/favicon.svg
-!webui/v2/public/favicon.ico
+!webui/frontend/public/favicon.svg
+!webui/frontend/public/favicon.ico

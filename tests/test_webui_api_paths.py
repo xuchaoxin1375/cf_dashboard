@@ -2,7 +2,7 @@
 """前端 API 路径与后端路由一致性。
 
 浏览器验收会拦截全部 `/api/v1/**` 并返回固定 JSON，前端路径写错、后端路由漏挂
-也会通过；这里直接比对 v2 源码里写出的路径与 FastAPI 路由表，补上这一层。
+也会通过；这里直接比对前端源码里写出的路径与 FastAPI 路由表，补上这一层。
 
 只校验路径，不校验方法、参数与响应形状；这些由 `test_webui*.py` 的契约测试覆盖。
 """
@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from webui.backend.app import create_app  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-UI_SRC = os.path.join(ROOT, "webui", "v2", "src")
+UI_SRC = os.path.join(ROOT, "webui", "frontend", "src")
 
 # 源码里的调用写法：双引号、单引号或模板字符串；遇到 ? 即截断查询串。
 PATH_RE = re.compile(r"""["'`](/api/v1/[^"'`?\s]*)""")

@@ -153,19 +153,19 @@ def main() -> None:
         print(f"访问口令文件不可用：{exc}")
         sys.exit(2)
     frontend = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "webui", "v2", "dist"
+        os.path.dirname(os.path.abspath(__file__)), "webui", "frontend", "dist"
     )
     app = create_app(frontend if os.path.isdir(frontend) else "")
     if not os.path.isdir(frontend):
         print(
-            "警告：未找到 webui/v2/dist，当前仅提供 API；"
-            "先执行 npm ci --prefix webui/v2 && npm --prefix webui/v2 run build",
+            "警告：未找到 webui/frontend/dist，当前仅提供 API；"
+            "先执行 npm ci --prefix webui/frontend && npm --prefix webui/frontend run build",
             flush=True,
         )
 
     import uvicorn
 
-    print(f"WebUI: http://{args.host}:{args.port} config={args.config} frontend=v2")
+    print(f"WebUI: http://{args.host}:{args.port} config={args.config} frontend=webui/frontend")
     if args.password:
         print("访问口令：运行时设置")
     elif auth_file:

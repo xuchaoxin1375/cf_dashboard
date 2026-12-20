@@ -91,7 +91,7 @@
   重启本机所有 WebUI 服务（逐个按当前模式保持，约 1s/个）。
 .EXAMPLE
   .\serve-webui.ps1 -Port 8601
-  在 8601 启动 v2 单工作台。
+  在 8601 启动单工作台。
 .EXAMPLE
   .\serve-webui.ps1 -Logs -Lines 100
   看服务日志末尾 100 行（排障用）。
@@ -349,9 +349,9 @@ function Start-WebUI([int]$Port, [string]$HostName, [string]$Cfg, [string]$Token
   if (-not $Cfg) { $Cfg = Get-DefaultConfig }
   if (-not (Test-Path $Cfg)) { echo "配置文件不存在: $Cfg（-Config 指定正确路径，或设 CF_CONFIG_PATH）"; exit 2 }
   if (-not (Test-Path $START_PY)) { echo "启动入口缺失: $START_PY"; exit 2 }
-  $dist = Join-Path $here "webui/v2/dist/index.html"
+  $dist = Join-Path $here "webui/frontend/dist/index.html"
   if (-not (Test-Path $dist)) {
-    echo '前端未构建：npm ci --prefix webui/v2; npm --prefix webui/v2 run build'
+    echo '前端未构建：npm ci --prefix webui/frontend; npm --prefix webui/frontend run build'
     exit 2
   }
   $hasAuthFile = [bool]($AuthFileArg -and (Test-Path -LiteralPath $AuthFileArg))
