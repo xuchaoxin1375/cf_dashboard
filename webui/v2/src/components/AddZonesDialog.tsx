@@ -78,6 +78,7 @@ export default function AddZonesDialog({
   const [domainsText, setDomainsText] = useState("");
   const [skipExisting, setSkipExisting] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState("");
   const [result, setResult] = useState<ApiZonesBatchResult | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -88,6 +89,19 @@ export default function AddZonesDialog({
   useEffect(() => {
     if (result) completeRef.current?.focus();
   }, [result]);
+
+  useEffect(() => {
+    if (!busy) {
+      setElapsed(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setElapsed(0);
+    const timer = window.setInterval(() => {
+      setElapsed(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [busy]);
 
   function closeIfIdle() {
     if (!busyRef.current) onClose();
@@ -219,6 +233,7 @@ export default function AddZonesDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="add-zones-title"
+        aria-busy={busy || undefined}
         ref={dialogRef}
         onClick={(event) => event.stopPropagation()}
       >
@@ -235,6 +250,7 @@ export default function AddZonesDialog({
             onClick={closeIfIdle}
             disabled={busy}
             aria-label="关闭"
+            title={busy ? "创建进行中，完成后可关闭" : undefined}
           >
             <X size={18} aria-hidden="true" />
           </button>
@@ -344,6 +360,49 @@ export default function AddZonesDialog({
           </>
         ) : (
           <form className="modal-form" onSubmit={submit} noValidate>
+            {busy ? (
+              <div className="modal-body zone-busy-body">
+                <div className="zone-busy-panel">
+                  <div
+                    className="zone-busy-head"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    <span className="zone-busy-icon" aria-hidden="true">
+                      <Loader2 size={18} className="spin" />
+                    </span>
+                    <div>
+                      <p className="zone-busy-title">
+                        正在创建 {uniqueDomains.length} 个域名
+                      </p>
+                      <p className="zone-busy-meta">
+                        目标账号 <code>{targetAccount}</code> · 已等待{" "}
+                        <strong>{elapsed}</strong> 秒
+                      </p>
+                    </div>
+                  </div>
+                  <div
+                    className="progress-track indeterminate"
+                    aria-hidden="true"
+                  >
+                    <span />
+                  </div>
+                  <p className="zone-busy-note">
+                    {elapsed >= 20
+                      ? "仍在处理中；批量较大时通常需要 1–2 分钟。请保持页面打开，结果返回后会自动显示。"
+                      : "请求正在提交到 Cloudflare；批量较大时可能需要 1–2 分钟，请保持页面打开。完成后会显示每个域名的结果。"}
+                  </p>
+                  <div className="zone-busy-list" aria-label="提交的域名">
+                    {uniqueDomains.map((domain) => (
+                      <div className="zone-busy-item" key={domain}>
+                        <span className="zone-domain-name">{domain}</span>
+                        <span className="status-pill muted">等待结果</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : (
             <div className="modal-body">
               <div className="form-grid">
                 <label className="field">
@@ -438,6 +497,7 @@ export default function AddZonesDialog({
                 </div>
               )}
             </div>
+            )}
             <footer className="modal-actions">
               <button
                 type="button"
@@ -447,7 +507,12 @@ export default function AddZonesDialog({
               >
                 取消
               </button>
-              <button type="submit" className="button primary" disabled={!canSubmit}>
+              <button
+                type="submit"
+                className="button primary"
+                disabled={!canSubmit}
+                aria-busy={busy || undefined}
+              >
                 {busy ? (
                   <>
                     <Loader2 size={15} className="spin" aria-hidden="true" /> 创建中…

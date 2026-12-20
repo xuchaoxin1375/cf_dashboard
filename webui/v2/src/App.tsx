@@ -814,7 +814,9 @@ export default function App() {
             account={account}
             zone={zone}
             accountsLoading={accountsQuery.isPending}
+            accountsFetching={accountsQuery.isFetching}
             zonesLoading={zonesWanted && zonesQuery.isPending}
+            zonesFetching={zonesWanted && zonesQuery.isFetching}
             accountsError={accountsError}
             zonesError={zonesError}
             onAccount={chooseAccount}

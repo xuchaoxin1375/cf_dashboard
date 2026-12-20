@@ -2,7 +2,7 @@
 """WebUI v2 浏览器验收：真实 FastAPI 静态托管 + Playwright 拦截 API 契约。
 
 不访问 Cloudflare：所有 /api/v1 请求由 Playwright 用固定 JSON 响应。
-覆盖：默认不选账号/不读取域名、顶栏账号与域名选择器分离并按需读取、侧栏域名二级菜单默认折叠、从侧栏直接建 zone 不加载已有域名、
+覆盖：默认不选账号/不读取域名、顶栏账号与域名选择器分离并按需读取、加载态（域名选择器/管理页骨架、刷新保留旧数据、批量建域/设代理/预览执行忙态）、侧栏域名二级菜单默认折叠、从侧栏直接建 zone 不加载已有域名、
 记录按总量分档（小 zone 本地、大 zone 服务端分页）、两态排序与工具栏重置、列宽键盘调整/还原/刷新持久化、复选框单元格无省略号、
 搜索、预览真实结果、任务详情、单条编辑、批量内容/删除、侧栏高级工具分区与查找/历史/上传、
 邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、域名管理批量建 zone 与 NS 结果、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
@@ -323,6 +323,19 @@ def main() -> None:
         },
     }
     data_requests: list[tuple[str, str]] = []
+    hold_paths: set[str] = set()
+    held_routes: dict[str, list] = {}
+
+    def release_held(path: str, body: dict) -> None:
+        """放行被挂起的路由并返回固定 JSON，用于验证加载中界面。"""
+        hold_paths.discard(path)
+        for held in held_routes.pop(path, []):
+            held.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(body),
+            )
+
     job_posts: list[dict] = []
     record_posts: list[dict] = []
     find_scan_posts: list[dict] = []
@@ -415,6 +428,9 @@ def main() -> None:
         method = request.method
         query = parse_qs(parsed.query)
         data_requests.append((method, path))
+        if path in hold_paths:
+            held_routes.setdefault(path, []).append(route)
+            return
         if path.endswith("/api/v1/proxy") and method == "GET":
             body = proxy_state
         elif path.endswith("/api/v1/proxy") and method == "PUT":
@@ -2143,6 +2159,222 @@ def main() -> None:
                 path=os.path.join(shots, "workspace_large_server_1440.png")
             )
             large.close()
+
+            # 加载态：域名列表（选择器/管理页）、批量建域、批量设代理、预览转执行。
+            loading = browser.new_page(viewport={"width": 1440, "height": 900})
+            loading.on(
+                "pageerror", lambda exc: errors.append(f"loading pageerror: {exc}")
+            )
+            loading.on("console", on_console)
+            loading.route("**/api/v1/**", api)
+            zone_count = len(ZONES["items"])
+            try:
+                hold_paths.add("/api/v1/zones")
+                loading.goto(base, wait_until="networkidle")
+                pick_account(loading)
+                loading.locator("[data-zone-picker]").click()
+                loading.wait_for_selector("[data-zone-menu]", timeout=10_000)
+                loading.wait_for_selector("text=正在读取该账号的域名…", timeout=10_000)
+                if loading.locator("[data-zone-menu] .resource-skeleton-row").count() < 4:
+                    raise AssertionError("域名选择器加载态缺少骨架行")
+                header_text = loading.locator(
+                    "[data-zone-menu] .resource-section-actions"
+                ).inner_text()
+                if "0" in header_text:
+                    raise AssertionError("域名选择器加载中不应显示 0")
+                if (
+                    loading.locator("[data-zone-menu] .resource-list").get_attribute(
+                        "aria-busy"
+                    )
+                    != "true"
+                ):
+                    raise AssertionError("域名选择器加载列表未标记 aria-busy")
+                if loading.locator('[data-resource-kind="zone"]').count() != 0:
+                    raise AssertionError("域名未返回前不应显示域名项")
+                loading.screenshot(
+                    path=os.path.join(shots, "loading_zone_picker_1440.png")
+                )
+                release_held("/api/v1/zones", ZONES)
+                loading.wait_for_function(
+                    f"document.querySelectorAll('[data-resource-kind=\"zone\"]').length === {zone_count}",
+                    timeout=10_000,
+                )
+                if loading.locator("[data-zone-menu] .resource-skeleton-row").count() != 0:
+                    raise AssertionError("域名返回后骨架行未移除")
+                if str(zone_count) not in loading.locator(
+                    "[data-zone-menu] .resource-section-actions"
+                ).inner_text():
+                    raise AssertionError("域名加载完成后数量未显示")
+                loading.keyboard.press("Escape")
+                loading.wait_for_selector("[data-zone-menu]", state="detached", timeout=5_000)
+
+                hold_paths.add("/api/v1/zones")
+                loading.goto(base + "/zones", wait_until="networkidle")
+                loading.wait_for_selector(".zones-account select", timeout=10_000)
+                loading.locator(".zones-account select").select_option("t1")
+                loading.wait_for_selector(".zones-loading", timeout=10_000)
+                if loading.locator(".zone-skeleton-row").count() != 5:
+                    raise AssertionError("域名管理页加载态缺少表格骨架")
+                context_text = loading.locator(".zones-context").inner_text()
+                if "正在读取账号域名" not in context_text or "0 个域名" in context_text:
+                    raise AssertionError(f"域名管理页加载态计数文案异常: {context_text}")
+                if loading.locator(".zones-count").inner_text().strip() != "读取中…":
+                    raise AssertionError("域名管理页加载态数量不应显示 0")
+                if not loading.locator(".zones-search input").is_disabled():
+                    raise AssertionError("域名加载中搜索框应禁用")
+                loading.screenshot(
+                    path=os.path.join(shots, "loading_zones_page_1440.png")
+                )
+                release_held("/api/v1/zones", ZONES)
+                loading.wait_for_function(
+                    f"document.querySelectorAll('[data-zone-row]').length === {zone_count}",
+                    timeout=10_000,
+                )
+                if loading.locator(".zones-loading").count() != 0:
+                    raise AssertionError("域名返回后表格骨架未移除")
+                if f"显示 {zone_count}/{zone_count}" not in loading.locator(
+                    ".zones-count"
+                ).inner_text():
+                    raise AssertionError("域名管理页加载完成后计数未恢复")
+
+                # 刷新保留旧数据并显示刷新中。
+                hold_paths.add("/api/v1/zones")
+                loading.get_by_role("button", name="刷新", exact=True).click()
+                loading.wait_for_selector("text=刷新中…", timeout=10_000)
+                if loading.locator("[data-zone-row]").count() != zone_count:
+                    raise AssertionError("域名列表刷新中不应清空旧数据")
+                if loading.locator(".zones-panel").get_attribute("aria-busy") != "true":
+                    raise AssertionError("域名列表刷新中未标记 aria-busy")
+                release_held("/api/v1/zones", ZONES)
+                loading.wait_for_function(
+                    "document.querySelector('.zones-panel')?.getAttribute('aria-busy') !== 'true'",
+                    timeout=10_000,
+                )
+
+                # 批量建域执行中。
+                hold_paths.add("/api/v1/zones/batch")
+                loading.locator("[data-add-zone]").click()
+                loading.wait_for_selector(".zone-add-modal", timeout=10_000)
+                loading.locator(".zone-add-modal textarea").fill(
+                    "new.example.org\nnew2.example.org"
+                )
+                loading.locator('.zone-add-modal button[type="submit"]').click()
+                loading.wait_for_selector(".zone-busy-panel", timeout=10_000)
+                busy_text = loading.locator(".zone-add-modal").inner_text()
+                if "正在创建 2 个域名" not in busy_text or "已等待" not in busy_text:
+                    raise AssertionError(f"建域执行中状态文案缺失: {busy_text[:200]}")
+                if loading.locator(".zone-busy-item").count() != 2:
+                    raise AssertionError("建域执行中未显示待处理域名清单")
+                if (
+                    loading.locator(
+                        ".zone-add-modal .progress-track.indeterminate"
+                    ).count()
+                    != 1
+                ):
+                    raise AssertionError("建域执行中缺少不确定进度条")
+                if not loading.locator('.zone-add-modal button[type="submit"]').is_disabled():
+                    raise AssertionError("建域执行中提交按钮应禁用")
+                if loading.locator(".zone-add-modal .icon-button").is_enabled():
+                    raise AssertionError("建域执行中不应允许关闭弹窗")
+                loading.screenshot(
+                    path=os.path.join(shots, "loading_add_zones_1440.png")
+                )
+                batch_results = [
+                    {
+                        "domain": domain,
+                        "status": "created",
+                        "zone_id": f"znew{i}",
+                        "zone_status": "pending",
+                        "nameservers": [f"ns1.{domain}", f"ns2.{domain}"],
+                        "message": "已创建",
+                    }
+                    for i, domain in enumerate(
+                        ["new.example.org", "new2.example.org"], 1
+                    )
+                ]
+                release_held(
+                    "/api/v1/zones/batch",
+                    {
+                        "account": "t1",
+                        "results": batch_results,
+                        "created": 2,
+                        "skipped": 0,
+                        "failed": 0,
+                        "total": 2,
+                    },
+                )
+                loading.wait_for_selector(".zone-result-table", timeout=10_000)
+                loading.locator(".zone-add-modal").get_by_role(
+                    "button", name="完成", exact=True
+                ).click()
+                loading.wait_for_selector(
+                    ".zone-add-modal", state="detached", timeout=5_000
+                )
+
+                # 批量设代理执行中。
+                loading.goto(base, wait_until="networkidle")
+                pick_account(loading)
+                pick_zone(loading)
+                loading.wait_for_selector(
+                    ".records-table tbody tr:not(.skeleton-row)", timeout=10_000
+                )
+                loading.locator(
+                    ".records-table tbody tr .checkbox-hit input"
+                ).first.check()
+                loading.wait_for_selector(".bulk-bar", timeout=5_000)
+                hold_paths.add("/api/v1/records/bulk-update")
+                loading.locator(".bulk-bar").get_by_role(
+                    "button", name="设为已代理", exact=True
+                ).click()
+                loading.wait_for_selector(
+                    '.bulk-bar button[aria-busy="true"]', timeout=5_000
+                )
+                if "设置中…" not in loading.locator(
+                    '.bulk-bar button[aria-busy="true"]'
+                ).inner_text():
+                    raise AssertionError("批量设代理缺少执行中文案")
+                loading.screenshot(
+                    path=os.path.join(shots, "loading_bulk_proxy_1440.png")
+                )
+                release_held(
+                    "/api/v1/records/bulk-update",
+                    {"updated": ["r1"], "failed": [], "total": 1},
+                )
+                loading.wait_for_selector("text=已设置 1 条记录为已代理", timeout=10_000)
+                loading.wait_for_selector(".bulk-bar", state="detached", timeout=5_000)
+
+                # 预览转执行提交中。
+                loading.get_by_role("button", name="批量操作", exact=True).click()
+                loading.wait_for_selector(".drawer.open", timeout=10_000)
+                loading.locator(".action-card").first.click()
+                loading.locator(".drawer .inspector-body").get_by_placeholder(
+                    "198.51.100.10 或 target.example.net"
+                ).fill("198.51.100.77")
+                loading.get_by_role("button", name="预览变更", exact=True).click()
+                loading.wait_for_selector("text=预览任务返回 3 条变更", timeout=10_000)
+                hold_paths.add("/api/v1/jobs/job-9002/execute")
+                loading.get_by_role("button", name="执行变更", exact=True).click()
+                loading.wait_for_selector(
+                    '.drawer button[aria-busy="true"]', timeout=5_000
+                )
+                if "正在提交执行…" not in loading.locator(
+                    '.drawer button[aria-busy="true"]'
+                ).inner_text():
+                    raise AssertionError("预览执行提交中缺少忙态文案")
+                if loading.locator('.drawer button[aria-busy="true"]').is_enabled():
+                    raise AssertionError("预览执行提交中按钮应禁用")
+                loading.screenshot(
+                    path=os.path.join(shots, "loading_preview_execute_1440.png")
+                )
+                release_held(
+                    "/api/v1/jobs/job-9002/execute", {"job_id": "job-9001"}
+                )
+                loading.wait_for_selector("text=TASK DETAIL", timeout=10_000)
+            finally:
+                for held_path in list(hold_paths):
+                    held_routes.pop(held_path, None)
+                hold_paths.clear()
+                loading.close()
 
             # 局域网口令：401 -> 口令页；错误口令提示；正确口令进入；刷新免输；页面修改口令。
             auth_password = "lan-test-pass"

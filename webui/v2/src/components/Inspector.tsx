@@ -58,6 +58,8 @@ type Props = {
   previewPage: number;
   previewPages: number;
   previewLoading: boolean;
+  previewError: string | null;
+  previewExecuting: boolean;
   previewJobId: string | null;
   previewJob: Job | null;
   submitting: boolean;
@@ -158,6 +160,8 @@ export default function Inspector(props: Props) {
     previewPage,
     previewPages,
     previewLoading,
+    previewError,
+    previewExecuting,
     previewJobId,
     previewJob,
     submitting,
@@ -213,6 +217,8 @@ export default function Inspector(props: Props) {
             jobId={previewJobId}
             job={previewJob}
             loading={previewLoading}
+            error={previewError}
+            executing={previewExecuting}
             page={previewPage}
             pages={previewPages}
             onPage={onPreviewPage}
@@ -794,13 +800,21 @@ function ActionForm({
           className={`button ${isDanger ? "danger" : "primary"}`}
           onClick={submitPreview}
           disabled={submitting || provisionEmailBlocked}
+          aria-busy={submitting || undefined}
           title={
             provisionEmailBlocked
               ? "所选目标邮箱未验证或已失效"
               : undefined
           }
         >
-          {submitting ? "提交中…" : "预览变更"}
+          {submitting ? (
+            <>
+              <Loader2 size={15} className="spin" aria-hidden="true" />
+              提交中…
+            </>
+          ) : (
+            "预览变更"
+          )}
         </button>
       </div>
     </div>
@@ -832,6 +846,8 @@ function PreviewPanel({
   jobId,
   job,
   loading,
+  error,
+  executing,
   page,
   pages,
   onPage,
@@ -844,6 +860,8 @@ function PreviewPanel({
   jobId: string | null;
   job: Job | null;
   loading: boolean;
+  error: string | null;
+  executing: boolean;
   page: number;
   pages: number;
   onPage: (page: number) => void;
@@ -851,9 +869,12 @@ function PreviewPanel({
   onExecute: () => void;
 }) {
   const running = job ? ["pending", "running"].includes(job.status) : false;
+  const waiting = !error && (!job || running);
   const failed = job ? job.status === "failed" || job.failures > 0 : false;
   const ready = job ? job.status === "done" && job.failures === 0 : false;
   const total = job?.records ?? offerCount;
+  const progress = job?.progress ?? 0;
+  const hasProgress = Boolean(job) && progress > 0;
   return (
     <div className="preview-panel">
       <button className="back-link" onClick={onBack}>
@@ -863,38 +884,107 @@ function PreviewPanel({
         <span className="eyebrow">PREVIEW</span>
         <h2>预览 · 尚未执行</h2>
         <p>
-          {running
-            ? `${zone} · 预览任务正在读取并核对记录，完成后显示真实 diff。`
-            : total > 0
-              ? `${zone} · 预览任务返回 ${total} 条变更；确认后才写入 Cloudflare。`
-              : `${zone} · 预览任务已结束，没有匹配到需要变更的记录。`}
+          {waiting
+            ? `${zone} · ${job ? "预览任务正在读取并核对记录" : "正在提交预览任务"}，完成后显示真实 diff。`
+            : error
+              ? `${zone} · 预览任务读取失败，暂时无法执行。`
+              : total > 0
+                ? `${zone} · 预览任务返回 ${total} 条变更；确认后才写入 Cloudflare。`
+                : `${zone} · 预览任务已结束，没有匹配到需要变更的记录。`}
         </p>
         {jobId && (
           <p className="preview-job">
             预览任务：{jobId} ·{" "}
-            {running
-              ? "运行中…"
-              : failed
-                ? `有失败项 ${job?.failures ?? 0} 条`
-                : ready
-                  ? "已完成，可执行"
-                  : job
-                    ? job.status
-                    : "状态读取中…"}
+            {waiting
+              ? job
+                ? `运行中 ${progress}%`
+                : "读取状态中…"
+              : error
+                ? "读取失败"
+                : failed
+                  ? `有失败项 ${job?.failures ?? 0} 条`
+                  : ready
+                    ? "已完成，可执行"
+                    : job
+                      ? job.status
+                      : "状态读取中…"}
           </p>
         )}
       </div>
-      <div className="preview-stats">
+      {error && (
+        <div className="error-inline" role="alert">
+          预览任务读取失败：{error}
+        </div>
+      )}
+      {waiting && (
+        <div
+          className="task-progress preview-progress"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="task-progress-head">
+            <span className="inline-loading">
+              <Loader2 size={12} className="spin" aria-hidden="true" />
+              {job ? "预览任务运行中" : "正在读取预览任务…"}
+            </span>
+            <span>{job ? `${progress}%` : ""}</span>
+          </div>
+          <div
+            className={`progress-track ${hasProgress ? "" : "indeterminate"}`}
+            role="progressbar"
+            aria-label="预览任务进度"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={job ? progress : undefined}
+            aria-valuetext={job ? `${progress}%` : "读取中"}
+          >
+            <span
+              style={hasProgress ? { width: `${progress}%` } : undefined}
+            />
+          </div>
+          <div className="task-facts">
+            <span>正在核对 {zone} 的记录；完成后才能执行变更。</span>
+          </div>
+        </div>
+      )}
+      <div
+        className="preview-stats"
+        aria-busy={waiting || undefined}
+      >
         <div>
-          <strong>{total}</strong>
+          <strong>
+            {error ? (
+              "—"
+            ) : waiting ? (
+              <span className="skeleton-line skeleton-stat" aria-hidden="true" />
+            ) : (
+              total
+            )}
+          </strong>
           <span>预览结果</span>
         </div>
         <div>
-          <strong>{job?.failures ?? 0}</strong>
+          <strong>
+            {error ? (
+              "—"
+            ) : waiting ? (
+              <span className="skeleton-line skeleton-stat" aria-hidden="true" />
+            ) : (
+              job?.failures ?? 0
+            )}
+          </strong>
           <span>失败</span>
         </div>
         <div>
-          <strong>{rows.length}</strong>
+          <strong>
+            {error ? (
+              "—"
+            ) : waiting ? (
+              <span className="skeleton-line skeleton-stat" aria-hidden="true" />
+            ) : (
+              rows.length
+            )}
+          </strong>
           <span>本页</span>
         </div>
       </div>
@@ -904,14 +994,20 @@ function PreviewPanel({
           <span role="columnheader">旧内容</span>
           <span role="columnheader">新内容</span>
         </div>
-        {loading && rows.length === 0 ? (
-          Array.from({ length: 3 }).map((_, index) => (
+        {waiting || (loading && rows.length === 0) ? (
+          Array.from({ length: waiting ? 4 : 3 }).map((_, index) => (
             <div className="diff-row skeleton-row" role="row" key={index}>
               <span className="skeleton-line" role="cell" />
               <span className="skeleton-line" role="cell" />
               <span className="skeleton-line" role="cell" />
             </div>
           ))
+        ) : error ? (
+          <div className="diff-row" role="row">
+            <span role="cell">—</span>
+            <span role="cell">预览结果不可用</span>
+            <span role="cell">请返回修改后重新预览</span>
+          </div>
         ) : rows.length > 0 ? (
           rows.map((row) => (
             <div className="diff-row" role="row" key={row.id}>
@@ -933,12 +1029,8 @@ function PreviewPanel({
         ) : (
           <div className="diff-row" role="row">
             <span role="cell">—</span>
-            <span role="cell">
-              {running ? "正在读取预览结果…" : "没有逐条变更"}
-            </span>
-            <span role="cell">
-              {running ? "无需操作" : "可返回修改范围"}
-            </span>
+            <span role="cell">没有逐条变更</span>
+            <span role="cell">可返回修改范围</span>
           </div>
         )}
       </div>
@@ -967,11 +1059,13 @@ function PreviewPanel({
         <AlertTriangle size={16} />
         预览任务不会写入 Cloudflare。Diff 来自预览任务结果；执行后会生成新的任务记录。
       </div>
-      {job && !ready && (
+      {(error || (job && !ready)) && (
         <p className="form-hint">
-          {running
-            ? "预览任务仍在运行，完成后才能执行。"
-            : "预览任务有失败项或未完成，请先处理失败或重新预览。"}
+          {error
+            ? "预览任务读取失败，请返回修改后重试。"
+            : running
+              ? "预览任务仍在运行，完成后才能执行。"
+              : "预览任务有失败项或未完成，请先处理失败或重新预览。"}
         </p>
       )}
       <div className="form-actions">
@@ -981,9 +1075,25 @@ function PreviewPanel({
         <button
           className="button primary"
           onClick={onExecute}
-          disabled={!ready || loading}
+          disabled={!ready || loading || executing || Boolean(error)}
+          aria-busy={executing || waiting || undefined}
         >
-          <Play size={15} /> {running ? "等待预览完成…" : "执行变更"}
+          {executing ? (
+            <>
+              <Loader2 size={15} className="spin" aria-hidden="true" />
+              正在提交执行…
+            </>
+          ) : waiting ? (
+            <>
+              <Loader2 size={15} className="spin" aria-hidden="true" />
+              等待预览完成…
+            </>
+          ) : (
+            <>
+              <Play size={15} aria-hidden="true" />
+              执行变更
+            </>
+          )}
         </button>
       </div>
     </div>
@@ -1002,6 +1112,18 @@ function JobEventIcon({ level }: { level: string }) {
   if (level === "warning") return <AlertTriangle size={13} />;
   if (level === "error") return <XCircle size={13} />;
   return <Info size={13} />;
+}
+
+const JOB_STATUS_LABEL: Record<string, string> = {
+  pending: "排队中",
+  running: "运行中",
+  done: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+};
+
+function jobStatusLabel(status: string): string {
+  return JOB_STATUS_LABEL[status] ?? status;
 }
 
 function TaskPanel({
@@ -1027,6 +1149,9 @@ function TaskPanel({
   onExecutePreview: (jobId: string) => Promise<boolean>;
   onRetryJobs: () => void;
 }) {
+  const [busyAction, setBusyAction] = useState<
+    "execute" | "rerun" | "cancel" | null
+  >(null);
   const selectedJobId = selectedJob?.id ?? null;
   const logsQuery = useJobLogs(
     selectedJobId,
@@ -1044,6 +1169,19 @@ function TaskPanel({
     ),
   );
 
+  async function runJobAction(
+    kind: "execute" | "rerun" | "cancel",
+    action: () => Promise<unknown>,
+  ) {
+    if (busyAction) return;
+    setBusyAction(kind);
+    try {
+      await action();
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   if (!selectedJob) {
     return (
       <div className="task-list">
@@ -1053,7 +1191,25 @@ function TaskPanel({
           <p>预览、执行、失败重跑都在这里闭环。</p>
         </div>
         {jobsLoading && jobs.length === 0 && (
-          <p className="nav-empty">正在读取任务…</p>
+          <div className="task-loading" aria-busy="true">
+            <p className="form-hint task-loading-note" role="status">
+              <Loader2 size={12} className="spin" aria-hidden="true" />
+              正在读取任务…
+            </p>
+            {Array.from({ length: 3 }).map((_, index) => (
+              <div
+                className="task-row-skeleton"
+                key={index}
+                aria-hidden="true"
+              >
+                <span className="skeleton-line skeleton-dot" />
+                <span className="task-skeleton-copy">
+                  <span className="skeleton-line skeleton-w-55" />
+                  <span className="skeleton-line skeleton-w-35 skeleton-second" />
+                </span>
+              </div>
+            ))}
+          </div>
         )}
         {jobsError && (
           <div className="error-inline">
@@ -1077,7 +1233,7 @@ function TaskPanel({
                 {job.kind === "preview" ? "预览" : "执行"} · {job.scope}
               </small>
             </span>
-            <span className="task-meta">{job.status}</span>
+            <span className="task-meta">{jobStatusLabel(job.status)}</span>
           </button>
         ))}
       </div>
@@ -1086,6 +1242,8 @@ function TaskPanel({
 
   const logs = logsQuery.data?.logs ?? [];
   const events = logsQuery.data?.events ?? [];
+  const jobActive = ["pending", "running"].includes(selectedJob.status);
+  const hasProgress = selectedJob.progress > 0;
   return (
     <div className="task-detail">
       <button className="back-link" onClick={() => onSelectJob(null)}>
@@ -1100,13 +1258,32 @@ function TaskPanel({
           {selectedJob.kind === "preview" ? "预览任务" : "执行任务"} · {selectedJob.scope}
         </p>
       </div>
-      <div className="task-progress">
+      <div className="task-progress" aria-busy={jobActive || undefined}>
         <div className="task-progress-head">
-          <span className={`status-pill ${selectedJob.status}`}>{selectedJob.status}</span>
+          <span className={`status-pill ${selectedJob.status}`}>
+            {jobActive && (
+              <Loader2 size={11} className="spin" aria-hidden="true" />
+            )}
+            {jobStatusLabel(selectedJob.status)}
+          </span>
           <span>{selectedJob.progress}%</span>
         </div>
-        <div className="progress-track">
-          <span style={{ width: `${selectedJob.progress}%` }} />
+        <div
+          className={`progress-track ${jobActive && !hasProgress ? "indeterminate" : ""}`}
+          role="progressbar"
+          aria-label="任务进度"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={selectedJob.progress}
+          aria-valuetext={`${selectedJob.progress}%`}
+        >
+          <span
+            style={
+              jobActive && !hasProgress
+                ? undefined
+                : { width: `${selectedJob.progress}%` }
+            }
+          />
         </div>
         <div className="task-facts">
           <span>账号 {selectedJob.accounts}</span>
@@ -1115,10 +1292,21 @@ function TaskPanel({
           <span>失败 {selectedJob.failures}</span>
           {selectedJob.anomalies > 0 && <span>异常 {selectedJob.anomalies}</span>}
         </div>
+        {jobActive && (
+          <p className="task-live-note" role="status">
+            任务正在执行，进度与时间线会自动刷新。
+          </p>
+        )}
       </div>
       <div className="verdict-box">
         <div className="verdict-title">
-          {selectedJob.status === "failed" ? <XCircle size={16} /> : <CheckCircle2 size={16} />}
+          {jobActive ? (
+            <Loader2 size={16} className="spin" aria-hidden="true" />
+          ) : selectedJob.status === "failed" ? (
+            <XCircle size={16} aria-hidden="true" />
+          ) : (
+            <CheckCircle2 size={16} aria-hidden="true" />
+          )}
           结论
         </div>
         <p>{selectedJob.verdict}</p>
@@ -1134,7 +1322,7 @@ function TaskPanel({
             className="button ghost"
             onClick={() => void onDownload(selectedJob.id, "failures")}
           >
-            <Download size={15} /> 失败清单
+            <Download size={15} aria-hidden="true" /> 失败清单
           </button>
         )}
         {selectedJob.anomalies > 0 && (
@@ -1142,32 +1330,61 @@ function TaskPanel({
             className="button ghost"
             onClick={() => void onDownload(selectedJob.id, "anomalies")}
           >
-            <Download size={15} /> 异常 CSV
+            <Download size={15} aria-hidden="true" /> 异常 CSV
           </button>
         )}
-        {selectedJob.failures > 0 &&
-          !["pending", "running"].includes(selectedJob.status) && (
-            <button className="button" onClick={() => void onRerun(selectedJob.id)}>
-              <RotateCcw size={15} /> 重跑失败域
-            </button>
-          )}
+        {selectedJob.failures > 0 && !jobActive && (
+          <button
+            className="button"
+            onClick={() =>
+              void runJobAction("rerun", () => onRerun(selectedJob.id))
+            }
+            disabled={busyAction !== null}
+            aria-busy={busyAction === "rerun" || undefined}
+          >
+            {busyAction === "rerun" ? (
+              <Loader2 size={15} className="spin" aria-hidden="true" />
+            ) : (
+              <RotateCcw size={15} aria-hidden="true" />
+            )}
+            {busyAction === "rerun" ? "重跑中…" : "重跑失败域"}
+          </button>
+        )}
         {selectedJob.kind === "preview" &&
           selectedJob.mode !== "export" &&
           selectedJob.status === "done" &&
           selectedJob.failures === 0 && (
             <button
               className="button primary"
-              onClick={() => void onExecutePreview(selectedJob.id)}
+              onClick={() =>
+                void runJobAction("execute", async () => {
+                  await onExecutePreview(selectedJob.id);
+                })
+              }
+              disabled={busyAction !== null}
+              aria-busy={busyAction === "execute" || undefined}
             >
-              <Play size={15} /> 执行此预览
+              {busyAction === "execute" ? (
+                <Loader2 size={15} className="spin" aria-hidden="true" />
+              ) : (
+                <Play size={15} aria-hidden="true" />
+              )}
+              {busyAction === "execute" ? "正在提交执行…" : "执行此预览"}
             </button>
           )}
-        {["running", "pending"].includes(selectedJob.status) && (
+        {jobActive && (
           <button
             className="button danger"
-            onClick={() => void onCancel(selectedJob.id)}
+            onClick={() =>
+              void runJobAction("cancel", () => onCancel(selectedJob.id))
+            }
+            disabled={busyAction !== null}
+            aria-busy={busyAction === "cancel" || undefined}
           >
-            取消任务
+            {busyAction === "cancel" && (
+              <Loader2 size={15} className="spin" aria-hidden="true" />
+            )}
+            {busyAction === "cancel" ? "取消中…" : "取消任务"}
           </button>
         )}
       </div>
@@ -1261,11 +1478,29 @@ function TaskPanel({
               </li>
             ))}
           </ol>
+        ) : logsQuery.isLoading ? (
+          <div
+            className="task-timeline-skeleton"
+            role="status"
+            aria-label="正在读取执行事件"
+          >
+            {Array.from({ length: 2 }).map((_, index) => (
+              <div
+                className="task-event-skeleton"
+                key={index}
+                aria-hidden="true"
+              >
+                <span className="skeleton-line skeleton-dot" />
+                <div className="task-event-skeleton-body">
+                  <span className="skeleton-line skeleton-w-45" />
+                  <span className="skeleton-line skeleton-w-70 skeleton-second" />
+                </div>
+              </div>
+            ))}
+          </div>
         ) : (
           <p className="form-hint">
-            {logsQuery.isLoading
-              ? "正在读取执行事件…"
-              : "暂无结构化事件；展开原始日志查看引擎输出。"}
+            暂无结构化事件；展开原始日志查看引擎输出。
           </p>
         )}
       </div>

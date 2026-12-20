@@ -1,4 +1,11 @@
-import { AlertTriangle, Layers, ListChecks, Trash2, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Layers,
+  ListChecks,
+  Loader2,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type {
   ActionDraft,
@@ -149,6 +156,10 @@ export default function Workspace(props: Props) {
   const [deletingRecords, setDeletingRecords] = useState<DnsRecord[] | null>(
     null,
   );
+  const [bulkProxyBusy, setBulkProxyBusy] = useState<
+    "proxied" | "dnsonly" | null
+  >(null);
+  const [executingPreview, setExecutingPreview] = useState(false);
   const submittingRef = useRef(false);
 
   const previewJobQuery = useJob(previewJobId, drawerOpen);
@@ -173,6 +184,8 @@ export default function Workspace(props: Props) {
     setBulkContentOpen(false);
     setBulkContentRecords([]);
     setDeletingRecords(null);
+    setBulkProxyBusy(null);
+    setExecutingPreview(false);
   }, [zone]);
 
   useEffect(() => {
@@ -248,12 +261,28 @@ export default function Workspace(props: Props) {
       onNotify("预览任务尚未就绪");
       return;
     }
-    const ok = await onExecutePreview(previewJobId);
-    if (!ok) return;
-    setPreviewOpen(false);
-    setActionMode(null);
-    setPreviewJobId(null);
-    onClearSelection();
+    if (executingPreview) return;
+    setExecutingPreview(true);
+    try {
+      const ok = await onExecutePreview(previewJobId);
+      if (!ok) return;
+      setPreviewOpen(false);
+      setActionMode(null);
+      setPreviewJobId(null);
+      onClearSelection();
+    } finally {
+      setExecutingPreview(false);
+    }
+  }
+
+  async function runBulkProxy(proxied: boolean) {
+    if (bulkProxyBusy) return;
+    setBulkProxyBusy(proxied ? "proxied" : "dnsonly");
+    try {
+      await onBulkProxy(proxied);
+    } finally {
+      setBulkProxyBusy(null);
+    }
   }
 
   function closePreview() {
@@ -312,7 +341,12 @@ export default function Workspace(props: Props) {
             onRetry={onRetryRecords}
           />
           {selectedIds.size > 0 && (
-            <div className="bulk-bar" role="toolbar" aria-label="批量操作">
+            <div
+              className="bulk-bar"
+              role="toolbar"
+              aria-label="批量操作"
+              aria-busy={bulkProxyBusy !== null || undefined}
+            >
               <span className="bulk-count">已选 {selectedIds.size} 条</span>
               <span className="bulk-divider" />
               <button
@@ -327,6 +361,7 @@ export default function Workspace(props: Props) {
                 type="button"
                 className="button ghost bulk-extra"
                 onClick={openBulkContentDialog}
+                disabled={bulkProxyBusy !== null}
               >
                 <Layers size={15} aria-hidden="true" />
                 改选中内容
@@ -335,27 +370,39 @@ export default function Workspace(props: Props) {
                 type="button"
                 className="button ghost bulk-extra"
                 onClick={() => startAction("update")}
+                disabled={bulkProxyBusy !== null}
               >
                 按域名批量
               </button>
               <button
                 type="button"
                 className="button ghost bulk-extra"
-                onClick={() => void onBulkProxy(true)}
+                onClick={() => void runBulkProxy(true)}
+                disabled={bulkProxyBusy !== null}
+                aria-busy={bulkProxyBusy === "proxied" || undefined}
               >
-                设为已代理
+                {bulkProxyBusy === "proxied" ? (
+                  <Loader2 size={15} className="spin" aria-hidden="true" />
+                ) : null}
+                {bulkProxyBusy === "proxied" ? "设置中…" : "设为已代理"}
               </button>
               <button
                 type="button"
                 className="button ghost bulk-extra"
-                onClick={() => void onBulkProxy(false)}
+                onClick={() => void runBulkProxy(false)}
+                disabled={bulkProxyBusy !== null}
+                aria-busy={bulkProxyBusy === "dnsonly" || undefined}
               >
-                设为仅 DNS
+                {bulkProxyBusy === "dnsonly" ? (
+                  <Loader2 size={15} className="spin" aria-hidden="true" />
+                ) : null}
+                {bulkProxyBusy === "dnsonly" ? "设置中…" : "设为仅 DNS"}
               </button>
               <button
                 type="button"
                 className="button ghost danger-text"
                 onClick={() => setDeletingRecords(selectedRecords)}
+                disabled={bulkProxyBusy !== null}
               >
                 <Trash2 size={15} aria-hidden="true" />
                 删除
@@ -414,6 +461,14 @@ export default function Workspace(props: Props) {
           }
           previewJobId={previewJobId}
           previewJob={previewJob}
+          previewError={
+            previewJobQuery.error
+              ? previewJobQuery.error instanceof Error
+                ? previewJobQuery.error.message
+                : String(previewJobQuery.error)
+              : null
+          }
+          previewExecuting={executingPreview}
           submitting={submitting}
           defaultBackupDir={defaultBackupDir}
           defaultExportDir={defaultExportDir}
@@ -528,6 +583,7 @@ function BulkContentDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="bulk-content-title"
+        aria-busy={busy || undefined}
         ref={dialogRef}
         onClick={(event) => event.stopPropagation()}
       >
@@ -555,6 +611,14 @@ function BulkContentDialog({
           noValidate
         >
           <div className="modal-body">
+            {busy && (
+              <div className="busy-strip" role="status" aria-live="polite">
+                <Loader2 size={15} className="spin" aria-hidden="true" />
+                <span>
+                  正在写入 {records.length} 条记录，请保持页面打开…
+                </span>
+              </div>
+            )}
             <p className="modal-copy">
               将直接写入 {records.length} 条记录（{zone}），不经过预览任务。
             </p>
@@ -580,6 +644,7 @@ function BulkContentDialog({
                 data-dialog-initial
                 autoComplete="off"
                 spellCheck={false}
+                disabled={busy}
               />
             </div>
             {error && (
@@ -604,8 +669,20 @@ function BulkContentDialog({
             >
               取消
             </button>
-            <button type="submit" className="button primary" disabled={busy}>
-              {busy ? "写入中…" : "确认写入"}
+            <button
+              type="submit"
+              className="button primary"
+              disabled={busy}
+              aria-busy={busy || undefined}
+            >
+              {busy ? (
+                <>
+                  <Loader2 size={15} className="spin" aria-hidden="true" />
+                  写入中…
+                </>
+              ) : (
+                "确认写入"
+              )}
             </button>
           </footer>
         </form>
@@ -658,6 +735,7 @@ function BulkDeleteDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="bulk-delete-title"
+        aria-busy={busy || undefined}
         ref={dialogRef}
         onClick={(event) => event.stopPropagation()}
       >
@@ -687,6 +765,14 @@ function BulkDeleteDialog({
           noValidate
         >
           <div className="modal-body">
+            {busy && (
+              <div className="busy-strip" role="status" aria-live="polite">
+                <Loader2 size={15} className="spin" aria-hidden="true" />
+                <span>
+                  正在删除 {records.length} 条记录，请保持页面打开…
+                </span>
+              </div>
+            )}
             <p className="modal-copy">
               将永久删除 {records.length} 条记录（{zone}），无法撤销。
             </p>
@@ -704,6 +790,7 @@ function BulkDeleteDialog({
                 type="checkbox"
                 checked={ack}
                 onChange={(event) => setAck(event.target.checked)}
+                disabled={busy}
               />
               我已核对范围，确认删除
             </label>
@@ -727,8 +814,16 @@ function BulkDeleteDialog({
               type="submit"
               className="button danger-solid"
               disabled={!ack || busy}
+              aria-busy={busy || undefined}
             >
-              {busy ? "删除中…" : `删除 ${records.length} 条`}
+              {busy ? (
+                <>
+                  <Loader2 size={15} className="spin" aria-hidden="true" />
+                  删除中…
+                </>
+              ) : (
+                `删除 ${records.length} 条`
+              )}
             </button>
           </footer>
         </form>

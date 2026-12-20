@@ -3,6 +3,7 @@ import {
   Check,
   Clock,
   ExternalLink,
+  Loader2,
   Mail,
   Plus,
   RefreshCw,
@@ -253,6 +254,8 @@ export default function EmailRoutingPanel({
   );
   const addressesLoading = addressesQuery.isLoading;
   const statusLoading = Boolean(activeZone) && statusQuery.isLoading;
+  const zonesPending = Boolean(account) && zonesQuery.isPending;
+  const zonesRefreshing = Boolean(account) && zonesQuery.isFetching && !zonesPending;
   const hasAddresses = verifiedAddresses.length > 0 || pendingAddresses.length > 0;
   const selectedPending = Boolean(target && !target.verified);
   const pendingOpen = pendingAddresses.some((item) =>
@@ -931,8 +934,21 @@ export default function EmailRoutingPanel({
       </div>
 
       {zonesQuery.isError && (
-        <div className="error-inline">
-          读取域名列表失败：{errorText(zonesQuery.error)}
+        <div className="error-inline email-routing-error-row" role="alert">
+          <span>读取域名列表失败：{errorText(zonesQuery.error)}</span>
+          <button
+            className="button ghost"
+            type="button"
+            onClick={() => void zonesQuery.refetch()}
+            disabled={zonesQuery.isFetching}
+          >
+            {zonesQuery.isFetching ? (
+              <Loader2 size={13} className="spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw size={13} aria-hidden="true" />
+            )}
+            {zonesQuery.isFetching ? "重试中…" : "重试"}
+          </button>
         </div>
       )}
 
@@ -1094,19 +1110,40 @@ export default function EmailRoutingPanel({
 
           <div className="form-grid email-routing-domain-form">
             <label className="field">
-              <span className="field-label">域名</span>
+              <span className="field-label">
+                域名
+                {zonesPending && (
+                  <Loader2
+                    size={12}
+                    className="spin field-label-spinner"
+                    aria-hidden="true"
+                  />
+                )}
+                {zonesRefreshing && (
+                  <span className="field-label-note">正在刷新列表…</span>
+                )}
+              </span>
               <select
                 value={zone}
                 onChange={(event) => handleZoneChange(event.target.value)}
-                disabled={!account || zonesQuery.isLoading}
+                disabled={!account || zonesPending}
+                aria-busy={zonesPending || undefined}
               >
-                <option value="">选择域名</option>
-                {(zonesQuery.data ?? []).map((item) => (
-                  <option key={item.id || item.name} value={item.name}>
-                    {item.name}
-                    {item.status !== "active" ? "（pending）" : ""}
-                  </option>
-                ))}
+                {zonesPending ? (
+                  <option value="">正在读取域名…</option>
+                ) : zonesQuery.isError && !zonesQuery.data ? (
+                  <option value="">域名读取失败</option>
+                ) : (
+                  <>
+                    <option value="">选择域名</option>
+                    {(zonesQuery.data ?? []).map((item) => (
+                      <option key={item.id || item.name} value={item.name}>
+                        {item.name}
+                        {item.status !== "active" ? "（pending）" : ""}
+                      </option>
+                    ))}
+                  </>
+                )}
               </select>
             </label>
             <label className="field">

@@ -17,7 +17,9 @@ type Props = {
   account: string;
   zone: string;
   accountsLoading: boolean;
+  accountsFetching: boolean;
   zonesLoading: boolean;
+  zonesFetching: boolean;
   accountsError: string | null;
   zonesError: string | null;
   onAccount: (name: string) => void;
@@ -31,6 +33,29 @@ type Props = {
 
 const ACCOUNT_LIMIT = 60;
 const ZONE_LIMIT = 80;
+const SKELETON_WIDTHS = ["skeleton-w-70", "skeleton-w-55", "skeleton-w-60", "skeleton-w-45", "skeleton-w-65"];
+
+function ResourceSkeletonRows({ rows = 4 }: { rows?: number }) {
+  return (
+    <>
+      {Array.from({ length: rows }).map((_, index) => (
+        <div
+          className="resource-option resource-skeleton-row"
+          key={index}
+          aria-hidden="true"
+        >
+          <span className="resource-option-name">
+            <span className="skeleton-line skeleton-dot" />
+            <span
+              className={`skeleton-line ${SKELETON_WIDTHS[index % SKELETON_WIDTHS.length]}`}
+            />
+          </span>
+          <span className="skeleton-line skeleton-pill" />
+        </div>
+      ))}
+    </>
+  );
+}
 
 export default function ResourceSwitcher({
   accounts,
@@ -38,7 +63,9 @@ export default function ResourceSwitcher({
   account,
   zone,
   accountsLoading,
+  accountsFetching,
   zonesLoading,
+  zonesFetching,
   accountsError,
   zonesError,
   onAccount,
@@ -79,6 +106,11 @@ export default function ResourceSwitcher({
   const visibleAccounts = filteredAccounts.slice(0, ACCOUNT_LIMIT);
   const visibleZones = filteredZones.slice(0, ZONE_LIMIT);
   const currentZone = zones.find((item) => item.name === zone);
+  const accountInitialLoading = accountsLoading && accounts.length === 0;
+  const zoneInitialLoading =
+    Boolean(account) &&
+    (zonesLoading || (zonesFetching && zones.length === 0));
+  const zoneRefreshing = Boolean(account) && zonesFetching && zones.length > 0;
 
   useEffect(() => {
     if (!accountOpen) return;
@@ -154,7 +186,13 @@ export default function ResourceSwitcher({
       setAccountOpen(true);
       return;
     }
-    setZoneOpen((value) => !value);
+    if (zoneOpen) {
+      setZoneOpen(false);
+      return;
+    }
+    // 同步声明“需要域名列表”，避免打开首帧闪出“该账号暂无域名”。
+    onRequestZones();
+    setZoneOpen(true);
   }
 
   function manageZones() {
@@ -224,7 +262,17 @@ export default function ResourceSwitcher({
               <h4>
                 <Server size={13} aria-hidden="true" /> 账号
               </h4>
-              <span>{accounts.length}</span>
+              {accountInitialLoading ? (
+                <span
+                  className="resource-refreshing"
+                  role="status"
+                  aria-label="正在读取账号"
+                >
+                  <Loader2 size={11} className="spin" aria-hidden="true" />
+                </span>
+              ) : (
+                <span>{accounts.length}</span>
+              )}
             </div>
             <label className="resource-search">
               <Search size={14} aria-hidden="true" />
@@ -232,58 +280,87 @@ export default function ResourceSwitcher({
                 ref={accountSearchRef}
                 value={accountQuery}
                 onChange={(event) => setAccountQuery(event.target.value)}
-                placeholder="搜索账号或邮箱"
+                placeholder={
+                  accountInitialLoading ? "正在读取账号…" : "搜索账号或邮箱"
+                }
                 aria-label="搜索账号"
               />
             </label>
-            <div className="resource-list">
-              {accountsLoading && accounts.length === 0 && (
-                <p className="resource-empty" role="status">
-                  <Loader2 size={13} className="spin" aria-hidden="true" />
-                  正在读取账号…
-                </p>
-              )}
-              {accountsError && accounts.length === 0 && (
-                <div className="resource-empty resource-error">
-                  <span>账号读取失败</span>
-                  <button
-                    type="button"
-                    className="link-button"
-                    onClick={onRetryAccounts}
+            <div
+              className="resource-list"
+              aria-busy={accountInitialLoading || undefined}
+            >
+              {accountInitialLoading && (
+                <>
+                  <p
+                    className="resource-empty resource-loading"
+                    role="status"
                   >
-                    <RefreshCw size={12} aria-hidden="true" /> 重试
-                  </button>
-                </div>
+                    <Loader2 size={13} className="spin" aria-hidden="true" />
+                    正在读取账号…
+                  </p>
+                  <ResourceSkeletonRows rows={4} />
+                </>
               )}
-              {!accountsLoading &&
+              {!accountInitialLoading &&
+                accountsError &&
+                accounts.length === 0 && (
+                  <div
+                    className="resource-empty resource-error resource-error-block"
+                    role="alert"
+                  >
+                    <span className="resource-error-title">账号读取失败</span>
+                    {accountsError && (
+                      <span className="resource-error-detail">
+                        {accountsError}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="link-button"
+                      onClick={onRetryAccounts}
+                      disabled={accountsFetching}
+                    >
+                      {accountsFetching ? (
+                        <Loader2 size={12} className="spin" aria-hidden="true" />
+                      ) : (
+                        <RefreshCw size={12} aria-hidden="true" />
+                      )}
+                      {accountsFetching ? "重试中…" : "重试"}
+                    </button>
+                  </div>
+                )}
+              {!accountInitialLoading &&
                 !accountsError &&
                 filteredAccounts.length === 0 && (
                   <p className="resource-empty">没有匹配账号</p>
                 )}
-              {visibleAccounts.map((item) => (
-                <button
-                  type="button"
-                  key={item.name}
-                  className={`resource-option ${
-                    item.name === account ? "active" : ""
-                  }`}
-                  data-resource-kind="account"
-                  aria-pressed={item.name === account}
-                  onClick={() => chooseAccount(item.name)}
-                  title={item.email || item.name}
-                >
-                  <span className="resource-option-name">
-                    <span className="status-dot" aria-hidden="true" />
-                    {item.name}
-                  </span>
-                  <small>{item.auth === "key" ? "KEY" : "TOKEN"}</small>
-                </button>
-              ))}
-              {filteredAccounts.length > visibleAccounts.length && (
-                <p className="resource-more">
-                  仅显示前 {ACCOUNT_LIMIT} 个，输入可继续过滤
-                </p>
-              )}
+              {!accountInitialLoading &&
+                visibleAccounts.map((item) => (
+                  <button
+                    type="button"
+                    key={item.name}
+                    className={`resource-option ${
+                      item.name === account ? "active" : ""
+                    }`}
+                    data-resource-kind="account"
+                    aria-pressed={item.name === account}
+                    onClick={() => chooseAccount(item.name)}
+                    title={item.email || item.name}
+                  >
+                    <span className="resource-option-name">
+                      <span className="status-dot" aria-hidden="true" />
+                      {item.name}
+                    </span>
+                    <small>{item.auth === "key" ? "KEY" : "TOKEN"}</small>
+                  </button>
+                ))}
+              {!accountInitialLoading &&
+                filteredAccounts.length > visibleAccounts.length && (
+                  <p className="resource-more">
+                    仅显示前 {ACCOUNT_LIMIT} 个，输入可继续过滤
+                  </p>
+                )}
             </div>
             <p className="resource-hint">
               选择账号后，再打开域名选择器读取该账号的域名。
@@ -353,7 +430,27 @@ export default function ResourceSwitcher({
                 <Globe2 size={13} aria-hidden="true" /> 域名
               </h4>
               <span className="resource-section-actions">
-                <span>{zones.length}</span>
+                {zoneInitialLoading ? (
+                  <span
+                    className="resource-refreshing"
+                    role="status"
+                    aria-label="正在读取域名"
+                  >
+                    <Loader2 size={11} className="spin" aria-hidden="true" />
+                  </span>
+                ) : zoneRefreshing ? (
+                  <span
+                    className="resource-refreshing"
+                    role="status"
+                    aria-label={`正在刷新域名列表，当前 ${zones.length} 个`}
+                    title="正在刷新域名列表"
+                  >
+                    <Loader2 size={11} className="spin" aria-hidden="true" />
+                    <span>{zones.length}</span>
+                  </span>
+                ) : (
+                  <span>{zones.length}</span>
+                )}
                 <button type="button" className="link-button" onClick={addZone}>
                   <Plus size={12} aria-hidden="true" /> 添加
                 </button>
@@ -372,32 +469,81 @@ export default function ResourceSwitcher({
                 ref={zoneSearchRef}
                 value={zoneQuery}
                 onChange={(event) => setZoneQuery(event.target.value)}
-                placeholder="过滤域名"
+                placeholder={
+                  zoneInitialLoading ? "正在读取域名…" : "过滤域名"
+                }
                 aria-label="过滤域名"
               />
             </label>
-            <div className="resource-list">
+            <div
+              className="resource-list"
+              aria-busy={zoneInitialLoading || undefined}
+            >
               {!account && <p className="resource-empty">先选择账号</p>}
-              {account && zonesLoading && zones.length === 0 && (
-                <p className="resource-empty" role="status">
-                  <Loader2 size={13} className="spin" aria-hidden="true" />
-                  正在读取域名…
-                </p>
+              {zoneInitialLoading && (
+                <>
+                  <p
+                    className="resource-empty resource-loading"
+                    role="status"
+                  >
+                    <Loader2 size={13} className="spin" aria-hidden="true" />
+                    正在读取该账号的域名…
+                  </p>
+                  <ResourceSkeletonRows rows={5} />
+                </>
               )}
-              {account && zonesError && zones.length === 0 && (
-                <div className="resource-empty resource-error">
-                  <span>域名读取失败</span>
+              {account &&
+                !zoneInitialLoading &&
+                zonesError &&
+                zones.length === 0 && (
+                  <div
+                    className="resource-empty resource-error resource-error-block"
+                    role="alert"
+                  >
+                    <span className="resource-error-title">域名读取失败</span>
+                    {zonesError && (
+                      <span className="resource-error-detail">
+                        {zonesError}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="link-button"
+                      onClick={onRetryZones}
+                      disabled={zonesFetching}
+                    >
+                      {zonesFetching ? (
+                        <Loader2 size={12} className="spin" aria-hidden="true" />
+                      ) : (
+                        <RefreshCw size={12} aria-hidden="true" />
+                      )}
+                      {zonesFetching ? "重试中…" : "重试"}
+                    </button>
+                  </div>
+                )}
+              {account && zones.length > 0 && zonesError && (
+                <div
+                  className="resource-empty resource-error resource-error-inline"
+                  role="alert"
+                >
+                  <span>刷新失败，显示上次结果</span>
                   <button
                     type="button"
                     className="link-button"
                     onClick={onRetryZones}
+                    disabled={zonesFetching}
                   >
-                    <RefreshCw size={12} aria-hidden="true" /> 重试
+                    {zonesFetching ? (
+                      <Loader2 size={12} className="spin" aria-hidden="true" />
+                    ) : (
+                      <RefreshCw size={12} aria-hidden="true" />
+                    )}
+                    {zonesFetching ? "重试中…" : "重试"}
                   </button>
                 </div>
               )}
               {account &&
-                !zonesLoading &&
+                !zoneInitialLoading &&
                 !zonesError &&
                 zones.length === 0 && (
                   <p className="resource-empty">
@@ -411,35 +557,42 @@ export default function ResourceSwitcher({
                     </button>
                   </p>
                 )}
-              {account && zones.length > 0 && filteredZones.length === 0 && (
-                <p className="resource-empty">没有匹配域名</p>
-              )}
-              {visibleZones.map((item) => (
-                <button
-                  type="button"
-                  key={item.id}
-                  className={`resource-option ${
-                    item.name === zone ? "active" : ""
-                  }`}
-                  data-resource-kind="zone"
-                  aria-pressed={item.name === zone}
-                  onClick={() => chooseZone(item.name)}
-                >
-                  <span className="resource-option-name">
-                    <span
-                      className={`zone-dot ${item.status}`}
-                      aria-hidden="true"
-                    />
-                    {item.name}
-                  </span>
-                  <small>{item.status}</small>
-                </button>
-              ))}
-              {filteredZones.length > visibleZones.length && (
-                <p className="resource-more">
-                  仅显示前 {ZONE_LIMIT} 个，输入可继续过滤
-                </p>
-              )}
+              {account &&
+                !zoneInitialLoading &&
+                zones.length > 0 &&
+                filteredZones.length === 0 && (
+                  <p className="resource-empty">没有匹配域名</p>
+                )}
+              {account &&
+                !zoneInitialLoading &&
+                visibleZones.map((item) => (
+                  <button
+                    type="button"
+                    key={item.id}
+                    className={`resource-option ${
+                      item.name === zone ? "active" : ""
+                    }`}
+                    data-resource-kind="zone"
+                    aria-pressed={item.name === zone}
+                    onClick={() => chooseZone(item.name)}
+                  >
+                    <span className="resource-option-name">
+                      <span
+                        className={`zone-dot ${item.status}`}
+                        aria-hidden="true"
+                      />
+                      {item.name}
+                    </span>
+                    <small>{item.status}</small>
+                  </button>
+                ))}
+              {account &&
+                !zoneInitialLoading &&
+                filteredZones.length > visibleZones.length && (
+                  <p className="resource-more">
+                    仅显示前 {ZONE_LIMIT} 个，输入可继续过滤
+                  </p>
+                )}
             </div>
             <p className="resource-hint">
               域名列表按账号读取；记录表只加载当前域名。

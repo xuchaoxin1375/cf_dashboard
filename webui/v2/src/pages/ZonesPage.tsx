@@ -33,6 +33,71 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function ZonesTableHead() {
+  return (
+    <thead>
+      <tr>
+        <th scope="col">域名</th>
+        <th scope="col">状态</th>
+        <th scope="col">Zone ID</th>
+        <th scope="col">Nameservers</th>
+        <th scope="col" className="zones-actions-head">
+          操作
+        </th>
+      </tr>
+    </thead>
+  );
+}
+
+function ZonesLoadingSkeleton() {
+  return (
+    <div className="zones-loading" aria-busy="true">
+      <div className="table-wrap zones-table-wrap" aria-hidden="true">
+        <table className="zones-table zones-skeleton-table">
+          <ZonesTableHead />
+          <tbody>
+            {Array.from({ length: 5 }).map((_, index) => (
+              <tr className="zone-skeleton-row" key={index}>
+                <td>
+                  <span className="skeleton-line skeleton-w-60" />
+                </td>
+                <td>
+                  <span className="skeleton-line skeleton-pill" />
+                </td>
+                <td>
+                  <span className="skeleton-line skeleton-w-45" />
+                </td>
+                <td>
+                  <span className="skeleton-line skeleton-w-55" />
+                  <span className="skeleton-line skeleton-w-40 skeleton-second" />
+                </td>
+                <td>
+                  <span className="zone-skeleton-actions">
+                    <span className="skeleton-line skeleton-pill" />
+                    <span className="skeleton-line skeleton-pill" />
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="zone-cards zone-cards-skeleton" aria-hidden="true">
+        {Array.from({ length: 3 }).map((_, index) => (
+          <div className="zone-card-skeleton" key={index}>
+            <div className="zone-skeleton-card-head">
+              <span className="skeleton-line skeleton-w-55" />
+              <span className="skeleton-line skeleton-pill" />
+            </div>
+            <span className="skeleton-line skeleton-w-45 skeleton-second" />
+            <span className="skeleton-line skeleton-w-70 skeleton-second" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function ZonesPage({
   account,
   onAccount,
@@ -63,7 +128,10 @@ export default function ZonesPage({
     });
   }, [zones, filter, status]);
   const pending = zones.filter((zone) => zone.status === "pending").length;
-  const refreshing = zonesQuery.isFetching;
+  const zonesInitialLoading = Boolean(account) && zonesQuery.isPending;
+  const refreshing = Boolean(account) && zonesQuery.isFetching;
+  const refreshingWithData = refreshing && zones.length > 0;
+  const zonesErrorText = zonesQuery.error ? messageOf(zonesQuery.error) : "";
 
   async function copyNameservers(zone: Zone) {
     const nameservers = zone.nameservers ?? [];
@@ -203,17 +271,41 @@ export default function ZonesPage({
       <div className="context-strip zones-context">
         <Globe2 size={14} aria-hidden="true" />
         <strong className="context-zone">{account || "未选择账号"}</strong>
-        <span className="context-meta">{zones.length} 个域名</span>
-        {pending > 0 && (
-          <span className="status-badge pending">{pending} 待激活</span>
+        {zonesInitialLoading ? (
+          <span className="context-meta">正在读取账号域名…</span>
+        ) : (
+          <>
+            <span className="context-meta">{zones.length} 个域名</span>
+            {pending > 0 && (
+              <span className="status-badge pending">{pending} 待激活</span>
+            )}
+          </>
         )}
         <span className="strip-spacer" />
-        <span className="refresh-note">
-          {zonesQuery.isPending ? "读取中…" : `已加载 ${zones.length} 个`}
+        <span
+          className="refresh-note inline-loading"
+          role={zonesInitialLoading || refreshingWithData ? "status" : undefined}
+        >
+          {zonesInitialLoading ? (
+            <>
+              <Loader2 size={12} className="spin" aria-hidden="true" /> 读取中…
+            </>
+          ) : refreshingWithData ? (
+            <>
+              <Loader2 size={12} className="spin" aria-hidden="true" /> 刷新中…
+            </>
+          ) : account ? (
+            `已加载 ${zones.length} 个`
+          ) : (
+            "未选择账号"
+          )}
         </span>
       </div>
 
-      <section className="panel wide zones-panel">
+      <section
+        className="panel wide zones-panel"
+        aria-busy={zonesInitialLoading || refreshingWithData || undefined}
+      >
         <div className="zones-toolbar">
           <label className="field zones-account">
             <span className="field-label">账号</span>
@@ -223,8 +315,13 @@ export default function ZonesPage({
               disabled={accountsQuery.isPending || accounts.length === 0}
               aria-label="账号"
             >
-              {accounts.length === 0 && <option value="">无可用账号</option>}
-              {accounts.length > 0 && (
+              {accountsQuery.isPending ? (
+                <option value="">正在读取账号…</option>
+              ) : accountsQuery.isError ? (
+                <option value="">账号读取失败</option>
+              ) : accounts.length === 0 ? (
+                <option value="">无可用账号</option>
+              ) : (
                 <option value="">选择账号</option>
               )}
               {accounts.map((item) => (
@@ -241,10 +338,13 @@ export default function ZonesPage({
               <input
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
-                placeholder="过滤域名"
+                placeholder={
+                  zonesInitialLoading ? "正在读取域名…" : "过滤域名"
+                }
                 aria-label="过滤域名"
                 autoComplete="off"
                 spellCheck={false}
+                disabled={!account || zonesInitialLoading}
               />
             </span>
           </label>
@@ -254,6 +354,7 @@ export default function ZonesPage({
               value={status}
               onChange={(event) => setStatus(event.target.value)}
               aria-label="状态筛选"
+              disabled={!account || zonesInitialLoading}
             >
               <option value="all">全部状态</option>
               <option value="active">已激活</option>
@@ -263,7 +364,11 @@ export default function ZonesPage({
           </label>
           <span className="zones-toolbar-spacer" />
           <span className="zones-count">
-            显示 {filtered.length}/{zones.length}
+            {!account
+              ? "未选择账号"
+              : zonesInitialLoading
+                ? "读取中…"
+                : `显示 ${filtered.length}/${zones.length}`}
           </span>
         </div>
 
@@ -272,21 +377,24 @@ export default function ZonesPage({
             <p className="empty-title">先选择账号</p>
             <p className="empty-copy">选择账号后即可查看和管理域名。</p>
           </div>
-        ) : zonesQuery.isPending ? (
-          <div className="data-banner subtle" role="status">
-            <Loader2 size={14} className="spin" aria-hidden="true" />
-            正在读取域名…
-          </div>
-        ) : zonesQuery.isError ? (
+        ) : zonesInitialLoading ? (
+          <ZonesLoadingSkeleton />
+        ) : zonesQuery.isError && zones.length === 0 ? (
           <div className="empty-state">
             <p className="empty-title">域名读取失败</p>
-            <p className="empty-copy">{messageOf(zonesQuery.error)}</p>
+            <p className="empty-copy">{zonesErrorText}</p>
             <button
               type="button"
               className="button ghost"
               onClick={() => void zonesQuery.refetch()}
+              disabled={refreshing}
             >
-              <RefreshCw size={15} aria-hidden="true" /> 重试
+              {refreshing ? (
+                <Loader2 size={14} className="spin" aria-hidden="true" />
+              ) : (
+                <RefreshCw size={15} aria-hidden="true" />
+              )}
+              {refreshing ? "重试中…" : "重试"}
             </button>
           </div>
         ) : zones.length === 0 ? (
@@ -308,9 +416,32 @@ export default function ZonesPage({
           <div className="empty-state">
             <p className="empty-title">没有匹配域名</p>
             <p className="empty-copy">调整搜索关键字或状态筛选。</p>
+            {zonesQuery.isError && (
+              <button
+                type="button"
+                className="button ghost"
+                onClick={() => void zonesQuery.refetch()}
+                disabled={refreshing}
+              >
+                {refreshing ? "重试中…" : "重试刷新"}
+              </button>
+            )}
           </div>
         ) : (
           <>
+            {zonesQuery.isError && (
+              <div className="error-inline zones-error-inline" role="alert">
+                <span>刷新失败，显示上次结果：{zonesErrorText}</span>
+                <button
+                  type="button"
+                  className="link-button"
+                  onClick={() => void zonesQuery.refetch()}
+                  disabled={refreshing}
+                >
+                  {refreshing ? "重试中…" : "重试"}
+                </button>
+              </div>
+            )}
             <div
               className="table-wrap zones-table-wrap"
               role="region"
@@ -318,17 +449,7 @@ export default function ZonesPage({
               tabIndex={0}
             >
               <table className="zones-table">
-                <thead>
-                  <tr>
-                    <th scope="col">域名</th>
-                    <th scope="col">状态</th>
-                    <th scope="col">Zone ID</th>
-                    <th scope="col">Nameservers</th>
-                    <th scope="col" className="zones-actions-head">
-                      操作
-                    </th>
-                  </tr>
-                </thead>
+                <ZonesTableHead />
                 <tbody>
                   {filtered.map((zone) => (
                     <tr key={zone.id || zone.name} data-zone-row={zone.name}>
