@@ -11,9 +11,8 @@ import time
 from threading import Lock
 from typing import Any, Optional
 
-from fastapi import HTTPException
-
 from .. import engine_adapter
+from ..errors import NotFoundError
 
 _CACHE_TTL = 30.0
 _cache: dict[str, tuple[float, list[dict]]] = {}
@@ -50,15 +49,12 @@ def invalidate(account: Optional[str] = None) -> None:
 
 
 def resolve_zone(account: dict, zone: str) -> tuple[str, str]:
-    """在账号内按域名精确匹配 zone；不存在返回 404。"""
-    try:
-        all_zones = get_zones(account)
-    except engine_adapter.EngineError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    """在账号内按域名精确匹配 zone；不存在抛 NotFoundError，由应用层映射为 404。"""
+    all_zones = get_zones(account)
     for item in all_zones:
         if str(item.get("name", "")).lower() == zone.strip().lower():
             return str(item.get("id", "")), str(item.get("name", zone))
-    raise HTTPException(status_code=404, detail=f"域名不在该账号中: {zone}")
+    raise NotFoundError(f"域名不在该账号中: {zone}")
 
 
 def _zone_snapshot(zone: dict) -> dict[str, Any]:

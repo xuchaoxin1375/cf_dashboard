@@ -12,9 +12,10 @@
 
 | 模块 | 职责 | 不应承担 |
 | --- | --- | --- |
-| `app.py` | 创建 FastAPI 应用、注册路由、422 字符串化、SPA 静态回退与防路径穿越 | 业务逻辑、账号或引擎调用 |
-| `routers/` | HTTP 适配：鉴权依赖、查询参数与请求模型、状态码、`response_model`、错误到 HTTP 的映射 | 跨模块业务编排、直接构造引擎对象 |
-| `services/` | 可复用业务能力：账号、记录缓存与导入校验、zone 缓存与同步兼容建域、任务提交、跨账号查找、邮箱转发、代理配置 | 直接依赖 FastAPI 类型或 `HTTPException` |
+| `app.py` | 创建 FastAPI 应用、注册路由、422 字符串化、领域异常与 `EngineError` 到 HTTP 的统一映射、SPA 静态回退与防路径穿越 | 业务逻辑、账号或引擎调用 |
+| `routers/` | HTTP 适配：鉴权依赖、查询参数与请求模型、状态码、`response_model`、模块特有异常到 HTTP 的映射 | 跨模块业务编排、直接构造引擎对象 |
+| `errors.py` | 领域异常类型：`InvalidInputError`(400)、`NotFoundError`(404)、`StateConflictError`(409)，基类携带面向用户的中文 `detail` | FastAPI/HTTP 类型或具体 HTTP 响应 |
+| `services/` | 可复用业务能力：账号、记录缓存与导入校验、zone 缓存与同步兼容建域、任务提交、跨账号查找、邮箱转发、代理配置；错误以领域异常表达 | 直接依赖 FastAPI 类型或 `HTTPException` |
 | `zone_batches/` | 批量建域完整领域切片：`contracts` 请求/响应模型与校验、`gateway` 引擎网关、`task` 状态机、`runner` 执行器、`manager` 注册表与线程池 | 被前端状态或页面布局反向渗透 |
 | `engine_adapter.py` | 延迟加载遗留引擎、`EngineError` 包装、账号读取与脱敏、updater 构造、记录与邮箱转发基础调用 | 承载具体领域任务状态机 |
 | `jobs.py` | 遗留批量任务的 `Job` 与 `JobManager`：线程池、日志扇出、三级进度、失败清单与历史落盘 | 新领域任务复用同一状态机(新任务应独立成模块) |
@@ -37,7 +38,7 @@
 
 - API 行为以契约为准：先更新 `API_CONTRACT.md` 与契约测试；路由声明 Pydantic 请求模型与 `response_model`；错误统一为 `{"detail": "中文原因"}`，业务校验失败用 `400`，资源不存在/失效用 `404`，状态冲突用 `409`，上游配置或引擎初始化失败用 `502`。
 - 路由薄、领域厚：长任务、状态机、取消/继续/重试与计数放在领域模块；路由不直接调用 `engine_adapter.engine()`，不直接读写引擎全局变量。
-- **FastAPI 继续作为唯一 Web 框架**；领域模块与服务层不依赖 FastAPI 类型，也不直接抛 `HTTPException`。需要区分“输入无效/不存在/状态冲突/外部失败”时抛出领域异常或在模块内定义结果类型，由路由或应用层统一映射 HTTP 状态码(批量建域的路由映射是参考实现)。
+- **FastAPI 继续作为唯一 Web 框架**；领域模块与服务层不依赖 FastAPI 类型，也不直接抛 `HTTPException`。通用业务失败使用 `errors.py` 的 `InvalidInputError`、`NotFoundError`、`StateConflictError`，`app.py` 统一映射为 `400/404/409` 与 `{"detail": ...}`；`engine_adapter.EngineError` 未在调用点转成输入错误时统一映射为 `502`。模块特有错误可在路由内映射(批量建域的路由映射是参考实现)。
 - 新增强制约束前先验证能拦住真实错误，启发式检查只提示；测试与契约必须一起更新。
 
 ### 状态归属与生命周期
@@ -75,6 +76,7 @@
 | `tests/test_zones_api.py` | zone 列表与旧同步建域兼容接口 |
 | `tests/test_records_api.py`、`tests/test_find_scan.py`、`tests/test_webui_email_routing.py`、`tests/test_webui_proxy.py` | 记录 CRUD/缓存、跨账号查找、邮箱转发状态、代理配置 |
 | `tests/test_webui_auth.py`、`tests/test_db_migrate.py`、`tests/test_log_events.py` | 访问口令与持久化、SQLite 迁移、任务日志事件解析 |
+| `tests/test_webui_extra.py` | 增量端点回归、服务层领域异常类型与应用层 `400/404/409/502` 映射 |
 | `tests/test_webui_api_paths.py` | 前端源码中的 `/api/v1` 路径与后端 OpenAPI 路由表一致性 |
 | `webui/v2/tests/browser_accept.py` | 拦截 `/api/v1` 的真实 `dist` 界面流程、状态与窄屏验收，不访问 Cloudflare |
 
@@ -85,7 +87,6 @@
 | 债务 | 影响 | 触发处理条件 | 处理方向与验证 |
 | --- | --- | --- | --- |
 | `cloudflare_dns_tool.py` 为大型单文件遗留引擎，CLI 与库逻辑混合 | 改动影响面大、单测只能经适配/假对象验证 | 需要改传输/认证/限流/重试/代理策略；同一路径反复出现缺陷；需要并行开发或独立测试引擎能力 | 按账号配置、HTTP 传输与认证、限流重试、领域操作拆成后端自有客户端/网关；已有契约测试与假客户端测试保持通过；CLI 如仍需保留只做薄入口 |
-| 部分旧服务层直接抛出 FastAPI `HTTPException`(`services/accounts.py`、`services/jobs.py`、`services/zones.py`)；FastAPI 本身保留为 HTTP 框架，只是服务层不应依赖该异常类型 | 业务层绑定 HTTP 状态码与 Web 框架类型，复用服务或替换框架成本高 | 下次修改这些服务或新增调用方前 | 服务层改抛领域异常或返回结果类型，路由/应用层映射为 HTTP 状态码；用现有 API 测试锁定状态码与文案 |
 | 遗留引擎访问分散：路由/服务直接调用 `engine_adapter.engine()`，存在 `_request`、`_safe_print` 私有访问与 `jobs.py` 对 `log_print` 的全局替换 | 新增能力容易继续依赖引擎内部实现 | 下次修改对应能力或引擎适配前 | 收敛到 `engine_adapter`/领域网关的显式函数与日志回调；先只改被触碰路径，不扩大成全仓重写 |
 | 旧同步接口 `POST /api/v1/zones/batch` 保留兼容，前端已不再调用 | 双入口维护成本 | 确认外部调用方可下线或有明确弃用窗口时 | 更新契约与迁移说明后移除；保留期间不做新功能扩展 |
 | 验证依赖本地 `tools/verify.ps1`，暂无 CI 流水线 | 远端提交缺少自动门禁，依赖人工执行 | 出现多环境协作、回归漏检或需要远程分支保护时 | 先评估轻量 CI 跑单测、静态检查与构建；浏览器验收按运行环境成本单独决定；复验命令保持同一入口 |

@@ -512,7 +512,7 @@ class ZoneBatchApiTest(unittest.TestCase):
             }
             retried = self.client.post(f"/api/v1/zones/batch-tasks/{batch_id}/retry")
             self.assertEqual(retried.status_code, 200, retried.text)
-            self.assertIn(retried.json()["status"], {"pending", "running", "done"})
+            self.assertIn(retried.json()["status"], {"pending", "running", "partial"})
             final = wait_task(self.client, batch_id)
             self.assertEqual(final["status"], "partial", final)
             self.assertEqual(final["run_seq"], 2)

@@ -272,6 +272,89 @@ class ExtraContractTest(unittest.TestCase):
         self.assertEqual(self.c.get(f"/api/v1/jobs/{job}/exports").json()["total"], 0)
         self.assertEqual(self.c.get(f"/api/v1/jobs/{job}/exports/0").status_code, 404)
 
+    def test_services_raise_domain_errors_without_http_exception(self):
+        from unittest import mock
+
+        from webui.backend import errors
+        from webui.backend.jobs import Job
+        from webui.backend.schemas import JobSubmit
+        from webui.backend.services import accounts, jobs, zones
+
+        with self.assertRaises(errors.InvalidInputError) as ctx:
+            accounts.lookup_accounts(["no-such"])
+        self.assertIn("未知账号", str(ctx.exception))
+
+        with mock.patch.object(zones, "get_zones", return_value=[]):
+            with self.assertRaises(errors.NotFoundError) as ctx:
+                zones.resolve_zone({"name": "t1"}, "missing.example")
+        self.assertIn("域名不在该账号中", str(ctx.exception))
+
+        with self.assertRaises(errors.InvalidInputError) as ctx:
+            jobs.build_speed(JobSubmit(speed="bogus"))
+        self.assertIn("不支持的速度档位", str(ctx.exception))
+
+        execute_job = Job(id="job-x", label="x", kind="execute", status="done")
+        with self.assertRaises(errors.InvalidInputError):
+            jobs.execute_preview(execute_job)
+
+        running_preview = Job(id="job-y", label="y", kind="preview", status="running")
+        with self.assertRaises(errors.StateConflictError):
+            jobs.execute_preview(running_preview)
+
+    def test_domain_and_engine_errors_map_to_api_responses(self):
+        from unittest import mock
+
+        from webui.backend import deps, engine_adapter, errors
+
+        r = self.c.get("/api/v1/zones", params={"account": "no-such"})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.json()["detail"], "未知账号: ['no-such']")
+
+        r = self.c.post(
+            "/api/v1/jobs",
+            json={
+                "accounts": ["t1"],
+                "domains": ["example.com"],
+                "mode": "update",
+                "new_content": "1.2.3.4",
+                "speed": "bogus",
+            },
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.json()["detail"], "不支持的速度档位: bogus")
+
+        with mock.patch("webui.backend.services.zones.get_zones", return_value=[]):
+            r = self.c.post(
+                "/api/v1/zones/activation-check",
+                json={"account": "t1", "zone": "missing.example"},
+            )
+        self.assertEqual(r.status_code, 404)
+        self.assertEqual(r.json()["detail"], "域名不在该账号中: missing.example")
+
+        with mock.patch.object(
+            deps,
+            "get_accounts",
+            side_effect=engine_adapter.EngineError("配置读取失败"),
+        ):
+            r = self.c.get("/api/v1/accounts")
+        self.assertEqual(r.status_code, 502)
+        self.assertEqual(r.json(), {"detail": "配置读取失败"})
+
+        # 409 状态冲突映射由应用层统一处理，防止以后删除对应 handler。
+        from fastapi.testclient import TestClient
+
+        from webui.backend.app import create_app
+
+        app = create_app("")
+
+        @app.get("/__test_state_conflict")
+        def _raise_conflict() -> dict:
+            raise errors.StateConflictError("状态冲突")
+
+        conflict = TestClient(app).get("/__test_state_conflict")
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(conflict.json(), {"detail": "状态冲突"})
+
 
 if __name__ == "__main__":
     unittest.main()

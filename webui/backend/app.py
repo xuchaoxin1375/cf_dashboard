@@ -13,6 +13,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 
+from . import engine_adapter
+from .errors import DomainError, InvalidInputError, NotFoundError, StateConflictError
 from .routers import (
     auth,
     email_routing,
@@ -52,6 +54,33 @@ def create_app(frontend: str = "") -> FastAPI:
             status_code=422,
             content={"detail": _validation_detail(exc)},
         )
+
+    def _domain_error_response(status_code: int, exc: DomainError) -> JSONResponse:
+        return JSONResponse(status_code=status_code, content={"detail": exc.detail})
+
+    @app.exception_handler(InvalidInputError)
+    async def invalid_input_error_handler(
+        _request: Request, exc: InvalidInputError
+    ) -> JSONResponse:
+        return _domain_error_response(400, exc)
+
+    @app.exception_handler(NotFoundError)
+    async def not_found_error_handler(
+        _request: Request, exc: NotFoundError
+    ) -> JSONResponse:
+        return _domain_error_response(404, exc)
+
+    @app.exception_handler(StateConflictError)
+    async def state_conflict_error_handler(
+        _request: Request, exc: StateConflictError
+    ) -> JSONResponse:
+        return _domain_error_response(409, exc)
+
+    @app.exception_handler(engine_adapter.EngineError)
+    async def engine_error_handler(
+        _request: Request, exc: engine_adapter.EngineError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=502, content={"detail": str(exc)})
 
     app.include_router(auth.router)
     app.include_router(meta.router)

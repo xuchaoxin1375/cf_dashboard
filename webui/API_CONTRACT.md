@@ -338,7 +338,7 @@ flowchart LR
 
 无请求体。把 `queued` 与 `cancelled` 项重置为 `queued`，`status` 回到 `pending`，`phase` 回到 `queued`，`run_seq` 在 worker 启动时递增；重新读取账号已有域名后按相同 `params` 创建。已创建的项不会重复创建；已跳过的项保持跳过；失败项保持原状，需要重试时走 `retry`。
 
-响应：`200`，返回任务快照，通常 `status=pending`。
+响应：`200`，返回任务快照，通常 `status=pending`；worker 可能已开始或完成本轮，响应会如实返回当前快照(`running` 或终态同样合法)。
 
 错误：
 
@@ -355,7 +355,7 @@ flowchart LR
 
 无请求体。只选中 `status=error` 且 `retryable=true` 的项重置为 `queued`；`status` 回到 `pending`，`phase` 回到 `queued`，`run_seq` 在 worker 启动时递增。执行前同样重新读取账号已有域名：如果某项在重试前已经存在于账号中，`skip_existing=true` 时记为新 `skipped` 并返回该 zone 的 ID、状态与 nameservers，`skip_existing=false` 时记为 `error` 且 `error_kind=already_exists`。不可重试失败项不会被选中，也不会被改写。
 
-响应：`200`，返回任务快照，通常 `status=pending`。
+响应：`200`，返回任务快照，通常 `status=pending`；worker 可能已开始或完成本轮，响应会如实返回当前快照(`running` 或终态同样合法)。
 
 错误：
 

@@ -8,10 +8,9 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from fastapi import HTTPException
-
 from .. import db, deps, engine_adapter
 from .. import jobs as job_runner
+from ..errors import InvalidInputError, StateConflictError
 from ..jobs import Job
 from ..schemas import JobSubmit
 from ..validate import validate_job_params
@@ -25,7 +24,7 @@ def build_job_params(body: JobSubmit, matched: list[dict]) -> dict[str, Any]:
         try:
             resume_entries = engine_adapter.load_resume_entries_strict(body.resume_csv)
         except engine_adapter.EngineError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise InvalidInputError(str(exc)) from exc
 
     params: dict[str, Any] = {
         "mode": body.mode,
@@ -65,7 +64,7 @@ def build_job_params(body: JobSubmit, matched: list[dict]) -> dict[str, Any]:
                 engine_adapter.load_whitelist_strict(body.whitelist_file)
             )
         except engine_adapter.EngineError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise InvalidInputError(str(exc)) from exc
     params["create_zone"] = body.create_zone
     params["activation_timeout"] = body.activation_timeout
     params["activation_interval"] = body.activation_interval
@@ -77,11 +76,11 @@ def build_job_params(body: JobSubmit, matched: list[dict]) -> dict[str, Any]:
             try:
                 eng.parse_add_record_spec(spec)
             except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+                raise InvalidInputError(str(exc)) from exc
 
     err = validate_job_params(params, list(body.accounts or []))
     if err:
-        raise HTTPException(status_code=400, detail=err)
+        raise InvalidInputError(err)
     return params
 
 
@@ -89,9 +88,9 @@ def build_speed(body: JobSubmit) -> dict[str, Any]:
     """解析速度档位与显式覆盖参数，范围与旧实现一致。"""
     eng = engine_adapter.engine()
     if body.speed not in getattr(eng, "SPEED_PRESETS", {}):
-        raise HTTPException(status_code=400, detail=f"不支持的速度档位: {body.speed}")
+        raise InvalidInputError(f"不支持的速度档位: {body.speed}")
     if body.scope not in {"account", "global"}:
-        raise HTTPException(status_code=400, detail=f"不支持的限速范围: {body.scope}")
+        raise InvalidInputError(f"不支持的限速范围: {body.scope}")
     preset = eng.SPEED_PRESETS[body.speed]
     workers = (
         int(preset["workers"])
@@ -106,12 +105,12 @@ def build_speed(body: JobSubmit) -> dict[str, Any]:
     if body.account_workers is not None and (
         int(body.account_workers) < 1 or int(body.account_workers) > 20
     ):
-        raise HTTPException(status_code=400, detail="账号并发数需为 1~20")
+        raise InvalidInputError("账号并发数需为 1~20")
     if body.max_retries is not None and int(body.max_retries) < 0:
-        raise HTTPException(status_code=400, detail="重试次数不能为负")
+        raise InvalidInputError("重试次数不能为负")
     for name, val in (("retry_base", body.retry_base), ("retry_max", body.retry_max)):
         if val is not None and float(val) <= 0:
-            raise HTTPException(status_code=400, detail=f"{name} 必须大于 0")
+            raise InvalidInputError(f"{name} 必须大于 0")
     return {
         "workers": workers,
         "interval": interval,
@@ -168,14 +167,14 @@ def rerun_job(
       退回整账号重跑，避免把失败当成“无待处理域名”。
     """
     if job.status in {"pending", "running"}:
-        raise HTTPException(status_code=409, detail="任务仍在运行，不能重跑")
+        raise StateConflictError("任务仍在运行，不能重跑")
 
     params = dict(job.params or {})
     account_names = list(job.account_names)
     if failed_only:
         failures = list(job.failure_rows or [])
         if not failures:
-            raise HTTPException(status_code=400, detail="该任务没有可重跑的失败项")
+            raise InvalidInputError("该任务没有可重跑的失败项")
         failed_zones = sorted(
             {str(row.get("zone") or "") for row in failures if row.get("zone")}
         )
@@ -224,12 +223,9 @@ def rerun_job(
 def execute_preview(job: Job) -> str:
     """把预览任务按原参数转成执行任务。"""
     if job.kind != "preview":
-        raise HTTPException(status_code=400, detail="只有预览任务可以执行")
+        raise InvalidInputError("只有预览任务可以执行")
     if job.status != "done":
-        raise HTTPException(status_code=409, detail="预览尚未成功完成，不能执行")
+        raise StateConflictError("预览尚未成功完成，不能执行")
     if job.failure_rows:
-        raise HTTPException(
-            status_code=409,
-            detail="预览存在失败项，请先处理失败或重新预览",
-        )
+        raise StateConflictError("预览存在失败项，请先处理失败或重新预览")
     return rerun_job(job, failed_only=False, dry_run=False)
