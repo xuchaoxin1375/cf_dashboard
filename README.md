@@ -1,6 +1,6 @@
 # Cloudflare DNS Dashboard
 
-Cloudflare DNS WebUI：FastAPI 后端 + React/Vite 单工作台，独立维护前端、后端、领域模块、测试与文档。根目录 `cloudflare_dns_tool.py` 是仓库自有的遗留引擎模块，存量任务与领域网关继续复用它；新能力按契约与领域模块实现，不直接向遗留引擎堆逻辑。
+Cloudflare DNS WebUI：FastAPI 后端 + React/Vite 单工作台，独立维护前端、后端、领域模块、测试与文档。根目录 `cloudflare_dns_tool.py` 是仓库自有的引擎模块，存量任务与领域网关经适配层调用它；新能力按契约与领域模块实现，不直接向引擎堆逻辑，并按当前需求持续拆分与重构。
 
 ## 能力
 
@@ -16,7 +16,7 @@ Cloudflare DNS WebUI：FastAPI 后端 + React/Vite 单工作台，独立维护�
 | --- | --- |
 | `AGENTS.md` | 代理协作入口：项目定位、验证命令、文档入口与改动约束 |
 | `pyproject.toml` | Ruff 与 Pyright 工具配置 |
-| `cloudflare_dns_tool.py` | 仓库自有的遗留引擎模块，提供 Cloudflare API、DNS 与 zone 操作 |
+| `cloudflare_dns_tool.py` | 仓库自有的引擎模块，提供 Cloudflare API、DNS 与 zone 操作 |
 | `start_web_ui.py` | FastAPI 启动入口 |
 | `serve-webui.ps1` | Windows 后台服务管理 |
 | `webui/backend/` | FastAPI 路由、任务、领域模块与 SQLite |
@@ -29,12 +29,12 @@ Cloudflare DNS WebUI：FastAPI 后端 + React/Vite 单工作台，独立维护�
 
 实时文件列表可用 `tree`、`ls` 或 `fd` 查看。
 
-## 遗留引擎模块
+## 引擎模块
 
-`cloudflare_dns_tool.py` 是本仓库自有的遗留引擎模块，版本标识见文件内 `VERSION`。本项目按独立项目维护，不要求它与外部仓库保持逐字同步。
+`cloudflare_dns_tool.py` 是本仓库自有的引擎模块，版本标识见文件内 `VERSION`。本项目按独立项目维护，按当前产品需求持续重构与演进，不再沿用外部仓库的同步或旧兼容约束。
 
-- 存量任务继续经 `webui/backend/engine_adapter.py` 调用引擎既有方法。
-- 新能力先按 [webui/API_CONTRACT.md](webui/API_CONTRACT.md) 定义契约与契约测试，再由领域模块（如 `webui/backend/zone_batches/`）通过网关封装引擎调用，不在路由或旧服务层继续堆逻辑。
+- 存量任务经 `webui/backend/engine_adapter.py` 调用引擎方法。
+- 新能力先按 [webui/API_CONTRACT.md](webui/API_CONTRACT.md) 定义契约与契约测试，再由领域模块（如 `webui/backend/zone_batches/`）通过网关封装引擎调用，不在路由或存量服务层继续堆逻辑。
 - 引擎保留原 CLI 的默认配置路径；启动时建议显式传 `-Config` 或设置 `CF_CONFIG_PATH`。
 
 ## 环境
@@ -116,7 +116,7 @@ python -m playwright install chromium
 | [AGENTS.md](AGENTS.md) | 代理协作入口、验证命令、改动约束与文档入口 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 开发环境、验证要求、提交约定与模块边界 |
 | [SECURITY.md](SECURITY.md) | 敏感信息边界与漏洞报告 |
-| [webui/BACKEND.md](webui/BACKEND.md) | 后端模块职责、依赖方向、状态归属、扩展步骤与技术债触发条件 |
+| [webui/BACKEND.md](webui/BACKEND.md) | 后端模块职责、依赖方向、状态归属、扩展步骤与技术债整改安排 |
 | [webui/API_CONTRACT.md](webui/API_CONTRACT.md) | 后端接口约定、错误模型与批量建域任务状态机 |
 | [webui/FEATURES.md](webui/FEATURES.md) | 产品定位、功能清单、批量建域功能点与非目标 |
 | [webui/DECISIONS.md](webui/DECISIONS.md) | 架构与产品决策及其取代关系 |
@@ -133,7 +133,7 @@ python -m playwright install chromium
 
 - 配置文件 `cf_config.csv` / `cf_config.json`、`cf_web.db`、日志、导出与快照目录均不入库。
 - 页面口令走请求头 `X-Auth-Token`；401 时页面显示访问口令输入框，成功后写入浏览器 `localStorage`。登录后可在顶栏修改口令，新口令以 PBKDF2 哈希写入 `%LOCALAPPDATA%\cf_dashboard\auth.json`（仓库外，不存明文）。命令行口令不会写入日志，`-Status` 的进程命令行会对 `--password` 脱敏。
-- 账号、域名与业务数据示例统一使用 `example.com` 等保留域名与 RFC 5737 文档地址；遗留引擎模块保留其原有帮助示例。
+- 账号、域名与业务数据示例统一使用 `example.com` 等保留域名与 RFC 5737 文档地址；引擎模块中原有历史帮助示例按原样保留，新增示例使用保留域名。
 - 生产使用前请确认配置文件的存放位置与访问权限；漏洞报告方式见 [SECURITY.md](SECURITY.md)。
 
 ## 许可证
@@ -143,4 +143,4 @@ Apache License 2.0，版权归 `xuchaoxin1375`，详见 [LICENSE](LICENSE)。
 ## 项目边界
 
 - 本仓库独立维护 WebUI、领域模块、测试与文档，不依赖其他仓库的同步流程。
-- 历史背景：项目最初从 `scripts` 仓库拆分而来；`cloudflare_dns_tool.py` 作为遗留引擎保留在本仓库，可随本仓库独立演进。
+- 历史背景：项目最初从 `scripts` 仓库拆分而来，现作为独立项目维护；`cloudflare_dns_tool.py` 是仓库自有引擎，按当前定位持续重构与演进，不保留过时的外部仓库约束。

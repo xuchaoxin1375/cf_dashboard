@@ -79,7 +79,7 @@ flowchart LR
     API --> SPA["SPA 回退防穿越"]
 ```
 
-批量建域任务由 `ZoneBatchManager` 在进程内管理，`zone_batches` 领域网关把并发、请求间隔与重试参数传给遗留引擎并映射逐项状态；任务与逐项结果不落库，服务重启后失效并返回 `404`。模块职责、依赖规则、状态归属与扩展步骤见 [BACKEND.md](BACKEND.md)。
+批量建域任务由 `ZoneBatchManager` 在进程内管理，`zone_batches` 领域网关把并发、请求间隔与重试参数传给引擎模块并映射逐项状态；任务与逐项结果不落库，服务重启后失效并返回 `404`。模块职责、依赖规则、状态归属与扩展步骤见 [BACKEND.md](BACKEND.md)。
 
 ```mermaid
 sequenceDiagram
@@ -108,7 +108,7 @@ sequenceDiagram
 
 ## 约束
 
-- 契约先行与模块边界：新能力先更新 [API_CONTRACT.md](API_CONTRACT.md) 与契约测试，再实现；批量建域放在独立的 `webui/backend/zone_batches/` 领域模块，路由只做鉴权、校验与响应映射，经网关封装遗留引擎调用。详细边界、扩展步骤与现存债务见 [BACKEND.md](BACKEND.md)；路由、服务与任务执行器通过 `engine_adapter` 受控函数访问引擎，服务层使用领域异常而非 `HTTPException`，`cloudflare_dns_tool.py` 作为本仓库自有遗留引擎不再要求与外部仓库逐字同步。
+- 契约先行与模块边界：新能力先更新 [API_CONTRACT.md](API_CONTRACT.md) 与契约测试，再实现；批量建域放在独立的 `webui/backend/zone_batches/` 领域模块，路由只做鉴权、校验与响应映射，经网关封装引擎模块调用。详细边界、扩展步骤与现存债务见 [BACKEND.md](BACKEND.md)；路由、服务与任务执行器通过 `engine_adapter` 受控函数访问引擎，服务层使用领域异常而非 `HTTPException`，`cloudflare_dns_tool.py` 是本仓库自有引擎模块，按当前定位持续重构，不以历史同步或“遗留”标签拒绝拆分与替换。
 - `engine_adapter` 按路径加载 `cloudflare_dns_tool.py`，`sys.exit` 转 `EngineError`，密钥脱敏。
 - 提交校验与 CLI 对齐：删除类限定范围，删域名需快照目录 + `DELETE` 确认，`add_records` 预检，清单 2MB 上限。
 - 单条校验与网页版对齐：仅 A/AAAA/CNAME 可开代理，代理开时 TTL 锁定 1，TTL 仅 1 或 60~86400。
