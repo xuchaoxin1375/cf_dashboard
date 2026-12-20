@@ -339,7 +339,6 @@ def run_operation_job(
     dry_run: bool = True,
 ) -> None:
     """在工作线程中执行批量操作（供 JobManager.submit 回调）。"""
-    mod = engine_adapter.engine()
     mode = str(params.get("mode", "update"))
     workers = int(speed.get("workers", 2))
     interval = float(speed.get("interval", 0.5))
@@ -368,33 +367,24 @@ def run_operation_job(
         job.set_account_status(name, "running")
         updater: Any = None
         try:
-            updater = mod.CloudflareDNSUpdater(
-                auth_method=account["auth_method"],
-                api_token=account.get("token"),
-                api_email=account.get("email"),
-                api_key=account.get("key"),
-                max_workers=max(1, workers),
-                stop_event=job.stop_event,
-                account_name=name,
-                rate_limiter=mod.ApiRateLimiter(
-                    min_interval=interval, stop_event=job.stop_event
-                )
-                if interval > 0
-                else None,
-                api_max_retries=max_retries,
-                api_retry_base_delay=float(retry_base)
-                if retry_base is not None
-                else mod.DEFAULT_API_RETRY_BASE_DELAY,
-                api_retry_max_sleep=float(retry_max)
-                if retry_max is not None
-                else mod.DEFAULT_API_RETRY_MAX_SLEEP,
-                explicit_domains=domains or None,
+            updater = engine_adapter.build_updater(
+                account,
+                workers=workers,
+                interval=interval,
+                max_retries=max_retries,
                 proxy_pool=proxy_pool,
+                stop_event=job.stop_event,
+                retry_base_delay=float(retry_base)
+                if retry_base is not None
+                else engine_adapter.default_api_retry_base_delay(),
+                retry_max_sleep=float(retry_max)
+                if retry_max is not None
+                else engine_adapter.default_api_retry_max_sleep(),
+                explicit_domains=domains or None,
             )
             _bind_progress(updater, job, name)
             batch = _run_single_account(
                 updater,
-                mod,
                 mode,
                 params,
                 whitelist,
@@ -423,7 +413,7 @@ def run_operation_job(
                         item.zone,
                         "error" if item.status in {"error", "cancelled"} else "done",
                     )
-            rows = mod.failure_rows_for_results(name, batch.results)
+            rows = engine_adapter.failure_rows_for_results(name, batch.results)
             all_failures.extend(rows)
             _collect_anomalies(job, updater)
             pending = batch.stats.errors + batch.stats.cancelled
@@ -454,7 +444,7 @@ def run_operation_job(
                     "status": "error",
                     "attempts": 1,
                     "error": f"账号级失败: {exc}",
-                    "timestamp": mod.utc_now_iso(),
+                    "timestamp": engine_adapter.utc_now_iso(),
                 }
             )
         finally:
@@ -464,7 +454,7 @@ def run_operation_job(
     with job._lock:
         job.failure_rows = all_failures[:MAX_RESULTS]
     interrupted = bool(job.stop_event.is_set())
-    code, lines = mod.build_final_verdict(
+    code, lines = engine_adapter.build_final_verdict(
         success, failed, cancelled_accounts, all_failures, interrupted, None, "webui"
     )
     with job._lock:
@@ -488,7 +478,6 @@ def run_operation_job(
 
 def _run_single_account(
     updater: Any,
-    mod: Any,
     mode: str,
     params: dict[str, Any],
     whitelist: list[str],
@@ -498,7 +487,9 @@ def _run_single_account(
     account_name: str,
 ) -> Any:
     """按模式分发到引擎 batch_*；重跑过滤按账号计算。"""
-    resume_zones = mod.resume_filter_for_account(resume_entries, account_name)
+    resume_zones = engine_adapter.resume_filter_for_account(
+        resume_entries, account_name
+    )
     include_sub = bool(params.get("include_subdomains", True))
     record_type = str(params.get("record_type", "auto"))
     old_content = params.get("old_content")
@@ -606,8 +597,7 @@ def _run_provision(
 
     dry_run 只预览待写记录与待配步骤，不调用任何写接口。
     """
-    mod = engine_adapter.engine()
-    stats = mod.OperationStats()
+    stats = engine_adapter.operation_stats()
     results: list[Any] = []
     server_ip = str(params.get("server_ip", "") or "")
     forward = str(params.get("forward_email", "") or "")
@@ -626,7 +616,7 @@ def _run_provision(
         if updater.stop_requested():
             stats.inc_cancelled()
             results.append(
-                mod.DNSOperationResult(
+                engine_adapter.operation_result(
                     zone=domain,
                     name="",
                     record_type="ZONE",
@@ -644,7 +634,7 @@ def _run_provision(
                 if dry_run:
                     stats.inc_dry_run()
                     results.append(
-                        mod.DNSOperationResult(
+                        engine_adapter.operation_result(
                             zone=domain,
                             name=domain,
                             record_type="ZONE",
@@ -660,7 +650,7 @@ def _run_provision(
                 zone = created.get("result", {}) or {}
                 stats.inc_created()
                 results.append(
-                    mod.DNSOperationResult(
+                    engine_adapter.operation_result(
                         zone=str(zone.get("name", domain)),
                         name=str(zone.get("name", domain)),
                         record_type="ZONE",
@@ -674,7 +664,7 @@ def _run_provision(
             if zone is None:
                 stats.inc_errors()
                 results.append(
-                    mod.DNSOperationResult(
+                    engine_adapter.operation_result(
                         zone=domain,
                         name="",
                         record_type="ZONE",
@@ -704,7 +694,7 @@ def _run_provision(
                         }
                     )
             elif server_ip:
-                records = mod.build_records_for_domain(
+                records = engine_adapter.build_records_for_domain(
                     domain,
                     {},
                     server_ip,
@@ -716,7 +706,7 @@ def _run_provision(
                     for record in records:
                         stats.inc_dry_run()
                         results.append(
-                            mod.DNSOperationResult(
+                            engine_adapter.operation_result(
                                 zone=zone_name,
                                 name=str(record.get("name", "")),
                                 record_type=str(record.get("type", "")),
@@ -730,7 +720,7 @@ def _run_provision(
                 else:
                     stats.inc_dry_run()
                     results.append(
-                        mod.DNSOperationResult(
+                        engine_adapter.operation_result(
                             zone=zone_name,
                             name=zone_name,
                             record_type="ZONE",
@@ -746,7 +736,7 @@ def _run_provision(
                         )
                     )
                 continue
-            options = mod.ZoneProvisionOptions(
+            options = engine_adapter.zone_provision_options(
                 records=records,
                 forward_email=forward,
                 ssl_mode=ssl_mode,
@@ -760,7 +750,9 @@ def _run_provision(
                 activation_interval=act_interval,
                 verbose=False,
             )
-            statuses = mod.provision_zone(updater, zone_id, zone_name, domain, options)
+            statuses = engine_adapter.provision_zone(
+                updater, zone_id, zone_name, domain, options
+            )
             summary = (
                 f"dns={statuses.get('record_status')} act={statuses.get('activation')} "
                 f"mail={statuses.get('email_status')} ssl={statuses.get('ssl_status')} "
@@ -781,7 +773,7 @@ def _run_provision(
             else:
                 stats.inc_updated()
             results.append(
-                mod.DNSOperationResult(
+                engine_adapter.operation_result(
                     zone=zone_name,
                     name=zone_name,
                     record_type="ZONE",
@@ -795,7 +787,7 @@ def _run_provision(
         except Exception as exc:  # noqa: BLE001
             stats.inc_errors()
             results.append(
-                mod.DNSOperationResult(
+                engine_adapter.operation_result(
                     zone=domain,
                     name="",
                     record_type="ZONE",
@@ -806,4 +798,4 @@ def _run_provision(
                     account=updater.account_name,
                 )
             )
-    return mod.BatchRunResult(results=results, stats=stats)
+    return engine_adapter.batch_run_result(results, stats)

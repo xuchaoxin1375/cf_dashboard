@@ -206,3 +206,10 @@ sequenceDiagram
 - 为什么：此前后端依赖 `_request`、`_safe_print`、`_stop_event` 和模块级 `log_print` 全局替换，属于对引擎内部实现和进程级全局状态的隐式耦合，重构或并发任务时容易失效；显式公共接口让日志监听与停止状态可发现、可测试、可替换。
 - 范围：引擎对外行为、日志输出内容与任务日志分流语义不变，API 契约与前端不变。遗留 `jobs.py` 旧任务执行器仍直接使用引擎模块对象(`run_operation_job`/`_run_provision`)，作为 `BACKEND.md` 债务表唯一引擎访问残留项保留。新增测试覆盖显式日志监听与任务日志捕获、网关输出监听器委托。
 - 后果：后端不再访问上述引擎私有成员或替换全局函数；后续拆引擎或替换日志/传输实现时按公共接口替换。完整验证与常驻服务只读检查通过。
+
+## 2026-12-20 旧任务执行器收敛到受控引擎适配（第 2 波切片 4）
+
+- 决定：在 `engine_adapter` 补充旧任务执行器所需受控入口：`default_api_retry_base_delay`/`default_api_retry_max_sleep`、`resume_filter_for_account`、`failure_rows_for_results`、`utc_now_iso`、`build_final_verdict`、`operation_stats`、`operation_result`、`batch_run_result`、`build_records_for_domain`、`zone_provision_options`、`provision_zone`；`build_updater` 增加可选 `retry_base_delay`/`retry_max_sleep`/`explicit_domains` 覆盖项。`jobs.py` 的 `run_operation_job` 与 `_run_provision` 改用这些受控函数，不再调用 `engine_adapter.engine()` 或持有引擎模块对象。
+- 为什么：这是 `BACKEND.md` 引擎访问债务的最后一个入口；任务执行器此前直接读取引擎模块的类、常量和顶层函数，拆引擎或替换客户端时会牵动执行器。收敛后所有路由、服务、领域网关与任务执行器只依赖受控适配接口，`engine_adapter` 仍是唯一接触引擎模块布局的模块。
+- 范围：行为、API 契约、日志输出、重试参数默认值、限速器创建条件、provision 预览/执行结果与任务状态判定不变；不改遗留引擎与前端。新增 `tests/test_jobs_runner.py` 覆盖适配 updater 选项透传、`run_operation_job` 成功/失败/provision 路径、重试默认值与后端模块无直接 `engine_adapter.engine` 访问守卫；`tools/verify.ps1` 纳入该测试。
+- 后果：`engine_adapter` 成为唯一调用 `engine()` 的模块；后续拆出后端自有 Cloudflare 客户端时，先替换适配层实现并保持现有契约测试与执行器测试通过。`BACKEND.md` 债务表移除该项；单文件引擎拆分、旧同步接口兼容、CI 与前端包体预算仍按原触发条件保留。

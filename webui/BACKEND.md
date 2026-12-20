@@ -17,8 +17,8 @@
 | `errors.py` | 领域异常类型：`InvalidInputError`(400)、`NotFoundError`(404)、`StateConflictError`(409)，基类携带面向用户的中文 `detail` | FastAPI/HTTP 类型或具体 HTTP 响应 |
 | `services/` | 可复用业务能力：账号、记录缓存与导入校验、zone 缓存与同步兼容建域、任务提交、跨账号查找、邮箱转发、代理配置；错误以领域异常表达 | 直接依赖 FastAPI 类型或 `HTTPException` |
 | `zone_batches/` | 批量建域完整领域切片：`contracts` 请求/响应模型与校验、`gateway` 引擎网关、`task` 状态机、`runner` 执行器、`manager` 注册表与线程池 | 被前端状态或页面布局反向渗透 |
-| `engine_adapter.py` | 延迟加载遗留引擎、`EngineError` 包装、账号读取与脱敏、元信息/速度档位/域名规范化/代理/CSV 字段等受控函数、updater 构造、记录与邮箱转发基础调用、显式日志监听器与受控传输入口(`api_request`) | 承载具体领域任务状态机；让路由与服务直接拿到引擎模块对象 |
-| `jobs.py` | 遗留批量任务的 `Job` 与 `JobManager`：线程池、日志扇出、三级进度、失败清单与历史落盘 | 新领域任务复用同一状态机(新任务应独立成模块) |
+| `engine_adapter.py` | 延迟加载遗留引擎、`EngineError` 包装、账号读取与脱敏、元信息/速度档位/域名规范化/代理/CSV 字段等受控函数、updater 构造(含重试与显式域名)、任务结果/失败汇总/provision 辅助、记录与邮箱转发基础调用、显式日志监听器与受控传输入口(`api_request`)；唯一调用 `engine()` 的模块 | 承载具体领域任务状态机；让路由、服务与任务执行器直接拿到引擎模块对象 |
+| `jobs.py` | 遗留批量任务的 `Job` 与 `JobManager`：线程池、日志扇出、三级进度、失败清单与历史落盘；执行器经 `engine_adapter` 受控函数调用引擎批量操作与 provision 辅助 | 新领域任务复用同一状态机(新任务应独立成模块) |
 | `deps.py` | 进程级依赖单例：配置路径、口令/认证记录、代理池与配置、任务/扫描/批量管理器、账号读取入口；`configure` 可重复调用 | 存储业务结果或跨请求缓存业务数据 |
 | `db.py` | SQLite 初始化、增量补列/旧表迁移、任务历史与审计读写 | 领域状态机或 HTTP 错误映射 |
 | `auth.py`、`auth_store.py` | `X-Auth-Token` 校验依赖；PBKDF2 哈希口令文件读写与原子替换 | 多用户、角色或会话管理 |
@@ -77,6 +77,7 @@
 | `tests/test_records_api.py`、`tests/test_find_scan.py`、`tests/test_webui_email_routing.py`、`tests/test_webui_proxy.py` | 记录 CRUD/缓存、跨账号查找、邮箱转发状态、代理配置 |
 | `tests/test_webui_auth.py`、`tests/test_db_migrate.py`、`tests/test_log_events.py` | 访问口令与持久化、SQLite 迁移、任务日志事件解析 |
 | `tests/test_webui_extra.py` | 增量端点回归、服务层领域异常类型与应用层 `400/404/409/502` 映射 |
+| `tests/test_jobs_runner.py` | 旧任务执行器经适配层的 updater 构造、重跑过滤、失败汇总、provision 结果映射与后端模块不直接访问 `engine()` 的守卫 |
 | `tests/test_webui_api_paths.py` | 前端源码中的 `/api/v1` 路径与后端 OpenAPI 路由表一致性 |
 | `webui/v2/tests/browser_accept.py` | 拦截 `/api/v1` 的真实 `dist` 界面流程、状态与窄屏验收，不访问 Cloudflare |
 
@@ -87,7 +88,6 @@
 | 债务 | 影响 | 触发处理条件 | 处理方向与验证 |
 | --- | --- | --- | --- |
 | `cloudflare_dns_tool.py` 为大型单文件遗留引擎，CLI 与库逻辑混合 | 改动影响面大、单测只能经适配/假对象验证 | 需要改传输/认证/限流/重试/代理策略；同一路径反复出现缺陷；需要并行开发或独立测试引擎能力 | 按账号配置、HTTP 传输与认证、限流重试、领域操作拆成后端自有客户端/网关；已有契约测试与假客户端测试保持通过；CLI 如仍需保留只做薄入口 |
-| 遗留引擎访问仍有残留：路由、`services/`、网关与引擎适配已改用显式接口(`api_request`、`set_output_listener`、`stop_requested`、`add_log_listener`/`remove_log_listener`)，但 `jobs.py` 旧任务执行器(`run_operation_job`/`_run_provision`)仍直接使用引擎模块对象 | 旧任务执行器仍依赖引擎模块布局与若干顶层函数/类 | 下次修改旧任务执行器，或准备拆出后端自有 Cloudflare 客户端前 | 将旧任务执行器需要的引擎函数/类收敛为受控适配接口或整体迁移到后端客户端；现有任务日志、事件、记录、邮箱转发与批量建域测试保持通过 |
 | 旧同步接口 `POST /api/v1/zones/batch` 保留兼容，前端已不再调用 | 双入口维护成本 | 确认外部调用方可下线或有明确弃用窗口时 | 更新契约与迁移说明后移除；保留期间不做新功能扩展 |
 | 验证依赖本地 `tools/verify.ps1`，暂无 CI 流水线 | 远端提交缺少自动门禁，依赖人工执行 | 出现多环境协作、回归漏检或需要远程分支保护时 | 先评估轻量 CI 跑单测、静态检查与构建；浏览器验收按运行环境成本单独决定；复验命令保持同一入口 |
 | 前端入口包包含部分公共弹窗，随功能增长接近预算 | 首屏体积继续上升时可能触发 `check-bundle.mjs` 失败 | 入口超过或接近 450 kB / gzip 140 kB 预算时 | 优先按需加载非首屏弹窗或拆分依赖，再评估调整预算并记录理由 |

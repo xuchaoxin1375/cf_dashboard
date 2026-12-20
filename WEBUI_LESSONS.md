@@ -7,7 +7,8 @@
 
 1. 引擎经受控适配层访问：`engine_adapter` 以 `importlib` 按路径加载 `cloudflare_dns_tool.py`；
    引擎内 `sys.exit` 全部转为 `EngineError`，密钥经 `mask_secret` 脱敏后才返给界面；
-   传输请求走 `api_request`，日志监听走 `set_output_listener` / `add_log_listener`。
+   传输请求走 `api_request`，日志监听走 `set_output_listener` / `add_log_listener`；
+   旧任务执行器的 updater 构造、重跑过滤与结果/provision 辅助也统一走 `engine_adapter`。
 2. 任务模型：`jobs.JobManager` 线程池执行，`threading.local` 绑定当前任务，
    通过引擎显式日志监听器分流一份到任务日志，同时保留控制台输出；取消走 `stop_event`，
    与 CLI 语义一致；结果集上限 `max_results=2000`，日志 `deque(maxlen=2000)`。

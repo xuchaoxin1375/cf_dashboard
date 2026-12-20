@@ -80,6 +80,16 @@ def default_api_max_retries() -> int:
     return int(getattr(engine(), "DEFAULT_API_MAX_RETRIES", 5))
 
 
+def default_api_retry_base_delay() -> float:
+    """返回默认重试基础退避秒数。"""
+    return float(getattr(engine(), "DEFAULT_API_RETRY_BASE_DELAY", 2.0))
+
+
+def default_api_retry_max_sleep() -> float:
+    """返回默认单次重试最大等待秒数。"""
+    return float(getattr(engine(), "DEFAULT_API_RETRY_MAX_SLEEP", 300.0))
+
+
 def zones_csv_fieldnames() -> list[str]:
     """zone CSV 导出列顺序。"""
     return [
@@ -216,11 +226,15 @@ def build_updater(
     stop_event: Optional[Event] = None,
     print_lock: Optional[Lock] = None,
     always_rate_limit: bool = False,
+    retry_base_delay: Optional[float] = None,
+    retry_max_sleep: Optional[float] = None,
+    explicit_domains: Optional[list[str]] = None,
 ) -> Any:
     """为单个账号构造引擎 updater（限速器按传入间隔创建）。
 
     always_rate_limit=True 时即使 interval=0 也保留限速器实例，用于需要
-    触发 429/临时错误后自适应退避的调用方。
+    触发 429/临时错误后自适应退避的调用方；重试退避与显式域名仅在传入时
+    覆盖引擎默认值。
     """
     mod = engine()
     stop = stop_event or Event()
@@ -229,19 +243,26 @@ def build_updater(
         limiter = mod.ApiRateLimiter(
             min_interval=max(0.0, float(interval)), stop_event=stop
         )
-    return mod.CloudflareDNSUpdater(
-        auth_method=account["auth_method"],
-        api_token=account.get("token"),
-        api_email=account.get("email"),
-        api_key=account.get("key"),
-        max_workers=max(1, workers),
-        print_lock=print_lock or Lock(),
-        stop_event=stop,
-        account_name=account.get("name") or account.get("email") or "unknown",
-        rate_limiter=limiter,
-        api_max_retries=max_retries,
-        proxy_pool=proxy_pool,
-    )
+    kwargs: dict[str, Any] = {
+        "auth_method": account["auth_method"],
+        "api_token": account.get("token"),
+        "api_email": account.get("email"),
+        "api_key": account.get("key"),
+        "max_workers": max(1, workers),
+        "print_lock": print_lock or Lock(),
+        "stop_event": stop,
+        "account_name": account.get("name") or account.get("email") or "unknown",
+        "rate_limiter": limiter,
+        "api_max_retries": max_retries,
+        "proxy_pool": proxy_pool,
+    }
+    if retry_base_delay is not None:
+        kwargs["api_retry_base_delay"] = float(retry_base_delay)
+    if retry_max_sleep is not None:
+        kwargs["api_retry_max_sleep"] = float(retry_max_sleep)
+    if explicit_domains:
+        kwargs["explicit_domains"] = list(explicit_domains)
+    return mod.CloudflareDNSUpdater(**kwargs)
 
 
 def get_zones(account: dict, **updater_kwargs: Any) -> list[dict]:
@@ -280,6 +301,138 @@ def load_resume_entries_strict(path: str) -> list[tuple[str, str]]:
         return mod.load_resume_entries(path)
     except (FileNotFoundError, ValueError) as exc:
         raise EngineError(f"重跑清单无效: {exc}") from exc
+
+
+def resume_filter_for_account(
+    entries: Optional[list[tuple[str, str]]], account_name: str
+) -> Optional[set[str]]:
+    """计算账号的重跑过滤集合；None 表示不过滤。"""
+    return engine().resume_filter_for_account(entries, account_name)
+
+
+def failure_rows_for_results(
+    account_name: str, results: list[Any]
+) -> list[dict[str, Any]]:
+    """提取失败/取消结果行并补齐账号。"""
+    return list(engine().failure_rows_for_results(account_name, results))
+
+
+def utc_now_iso() -> str:
+    """返回当前 UTC ISO8601 时间字符串。"""
+    return str(engine().utc_now_iso())
+
+
+def build_final_verdict(
+    success: int,
+    failed: int,
+    cancelled_accounts: int,
+    failure_rows: list[dict[str, Any]],
+    interrupted: bool,
+    failed_output: Optional[str],
+    prog: str,
+) -> tuple[int, list[str]]:
+    """构建任务最终结论（退出码与输出行）。"""
+    code, lines = engine().build_final_verdict(
+        success,
+        failed,
+        cancelled_accounts,
+        failure_rows,
+        interrupted,
+        failed_output,
+        prog,
+    )
+    return int(code), [str(line) for line in lines]
+
+
+def operation_stats() -> Any:
+    """创建引擎操作统计对象。"""
+    return engine().OperationStats()
+
+
+def operation_result(
+    *,
+    zone: str,
+    name: str,
+    record_type: str,
+    old_content: Optional[str] = None,
+    new_content: Optional[str] = None,
+    status: str,
+    message: str = "",
+    account: str = "",
+) -> Any:
+    """构造单条操作结果（DNSOperationResult）。"""
+    return engine().DNSOperationResult(
+        zone=zone,
+        name=name,
+        record_type=record_type,
+        old_content=old_content,
+        new_content=new_content,
+        status=status,
+        message=message,
+        account=account,
+    )
+
+
+def batch_run_result(results: list[Any], stats: Any) -> Any:
+    """构造单账号批处理结果（BatchRunResult）。"""
+    return engine().BatchRunResult(results=results, stats=stats)
+
+
+def build_records_for_domain(
+    domain: str,
+    table: dict[str, dict[str, str]],
+    server_ip: str,
+    proxied: bool,
+    ttl: int,
+) -> list[dict[str, Any]]:
+    """按旧表格/默认 IP 生成典型记录。"""
+    return list(
+        engine().build_records_for_domain(domain, table, server_ip, proxied, ttl)
+    )
+
+
+def zone_provision_options(
+    *,
+    records: list[dict[str, Any]],
+    forward_email: str = "",
+    ssl_mode: str = "",
+    do_dns: bool = True,
+    do_activation: bool = True,
+    do_email: bool = True,
+    do_ssl: bool = True,
+    do_security: bool = True,
+    do_optimize: bool = True,
+    activation_timeout: float = 300.0,
+    activation_interval: float = 5.0,
+    verbose: bool = False,
+) -> Any:
+    """构造引擎 zone provision 选项（ZoneProvisionOptions）。"""
+    return engine().ZoneProvisionOptions(
+        records=records,
+        forward_email=forward_email,
+        ssl_mode=ssl_mode,
+        do_dns=do_dns,
+        do_activation=do_activation,
+        do_email=do_email,
+        do_ssl=do_ssl,
+        do_security=do_security,
+        do_optimize=do_optimize,
+        activation_timeout=activation_timeout,
+        activation_interval=activation_interval,
+        verbose=verbose,
+    )
+
+
+def provision_zone(
+    updater: Any,
+    zone_id: str,
+    zone_name: str,
+    domain: str,
+    options: Any,
+) -> dict[str, str]:
+    """对单个 zone 执行 provision，返回各步骤状态。"""
+    result = engine().provision_zone(updater, zone_id, zone_name, domain, options)
+    return dict(result or {})
 
 
 def slim_record(record: dict) -> dict[str, Any]:
