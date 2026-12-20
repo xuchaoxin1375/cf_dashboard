@@ -35,7 +35,7 @@ Cloudflare DNS WebUI：FastAPI 后端 + React/Vite 单工作台，独立维护�
 
 - 存量任务经 `webui/backend/engine_adapter.py` 调用引擎方法。
 - 新能力先按 [webui/API_CONTRACT.md](webui/API_CONTRACT.md) 定义契约与契约测试，再由领域模块（如 `webui/backend/zone_batches/`）通过网关封装引擎调用，不在路由或存量服务层继续堆逻辑。
-- 引擎保留原 CLI 的默认配置路径；启动时建议显式传 `-Config` 或设置 `CF_CONFIG_PATH`。
+- 启动时建议显式传 `-Config` 或设置 `CF_CONFIG_PATH`。
 
 ## 环境
 

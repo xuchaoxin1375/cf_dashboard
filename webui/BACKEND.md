@@ -73,7 +73,7 @@
 | --- | --- |
 | `tools/verify.ps1` | 后端 unittest、compileall、Ruff、Pyright、前端构建与入口体积门禁、`web_smoke.ps1` API 冒烟、Playwright 浏览器验收、跟踪文件空白检查 |
 | `tests/test_zone_batch_tasks.py` | 批量建域契约、生命周期、取消/继续/重试、边界值、限流重试日志映射、管理器淘汰 |
-| `tests/test_zones_api.py` | zone 列表与旧同步建域兼容接口 |
+| `tests/test_zones_api.py` | zone 列表、nameservers、催激活与已移除兼容路由 |
 | `tests/test_records_api.py`、`tests/test_find_scan.py`、`tests/test_webui_email_routing.py`、`tests/test_webui_proxy.py` | 记录 CRUD/缓存、跨账号查找、邮箱转发状态、代理配置 |
 | `tests/test_webui_auth.py`、`tests/test_db_migrate.py`、`tests/test_log_events.py` | 访问口令与持久化、SQLite 迁移、任务日志事件解析 |
 | `tests/test_webui_extra.py` | 增量端点回归、服务层领域异常类型与应用层 `400/404/409/502` 映射 |
@@ -88,6 +88,5 @@
 | 债务 | 影响 | 触发处理条件 | 处理方向与验证 |
 | --- | --- | --- | --- |
 | `cloudflare_dns_tool.py` 为大型单文件引擎模块，CLI 与库逻辑混合 | 改动影响面大、单测只能经适配/假对象验证 | 独立仓库定位已明确，按当前需求主动推进重构，不再以历史同步或“遗留”为由无限保留；优先处理高频、高风险路径 | 按账号配置、HTTP 传输与认证、限流重试、领域操作拆成后端自有客户端/网关；已有契约测试与假客户端测试保持通过；CLI 如仍需保留只做薄入口 |
-| 旧同步接口 `POST /api/v1/zones/batch` 保留兼容，前端已不再调用 | 双入口维护成本 | 确认外部调用方可下线或有明确弃用窗口时 | 更新契约与迁移说明后移除；保留期间不做新功能扩展 |
 | 验证依赖本地 `tools/verify.ps1`，暂无 CI 流水线 | 远端提交缺少自动门禁，依赖人工执行 | 出现多环境协作、回归漏检或需要远程分支保护时 | 先评估轻量 CI 跑单测、静态检查与构建；浏览器验收按运行环境成本单独决定；复验命令保持同一入口 |
 | 前端入口包包含部分公共弹窗，随功能增长接近预算 | 首屏体积继续上升时可能触发 `check-bundle.mjs` 失败 | 入口超过或接近 450 kB / gzip 140 kB 预算时 | 优先按需加载非首屏弹窗或拆分依赖，再评估调整预算并记录理由 |

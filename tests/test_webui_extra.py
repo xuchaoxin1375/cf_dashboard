@@ -48,10 +48,10 @@ class ExtraContractTest(unittest.TestCase):
         r = self.c.get("/api/v1/zones", params={"account": "no-such"})
         self.assertEqual(r.status_code, 400)
 
-    def test_find_garbage_domain_graceful(self):
-        r = self.c.get("/api/v1/find", params={"domain": "not a domain !!!"})
-        self.assertEqual(r.status_code, 200)
-        self.assertIn("results", r.json())
+    def test_find_garbage_domain_rejected(self):
+        r = self.c.post("/api/v1/find/scans", json={"domain": "not a domain !!!"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("域名无效", r.json()["detail"])
 
     def test_patch_missing_id_400(self):
         r = self.c.post(

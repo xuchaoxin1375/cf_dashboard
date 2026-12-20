@@ -68,7 +68,7 @@ python start_web_ui.py --host 0.0.0.0 --port 8600 --auth-file <path>/auth.json
 
 ```mermaid
 flowchart LR
-    UI["v2 单工作台<br>webui/v2/dist"] --> API["FastAPI /api/v1<br>+ /api 兼容"]
+    UI["单工作台<br>webui/frontend/dist"] --> API["FastAPI /api/v1"]
     API --> MGR["JobManager 线程池<br>log 分流/三级进度/verdict"]
     API --> ZB["ZoneBatchManager<br>后台建域任务/逐项快照"]
     MGR --> ENG["engine_adapter 按路径加载<br>cloudflare_dns_tool.py"]
@@ -97,10 +97,9 @@ sequenceDiagram
 
 ## 接口
 
-- 主接口 `/api/v1`：`meta/auth/password(POST)/accounts/proxy(GET|PUT)/zones(status|csv|batch|batch-tasks[POST|GET]|batch-tasks/{id}[/cancel|continue|retry])/records(GET/POST/PATCH/DELETE/bulk-delete/bulk-update/bulk-restore/import/export/refresh)/email-routing(addresses|status|complete)/find/scans(POST|GET|cancel|continue)/find?domain=/zones/activation-check/jobs/jobs/{id}[/logs|results|failures|anomalies|failures.csv|anomalies.csv|cancel|zones|exports|exports/{n}|rerun|execute]/resume-preview/resume-upload/whitelist-upload/history/audit`。
-- 兼容旧端 `/api/meta`、`/api/accounts`。
+- 唯一接口前缀 `/api/v1`：`meta/auth/password(POST)/accounts/proxy(GET|PUT)/zones(status|csv|batch-tasks[POST|GET]|batch-tasks/{id}[/cancel|continue|retry])/records(GET/POST/PATCH/DELETE/bulk-delete/bulk-update/bulk-restore/import/export/refresh)/email-routing(addresses|status|complete)/find/scans(POST|GET|cancel|continue)/zones/activation-check/jobs/jobs/{id}[/logs|results|failures|anomalies|failures.csv|anomalies.csv|cancel|zones|exports|exports/{n}|rerun|execute]/resume-preview/resume-upload/whitelist-upload/history/audit`。
 - 分页一律服务端，上限 200/页；日志增量 `offset/limit`，同时返回原始 `logs` 与结构化 `events`；失败清单 CSV 含 BOM。
-- 域名管理：`/zones` 账号级列表与后台批量建 zone。批量建域使用 `POST/GET /api/v1/zones/batch-tasks` 与 `POST /api/v1/zones/batch-tasks/{id}/cancel|continue|retry`，快照包含实时进度、生效参数、逐项状态、限流退避字段与结构化事件，完整契约见 [API_CONTRACT.md](API_CONTRACT.md)；任务由进程内 `ZoneBatchManager` 管理，服务重启后失效并返回 `404`。`POST /api/v1/zones/batch` 保留为同步兼容入口，WebUI v2 不再调用。批量建域只创建 zone、默认跳过已存在，返回 zone id/状态/nameservers，不写 DNS 记录。顶栏账号与域名拆成两个选择器，账号需显式选中；侧栏“域名”二级菜单默认折叠，含“添加域名”和“域名管理”；账号域名列表默认不读取，打开顶栏域名选择器或进入 `/zones` 时才按需加载。每轮建域收敛且存在新建项时失效后端 zone 缓存。
+- 域名管理：`/zones` 账号级列表与后台批量建 zone。批量建域使用 `POST/GET /api/v1/zones/batch-tasks` 与 `POST /api/v1/zones/batch-tasks/{id}/cancel|continue|retry`，快照包含实时进度、生效参数、逐项状态、限流退避字段与结构化事件，完整契约见 [API_CONTRACT.md](API_CONTRACT.md)；任务由进程内 `ZoneBatchManager` 管理，服务重启后失效并返回 `404`。批量建域只创建 zone、默认跳过已存在，返回 zone id/状态/nameservers，不写 DNS 记录。顶栏账号与域名拆成两个选择器，账号需显式选中；侧栏“域名”二级菜单默认折叠，含“添加域名”和“域名管理”；账号域名列表默认不读取，打开顶栏域名选择器或进入 `/zones` 时才按需加载。每轮建域收敛且存在新建项时失效后端 zone 缓存。
 - 记录表按总量分档：首请求 50 条；`total <= 50` 直接本地，`51–500` 再用 `all=true` 取一次全量，`>500` 保持服务端分页。小 zone 的筛选/排序/翻页在前端本地完成，其他列表仍服务端分页。
 - 记录读取在进程内缓存 30 秒，减少切换域名/刷新时的重复 Cloudflare 请求；单条/批量/导入/任务执行与邮箱转发写入后自动失效，`POST /api/v1/records/refresh` 供前端“刷新”显式绕过。
 - 持久化 `sqlite3`（WAL），库文件在配置同目录 `cf_web.db`；旧库缺列自动迁移。

@@ -166,8 +166,11 @@ def sanitize_proxy_url(url: str) -> str:
 
 
 def load_proxy_file(path: str) -> list[str]:
-    """读取代理列表文件。"""
-    return list(engine().load_proxy_file(path))
+    """读取代理列表文件；文件不存在或格式错误时抛 EngineError。"""
+    try:
+        return list(engine().load_proxy_file(path))
+    except (OSError, ValueError) as exc:
+        raise EngineError(f"代理文件无效: {exc}") from exc
 
 
 def create_proxy_pool(urls: list[str], mode: str = "round-robin") -> Any:
@@ -186,11 +189,11 @@ def remove_log_listener(listener: Callable[[str], None]) -> None:
 
 
 def get_accounts(config_path: str) -> list[dict]:
-    """读取账号列表，失败抛 EngineError（不直接退出进程）。"""
+    """读取账号列表，失败抛 EngineError。"""
     mod = engine()
     try:
         accounts = mod.get_cf_accounts(config_path)
-    except SystemExit as exc:
+    except (OSError, ValueError) as exc:
         raise EngineError(f"配置文件无效或无可用账号: {config_path}") from exc
     if not accounts:
         raise EngineError(f"配置文件中没有可用账号: {config_path}")
@@ -286,11 +289,11 @@ def get_records(
 
 
 def load_whitelist_strict(path: str) -> list[str]:
-    """读取白名单文件，失败抛 EngineError（不直接退出进程）。"""
+    """读取白名单文件，失败抛 EngineError。"""
     mod = engine()
     try:
         return mod.load_whitelist(path)
-    except SystemExit as exc:
+    except (OSError, ValueError) as exc:
         raise EngineError(f"白名单文件无效: {path}") from exc
 
 
@@ -328,8 +331,6 @@ def build_final_verdict(
     cancelled_accounts: int,
     failure_rows: list[dict[str, Any]],
     interrupted: bool,
-    failed_output: Optional[str],
-    prog: str,
 ) -> tuple[int, list[str]]:
     """构建任务最终结论（退出码与输出行）。"""
     code, lines = engine().build_final_verdict(
@@ -338,8 +339,6 @@ def build_final_verdict(
         cancelled_accounts,
         failure_rows,
         interrupted,
-        failed_output,
-        prog,
     )
     return int(code), [str(line) for line in lines]
 

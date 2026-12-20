@@ -82,10 +82,10 @@
 
 | CLI | Web |
 |---|---|
-| `-f` 查找域名 | 高级页“跨账号查找” → 创建扫描 `POST /api/v1/find/scans`，轮询进度；默认命中一个即停止，可切换扫描全部，或命中后“继续查询剩余账号”（`POST /api/v1/find/scans/{id}/continue`）；命中行单击或域名按钮在弹窗查看 Zone 信息与 DNS 记录，行内“打开工作台”仍跳转工作台；旧 `GET /api/v1/find?domain=` 保留全量语义 |
+| `-f` 查找域名 | 高级页“跨账号查找” → 创建扫描 `POST /api/v1/find/scans`，轮询进度；默认命中一个即停止，可切换扫描全部，或命中后“继续查询剩余账号”（`POST /api/v1/find/scans/{id}/continue`）；命中行单击或域名按钮在弹窗查看 Zone 信息与 DNS 记录，行内“打开工作台”仍跳转工作台 |
 | `--list-dns` | 工作台记录表 → `GET /api/v1/records`（小 zone 全量本地，大 zone 服务端分页） |
 | 单条增改 | 记录编辑器 → `PATCH /api/v1/records`；新增/导入 → `POST`；按 id 删 → `DELETE` |
-| `--add-domain` / 只建 zone | 侧栏“域名” → “添加域名” → 创建后台任务 `POST /api/v1/zones/batch-tasks`，轮询快照并支持取消/继续/重试；默认跳过已存在，只建 zone 并返回 NS（旧同步 `POST /api/v1/zones/batch` 保留兼容） |
+| `--add-domain` / 只建 zone | 侧栏“域名” → “添加域名” → 创建后台任务 `POST /api/v1/zones/batch-tasks`，轮询快照并支持取消/继续/重试；默认跳过已存在，只建 zone 并返回 NS |
 | 批量更新/删除/添加/设属性/导出 | 动作面板/高级页 → `POST /api/v1/jobs`（`dry_run` 默认开） |
 | `--provision` 全流程 | 动作面板或高级页 provision：服务器 IP/转发邮箱/SSL/步骤开关 → 同名模式任务 |
 | 失败清单重跑 | 高级页上传清单 `POST /api/v1/resume-upload`；任务页签“重跑失败域” |

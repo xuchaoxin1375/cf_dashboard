@@ -73,7 +73,7 @@ Windows PowerShell 设置 mock：`$env:VITE_USE_MOCK='true'; npm run dev`。
 - 任务详情：结构化执行时间线 + 折叠的原始日志；`/api/v1/jobs/{id}/logs`
   同时返回 `events` 与 `logs`。
 - 单条记录编辑（`PATCH /api/v1/records`）与新增（`POST /api/v1/records`）都在弹窗内直接写入，不经过预览任务。
-- 域名管理（`/zones`）：账号级后台批量建 zone（`/api/v1/zones/batch-tasks`），只创建域名、不写 DNS 记录；弹窗可调并发、请求间隔与最大重试次数，执行中展示真实进度、限流退避、逐项状态与执行记录，支持取消、继续、重试失败项，结果包含 zone id、状态与 nameservers，可复制或导出 CSV；待激活域名可催激活。侧栏“域名”→“添加域名”直接打开同一弹窗，不需要先加载已有域名。旧同步接口 `POST /api/v1/zones/batch` 保留在后端但前端不再调用。
+- 域名管理（`/zones`）：账号级后台批量建 zone（`/api/v1/zones/batch-tasks`），只创建域名、不写 DNS 记录；弹窗可调并发、请求间隔与最大重试次数，执行中展示真实进度、限流退避、逐项状态与执行记录，支持取消、继续、重试失败项，结果包含 zone id、状态与 nameservers，可复制或导出 CSV；待激活域名可催激活。侧栏“域名”→“添加域名”直接打开同一弹窗，不需要先加载已有域名。
 - 选中记录批量设置代理、按 ID 批量改内容、按 ID 批量删除
   （`POST /api/v1/records/bulk-update` / `bulk-delete`）。
 - 记录 JSON 导出（`POST /api/v1/records/export`）与 zone CSV 导出。

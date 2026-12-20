@@ -47,16 +47,6 @@ def meta_v1() -> dict[str, Any]:
     return _meta()
 
 
-@router.get("/api/meta")
-def meta_compat() -> dict[str, Any]:
-    return _meta()
-
-
 @router.get("/api/v1/accounts")
 def accounts_v1() -> dict[str, Any]:
     return accounts_payload()
-
-
-@router.get("/api/accounts")
-def accounts_compat() -> dict[str, Any]:
-    return {"accounts": accounts_payload()["items"]}

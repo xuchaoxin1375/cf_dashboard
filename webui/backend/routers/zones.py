@@ -10,17 +10,11 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 
-from .. import db, engine_adapter
+from .. import engine_adapter
 from ..auth import require_auth
 from ..common import paginate
-from ..schemas import ZonesBatchCreate
 from ..services.accounts import lookup_accounts
-from ..services.zones import (
-    MAX_BATCH_CREATE,
-    batch_create_zones,
-    get_zones,
-    resolve_zone,
-)
+from ..services.zones import get_zones, resolve_zone
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -97,44 +91,6 @@ def zones_csv(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename=zones_{account}.csv"},
     )
-
-
-@router.post("/api/v1/zones/batch")
-def create_zones_batch(payload: ZonesBatchCreate) -> dict[str, Any]:
-    """账号级批量创建 zone；只建 zone，不写 DNS 记录。"""
-    account_name = payload.account.strip()
-    if not account_name:
-        raise HTTPException(status_code=400, detail="请选择目标账号")
-    domains = [str(item).strip() for item in payload.domains if str(item).strip()]
-    if not domains:
-        raise HTTPException(status_code=400, detail="至少填写一个域名")
-    if len(domains) > MAX_BATCH_CREATE:
-        raise HTTPException(
-            status_code=400,
-            detail=f"单次最多添加 {MAX_BATCH_CREATE} 个域名，请分批提交",
-        )
-    matched = lookup_accounts([account_name])
-    try:
-        result = batch_create_zones(
-            matched[0],
-            domains,
-            skip_existing=bool(payload.skip_existing),
-        )
-    except engine_adapter.EngineError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    try:
-        db.audit(
-            "execute",
-            account=str(result.get("account") or account_name),
-            detail=(
-                f"create_zones created={result.get('created', 0)} "
-                f"skipped={result.get('skipped', 0)} "
-                f"failed={result.get('failed', 0)}"
-            ),
-        )
-    except Exception:  # noqa: BLE001 - 审计失败不影响创建结果
-        pass
-    return result
 
 
 @router.post("/api/v1/zones/activation-check")

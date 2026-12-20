@@ -1,106 +1,25 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-Cloudflare DNS 批量修改 / 查询 / 清理工具
+"""Cloudflare DNS 引擎模块。
 
-主要功能：
-1. 批量更新账号下 DNS 记录
-   - 支持 A(IPv4)、AAAA(IPv6)、CNAME。
-   - 默认使用 --record-type auto：
-     * --new-ip/--new-content 是 IPv4 时自动处理 A 记录；
-     * --new-ip/--new-content 是 IPv6 时自动处理 AAAA 记录；
-     * CNAME 无法通过 IP 自动判断，需显式指定 --record-type CNAME。
-    - 支持白名单、old-ip/old-content 过滤、dry-run 预览。
-   - 支持 IPv4 <-> IPv6 跨类型迁移：例如 A(IPv4) -> AAAA(IPv6) 时创建新 AAAA 并删除旧 A。
-    - 未指定 --old-ip 时按全量替换处理：同一主机名收敛为一条记录，其余同名旧记录
-      更新后删除；服务端 81058（同名同内容已存在）按“目标已达成”处理，不计失败。
-
-2. 删除以星号开头的通配符 DNS 记录
-   - 使用 --delete-wildcard 启用删除模式。
-   - 典型记录名：*.example.com、*.sub.example.com。
-   - 删除模式下 --record-type auto 等同 ALL，即匹配所有类型；也可指定 A/AAAA/CNAME/ALL。
-   - 强烈建议先配合 --dry-run 预览。
-
-3. 多账号并发处理
-   - --account-workers 控制账号级并发。
-   - --workers 控制单账号内 zone/域名级并发。
-
-4. 快速查询某个域名存在于哪些账号
-   - 使用 -f/--find-domain。
-   - 查询日志包含账号序号、账号名、可用邮箱、认证方式、目标域名和耗时，便于定位失败账号。
-   - 不会在查询日志中输出 API Token 或 Global API Key。
-
-5. 处理进度输出
-   - 处理账号内域名时输出：[i/n] 正在处理域名 xxx。
-   - 若白名单只匹配部分域名，同时输出“账号共 N 个域名，本次待处理 M 个”。
-
-6. Cloudflare API 限流与速度档位
-   - Cloudflare 官方 REST API 全局限额通常为 1200 次 / 5 分钟 / 用户或账号 Token。
-   - 默认 --speed eco 保守执行，尽量不触碰限流；着急时用 balanced/fast/turbo 提速。
-   - 使用 --request-interval 可自定义本进程内相邻两次 Cloudflare API 请求的最小间隔。
-   - 收到 HTTP 429 时会读取 retry-after / Ratelimit 响应头并自动退避重试。
-   - 每次请求出现失败尝试（含重试后成功）都会记入请求异常历史；批量结束输出
-     账号/域名范围（域名成功含重试后成功），并按 HTTP 状态码分段给出
-     账号/域名聚合表；--retry-output 可导出 CSV，供大批量账号复盘。
-   - 可重试状态码覆盖 408/409/425/5xx 与 Cloudflare 520~527/530；触发限流后
-     限速器临时叠加等待（自适应），成功后逐步衰减，小账号快速场景不受影响。
-
-7. 中断处理
-   - 支持 Ctrl+C 通知所有账号/域名工作线程停止。
-   - 尚未开始的 future 会被取消并记为 cancelled；已经运行中的线程会在下一次检查 stop_event 或当前 HTTP 请求返回后退出。
-   - 每次批量结束输出对账行（expected/completed/cancelled），保证 expected == completed + cancelled。
-
-8. 失败清单与重跑（CSV）
-   - 使用 --failed-output failures.csv 将失败/取消行导出（UTF-8-SIG）。
-   - 使用 --resume-from failures.csv 仅重跑清单中的域名；已完成项因内容一致自动跳过，天然幂等。
-
-9. 出口代理（可选）
-   - 使用 -P/--proxy（可多次）或 --proxy-file 配置 1 到多个 HTTP/HTTPS 代理。
-   - 调度模式 --proxy-mode：round-robin / sticky / failover；网络错误自动冷却切换。
-   - 代理改变出口 IP 与链路，可缓解 IP 级限流/封禁并提高重试成功率；
-     Cloudflare 配额按 credential 计算，配额侧仍需 --conservative/--request-interval。
-
-维护约定：
-- 每次修改本文件后，都应执行项目文档“代码质量检查”章节推荐的完整检查。
-- 至少包括 Ruff 格式化与静态检查、Pyright 类型检查、Python 语法编译检查，
-  以及 git diff 空白错误检查；所有检查通过后再提交或交付修改。
-
-配置文件示例：
-{
-  "accounts": {
-    "account-a": {
-      "cf_api_token": "token_xxx"
-    },
-    "account-b": {
-      "cf_api_email": "name@example.com",
-      "cf_api_key": "global_api_key_xxx"
-    }
-  }
-}
-
-
+提供账号配置读取、HTTP 传输与重试、限速与代理池、DNS 记录与 zone 操作、
+邮箱转发、provision 与批量任务执行能力，供 WebUI 后端经适配层调用。
 """
 
 from __future__ import annotations
 
-import argparse
 import builtins
 import ipaddress
 import json
-import logging
 import os
 import re
-import signal
-import sys
 import time
-import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from concurrent.futures import (
     FIRST_COMPLETED,
     Future,
     ThreadPoolExecutor,
-    as_completed,
     wait,
 )
 from dataclasses import dataclass, field
@@ -114,21 +33,11 @@ import requests
 
 VERSION = "20260929"
 
-# ============ 默认配置区 ============
-# 说明：
-# - 优先推荐通过命令行参数或配置文件传入认证信息，避免把密钥硬编码到脚本里。
-# - 下方变量保留是为了兼容旧脚本结构；如果你确实想写死 token，可把占位符替换掉，
-#   并在没有命令行/配置文件认证时自行扩展 build_accounts() 的 fallback 逻辑。
-CF_API_TOKEN = "your_api_token_here"
-AUTH_METHOD = "token"  # 可选：'token' 或 'key'
-# ===================================
-
-# 默认沿用原脚本的 Windows 路径；也可以通过环境变量 CF_CONFIG_PATH 覆盖。
-DESKTOP = r"C:/Users/Administrator/Desktop"
-DEPLOY_CONFIGS = f"{DESKTOP}/deploy_configs"
+# 默认配置文件路径，可通过环境变量 CF_CONFIG_PATH 或启动参数覆盖。
 CF_CONFIG_PATH = os.getenv(
-    "CF_CONFIG_PATH", f"{DEPLOY_CONFIGS}/cf_config.csv"
-)  # cf_config.json
+    "CF_CONFIG_PATH",
+    os.path.join(os.path.expanduser("~"), "Desktop", "deploy_configs", "cf_config.csv"),
+)
 
 # Cloudflare 常见 DNS 记录类型。本脚本更新模式只处理这三类：
 # - A    -> IPv4
@@ -139,9 +48,6 @@ UPDATABLE_RECORD_TYPES = {"A", "AAAA", "CNAME"}
 # 删除通配符记录时允许 ALL，因为通配符记录可能是 TXT/MX/SRV 等其他类型。
 # 指定 ALL 时请求 Cloudflare 不带 type 过滤，由本地只筛选“名称以 * 开头”的记录。
 DELETE_RECORD_TYPES = {"A", "AAAA", "CNAME", "ALL"}
-
-# -s/--select-account 不带值时使用该哨兵值表示“进入交互式选择”。
-SELECT_ACCOUNT_INTERACTIVE = "__interactive__"
 
 # Cloudflare 官方 REST API 全局限额参考：1200 请求 / 5 分钟 ≈ 4 请求 / 秒。
 # 保守模式默认只使用约一半额度：0.5 秒 / 请求 ≈ 2 请求 / 秒，给 Dashboard、
@@ -269,28 +175,13 @@ def is_identical_record_error(exc: BaseException | str) -> bool:
     return "identical record" in text.lower()
 
 
-# --list-zones 导出 CSV 列。active 表示 Cloudflare 侧处于激活状态的 zone。
+# zone CSV 导出列。active 表示 Cloudflare 侧处于激活状态的 zone。
 ZONES_CSV_FIELDNAMES = [
     "account",
     "name",
     "status",
     "zone_id",
     "nameservers",
-]
-
-# --provision 导出 CSV 列：域名配置结果（DNS/激活/邮箱/SSL/安全）。
-PROVISION_CSV_FIELDNAMES = [
-    "account",
-    "domain",
-    "zone_id",
-    "zone_status",
-    "activation",
-    "record_status",
-    "email_status",
-    "ssl_status",
-    "security_status",
-    "error",
-    "timestamp",
 ]
 
 # 基础安全设置：反机器人 / RUM 等默认不开启，只启用低风险基础项。
@@ -309,52 +200,9 @@ PROVISION_SPEED: dict[str, Any] = {
 # zone 级读取失败时最多尝试次数（初次 + 1 次补偿重试）。
 ZONE_FETCH_MAX_ATTEMPTS = 2
 
-LOGGER = logging.getLogger("cloudflare_dns_tool")
-SENSITIVE_ARG_NAMES = {"-t", "--token", "-k", "--key", "--api-key", "-P", "--proxy"}
 PROXY_DEFAULT_MODE = "round-robin"
 PROXY_FAILURE_COOLDOWN = 60.0
 
-# --quiet: 把人类可读日志改道到 stderr，保持 stdout 只含机器可解析输出(JSON/CSV 行)。
-QUIET = False
-
-
-def configure_logging(log_file: Optional[str], log_level: str, overwrite: bool) -> None:
-    """
-    配置文件日志，用于后续审计。
-
-    默认不启用文件日志，避免无意生成敏感运行记录。用户传入 --log-file 后，
-    控制台仍由原有 print 输出，日志文件由 logging 模块写入，避免控制台重复输出。
-    """
-    LOGGER.handlers.clear()
-    LOGGER.propagate = False
-    LOGGER.setLevel(logging.DEBUG)
-
-    if not log_file:
-        return
-
-    level = getattr(logging, log_level.upper(), logging.INFO)
-    log_dir = os.path.dirname(os.path.abspath(log_file))
-    if log_dir:
-        os.makedirs(log_dir, exist_ok=True)
-
-    file_handler = logging.FileHandler(
-        log_file,
-        mode="w" if overwrite else "a",
-        encoding="utf-8",
-    )
-    file_handler.setLevel(level)
-    file_handler.setFormatter(
-        logging.Formatter(
-            "%(asctime)s\t%(levelname)s\t%(threadName)s\t%(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S",
-        )
-    )
-    LOGGER.addHandler(file_handler)
-
-
-def logging_enabled() -> bool:
-    """判断是否已配置真实日志 handler。"""
-    return bool(LOGGER.handlers)
 
 
 _LOG_LISTENERS: list[Callable[[str], None]] = []
@@ -377,10 +225,8 @@ def remove_log_listener(listener: Callable[[str], None]) -> None:
             pass
 
 
-def log_print(*args, level: int = logging.INFO, **kwargs) -> None:
-    """同时输出到控制台和日志文件。--quiet 时改道 stderr。"""
-    if QUIET:
-        kwargs.setdefault("file", sys.stderr)
+def log_print(*args, **kwargs) -> None:
+    """输出到控制台，并分发给已注册的全局日志监听器。"""
     sep = kwargs.get("sep", " ")
     if sep is None:
         sep = " "
@@ -393,60 +239,10 @@ def log_print(*args, level: int = logging.INFO, **kwargs) -> None:
         except Exception:
             pass
     builtins.print(*args, **kwargs)
-    if not logging_enabled():
-        return
-    LOGGER.log(level, message)
 
 
-def mask_sensitive_argv(argv: list[str]) -> list[str]:
-    """隐藏命令行中的 token/key，避免写入审计日志。"""
-    masked: list[str] = []
-    mask_next = False
-
-    for arg in argv:
-        if mask_next:
-            masked.append("***")
-            mask_next = False
-            continue
-
-        if arg in SENSITIVE_ARG_NAMES:
-            masked.append(arg)
-            mask_next = True
-            continue
-
-        matched_inline_secret = False
-        for sensitive_name in SENSITIVE_ARG_NAMES:
-            prefix = f"{sensitive_name}="
-            if arg.startswith(prefix):
-                masked.append(f"{prefix}***")
-                matched_inline_secret = True
-                break
-
-        if not matched_inline_secret:
-            masked.append(arg)
-
-    return masked
 
 
-def log_startup(args: argparse.Namespace) -> None:
-    """记录脚本启动信息，方便审计定位一次运行。"""
-    if not logging_enabled():
-        return
-
-    LOGGER.info("=" * 80)
-    LOGGER.info("Cloudflare DNS tool started, version=%s", VERSION)
-    LOGGER.info("argv=%s", " ".join(mask_sensitive_argv(sys.argv)))
-    LOGGER.info(
-        "log_file=%s, log_level=%s, log_overwrite=%s",
-        args.log_file,
-        args.log_level,
-        args.log_overwrite,
-    )
-    LOGGER.info(
-        "rate_limit_scope=%s, request_interval=%s",
-        args.rate_limit_scope,
-        args.request_interval,
-    )
 
 
 def get_main_domain_name_from_str(value: str, normalize: bool = True) -> str:
@@ -518,14 +314,6 @@ def get_main_domain_name_from_str(value: str, normalize: bool = True) -> str:
     return host
 
 
-def normalize_record_type_arg(value: str) -> str:
-    """argparse 用：规范化 --record-type 输入。"""
-    v = (value or "").strip().upper()
-    if v == "AUTO":
-        return "auto"
-    if v in {"A", "AAAA", "CNAME", "ALL"}:
-        return v
-    raise argparse.ArgumentTypeError("--record-type 仅支持 auto/A/AAAA/CNAME/ALL")
 
 
 def get_ip_version(value: str) -> Optional[int]:
@@ -542,7 +330,7 @@ def infer_record_type_from_content(content: str) -> str:
 
     - IPv4 -> A
     - IPv6 -> AAAA
-    - 其他内容无法自动推断，若要更新 CNAME 请显式指定 --record-type CNAME。
+    - 其他内容无法自动推断，若要更新 CNAME 请显式指定 CNAME 类型。
     """
     version = get_ip_version(content)
     if version == 4:
@@ -550,8 +338,8 @@ def infer_record_type_from_content(content: str) -> str:
     if version == 6:
         return "AAAA"
     raise ValueError(
-        "--record-type auto 只能根据合法 IPv4/IPv6 自动判断；"
-        "如需更新 CNAME，请指定 --record-type CNAME --new-content <目标域名>"
+        "record_type=auto 只能根据合法 IPv4/IPv6 自动判断；"
+        "如需更新 CNAME，请显式指定 CNAME 类型"
     )
 
 
@@ -567,10 +355,10 @@ def resolve_update_record_type(
     - CNAME 内容不是 IP，不强制用 ipaddress 校验。
     """
     if not new_content:
-        raise ValueError("更新模式必须提供 --new-ip 或 --new-content")
+        raise ValueError("更新模式必须提供新的内容")
 
     if record_type == "ALL":
-        raise ValueError("更新模式不支持 --record-type ALL；请使用 auto/A/AAAA/CNAME")
+        raise ValueError("更新模式不支持 ALL 类型；请使用 auto/A/AAAA/CNAME")
 
     final_type = (
         infer_record_type_from_content(new_content)
@@ -588,8 +376,8 @@ def resolve_update_record_type(
             raise ValueError("A 记录的新内容必须是合法 IPv4 地址")
         if old_content and old_version not in {4, 6}:
             raise ValueError(
-                "A 记录的 --old-ip/--old-content 必须是合法 IPv4/IPv6 地址；"
-                "如需更新 CNAME 请指定 --record-type CNAME"
+                "A 记录的旧内容必须是合法 IPv4/IPv6 地址；"
+                "如需更新 CNAME 请显式指定 CNAME 类型"
             )
 
     if final_type == "AAAA":
@@ -597,8 +385,8 @@ def resolve_update_record_type(
             raise ValueError("AAAA 记录的新内容必须是合法 IPv6 地址")
         if old_content and old_version not in {4, 6}:
             raise ValueError(
-                "AAAA 记录的 --old-ip/--old-content 必须是合法 IPv4/IPv6 地址；"
-                "如需更新 CNAME 请指定 --record-type CNAME"
+                "AAAA 记录的旧内容必须是合法 IPv4/IPv6 地址；"
+                "如需更新 CNAME 请显式指定 CNAME 类型"
             )
 
     return final_type
@@ -631,19 +419,19 @@ def resolve_delete_ip_record_type(delete_ip: str, record_type: str) -> str:
     解析“删除指向指定 IP 的记录”最终要读取的记录类型。
 
     删除 IPv4 时只需要扫描 A 记录；删除 IPv6 时只需要扫描 AAAA 记录。
-    如果用户显式指定了不匹配的 --record-type，则提前报错，避免误解。
+    如果显式指定了不匹配的记录类型，则提前报错，避免误解。
     """
     ip_version = get_ip_version(delete_ip)
     if ip_version not in {4, 6}:
-        raise ValueError("--delete-ip 必须是合法 IPv4 或 IPv6 地址")
+        raise ValueError("删除目标必须是合法 IPv4 或 IPv6 地址")
 
     inferred_type = record_type_for_ip_version(ip_version)
     if record_type in {"auto", "ALL", inferred_type}:
         return inferred_type
 
     raise ValueError(
-        f"--delete-ip {delete_ip} 对应记录类型为 {inferred_type}，"
-        f"但当前 --record-type={record_type} 不匹配"
+        f"删除目标 {delete_ip} 对应记录类型为 {inferred_type}，"
+        f"但当前记录类型 {record_type} 不匹配"
     )
 
 
@@ -659,7 +447,7 @@ def resolve_delete_record_type(record_type: str) -> str:
     if record_type == "auto":
         return "ALL"
     if record_type not in DELETE_RECORD_TYPES:
-        raise ValueError("删除模式仅支持 --record-type auto/A/AAAA/CNAME/ALL")
+        raise ValueError("删除模式仅支持 auto/A/AAAA/CNAME/ALL 类型")
     return record_type
 
 
@@ -722,53 +510,14 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def write_failure_csv(path: str, rows: list[dict[str, Any]]) -> None:
-    """写入失败清单 CSV（UTF-8-SIG，兼容 Excel 中文）。
-
-    只写入 failed/cancelled 行；调用方负责过滤。父目录自动创建。
-    """
-    import csv
-
-    parent = os.path.dirname(os.path.abspath(path))
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    with open(path, "w", newline="", encoding="utf-8-sig") as file_obj:
-        writer = csv.DictWriter(file_obj, fieldnames=FAILURE_CSV_FIELDNAMES)
-        writer.writeheader()
-        for row in rows:
-            writer.writerow({key: row.get(key, "") for key in FAILURE_CSV_FIELDNAMES})
 
 
-def write_zones_csv(path: str, rows: list[dict[str, Any]]) -> None:
-    """写入 zone 列表 CSV（UTF-8-SIG，兼容 Excel 中文）。父目录自动创建。"""
-    import csv
-
-    parent = os.path.dirname(os.path.abspath(path))
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    with open(path, "w", newline="", encoding="utf-8-sig") as file_obj:
-        writer = csv.DictWriter(file_obj, fieldnames=ZONES_CSV_FIELDNAMES)
-        writer.writeheader()
-        for row in rows:
-            writer.writerow({key: row.get(key, "") for key in ZONES_CSV_FIELDNAMES})
 
 
-def write_provision_csv(path: str, rows: list[dict[str, Any]]) -> None:
-    """写入域名配置结果 CSV（UTF-8-SIG）。父目录自动创建。"""
-    import csv
-
-    parent = os.path.dirname(os.path.abspath(path))
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    with open(path, "w", newline="", encoding="utf-8-sig") as file_obj:
-        writer = csv.DictWriter(file_obj, fieldnames=PROVISION_CSV_FIELDNAMES)
-        writer.writeheader()
-        for row in rows:
-            writer.writerow({key: row.get(key, "") for key in PROVISION_CSV_FIELDNAMES})
 
 
 def load_resume_entries(path: str) -> list[tuple[str, str]]:
-    """读取 --resume-from CSV，返回 (account, zone) 小写元组列表。
+    """读取重跑清单 CSV，返回 (account, zone) 小写元组列表。
 
     account 为空表示适用于所有账号；zone 为空表示整个账号（账号级失败哨兵行），
     重跑时该账号不过滤、全量执行。
@@ -809,12 +558,6 @@ def resume_filter_for_account(
     return {zone for account, zone in entries if zone and account in {"", current}}
 
 
-def resume_zones_for_account(
-    entries: list[tuple[str, str]], account_name: str
-) -> set[str]:
-    """兼容旧语义：返回属于当前账号的 zone 集合（小写）。"""
-    result = resume_filter_for_account(entries, account_name)
-    return set() if result is None else result
 
 
 def infer_action_from_status(status: str) -> str:
@@ -900,36 +643,6 @@ def failure_rows_for_results(
     return rows
 
 
-def summarize_zone_outcomes(
-    batch_result: "BatchRunResult",
-) -> tuple[int, int, int, int]:
-    """按 zone 汇总本次运行结果，返回 (尝试, 成功, 有错误, 取消)。
-
-    - 尝试数优先取引擎对账的 expected_zones；未设置时（如添加模式）
-      退化为结果中出现过的 zone 数。
-    - 同一 zone 只要有记录级错误就算“有错误”；取消优先于错误，
-      避免 expected = 成功 + 有错误 + 取消 被重复扣减。
-    - skipped 与 dry_run 视为成功：规则内跳过不代表失败。
-    """
-    results = batch_result.results
-    result_zones = {
-        item.zone for item in results if item.zone and item.zone != "unknown"
-    }
-    attempted = batch_result.expected_zones or len(result_zones)
-    cancelled_zones = {
-        item.zone for item in results if item.zone and item.status == "cancelled"
-    }
-    failed_zones = {
-        item.zone
-        for item in results
-        if item.zone
-        and item.zone not in cancelled_zones
-        and item.status in FAILURE_STATUSES
-    }
-    cancelled = max(batch_result.cancelled_zones, len(cancelled_zones))
-    failed = len(failed_zones)
-    succeeded = max(0, attempted - failed - cancelled)
-    return attempted, succeeded, failed, cancelled
 
 
 def serialize_zone_backup(
@@ -1061,19 +774,6 @@ def normalize_config_text(value: Any) -> str:
     return text
 
 
-def format_account_identity(
-    account: Mapping[str, Any],
-    account_index: Optional[int] = None,
-    account_total: Optional[int] = None,
-) -> str:
-    """构建不包含密钥的账号标识，供并发查询日志定位具体账号。"""
-    name = normalize_config_text(account.get("name")) or "unknown"
-    email = normalize_config_text(account.get("email")) or "不可用"
-    auth_method = normalize_config_text(account.get("auth_method")) or "unknown"
-    progress = ""
-    if account_index is not None and account_total is not None:
-        progress = f"[账号 {account_index}/{account_total}] "
-    return f"{progress}name={name}, email={email}, auth={auth_method}"
 
 
 def interruptible_sleep(seconds: float, stop_event: Optional[Event] = None) -> None:
@@ -1273,9 +973,8 @@ def load_proxy_file(path: str) -> list[str]:
                     proxies.append(validate_proxy_url(line))
                 except ValueError as exc:
                     log_print(f"[WARN] 代理文件第 {line_no} 行无效，已跳过: {exc}")
-    except FileNotFoundError:
-        log_print(f"代理文件不存在: {path}")
-        sys.exit(1)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"代理文件不存在: {path}") from exc
     return proxies
 
 
@@ -1370,21 +1069,6 @@ class ProxyPool:
             self._unhealthy[url] = time.monotonic() + self._cooldown
 
 
-def install_ctrl_c_handler(stop_event: Event) -> None:
-    """
-    安装 Ctrl+C 处理器，让多线程任务共享同一个停止信号。
-
-    Python 只能在主线程接收 KeyboardInterrupt。这里在收到 SIGINT 时先设置
-    stop_event，再抛出 KeyboardInterrupt 交给外层逻辑取消尚未开始的 future。
-    已经在执行中的线程会在下一次检查 stop_event、下一次 API 请求前或当前
-    requests 超时返回后尽快停止。
-    """
-
-    def _handle_sigint(_signum: int, _frame: object) -> None:
-        stop_event.set()
-        raise KeyboardInterrupt
-
-    signal.signal(signal.SIGINT, _handle_sigint)
 
 
 def cancel_pending_futures(futures: Iterable[Future[Any]]) -> None:
@@ -1539,37 +1223,8 @@ class BatchRunResult:
         )
 
 
-@dataclass
-class RunScopeStats:
-    """一次批量运行的账号/域名范围统计，用于结束报告。
-
-    域名按 Cloudflare zone 口径：一个 zone 内只要有记录级错误，
-    该 zone 即计入 failed；skipped 不影响成功判定。
-    """
-
-    accounts_total: int = 0
-    accounts_ok: int = 0
-    accounts_failed: int = 0
-    accounts_cancelled: int = 0
-    zones_attempted: int = 0
-    zones_succeeded: int = 0
-    zones_failed: int = 0
-    zones_cancelled: int = 0
 
 
-@dataclass
-class AccountOutcome:
-    """单账号执行结果，供账号级 fan-out 汇总。"""
-
-    name: str
-    ok: bool
-    error: str
-    failure_rows: list[dict[str, Any]]
-    anomaly_rows: list[dict[str, Any]]
-    zones_attempted: int = 0
-    zones_succeeded: int = 0
-    zones_failed: int = 0
-    zones_cancelled: int = 0
 
 
 class CloudflareDNSUpdater:
@@ -1735,25 +1390,9 @@ class CloudflareDNSUpdater:
             proxy_url = self._proxy_pool.next_proxy() if self._proxy_pool else None
             proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
 
-            LOGGER.debug(
-                "API request account=%s method=%s endpoint=%s attempt=%s params=%s proxy=%s",
-                self.account_name,
-                method,
-                endpoint,
-                attempt + 1,
-                kwargs.get("params"),
-                sanitize_proxy_url(proxy_url) if proxy_url else "-",
-            )
             try:
                 resp = self._get_session().request(
                     method, url, timeout=30, proxies=proxies, **kwargs
-                )
-                LOGGER.debug(
-                    "API response account=%s method=%s endpoint=%s status=%s",
-                    self.account_name,
-                    method,
-                    endpoint,
-                    resp.status_code,
                 )
             except requests.RequestException as exc:
                 if self._proxy_pool and proxy_url:
@@ -2996,7 +2635,7 @@ class CloudflareDNSUpdater:
         whitelist_active: bool,
         stats: "OperationStats",
     ) -> list["DNSOperationResult"]:
-        """未指定 --old-ip 时的全量替换处理：处理当前类型 + 对立类型记录。
+        """未指定旧内容过滤时的全量替换处理：处理当前类型 + 对立类型记录。
 
         以 record id 为单位处理，同一主机名下多条同类型记录都会被处理；
         创建去重依靠 existing_targets（同名同内容），删除按 id 逐条执行。
@@ -3802,7 +3441,7 @@ class CloudflareDNSUpdater:
             r_type = record.get("type", "")
             matched += 1
 
-            # 删除模式下也复用 --old-content/--old-ip 作为内容过滤器，便于只删除指向旧地址的通配符记录。
+            # 删除模式下复用旧内容过滤，便于只删除指向旧地址的通配符记录。
             if old_content and not contents_equal(r_content, old_content):
                 stats.inc_skipped()
                 continue
@@ -3913,7 +3552,7 @@ class CloudflareDNSUpdater:
     def _apply_resume_filter(
         self, zones: list[dict], resume_zones: Optional[set[str]]
     ) -> list[dict]:
-        """按 --resume-from 失败清单过滤 zone（zone 级重跑）。
+        """按重跑清单过滤 zone（zone 级重跑）。
 
         已完成的记录天然幂等（内容一致自动跳过），因此重跑整个失败 zone
         即可补齐失败/取消项，无需记录级精确定位。
@@ -3960,7 +3599,7 @@ class CloudflareDNSUpdater:
         if migrate_ip_family and old_content and old_version is not None:
             old_record_type = record_type_for_ip_version(old_version)
 
-        # full_replace 模式：未指定 --old-ip 时，自动处理域名下所有 A/AAAA 记录
+        # full_replace 模式：未指定旧内容过滤时，自动处理域名下所有 A/AAAA 记录
         # 包括同类型更新 和 跨类型迁移（自动检测并迁移旧记录）
         full_replace = old_content is None
         opposite_record_type = None
@@ -4002,7 +3641,7 @@ class CloudflareDNSUpdater:
             for zone_index, zone in enumerate(zones, start=1):
                 if migrate_ip_family:
                     if old_record_type is None or old_content is None:
-                        raise ValueError("跨 IP 类型迁移必须提供合法 --old-ip")
+                        raise ValueError("跨 IP 类型迁移必须提供合法的旧地址")
                     future = executor.submit(
                         self._process_zone_migrate_ip_family,
                         zone,
@@ -5204,9 +4843,8 @@ def load_whitelist(filepath: str) -> list[str]:
                     seen.add(domain)
                     domains.append(domain)
                     log_print(f"解析到白名单域名: {domain}")
-    except FileNotFoundError:
-        log_print(f"白名单文件不存在: {filepath}")
-        sys.exit(1)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"白名单文件不存在: {filepath}") from exc
 
     return domains
 
@@ -5229,8 +4867,7 @@ def load_config(config_path: str) -> dict:
         }
     """
     if not os.path.exists(config_path):
-        log_print(f"配置文件不存在: {config_path}")
-        sys.exit(1)
+        raise FileNotFoundError(f"配置文件不存在: {config_path}")
 
     ext = os.path.splitext(config_path)[1].lower()
 
@@ -5248,9 +4885,8 @@ def load_config(config_path: str) -> dict:
     elif ext in {".csv", ".xlsx", ".xls"}:
         try:
             import pandas as pd
-        except ImportError:
-            log_print("读取表格格式需要安装 pandas：pip install pandas openpyxl")
-            sys.exit(1)
+        except ImportError as exc:
+            raise ValueError("读取表格格式需要安装 pandas：pip install pandas openpyxl") from exc
 
         if ext == ".csv":
             df = pd.read_csv(config_path)
@@ -5262,8 +4898,9 @@ def load_config(config_path: str) -> dict:
 
         required = {"cf_api_email", "cf_api_key"}
         if not required.issubset(set(df.columns)):
-            log_print(f"表格缺少必要列 {required}，当前列: {list(df.columns)}")
-            sys.exit(1)
+            raise ValueError(
+                f"表格缺少必要列 {required}，当前列: {list(df.columns)}"
+            )
 
         accounts_dict: dict[str, dict[str, Any]] = {}
         for row_number, (_, row) in enumerate(df.iterrows(), start=2):
@@ -5298,8 +4935,7 @@ def load_config(config_path: str) -> dict:
         return {"accounts": accounts_dict}
 
     else:
-        log_print(f"不支持的配置文件格式: {ext}")
-        sys.exit(1)
+        raise ValueError(f"不支持的配置文件格式: {ext}")
 
 
 def get_cf_accounts(config_path: str) -> list[dict]:
@@ -5387,881 +5023,29 @@ def get_cf_accounts(config_path: str) -> list[dict]:
     return accounts
 
 
-def load_cf_globals(config_path: str) -> dict:
-    """读取 Cloudflare 配置中的全局默认值(仅 JSON 格式支持)。
 
-    兼容旧 cf_config.json 的顶层字段,供域名修复流程复用:
-        default_forward_email / ssl_mode / security_mode
 
-    表格(csv/xlsx)没有顶层全局字段,返回空 dict。
-    """
-    ext = os.path.splitext(config_path)[1].lower()
-    if ext != ".json" or not os.path.exists(config_path):
-        return {}
-    try:
-        with open(config_path, "r", encoding="utf-8") as file_obj:
-            data = json.load(file_obj) or {}
-    except Exception:  # noqa: BLE001 - 读取失败按无全局配置处理
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    result: dict = {}
-    for key in ("default_forward_email", "ssl_mode", "security_mode"):
-        value = data.get(key)
-        if value not in (None, ""):
-            result[key] = value
-    return result
 
 
-def load_provision_table(path: str) -> dict[str, dict[str, str]]:
-    """读取 --provision 的域名表格(兼容旧 cf_domains 格式)。
 
-    支持 csv/xlsx(列: domain,ip,forward,security,ssl,Note)与 conf/txt
-    (每行第一个 token 视为域名)。返回 domain -> {ip,forward,security,ssl}。
-    """
-    result: dict[str, dict[str, str]] = {}
-    if not path or not os.path.exists(path):
-        return result
-    ext = os.path.splitext(path)[1].lower()
-    rows: list[dict] = []
-    if ext == ".csv":
-        import csv
 
-        with open(path, "r", newline="", encoding="utf-8-sig") as file_obj:
-            rows = [dict(row) for row in csv.DictReader(file_obj)]
-    elif ext in {".xlsx", ".xls"}:
-        try:
-            import pandas as pd
-        except ImportError:
-            log_print("读取 Excel 表格需要安装 pandas：pip install pandas openpyxl")
-            sys.exit(1)
-        frame = pd.read_excel(path, keep_default_na=False)
-        rows = [
-            {str(k).strip().lower(): v for k, v in row.items()}
-            for row in frame.to_dict(orient="records")
-        ]
-    else:
-        with open(path, "r", encoding="utf-8-sig") as file_obj:
-            for raw in file_obj:
-                line = raw.strip()
-                if not line or line.startswith("#"):
-                    continue
-                domain = (
-                    (get_main_domain_name_from_str(line.split()[0]) or line.split()[0])
-                    .strip()
-                    .lower()
-                )
-                if domain:
-                    result.setdefault(
-                        domain,
-                        {"ip": "", "forward": "", "security": "", "ssl": ""},
-                    )
-        return result
 
-    for row in rows:
-        lowered = {
-            str(k).strip().lower(): ("" if v is None else str(v).strip())
-            for k, v in row.items()
-        }
-        domain = (
-            (
-                get_main_domain_name_from_str(lowered.get("domain", ""))
-                or lowered.get("domain", "")
-            )
-            .strip()
-            .lower()
-        )
-        if not domain:
-            continue
-        result[domain] = {
-            "ip": lowered.get("ip", ""),
-            "forward": lowered.get("forward", ""),
-            "security": lowered.get("security", ""),
-            "ssl": lowered.get("ssl", ""),
-        }
-    return result
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Cloudflare DNS 批量修改/查询/清理工具",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-        Note: 更多示例查看Readme.md文档,这里仅列出简单用法.
-        Examples:
 
-        # 查询某个域名
-        python cloudflare_dns_tool.py  --find-domain domain.com  --json # -s选项默认可以指定账户名(缩写),不使用-s则全部账号中查找.
 
-        # 为cf00这个cf账号中的domain.com域名添加dns记录,@表示主域名domain.com本身
-        python cloudflare_dns_tool.py -s cf00  -z domain.com  --add-record  "@:auto:23.23.23.23" # -z选项指定域名,record参数指定三级域名段即可
 
-        # 指定cf账号配置文件
-        python cloudflare_dns_tool.py -C $deploy_configs/cf_config.csv # ....其他参数
 
-        # IPv4：自动选择 A 记录
-        python cloudflare_dns_tool.py --new-ip 1.2.3.4 --dry-run
 
-        # IPv6：自动选择 AAAA 记录
-        python cloudflare_dns_tool.py --new-ip 2001:db8::1 --dry-run
 
-        # 只更新旧 IPv6 为指定新 IPv6
-        python cloudflare_dns_tool.py --old-ip 2001:db8::10 --new-ip 2001:db8::20
 
-        # IPv4 -> IPv6 迁移：为匹配旧 IPv4 的记录创建 AAAA，并删除旧 A
-        python cloudflare_dns_tool.py --old-ip 1.2.3.4 --new-ip 2001:db8::1 --dry-run
 
-        # 从指定账号中删除域名,域名及其dns记录都移除
-        python cloudflare_dns_tool.py  --delete-zone full -z domain.com -s cf00
 
-        # 删除域名下的所有dns记录,但保留域名在cf账号中.
-        python cloudflare_dns_tool.py  --delete-zone dns -z domain.com -s cf00
-
-        # 删除所有指向指定 IP 的 A/AAAA 记录
-        python cloudflare_dns_tool.py --delete-ip 1.2.3.4 --dry-run
-
-        # 失败清单与重跑：先导出失败/取消行，再仅重跑清单中的域名
-        python cloudflare_dns_tool.py --new-ip 1.2.3.4 --failed-output failures.csv
-        python cloudflare_dns_tool.py --new-ip 1.2.3.4 --resume-from failures.csv
-
-        # 经本地代理出口（mihomo 等），多代理轮转并故障切换
-        python cloudflare_dns_tool.py --new-ip 1.2.3.4 -P http://127.0.0.1:7897 --dry-run
-
-        # 更新 CNAME
-        python cloudflare_dns_tool.py --record-type CNAME --old-content old.example.com --new-content new.example.com
-
-        # 预览删除所有以 * 开头的通配符记录
-        python cloudflare_dns_tool.py --delete-wildcard --dry-run
-
-        # 只删除通配符 AAAA 记录
-        python cloudflare_dns_tool.py --delete-wildcard --record-type AAAA
-
-        # 保守模式：适合账号多、域名多或已有其他 Cloudflare API 任务同时运行的场景
-        python cloudflare_dns_tool.py --new-ip 1.2.3.4 --conservative --dry-run
-
-        # 自定义全局 API 调用间隔：本脚本进程内所有账号共享，0.5 表示最多约 2 次/秒
-        python cloudflare_dns_tool.py --new-ip 1.2.3.4 --request-interval 0.5
-
-        # 短选项等价写法
-        python cloudflare_dns_tool.py -n 1.2.3.4 -c -d
-        python cloudflare_dns_tool.py -D -c -d
-        
-        """,
-    )
-    parser.add_argument(
-        "-V", "--version", action="version", version=f"%(prog)s {VERSION}"
-    )
-
-    # 更新模式参数。保留 --new-ip/--old-ip 是为了兼容旧用法；
-    # 新增 --new-content/--old-content 使 CNAME 场景语义更准确。
-    parser.add_argument(
-        "-n",
-        "--new-ip",
-        "--new-content",
-        dest="new_content",
-        default=None,
-        help="新的 DNS 内容。IPv4/IPv6 可自动判断记录类型；CNAME 请配合 --record-type CNAME。",
-    )
-    parser.add_argument(
-        "-o",
-        "--old-ip",
-        "--old-content",
-        dest="old_content",
-        default=None,
-        help="旧 DNS 内容过滤器；只修改/删除内容完全匹配的记录。",
-    )
-
-    parser.add_argument(
-        "-w",
-        "--whitelist",
-        default=None,
-        help="域名/URL 白名单文件路径（每行一个）；只处理白名单匹配到的 zone。",
-    )
-    parser.add_argument(
-        "-z",
-        "--domain",
-        action="append",
-        default=None,
-        metavar="DOMAIN",
-        help="直接指定要处理的域名（可多次使用，例如 -z example.com -z www.example.com）。与 --whitelist 同时使用时取交集。",
-    )
-    parser.add_argument(
-        "-r",
-        "--record-type",
-        default="auto",
-        type=normalize_record_type_arg,
-        help="DNS 记录类型：auto/A/AAAA/CNAME/ALL。更新模式不支持 ALL；删除模式 auto 等同 ALL。默认 auto。",
-    )
-    parser.add_argument(
-        "-d",
-        "--dry-run",
-        action="store_true",
-        help="预览模式：只打印将执行的操作，不实际修改/删除。",
-    )
-    parser.add_argument(
-        "-N",
-        "--no-subdomains",
-        action="store_true",
-        help="白名单 + 更新模式下只修改 zone 根记录，不修改子域名记录。",
-    )
-
-    # 删除模式参数。
-    parser.add_argument(
-        "-D",
-        "--delete-wildcard",
-        "--delete-star-records",
-        action="store_true",
-        help="删除名称以 * 开头的 DNS 记录，例如 *.example.com；建议先加 --dry-run 预览。",
-    )
-    parser.add_argument(
-        "-x",
-        "--delete-ip",
-        default=None,
-        metavar="IP",
-        help="删除所有指向指定 IPv4/IPv6 的 A/AAAA 记录；建议先加 --dry-run 预览。",
-    )
-    parser.add_argument(
-        "--delete-zone",
-        choices=["dns", "full"],
-        default=None,
-        help="删除域名模式：dns=仅清空所有 DNS 记录（保留域名），full=清空记录后彻底删除域名。需配合 -z/--domain 或 -w 使用。",
-    )
-
-    # 新增：添加域名和 DNS 记录
-    parser.add_argument(
-        "--add-domain",
-        metavar="DOMAIN",
-        default=None,
-        help="在当前账号下添加新域名（zone）。例如：--add-domain example.com",
-    )
-    parser.add_argument(
-        "--add-record",
-        action="append",
-        default=None,
-        metavar="NAME:TYPE:CONTENT",
-        help="添加 DNS 记录（可多次使用）。格式支持 name:type:content、name-type-content、name space content。支持 auto 自动判断类型，例如 www:auto:1.2.3.4。默认启用 Cloudflare 代理。同名同类型记录幂等：内容一致则跳过，不一致则覆盖（A/AAAA/CNAME），不会产生重复或分叉。",
-    )
-    parser.add_argument(
-        "--no-proxied",
-        action="store_true",
-        help="添加记录时禁用 Cloudflare 代理（默认启用）。",
-    )
-    parser.add_argument(
-        "--ttl",
-        type=int,
-        default=1,
-        help="添加记录的 TTL（默认 1 = 自动）。",
-    )
-    parser.add_argument(
-        "--allow-multi-value",
-        action="store_true",
-        help="允许同名 A/AAAA 多值（同一主机名指向多个 IP）；默认关闭，同名只保留一条。CNAME 始终单值。",
-    )
-
-    # P0：备份导出与属性批量设置。
-    parser.add_argument(
-        "--export",
-        choices=["json", "bind"],
-        default=None,
-        metavar="FORMAT",
-        help="导出模式：将待处理 zone 的 DNS 记录导出为 json 或简化 bind 文件。需配合 --export-dir。",
-    )
-    parser.add_argument(
-        "--export-dir",
-        default=None,
-        metavar="DIR",
-        help="导出目录（默认 ./cf_export），按 <账号>/<域名>.json|bind 存放。",
-    )
-    parser.add_argument(
-        "--backup-dir",
-        default=None,
-        metavar="DIR",
-        help="变更前自动快照目录：正式执行（非 dry-run）前先全量备份待处理 zone，备份失败则中止变更。",
-    )
-    parser.add_argument(
-        "--set-proxied",
-        choices=["on", "off"],
-        default=None,
-        help="批量设置记录代理状态：on=启用橙云，off=关闭。内容保持不变，可与 --set-ttl 同用。",
-    )
-    parser.add_argument(
-        "--set-ttl",
-        type=int,
-        default=None,
-        metavar="N",
-        help="批量设置记录 TTL（1=自动）。内容保持不变，可与 --set-proxied 同用。",
-    )
-
-    # 并发与速度档位。-W/-A/-i 默认 None 表示“未显式指定”，由 --speed 档位填充；
-    # 显式指定的值优先（仍钳制在 1~20），档位只填未指定的项。
-    parser.add_argument(
-        "-W",
-        "--workers",
-        type=int,
-        default=None,
-        metavar="N",
-        help="单账号内 zone/域名并发数。不指定时按 --speed 取值（eco:2，最大 20）。",
-    )
-    parser.add_argument(
-        "-A",
-        "--account-workers",
-        type=int,
-        default=None,
-        metavar="N",
-        help="多账号并发数。不指定时按 --speed 取值（eco:3，最大 20）。",
-    )
-    parser.add_argument(
-        "--speed",
-        default=DEFAULT_SPEED,
-        choices=["eco", "balanced", "fast", "turbo"],
-        help=(
-            "速度档位（默认 eco 保守，尽量不触碰限流）:"
-            "eco=保守，balanced=略微偏快，fast=快速档，turbo=不额外限速。"
-            "显式指定的 -W/-A/-i 优先于档位。"
-        ),
-    )
-    parser.add_argument(
-        "-c",
-        "--conservative",
-        action="store_true",
-        help="保守限流模式（等价于 --speed eco，兼容旧用法）。",
-    )
-    parser.add_argument(
-        "-i",
-        "--request-interval",
-        type=float,
-        default=None,
-        metavar="SECONDS",
-        help=(
-            "相邻两次 Cloudflare API 请求的最小间隔；具体作用范围由 "
-            "--rate-limit-scope 控制；0 表示不额外限速。"
-        ),
-    )
-    parser.add_argument(
-        "-q",
-        "--rate-limit-scope",
-        default=DEFAULT_RATE_LIMIT_SCOPE,
-        choices=["account", "global"],
-        help=(
-            "--request-interval 的限速范围：account=每个账号独立限速；"
-            "global=整个脚本进程共享一个限速器。默认 account。"
-        ),
-    )
-    parser.add_argument(
-        "-R",
-        "--api-max-retries",
-        type=int,
-        default=DEFAULT_API_MAX_RETRIES,
-        metavar="N",
-        help="Cloudflare API 429/可重试状态码/网络临时错误的最大重试次数（默认 5）。",
-    )
-    parser.add_argument(
-        "-B",
-        "--api-retry-base-delay",
-        type=float,
-        default=DEFAULT_API_RETRY_BASE_DELAY,
-        metavar="SECONDS",
-        help="指数退避的初始等待秒数（默认 2.0）。",
-    )
-    parser.add_argument(
-        "-M",
-        "--api-retry-max-sleep",
-        type=float,
-        default=DEFAULT_API_RETRY_MAX_SLEEP,
-        metavar="SECONDS",
-        help="单次重试等待上限秒数（默认 300，匹配 Cloudflare 5 分钟限流窗口）。",
-    )
-    parser.add_argument(
-        "-P",
-        "--proxy",
-        action="append",
-        default=None,
-        metavar="URL",
-        help="出口代理，可多次使用（例如 -P http://127.0.0.1:7897）。仅支持 http/https；URL 中的账号口令只用于连接，不会写入日志。",
-    )
-    parser.add_argument(
-        "--proxy-file",
-        default=None,
-        metavar="PATH",
-        help="代理文件路径，每行一个代理 URL（# 注释忽略），与 -P 合并使用。",
-    )
-    parser.add_argument(
-        "--proxy-mode",
-        default=PROXY_DEFAULT_MODE,
-        choices=["round-robin", "sticky", "failover"],
-        help="多代理调度：round-robin 逐请求轮转（默认），sticky 每线程固定，failover 仅故障切换。",
-    )
-
-    # 日志 / 审计相关。
-    parser.add_argument(
-        "-L",
-        "--log-file",
-        default=None,
-        help="保存运行日志到指定文件，便于后期审计。默认不写日志文件。",
-    )
-    parser.add_argument(
-        "-G",
-        "--log-level",
-        default="INFO",
-        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
-        help="日志文件记录级别（默认 INFO）。",
-    )
-    parser.add_argument(
-        "--log-overwrite",
-        action="store_true",
-        help="覆盖已有日志文件。默认追加写入，避免误删历史审计记录。",
-    )
-
-    # 认证相关。
-    parser.add_argument("-t", "--token", default=None, help="Cloudflare API Token。")
-    parser.add_argument(
-        "-e", "--email", default=None, help="Cloudflare 账号邮箱（配合 --api-key）。"
-    )
-    parser.add_argument(
-        "-k",
-        "--key",
-        "--api-key",
-        dest="api_key",
-        default=None,
-        help="Cloudflare Global API Key。",
-    )
-    parser.add_argument(
-        "-C",
-        "--config",
-        default=CF_CONFIG_PATH,
-        help="账号配置文件路径（多账号）。命令行显式认证优先级高于配置文件。",
-    )
-
-    # 查询/辅助模式。
-    parser.add_argument(
-        "-f", "--find-domain", default=None, help="快速查找某个域名是否存在于账号中。"
-    )
-    parser.add_argument(
-        "--list-zones",
-        action="store_true",
-        help="列出所有账号下的 zone（域名），默认只看 active 状态；可用 --zones-output 导出 CSV。",
-    )
-    parser.add_argument(
-        "--zones-output",
-        default=None,
-        metavar="PATH",
-        help="--list-zones 的 CSV 输出路径（UTF-8-SIG，Excel 可直接打开）。缺省时打印到屏幕。",
-    )
-    parser.add_argument(
-        "--zone-status",
-        default="active",
-        choices=["active", "all"],
-        help="--list-zones 的 zone 状态过滤：active（默认，即正常/激活）或 all（全部）。",
-    )
-    parser.add_argument(
-        "--list-dns",
-        default=None,
-        metavar="ZONE",
-        help="列出指定 zone 的 DNS 记录（配合 --json 输出 JSON，否则打印表格）。",
-    )
-    parser.add_argument(
-        "--provision",
-        action="store_true",
-        help="域名配置模式：按表格对域名配置 DNS/邮箱转发/SSL/基础安全/加速。",
-    )
-    parser.add_argument(
-        "--provision-table",
-        default=None,
-        metavar="PATH",
-        help="--provision 的域名表格（domain,ip,forward,security,ssl,Note 或每行一个域名）。",
-    )
-    parser.add_argument(
-        "--provision-output",
-        default=None,
-        metavar="PATH",
-        help="--provision 结果 CSV 输出路径（UTF-8-SIG）。缺省打印到屏幕。",
-    )
-    parser.add_argument(
-        "--server-ip",
-        default="",
-        metavar="IP",
-        help="--provision 默认服务器 IP；无记录配置时生成 @ 与 www 两条 A/AAAA 记录。",
-    )
-    parser.add_argument(
-        "--forward-email",
-        default="",
-        help="--provision 默认邮箱转发目标地址（缺省取配置 default_forward_email）。",
-    )
-    parser.add_argument(
-        "--ssl-mode",
-        default=None,
-        choices=["flexible", "full", "strict", "off"],
-        help="--provision 的 SSL 模式（缺省取配置 ssl_mode）。",
-    )
-    parser.add_argument(
-        "--security",
-        action="store_true",
-        dest="security",
-        default=None,
-        help="--provision 启用基础安全设置（always_use_https/browser_check/security_level）。",
-    )
-    parser.add_argument(
-        "--no-security",
-        action="store_false",
-        dest="security",
-        help="--provision 不修改基础安全设置。",
-    )
-    parser.add_argument(
-        "--optimize",
-        action="store_true",
-        dest="optimize",
-        default=None,
-        help="--provision 启用免费加速增益（默认开启）。",
-    )
-    parser.add_argument(
-        "--no-optimize",
-        action="store_false",
-        dest="optimize",
-        help="--provision 不修改加速设置。",
-    )
-    parser.add_argument(
-        "--no-dns", action="store_true", help="--provision 不添加 DNS 记录。"
-    )
-    parser.add_argument(
-        "--no-email", action="store_true", help="--provision 不配置邮箱转发。"
-    )
-    parser.add_argument(
-        "--no-ssl", action="store_true", help="--provision 不设置 SSL 模式。"
-    )
-    parser.add_argument(
-        "--no-activation", action="store_true", help="--provision 不等待 zone 激活。"
-    )
-    parser.add_argument(
-        "--create-zone",
-        action="store_true",
-        help="--provision 时若账号中不存在该 zone 则在首个账号创建。",
-    )
-    parser.add_argument(
-        "--activation-timeout",
-        type=float,
-        default=300.0,
-        help="--provision 等待 zone 激活的最长秒数（默认 300）。",
-    )
-    parser.add_argument(
-        "--activation-interval",
-        type=float,
-        default=5.0,
-        help="--provision 激活轮询间隔秒数（默认 5）。",
-    )
-    parser.add_argument(
-        "-l", "--list-accounts", action="store_true", help="列出所有可用账号。"
-    )
-    parser.add_argument(
-        "-s",
-        "--select-account",
-        nargs="?",
-        const=SELECT_ACCOUNT_INTERACTIVE,
-        default=None,
-        metavar="ACCOUNT",
-        help=(
-            "选择配置文件中的一个账号进行操作。"
-            "不带 ACCOUNT 时进入交互式选择；带 ACCOUNT 时按账号名/邮箱匹配，也支持数字索引。"
-        ),
-    )
-    parser.add_argument(
-        "-S",
-        "--show-secrets",
-        action="store_true",
-        help="列出账号时显示完整 token/key。默认隐藏敏感字段。",
-    )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        help="以 JSON 格式输出结果（目前主要用于 -f/--find-domain 与 --list-dns）。",
-    )
-    parser.add_argument(
-        "--quiet",
-        action="store_true",
-        help="把日志改道到 stderr，stdout 只保留 JSON/CSV 等机器可解析输出。",
-    )
-    parser.add_argument(
-        "--failed-output",
-        default=None,
-        metavar="PATH",
-        help="将失败/取消清单写入 CSV（UTF-8-SIG，含 account/zone/record/name/type/action/status/error 列），便于重跑补齐。默认不写文件。",
-    )
-    parser.add_argument(
-        "--retry-output",
-        default=None,
-        metavar="PATH",
-        help="将请求异常清单写入 CSV（UTF-8-SIG），含重试后成功的请求（account/zone/method/endpoint/kind/http_status/attempts/resolved/error），用于按账号/域名复盘。默认只打印范围统计与按状态码分段的聚合表。",
-    )
-    parser.add_argument(
-        "--resume-from",
-        default=None,
-        metavar="PATH",
-        help="从失败清单 CSV 重跑：仅处理清单中列出的域名；已完成项因内容一致会自动跳过，天然幂等。",
-    )
-
-    return parser.parse_args()
-
-
-def list_accounts(accounts: list[dict], show_secrets: bool = False) -> None:
-    """打印账号列表。默认脱敏显示密钥。"""
-    for i, account in enumerate(accounts, start=1):
-        name = account.get("name") or ""
-        email = account.get("email") or ""
-        token = mask_secret(account.get("token"), show=show_secrets)
-        key = mask_secret(account.get("key"), show=show_secrets)
-        auth_method = account.get("auth_method")
-        secret_text = f"token={token}" if auth_method == "token" else f"key={key}"
-        log_print(f"[{i}] {name}\t auth={auth_method}\t email={email}\t {secret_text}")
-
-
-def account_matches_selector(account: dict, selector: str) -> bool:
-    """判断账号是否匹配 -s/--select-account 给出的账号名或邮箱。"""
-    target = selector.strip().lower()
-    name = str(account.get("name") or "").strip().lower()
-    email = str(account.get("email") or "").strip().lower()
-    return target in {name, email}
-
-
-def select_account_by_selector(
-    accounts: list[dict], selector: str, show_secrets: bool = False
-) -> dict:
-    """
-    根据命令行传入的 selector 选择账号。
-
-    支持：
-    - 账号名：配置文件 accounts 下的 key。
-    - 邮箱：使用 cf_api_email 的账号可按邮箱匹配。
-    - 数字索引：与 list_accounts() 展示的序号一致，从 1 开始。
-    """
-    selector = selector.strip()
-    if not selector:
-        log_print("账号选择参数不能为空")
-        sys.exit(1)
-
-    matched_accounts = [
-        account for account in accounts if account_matches_selector(account, selector)
-    ]
-    if len(matched_accounts) == 1:
-        return matched_accounts[0]
-
-    if len(matched_accounts) > 1:
-        log_print(f"账号选择 {selector!r} 匹配到多个账号，请使用更精确的账号名或索引:")
-        list_accounts(matched_accounts, show_secrets=show_secrets)
-        sys.exit(1)
-
-    if selector.isdigit():
-        account_idx = int(selector)
-        if 1 <= account_idx <= len(accounts):
-            return accounts[account_idx - 1]
-
-    log_print(f"未找到账号: {selector}")
-    log_print("可用账号如下:")
-    list_accounts(accounts, show_secrets=show_secrets)
-    sys.exit(1)
-
-
-def choose_account_interactively(
-    accounts: list[dict], show_secrets: bool = False
-) -> dict:
-    """交互式选择账号，兼容旧的 -s 用法。"""
-    log_print("请选择一个账号:")
-    list_accounts(accounts, show_secrets=show_secrets)
-    try:
-        account_idx = int(input("请输入选择的账号索引: ").strip())
-        if account_idx < 1 or account_idx > len(accounts):
-            raise ValueError
-    except ValueError:
-        log_print("账号索引无效")
-        sys.exit(1)
-
-    return accounts[account_idx - 1]
-
-
-def build_accounts(args: argparse.Namespace) -> list[dict]:
-    """
-    根据优先级构建账号列表。
-
-    优先级：
-    1. 命令行 --token
-    2. 命令行 --email + --api-key
-    3. 配置文件 --config
-    """
-    if args.token:
-        return [
-            {
-                "name": "cli-token-account",
-                "auth_method": "token",
-                "token": args.token,
-                "email": None,
-                "key": None,
-            }
-        ]
-
-    if args.email and args.api_key:
-        return [
-            {
-                "name": args.email,
-                "auth_method": "key",
-                "token": None,
-                "email": args.email,
-                "key": args.api_key,
-            }
-        ]
-
-    # 配置文件模式。args.config 有默认值，因此没有显式认证时默认走配置文件。
-    accounts = get_cf_accounts(args.config)
-    if not accounts:
-        log_print("配置文件中没有可用账号")
-        sys.exit(1)
-
-    log_print(f"从配置文件中读取账号: {args.config}")
-
-    if args.select_account is not None:
-        if args.select_account == SELECT_ACCOUNT_INTERACTIVE:
-            account = choose_account_interactively(
-                accounts, show_secrets=args.show_secrets
-            )
-        else:
-            account = select_account_by_selector(
-                accounts,
-                str(args.select_account),
-                show_secrets=args.show_secrets,
-            )
-
-        log_print(f"已选择账号: {account.get('name')}")
-        return [account]
-
-    return accounts
-
-
-def collect_account_zones(
-    account: dict,
-    args: argparse.Namespace,
-    stop_event: Event,
-    rate_limiter: Optional[ApiRateLimiter],
-    proxy_pool: Optional[ProxyPool] = None,
-) -> tuple[str, list[dict], str]:
-    """读取单个账号的 zone 列表并转换为 CSV 行。
-
-    Returns:
-        (account_name, rows, error_message)；error_message 为空表示读取成功。
-    """
-    name = account.get("name") or account.get("email") or "unknown"
-    try:
-        updater = CloudflareDNSUpdater(
-            auth_method=account["auth_method"],
-            api_token=account.get("token"),
-            api_email=account.get("email"),
-            api_key=account.get("key"),
-            max_workers=args.workers,
-            account_name=name,
-            stop_event=stop_event,
-            rate_limiter=get_account_rate_limiter(args, stop_event, rate_limiter),
-            api_max_retries=args.api_max_retries,
-            api_retry_base_delay=args.api_retry_base_delay,
-            api_retry_max_sleep=args.api_retry_max_sleep,
-            proxy_pool=proxy_pool,
-        )
-        zones = updater.get_all_zones()
-    except KeyboardInterrupt:
-        raise
-    except Exception as exc:
-        return name, [], str(exc)
-
-    rows: list[dict] = []
-    for zone in zones:
-        status = str(zone.get("status") or "")
-        if args.zone_status != "all" and status != args.zone_status:
-            continue
-        rows.append(
-            {
-                "account": name,
-                "name": zone.get("name", ""),
-                "status": status,
-                "zone_id": zone.get("id", ""),
-                "nameservers": ";".join(zone.get("name_servers") or []),
-            }
-        )
-    return name, rows, ""
-
-
-def run_list_zones_mode(
-    accounts: list[dict],
-    args: argparse.Namespace,
-    stop_event: Event,
-    rate_limiter: Optional[ApiRateLimiter],
-    proxy_pool: Optional[ProxyPool] = None,
-) -> int:
-    """并发读取所有账号的 zone 列表，按状态过滤，可导出 CSV。
-
-    退出码：0=全部账号读取成功，1=存在读取失败的账号。
-    """
-    account_total = len(accounts)
-    all_rows: list[dict] = []
-    errors: list[tuple[str, str]] = []
-    print_lock = Lock()
-
-    def _one(index: int, account: dict) -> tuple[str, list[dict], str]:
-        name = account.get("name") or account.get("email") or "unknown"
-        with print_lock:
-            log_print(
-                f"[ZONES] [{index}/{account_total}] 读取账号 {name} 的 zone 列表 ..."
-            )
-        return collect_account_zones(
-            account, args, stop_event, rate_limiter, proxy_pool
-        )
-
-    max_workers = max(1, int(args.account_workers or 1))
-    executor = ThreadPoolExecutor(max_workers=max_workers)
-    futures = {
-        executor.submit(_one, idx, account): account
-        for idx, account in enumerate(accounts, start=1)
-    }
-    try:
-        for future in as_completed(futures):
-            name, rows, err = future.result()
-            if err:
-                errors.append((name, err))
-                with print_lock:
-                    log_print(f"[ZONES] 账号 {name} 读取失败: {err}")
-            else:
-                all_rows.extend(rows)
-                with print_lock:
-                    log_print(
-                        f"[ZONES] 账号 {name}: {len(rows)} 个 zone（状态={args.zone_status}）"
-                    )
-    except KeyboardInterrupt:
-        # 中断时先广播停止信号，再取消排队任务；已开始的账号读取线程会在
-        # 下一次 stop_event 检查处尽快退出，随后向上抛出由主流程统一收尾。
-        stop_event.set()
-        cancel_pending_futures(futures)
-        executor.shutdown(wait=True, cancel_futures=True)
-        log_print("[ZONES] 已中断，停止读取 zone。", level=logging.WARNING)
-        raise
-    finally:
-        executor.shutdown(wait=True)
-
-    if args.zones_output and not stop_event.is_set():
-        write_zones_csv(args.zones_output, all_rows)
-        log_print(f"[ZONES] 已写入 CSV: {args.zones_output}（{len(all_rows)} 行）")
-    else:
-        log_print("account\tname\tstatus\tzone_id\tnameservers")
-        for row in all_rows:
-            log_print(
-                f"{row['account']}\t{row['name']}\t{row['status']}\t"
-                f"{row['zone_id']}\t{row['nameservers']}"
-            )
-
-    log_print(
-        f"[ZONES] 汇总: 账号 {account_total} 个，成功 "
-        f"{account_total - len(errors)}，失败 {len(errors)}，"
-        f"zone {len(all_rows)} 个（状态={args.zone_status}）。"
-    )
-    return 1 if errors else 0
 
 
 @dataclass
 class ZoneProvisionOptions:
-    """单个 zone 的配置选项（供 --provision 与外部编排复用）。"""
+    """单个 zone 的配置选项（供 provision 编排复用）。"""
 
     records: list[dict] = field(default_factory=list)
     forward_email: str = ""
@@ -6453,1080 +5237,28 @@ def build_records_for_domain(
     ]
 
 
-def run_provision_mode(
-    accounts: list[dict],
-    args: argparse.Namespace,
-    stop_event: Event,
-    rate_limiter: Optional[ApiRateLimiter],
-    proxy_pool: Optional[ProxyPool] = None,
-) -> int:
-    """域名配置模式:对表格中的域名配置 DNS/邮箱/SSL/安全/加速。
 
-    先在各账号中定位 zone(未找到且 --create-zone 时在首个账号创建),再逐项配置。
-    退出码:0=全部成功,1=存在失败或未找到的域名。
-    """
-    table = load_provision_table(args.provision_table)
-    if not table:
-        log_print(f"--provision 表格为空或不存在: {args.provision_table}")
-        return 1
 
-    globals_ = load_cf_globals(args.config)
-    forward_default = args.forward_email or str(
-        globals_.get("default_forward_email") or ""
-    )
-    ssl_default = args.ssl_mode or str(globals_.get("ssl_mode") or "")
-    security_default = bool(globals_.get("security_mode", 0))
-    do_security = security_default if args.security is None else bool(args.security)
-    do_optimize = True if args.optimize is None else bool(args.optimize)
 
-    print_lock = Lock()
 
-    def _make_updater(account: dict) -> CloudflareDNSUpdater:
-        name = account.get("name") or account.get("email") or "unknown"
-        return CloudflareDNSUpdater(
-            auth_method=account["auth_method"],
-            api_token=account.get("token"),
-            api_email=account.get("email"),
-            api_key=account.get("key"),
-            max_workers=args.workers,
-            account_name=name,
-            rate_limiter=get_account_rate_limiter(args, stop_event, rate_limiter),
-            api_max_retries=args.api_max_retries,
-            api_retry_base_delay=args.api_retry_base_delay,
-            api_retry_max_sleep=args.api_retry_max_sleep,
-            proxy_pool=proxy_pool,
-        )
 
-    # 建立 zone -> 账号 映射(每账号只拉一次 zone 列表)
-    updaters: dict[str, CloudflareDNSUpdater] = {}
-    zone_owner: dict[str, tuple[dict, dict]] = {}
-    for account in accounts:
-        updater = _make_updater(account)
-        name = updater.account_name
-        updaters[name] = updater
-        try:
-            zones = updater.get_all_zones()
-        except Exception as exc:  # noqa: BLE001
-            with print_lock:
-                log_print(f"[PROVISION] 账号 {name} 读取 zone 失败: {exc}")
-            continue
-        for zone in zones:
-            zone_name = str(zone.get("name", "")).lower()
-            if zone_name and zone_name not in zone_owner:
-                zone_owner[zone_name] = (account, zone)
 
-    results: list[dict[str, str]] = []
-    for domain, row_cfg in table.items():
-        owner = zone_owner.get(domain)
-        zone_status = ""
-        if owner is None:
-            if not args.create_zone:
-                results.append(
-                    {
-                        "account": "",
-                        "domain": domain,
-                        "zone_id": "",
-                        "zone_status": "not-found",
-                        "activation": "skipped",
-                        "record_status": "skipped",
-                        "email_status": "skipped",
-                        "ssl_status": "skipped",
-                        "security_status": "skipped",
-                        "error": "账号中未找到该 zone（可用 --create-zone 新建）",
-                        "timestamp": utc_now_iso(),
-                    }
-                )
-                continue
-            first = accounts[0]
-            updater = updaters.get(
-                first.get("name") or first.get("email") or "unknown"
-            ) or _make_updater(first)
-            try:
-                created = updater.create_zone(domain)
-                zone = created.get("result", {}) or {}
-                owner = (first, zone)
-                zone_status = str(zone.get("status", "created"))
-            except Exception as exc:  # noqa: BLE001
-                results.append(
-                    {
-                        "account": updater.account_name,
-                        "domain": domain,
-                        "zone_id": "",
-                        "zone_status": "create-failed",
-                        "activation": "skipped",
-                        "record_status": "skipped",
-                        "email_status": "skipped",
-                        "ssl_status": "skipped",
-                        "security_status": "skipped",
-                        "error": f"创建 zone 失败: {exc}",
-                        "timestamp": utc_now_iso(),
-                    }
-                )
-                continue
 
-        owner_account, zone = owner
-        account_name = (
-            owner_account.get("name") or owner_account.get("email") or "unknown"
-        )
-        updater = updaters.get(account_name) or _make_updater(owner_account)
-        zone_id = str(zone.get("id", ""))
-        zone_name = str(zone.get("name") or domain)
-        if not zone_status:
-            zone_status = str(zone.get("status", ""))
 
-        effective_ip = args.server_ip or str(
-            owner_account.get("default_server_ip") or ""
-        )
-        records = build_records_for_domain(
-            domain,
-            table,
-            effective_ip,
-            not args.no_proxied,
-            args.ttl,
-        )
-        options = ZoneProvisionOptions(
-            records=records,
-            forward_email=row_cfg.get("forward") or forward_default,
-            ssl_mode=row_cfg.get("ssl") or ssl_default,
-            do_dns=not args.no_dns,
-            do_activation=not args.no_activation,
-            do_email=not args.no_email,
-            do_ssl=bool(row_cfg.get("ssl") or ssl_default) and not args.no_ssl,
-            do_security=do_security,
-            do_optimize=do_optimize,
-            activation_timeout=args.activation_timeout,
-            activation_interval=args.activation_interval,
-            allow_multi_value=args.allow_multi_value,
-        )
-        statuses = provision_zone(updater, zone_id, zone_name, domain, options)
-        record = {
-            "account": account_name,
-            "domain": domain,
-            "zone_id": zone_id,
-            "zone_status": zone_status,
-            "timestamp": utc_now_iso(),
-        }
-        record.update(statuses)
-        results.append(record)
-        with print_lock:
-            log_print(
-                f"[PROVISION] {domain}: zone={zone_status}, "
-                f"dns={record['record_status']}, email={record['email_status']}, "
-                f"ssl={record['ssl_status']}"
-            )
 
-    if args.provision_output:
-        write_provision_csv(args.provision_output, results)
-        log_print(
-            f"[PROVISION] 已写入 CSV: {args.provision_output}（{len(results)} 行）"
-        )
-    failed = sum(
-        1
-        for r in results
-        if r.get("error") or r.get("zone_status") in {"not-found", "create-failed"}
-    )
-    log_print(f"[PROVISION] 汇总: 域名 {len(results)} 个，失败/未找到 {failed} 个。")
-    return 1 if failed else 0
 
 
-def run_list_dns_mode(
-    accounts: list[dict],
-    args: argparse.Namespace,
-    stop_event: Event,
-    rate_limiter: Optional[ApiRateLimiter],
-    proxy_pool: Optional[ProxyPool] = None,
-) -> int:
-    """列出指定 zone 的 DNS 记录；支持 --json。退出码 0=成功，1=未找到或失败。"""
-    zone = (args.list_dns or "").strip()
-    target = (get_main_domain_name_from_str(zone) or zone).lower()
-    for account in accounts:
-        name = account.get("name") or account.get("email") or "unknown"
-        try:
-            updater = CloudflareDNSUpdater(
-                auth_method=account["auth_method"],
-                api_token=account.get("token"),
-                api_email=account.get("email"),
-                api_key=account.get("key"),
-                max_workers=args.workers,
-                account_name=name,
-                rate_limiter=get_account_rate_limiter(args, stop_event, rate_limiter),
-                api_max_retries=args.api_max_retries,
-                api_retry_base_delay=args.api_retry_base_delay,
-                api_retry_max_sleep=args.api_retry_max_sleep,
-                proxy_pool=proxy_pool,
-            )
-            found = updater.get_zone_by_name(target)
-            if not found:
-                continue
-            zone_id = found.get("id")
-            if not isinstance(zone_id, str) or not zone_id:
-                log_print(f"[DNS] 账号 {name} 的 zone {target} 缺少有效 zone_id")
-                continue
-            records = updater.get_dns_records(zone_id, record_type=None)
-        except Exception as exc:  # noqa: BLE001
-            log_print(f"[DNS] 账号 {name} 查询 {target} 失败: {exc}")
-            continue
-        if args.json:
-            import json
 
-            print(
-                json.dumps(
-                    {
-                        "account": name,
-                        "zone": target,
-                        "zone_id": zone_id,
-                        "records": records,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                )
-            )
-        else:
-            log_print(f"[DNS] 账号 {name}, zone={target}, 记录数={len(records)}")
-            for record in records:
-                prox = " (proxied)" if record.get("proxied") else ""
-                log_print(
-                    f"  {str(record.get('type', '')):6} "
-                    f"{str(record.get('name', '')):<32} -> "
-                    f"{record.get('content', '')}{prox}"
-                )
-        return 0
-    log_print(f"[DNS] 未在账号中找到 zone: {target}")
-    return 1
 
 
-def run_find_mode(
-    accounts: list[dict],
-    domain: str,
-    account_workers: int,
-    zone_workers: int,
-    stop_event: Event,
-    rate_limiter: Optional[ApiRateLimiter],
-    args: argparse.Namespace,
-    proxy_pool: Optional[ProxyPool] = None,
-) -> int:
-    """并发检查某个域名/zone 是否存在于多个账号中。"""
-    print_lock = Lock()
-    target_domain = get_main_domain_name_from_str(domain) or domain.strip().lower()
-    account_total = len(accounts)
 
-    def _find_one(account: dict, account_index: int) -> tuple[str, bool, str, dict]:
-        """返回账号名、是否存在、错误信息和含账号上下文的查询详情。"""
-        name = account.get("name") or account.get("email") or "unknown"
-        email = account.get("email") or ""
-        identity = format_account_identity(account, account_index, account_total)
-        started_at = time.monotonic()
-        with print_lock:
-            log_print(f"[CHECK] {identity}, domain={target_domain}")
-        try:
-            account_rate_limiter = get_account_rate_limiter(
-                args,
-                stop_event,
-                rate_limiter,
-            )
-            updater = CloudflareDNSUpdater(
-                auth_method=account["auth_method"],
-                api_token=account.get("token"),
-                api_email=account.get("email"),
-                api_key=account.get("key"),
-                max_workers=zone_workers,
-                print_lock=print_lock,
-                stop_event=stop_event,
-                account_name=name,
-                rate_limiter=account_rate_limiter,
-                api_max_retries=args.api_max_retries,
-                api_retry_base_delay=args.api_retry_base_delay,
-                api_retry_max_sleep=args.api_retry_max_sleep,
-                proxy_pool=proxy_pool,
-            )
-            exists = updater.zone_exists(target_domain)
-            zone_info = {}
-            detail_warnings: list[str] = []
-            if exists:
-                # 尝试获取 zone 详细信息（记录数等）
-                try:
-                    all_zones = updater.get_all_zones()
-                    for z in all_zones:
-                        if z.get("name", "").lower() == target_domain:
-                            zone_id = z.get("id")
-                            if not isinstance(zone_id, str) or not zone_id:
-                                continue
-                            zone_info = {
-                                "zone_id": zone_id,
-                                "name": z.get("name"),
-                                "status": z.get("status"),
-                                "name_servers": z.get("name_servers", []),
-                            }
-                            try:
-                                records = updater.get_dns_records(
-                                    zone_id, record_type="ALL"
-                                )
-                                zone_info["record_count"] = len(records)
-                                # 收集记录摘要（前 10 条）
-                                record_list = []
-                                for r in records[:10]:
-                                    record_list.append(
-                                        {
-                                            "type": r.get("type"),
-                                            "name": r.get("name"),
-                                            "content": r.get("content"),
-                                            "proxied": r.get("proxied", False),
-                                        }
-                                    )
-                                zone_info["records"] = record_list
-                                if len(records) > 10:
-                                    zone_info["records_truncated"] = True
-                            except Exception as exc:
-                                zone_info["record_count"] = "?"
-                                detail_warnings.append(f"读取 DNS 记录详情失败: {exc}")
-                            break
-                except Exception as exc:
-                    detail_warnings.append(f"读取 zone 详情失败: {exc}")
-            return (
-                name,
-                exists,
-                "",
-                {
-                    "email": email,
-                    "identity": identity,
-                    "elapsed": time.monotonic() - started_at,
-                    "detail_warnings": detail_warnings,
-                    "zone_info": zone_info,
-                },
-            )
-        except KeyboardInterrupt:
-            return (
-                name,
-                False,
-                "interrupted",
-                {
-                    "email": email,
-                    "identity": identity,
-                    "elapsed": time.monotonic() - started_at,
-                },
-            )
-        except Exception as exc:
-            return (
-                name,
-                False,
-                str(exc),
-                {
-                    "email": email,
-                    "identity": identity,
-                    "elapsed": time.monotonic() - started_at,
-                },
-            )
 
-    log_print(f"快速查找域名: {target_domain}，账号数: {len(accounts)}")
-    found_results: list[dict] = []
 
-    executor = ThreadPoolExecutor(max_workers=max(1, account_workers))
-    pending: set[Future[Any]] = set()
-    try:
-        pending = {
-            executor.submit(_find_one, account, account_index)
-            for account_index, account in enumerate(accounts, start=1)
-        }
-        while pending and not stop_event.is_set():
-            done, pending = wait(
-                pending,
-                timeout=0.5,
-                return_when=FIRST_COMPLETED,
-            )
-            if not done:
-                continue
 
-            for future in done:
-                name, exists, err, extra = future.result()
-                identity = extra.get("identity") or f"name={name}"
-                elapsed = float(extra.get("elapsed", 0.0))
-                if err:
-                    if err == "interrupted":
-                        continue
-                    log_print(
-                        f"[ERR] {identity}, domain={target_domain}, "
-                        f"elapsed={elapsed:.2f}s: {err}"
-                    )
-                    continue
-                for warning in extra.get("detail_warnings", []):
-                    log_print(
-                        f"[WARN] {identity}, domain={target_domain}, "
-                        f"elapsed={elapsed:.2f}s: {warning}"
-                    )
-                if exists:
-                    zone_info = extra.get("zone_info", {})
-                    email = extra.get("email", "")
-                    result = {
-                        "name": name,
-                        "email": email,
-                        "zone_info": zone_info,
-                    }
-                    found_results.append(result)
 
-                    # 打印详细信息
-                    rec_count = zone_info.get("record_count", "?")
-                    ns_preview = ""
-                    if zone_info.get("name_servers"):
-                        ns_preview = f" NS={zone_info['name_servers'][0]}"
-                    log_print(
-                        f"[FOUND] {identity}, domain={target_domain}, "
-                        f"records={rec_count}{ns_preview}, elapsed={elapsed:.2f}s"
-                    )
-                else:
-                    log_print(
-                        f"[MISS] {identity}, domain={target_domain}, "
-                        f"elapsed={elapsed:.2f}s"
-                    )
-    except KeyboardInterrupt:
-        stop_event.set()
-        log_print("\n[INTERRUPT] 收到 Ctrl+C，正在停止查询...")
-    finally:
-        if stop_event.is_set():
-            cancel_pending_futures(pending)
-        executor.shutdown(
-            wait=not stop_event.is_set(), cancel_futures=bool(stop_event.is_set())
-        )
 
-    if stop_event.is_set():
-        return 130
 
-    log_print("\n查询结果:")
-    if found_results:
-        if args.json:
-            import json
 
-            output = {
-                "domain": target_domain,
-                "found": len(found_results),
-                "results": [],
-            }
-            for r in found_results:
-                item = {
-                    "account": r["name"],
-                    "email": r.get("email") or None,
-                    "zone": r.get("zone_info", {}),
-                }
-                output["results"].append(item)
-            print(json.dumps(output, ensure_ascii=False, indent=2))
-        else:
-            for r in found_results:
-                name = r["name"]
-                email = r.get("email", "")
-                z = r.get("zone_info", {})
-                line = f"- {name}"
-                if email:
-                    line += f"  email={email}"
-                if z.get("zone_id"):
-                    line += f"  zone_id={z['zone_id']}"
-                if z.get("record_count") is not None:
-                    line += f"  records={z['record_count']}"
-                if z.get("status"):
-                    line += f"  status={z['status']}"
-                log_print(line)
-                # 打印记录摘要
-                recs = z.get("records", [])
-                if recs:
-                    for rec in recs[:5]:
-                        prox = " (proxied)" if rec.get("proxied") else ""
-                        log_print(
-                            f"    {rec['type']:5} {rec['name']:<30} -> {rec['content']}{prox}"
-                        )
-                    if len(recs) > 5 or z.get("records_truncated"):
-                        log_print(f"    ... ({z.get('record_count', '?')} total)")
-        return 0
-
-    if args.json:
-        import json
-
-        print(
-            json.dumps(
-                {"domain": target_domain, "found": 0, "results": []}, ensure_ascii=False
-            )
-        )
-    else:
-        log_print("- 未在任何账号中找到")
-    return 2
-
-
-def run_operation_for_account(
-    account: dict,
-    account_index: int,
-    account_total: int,
-    args: argparse.Namespace,
-    whitelist: Optional[list[str]],
-    print_lock: Lock,
-    stop_event: Event,
-    rate_limiter: Optional[ApiRateLimiter],
-    proxy_pool: Optional[ProxyPool] = None,
-) -> AccountOutcome:
-    """在单个账号中执行更新或删除操作。
-
-    返回账号级结果对象（含失败清单行、请求异常行与 zone 统计）。
-    成功判定：无 errors 且无 cancelled；中断返回 interrupted，由主循环汇总。
-    请求异常行包含“重试后成功”的历史错误，用于大批量账号复盘。
-    """
-    name = account.get("name") or account.get("email") or "unknown"
-    updater: Optional[CloudflareDNSUpdater] = None
-    try:
-        account_rate_limiter = get_account_rate_limiter(
-            args,
-            stop_event,
-            rate_limiter,
-        )
-        resume_entries = getattr(args, "_resume_entries", None)
-        resume_zones = resume_filter_for_account(resume_entries, name)
-        # 传递命令行直接指定的域名（--domain）
-        explicit_domains = getattr(args, "domain", None)
-        updater = CloudflareDNSUpdater(
-            auth_method=account["auth_method"],
-            api_token=account.get("token"),
-            api_email=account.get("email"),
-            api_key=account.get("key"),
-            max_workers=args.workers,
-            print_lock=print_lock,
-            stop_event=stop_event,
-            account_name=name,
-            rate_limiter=account_rate_limiter,
-            api_max_retries=args.api_max_retries,
-            api_retry_base_delay=args.api_retry_base_delay,
-            api_retry_max_sleep=args.api_retry_max_sleep,
-            explicit_domains=explicit_domains,
-            proxy_pool=proxy_pool,
-        )
-        updater._safe_print(
-            f"\n=== [账号 {account_index}/{account_total}] 开始处理账号: {name} ==="
-        )
-
-        # 传递 --domain 指定的域名列表
-        explicit_domains = getattr(args, "domain", None)
-        backup_dir = getattr(args, "backup_dir", None)
-        mutating = bool(
-            args.delete_wildcard
-            or args.delete_ip
-            or args.delete_zone
-            or args.add_domain
-            or args.add_record
-            or args.new_content
-            or args.set_proxied is not None
-            or args.set_ttl is not None
-        )
-        if backup_dir and mutating and not args.dry_run:
-            backup_ok, backup_msg = updater.batch_backup(
-                backup_dir,
-                whitelist=whitelist,
-                explicit_domains=explicit_domains,
-                resume_zones=resume_zones,
-            )
-            if not backup_ok:
-                return AccountOutcome(
-                    name=name,
-                    ok=False,
-                    error=backup_msg,
-                    failure_rows=[
-                        {
-                            "account": name,
-                            "zone": "",
-                            "record_id": "",
-                            "name": "",
-                            "type": "ZONE",
-                            "old_content": "",
-                            "new_content": "",
-                            "action": "backup",
-                            "status": "error",
-                            "attempts": 1,
-                            "error": backup_msg,
-                            "timestamp": utc_now_iso(),
-                        }
-                    ],
-                    anomaly_rows=updater.request_anomalies(),
-                )
-        if args.delete_wildcard:
-            batch_result = updater.batch_delete_wildcard(
-                whitelist=whitelist,
-                record_type=args.record_type,
-                old_content=args.old_content,
-                dry_run=args.dry_run,
-                explicit_domains=explicit_domains,
-                resume_zones=resume_zones,
-            )
-        elif args.delete_ip:
-            batch_result = updater.batch_delete_ip(
-                delete_ip=args.delete_ip,
-                whitelist=whitelist,
-                record_type=args.record_type,
-                dry_run=args.dry_run,
-                include_subdomains=not args.no_subdomains,
-                explicit_domains=explicit_domains,
-                resume_zones=resume_zones,
-            )
-        elif args.delete_zone:
-            delete_completely = args.delete_zone == "full"
-            batch_result = updater.batch_delete_zone(
-                whitelist=whitelist,
-                dry_run=args.dry_run,
-                delete_zone_completely=delete_completely,
-                explicit_domains=explicit_domains,
-                resume_zones=resume_zones,
-            )
-        elif args.add_domain or args.add_record:
-            # 默认启用代理，除非用户显式使用 --no-proxied
-            use_proxied = not getattr(args, "no_proxied", False)
-
-            batch_result = updater.batch_add_domain_and_records(
-                add_domain=args.add_domain,
-                add_records=args.add_record,
-                proxied=use_proxied,
-                ttl=args.ttl,
-                dry_run=args.dry_run,
-                explicit_domains=explicit_domains,
-                resume_zones=resume_zones,
-                allow_multi_value=args.allow_multi_value,
-            )
-        elif args.export:
-            batch_result = updater.batch_export(
-                export_dir=args.export_dir or "./cf_export",
-                fmt=args.export,
-                whitelist=whitelist,
-                explicit_domains=explicit_domains,
-                resume_zones=resume_zones,
-            )
-        elif args.set_proxied is not None or args.set_ttl is not None:
-            batch_result = updater.batch_set_attrs(
-                set_proxied=(args.set_proxied == "on")
-                if args.set_proxied is not None
-                else None,
-                set_ttl=args.set_ttl,
-                whitelist=whitelist,
-                record_type=args.record_type,
-                old_content=args.old_content,
-                dry_run=args.dry_run,
-                include_subdomains=not args.no_subdomains,
-                explicit_domains=explicit_domains,
-                resume_zones=resume_zones,
-            )
-        else:
-            batch_result = updater.batch_update(
-                new_content=args.new_content,
-                old_content=args.old_content,
-                whitelist=whitelist,
-                record_type=args.record_type,
-                dry_run=args.dry_run,
-                include_subdomains=not args.no_subdomains,
-                explicit_domains=explicit_domains,
-                resume_zones=resume_zones,
-            )
-
-        failure_rows = failure_rows_for_results(name, batch_result.results)
-        zones_attempted, zones_ok, zones_failed, zones_cancelled = (
-            summarize_zone_outcomes(batch_result)
-        )
-        anomaly_rows = updater.request_anomalies()
-
-        if stop_event.is_set():
-            return AccountOutcome(
-                name=name,
-                ok=False,
-                error="interrupted",
-                failure_rows=failure_rows,
-                anomaly_rows=anomaly_rows,
-                zones_attempted=zones_attempted,
-                zones_succeeded=zones_ok,
-                zones_failed=zones_failed,
-                zones_cancelled=zones_cancelled,
-            )
-
-        stats = batch_result.stats
-        pending_count = stats.errors + stats.cancelled
-        if pending_count > 0:
-            return AccountOutcome(
-                name=name,
-                ok=False,
-                error=f"账号内存在 {stats.errors} 个错误、{stats.cancelled} 个取消",
-                failure_rows=failure_rows,
-                anomaly_rows=anomaly_rows,
-                zones_attempted=zones_attempted,
-                zones_succeeded=zones_ok,
-                zones_failed=zones_failed,
-                zones_cancelled=zones_cancelled,
-            )
-
-        return AccountOutcome(
-            name=name,
-            ok=True,
-            error="",
-            failure_rows=failure_rows,
-            anomaly_rows=anomaly_rows,
-            zones_attempted=zones_attempted,
-            zones_succeeded=zones_ok,
-            zones_failed=zones_failed,
-            zones_cancelled=zones_cancelled,
-        )
-    except KeyboardInterrupt:
-        return AccountOutcome(
-            name=name,
-            ok=False,
-            error="interrupted",
-            failure_rows=[
-                {
-                    "account": name,
-                    "zone": "",
-                    "record_id": "",
-                    "name": "",
-                    "type": "ZONE",
-                    "old_content": "",
-                    "new_content": "",
-                    "action": "batch",
-                    "status": "cancelled",
-                    "attempts": 1,
-                    "error": "账号任务被中断（zone 列表未知，需整账号重跑）",
-                    "timestamp": utc_now_iso(),
-                }
-            ],
-            anomaly_rows=updater.request_anomalies() if updater else [],
-        )
-    except Exception as exc:
-        # 账号级硬失败（如 zone 列表拉取失败）：zone 未知，记整账号哨兵行，
-        # 重跑时该账号全量执行，保证不遗漏。
-        return AccountOutcome(
-            name=name,
-            ok=False,
-            error=str(exc),
-            failure_rows=[
-                {
-                    "account": name,
-                    "zone": "",
-                    "record_id": "",
-                    "name": "",
-                    "type": "ZONE",
-                    "old_content": "",
-                    "new_content": "",
-                    "action": "fetch_zones",
-                    "status": "error",
-                    "attempts": 1,
-                    "error": f"账号级失败（需整账号重跑）: {exc}",
-                    "timestamp": utc_now_iso(),
-                }
-            ],
-            anomaly_rows=updater.request_anomalies() if updater else [],
-        )
-
-
-def resolve_speed_values(
-    speed: str,
-    workers: Optional[int],
-    account_workers: Optional[int],
-    request_interval: Optional[float],
-) -> tuple[int, int, float]:
-    """纯函数：按档位填充未显式指定的并发/间隔，返回 (workers, account_workers, interval)。
-
-    显式指定的值优先（仅做合法性校验，不按档位下调）。
-    """
-    preset = SPEED_PRESETS[speed]
-    resolved_workers = int(preset["workers"]) if workers is None else int(workers)
-    resolved_accounts = (
-        int(preset["account_workers"])
-        if account_workers is None
-        else int(account_workers)
-    )
-    resolved_interval = (
-        float(preset["request_interval"])
-        if request_interval is None
-        else float(request_interval)
-    )
-    return resolved_workers, resolved_accounts, resolved_interval
-
-
-def configure_rate_limit_args(args: argparse.Namespace) -> None:
-    """
-    配置速度档位、限流与 API 重试参数。
-
-    默认 --speed eco：尽量不触碰 Cloudflare 限流（每账号约 2 请求/秒）。
-    着急时用 --speed balanced/fast/turbo 提速；显式指定的 -W/-A/-i
-    优先于档位。fast/turbo 会明确提示 429 风险，失败项进清单重跑。
-    """
-    speed = args.speed
-    if args.conservative:
-        if speed != "eco":
-            log_print("--conservative 与 --speed 冲突，已按保守（eco）执行")
-        speed = "eco"
-        args.speed = "eco"
-    if speed not in SPEED_PRESETS:
-        log_print(f"--speed 仅支持 {sorted(SPEED_PRESETS)}")
-        sys.exit(1)
-
-    if args.request_interval is not None and args.request_interval < 0:
-        log_print("--request-interval 不能为负数")
-        sys.exit(1)
-    if args.workers is not None and args.workers < 1:
-        log_print("--workers 至少为 1")
-        sys.exit(1)
-    if args.account_workers is not None and args.account_workers < 1:
-        log_print("--account-workers 至少为 1")
-        sys.exit(1)
-
-    args.workers, args.account_workers, args.request_interval = resolve_speed_values(
-        speed, args.workers, args.account_workers, args.request_interval
-    )
-
-    if args.workers > HARD_MAX_WORKERS:
-        log_print(f"线程数过高，已自动调整为 {HARD_MAX_WORKERS}")
-        args.workers = HARD_MAX_WORKERS
-    if args.account_workers > HARD_MAX_WORKERS:
-        log_print(f"账号并发数过高，已自动调整为 {HARD_MAX_WORKERS}")
-        args.account_workers = HARD_MAX_WORKERS
-
-    if speed in {"fast", "turbo"}:
-        log_print(
-            f"速度档位 {speed}：请求密度高，触发 429/限流的概率明显上升；"
-            "失败与取消项会记入失败清单，请配合 --failed-output/--resume-from 重跑补齐。"
-        )
-    log_print(
-        f"速度档位: {speed}，account-workers={args.account_workers}，"
-        f"workers={args.workers}，request-interval={args.request_interval}s"
-    )
-
-    if args.api_max_retries < 0:
-        log_print("--api-max-retries 不能为负数")
-        sys.exit(1)
-    if args.api_retry_base_delay <= 0:
-        log_print("--api-retry-base-delay 必须大于 0")
-        sys.exit(1)
-    if args.api_retry_max_sleep <= 0:
-        log_print("--api-retry-max-sleep 必须大于 0")
-        sys.exit(1)
-
-
-def build_rate_limiter(
-    args: argparse.Namespace, stop_event: Event
-) -> Optional[ApiRateLimiter]:
-    """根据命令行参数构建 API 限速器。"""
-    if not args.request_interval or args.request_interval <= 0:
-        return None
-    return ApiRateLimiter(min_interval=args.request_interval, stop_event=stop_event)
-
-
-def build_shared_rate_limiter(
-    args: argparse.Namespace, stop_event: Event
-) -> Optional[ApiRateLimiter]:
-    """仅在 global 作用域下构建全进程共享限速器。"""
-    if args.rate_limit_scope != "global":
-        return None
-    return build_rate_limiter(args, stop_event)
-
-
-def get_account_rate_limiter(
-    args: argparse.Namespace,
-    stop_event: Event,
-    shared_rate_limiter: Optional[ApiRateLimiter],
-) -> Optional[ApiRateLimiter]:
-    """
-    为一个账号选择实际使用的限速器。
-
-    - global: 所有账号共享同一个限速器，最保守。
-    - account: 每个账号独立一个限速器，适合多个独立 Cloudflare 账号并行处理。
-    """
-    if not args.request_interval or args.request_interval <= 0:
-        return None
-    if args.rate_limit_scope == "global":
-        return shared_rate_limiter
-    return build_rate_limiter(args, stop_event)
-
-
-def build_proxy_pool(args: argparse.Namespace) -> Optional[ProxyPool]:
-    """根据 -P/--proxy 与 --proxy-file 构建全进程共享代理池，无配置返回 None。"""
-    urls: list[str] = []
-    if getattr(args, "proxy", None):
-        for raw in args.proxy:
-            try:
-                urls.append(validate_proxy_url(raw))
-            except ValueError as exc:
-                log_print(f"参数错误: {exc}")
-                sys.exit(1)
-    if getattr(args, "proxy_file", None):
-        urls.extend(load_proxy_file(args.proxy_file))
-    if not urls:
-        return None
-    try:
-        pool = ProxyPool(urls, mode=args.proxy_mode)
-    except ValueError as exc:
-        log_print(f"参数错误: {exc}")
-        sys.exit(1)
-    log_print(
-        f"出口代理已启用: 模式={pool.mode}，数量={len(pool.urls)}，"
-        f"列表={pool.sanitized_list()}"
-    )
-    return pool
-
-
-def validate_worker_args(args: argparse.Namespace) -> None:
-    """限制并发参数，避免误设过高导致 API 限流或本机资源耗尽。"""
-    if args.workers < 1:
-        log_print("--workers 至少为 1")
-        sys.exit(1)
-    if args.workers > 20:
-        log_print("线程数过高，已自动调整为 20")
-        args.workers = 20
-
-    if args.account_workers < 1:
-        log_print("--account-workers 至少为 1")
-        sys.exit(1)
-    if args.account_workers > 20:
-        log_print("账号并发数过高，已自动调整为 20")
-        args.account_workers = 20
-
-
-def validate_action_args(args: argparse.Namespace) -> None:
-    """校验运行模式参数，避免更新和删除模式同时触发。"""
-    if args.list_dns and (
-        args.find_domain
-        or args.new_content
-        or args.delete_wildcard
-        or args.delete_ip
-        or args.delete_zone
-        or args.export
-        or args.set_proxied is not None
-        or args.set_ttl is not None
-        or args.add_domain
-        or args.add_record
-        or args.list_zones
-        or args.provision
-    ):
-        log_print("--list-dns 不能与其他模式同时使用")
-        sys.exit(1)
-
-    if args.provision and not args.provision_table:
-        log_print("--provision 需要配合 --provision-table 指定域名表格")
-        sys.exit(1)
-    if args.provision and (
-        args.find_domain
-        or args.new_content
-        or args.delete_wildcard
-        or args.delete_ip
-        or args.delete_zone
-        or args.export
-        or args.set_proxied is not None
-        or args.set_ttl is not None
-        or args.add_domain
-        or args.add_record
-        or args.list_zones
-    ):
-        log_print("--provision 不能与其他更新/删除/添加/导出/查询模式同时使用")
-        sys.exit(1)
-
-    if args.list_zones and (
-        args.find_domain
-        or args.new_content
-        or args.delete_wildcard
-        or args.delete_ip
-        or args.delete_zone
-        or args.export
-        or args.set_proxied is not None
-        or args.set_ttl is not None
-        or args.add_domain
-        or args.add_record
-    ):
-        log_print("--list-zones 不能与其他更新/删除/添加/导出/设置模式同时使用")
-        sys.exit(1)
-
-    if args.find_domain and (
-        args.new_content
-        or args.delete_wildcard
-        or args.delete_ip
-        or args.delete_zone
-        or args.export
-        or args.set_proxied is not None
-        or args.set_ttl is not None
-    ):
-        log_print("--find-domain 查询模式不能与更新/删除/导出/设置模式同时使用")
-        sys.exit(1)
-
-    destructive_modes = [
-        bool(args.delete_wildcard),
-        bool(args.delete_ip),
-        bool(args.delete_zone),
-    ]
-    add_modes = [bool(args.add_domain), bool(args.add_record)]
-    new_modes = [
-        bool(args.new_content),
-        bool(args.export),
-        bool(args.set_proxied is not None or args.set_ttl is not None),
-    ]
-
-    if args.new_content and any(destructive_modes):
-        log_print("更新模式不能与删除模式同时使用")
-        sys.exit(1)
-
-    if any(destructive_modes) and any(add_modes):
-        log_print("删除模式不能与添加域名/记录模式同时使用")
-        sys.exit(1)
-
-    if sum(destructive_modes) > 1:
-        log_print("--delete-wildcard、--delete-ip 和 --delete-zone 不能同时使用")
-        sys.exit(1)
-
-    if sum(new_modes) > 1 or (
-        any(new_modes) and (any(destructive_modes) or any(add_modes))
-    ):
-        log_print(
-            "更新、导出、属性设置、删除、添加模式之间不能同时使用，"
-            "请分次执行（建议先 --export 备份）"
-        )
-        sys.exit(1)
-
-    if sum(add_modes) == 1 and not (args.add_domain or args.add_record):
-        log_print("--add-domain 和 --add-record 建议同时使用或至少提供一个")
-        # 不强制退出，允许单独使用
-
-    if args.delete_ip and args.old_content:
-        log_print(
-            "--delete-ip 已经指定要删除的 IP，不能再同时使用 --old-ip/--old-content"
-        )
-        sys.exit(1)
-
-    if args.set_ttl is not None and args.set_ttl < 1:
-        log_print("--set-ttl 必须为正整数（1=自动）")
-        sys.exit(1)
-
-    if args.export and not args.export_dir:
-        args.export_dir = "./cf_export"
-        log_print(f"未指定 --export-dir，默认使用 {args.export_dir}")
-
-    if args.new_content:
-        try:
-            # 提前校验一次，失败时无需启动线程。
-            final_type = resolve_update_record_type(
-                args.record_type, args.new_content, args.old_content
-            )
-            if is_ip_family_migration(args.old_content, args.new_content):
-                old_type = record_type_for_ip_version(
-                    get_ip_version(args.old_content) or 0
-                )
-                log_print(
-                    f"更新模式记录类型: {old_type}->{final_type} (跨 IP 类型迁移)"
-                )
-            else:
-                log_print(f"更新模式记录类型: {final_type}")
-        except ValueError as exc:
-            log_print(f"参数错误: {exc}")
-            sys.exit(1)
-
-    if args.delete_wildcard:
-        try:
-            final_type = resolve_delete_record_type(args.record_type)
-            log_print(f"删除通配符记录模式，记录类型: {final_type}")
-        except ValueError as exc:
-            log_print(f"参数错误: {exc}")
-            sys.exit(1)
-
-    if args.delete_ip:
-        try:
-            final_type = resolve_delete_ip_record_type(args.delete_ip, args.record_type)
-            log_print(
-                f"删除指定 IP 记录模式，记录类型: {final_type}, delete_ip={args.delete_ip}"
-            )
-        except ValueError as exc:
-            log_print(f"参数错误: {exc}")
-            sys.exit(1)
 
 
 def build_final_verdict(
@@ -7535,14 +5267,12 @@ def build_final_verdict(
     cancelled_accounts: int,
     failure_rows: list[dict[str, Any]],
     interrupted: bool,
-    failed_output: Optional[str],
-    prog: str,
 ) -> tuple[int, list[str]]:
-    """构建本次运行的最终结论（是否完美执行）。
+    """构建任务最终结论（退出码与展示行）。
 
     返回 (exit_code, 输出行)。判定标准：
     - 完美执行：无失败账号、无取消账号、无失败清单行、未被中断；
-    - 否则明确给出失败/取消统计、主要原因 Top5 与重跑命令。
+    - 否则明确给出失败/取消统计、主要原因 Top5 与处理提示。
     """
     error_rows = [
         row for row in failure_rows if str(row.get("status", "")) != "cancelled"
@@ -7570,20 +5300,10 @@ def build_final_verdict(
 
     rerun_hint: list[str] = []
     if retryable_errors or cancelled_rows:
-        if failed_output:
-            rerun_hint = [
-                f"失败清单: {failed_output}（共 {len(failure_rows)} 行）",
-                "建议重跑（其余参数保持本次不变）:",
-                f"{prog} --resume-from {failed_output}",
-            ]
-        else:
-            rerun_hint = [
-                "建议下次加 --failed-output <path> 生成清单后用 --resume-from 重跑。"
-            ]
+        rerun_hint = ["可重试失败与取消项可通过任务重跑补齐。"]
         if deterministic_errors:
-            prefix = "清单中另有" if failed_output else "其中另有"
             rerun_hint.append(
-                f"注意：{prefix} {len(deterministic_errors)} 条为确定性错误，"
+                f"注意：另有 {len(deterministic_errors)} 条为确定性错误，"
                 "重跑仍会失败，需先人工处理（见上方主要原因）。"
             )
     elif deterministic_errors:
@@ -7595,11 +5315,7 @@ def build_final_verdict(
         ]
 
     if retryable_errors or cancelled_rows:
-        verdict_tail = (
-            "重试未能挽救的条目见失败清单。"
-            if failed_output
-            else "重试未成功的条目请用 --failed-output 导出清单确认明细。"
-        )
+        verdict_tail = "可重试失败与取消项可通过任务重跑补齐，失败清单可在任务详情下载。"
     else:
         verdict_tail = "全部为确定性错误，需人工处理后再执行。"
 
@@ -7631,13 +5347,12 @@ def build_final_verdict(
     lines.extend(rerun_hint)
     return 1, lines
 
-
 def group_failure_causes(
     failure_rows: list[dict[str, Any]],
 ) -> tuple[Counter[tuple[str, str]], dict[tuple[str, str], list[str]]]:
     """按 (action, 错误摘要) 聚合失败原因，并保留最多 3 条定位样例。
 
-    聚合只用于 Top5 展示；完整明细仍以 --failed-output 的 CSV 为准。
+    聚合只用于 Top5 展示；完整明细见失败清单。
     """
     causes: Counter[tuple[str, str]] = Counter()
     samples: dict[tuple[str, str], list[str]] = {}
@@ -7671,589 +5386,3 @@ def verdict_cause_lines(
             line += f"；示例 {', '.join(examples)}"
         lines.append(line)
     return lines
-
-
-def run_accounts_fanout(
-    accounts: list[dict],
-    args: argparse.Namespace,
-    whitelist: Optional[list[str]],
-    print_lock: Lock,
-    stop_event: Event,
-    rate_limiter: Optional[ApiRateLimiter],
-    proxy_pool: Optional[ProxyPool] = None,
-) -> tuple[int, int, list[dict[str, Any]], int, list[dict[str, Any]], RunScopeStats]:
-    """账号级 fan-out：返回 (成功数, 失败数, 失败清单行, 取消账号数, 请求异常行, 范围统计)。
-
-    中断时未开始的账号 future 会被取消并计数为取消，不计入失败；
-    已返回 failure_rows 的账号（即使中断）仍会保留其清单行，保证可重跑。
-    请求异常行包含重试后成功的历史错误，不影响成功/失败判定。
-    范围统计中的域名成功数按最终状态计：重试后成功也计入成功。
-    """
-    success = 0
-    failed = 0
-    cancelled_accounts = 0
-    failure_rows: list[dict[str, Any]] = []
-    anomaly_rows: list[dict[str, Any]] = []
-    account_total = len(accounts)
-    scope = RunScopeStats(accounts_total=account_total)
-
-    def absorb(outcome: AccountOutcome) -> None:
-        """回收单账号结果，累加失败清单、请求异常与 zone 统计。"""
-        failure_rows.extend(outcome.failure_rows)
-        anomaly_rows.extend(outcome.anomaly_rows)
-        scope.zones_attempted += outcome.zones_attempted
-        scope.zones_succeeded += outcome.zones_succeeded
-        scope.zones_failed += outcome.zones_failed
-        scope.zones_cancelled += outcome.zones_cancelled
-
-    executor = ThreadPoolExecutor(max_workers=args.account_workers)
-    future_to_account: dict[Future[Any], dict] = {}
-    pending: set[Future[Any]] = set()
-    try:
-        for account_index, account in enumerate(accounts, start=1):
-            future = executor.submit(
-                run_operation_for_account,
-                account,
-                account_index,
-                account_total,
-                args,
-                whitelist,
-                print_lock,
-                stop_event,
-                rate_limiter,
-                proxy_pool,
-            )
-            future_to_account[future] = account
-        pending = set(future_to_account)
-
-        while pending and not stop_event.is_set():
-            done, pending = wait(
-                pending,
-                timeout=0.5,
-                return_when=FIRST_COMPLETED,
-            )
-            if not done:
-                continue
-
-            for future in done:
-                outcome = future.result()
-                absorb(outcome)
-                if outcome.ok:
-                    success += 1
-                    scope.accounts_ok += 1
-                    log_print(f"[ACCOUNT-OK] {outcome.name}")
-                elif outcome.error == "interrupted":
-                    scope.accounts_cancelled += 1
-                else:
-                    failed += 1
-                    scope.accounts_failed += 1
-                    log_print(f"[ACCOUNT-ERR] {outcome.name}: {outcome.error}")
-    except KeyboardInterrupt:
-        stop_event.set()
-        log_print("\n[INTERRUPT] 收到 Ctrl+C，正在终止所有线程...")
-    finally:
-        if stop_event.is_set():
-            cancel_pending_futures(pending)
-            for future in pending:
-                account = future_to_account.get(future, {})
-                name = account.get("name") or account.get("email") or "unknown"
-                if not future.done() or future.cancelled():
-                    cancelled_accounts += 1
-                    scope.accounts_cancelled += 1
-                    log_print(f"[ACCOUNT-CANCELLED] {name} 未执行（任务被取消）")
-                else:
-                    try:
-                        outcome = future.result()
-                        absorb(outcome)
-                        if outcome.ok:
-                            success += 1
-                            scope.accounts_ok += 1
-                            log_print(f"[ACCOUNT-OK] {outcome.name}")
-                        elif outcome.error == "interrupted":
-                            scope.accounts_cancelled += 1
-                        else:
-                            failed += 1
-                            scope.accounts_failed += 1
-                            log_print(f"[ACCOUNT-ERR] {outcome.name}: {outcome.error}")
-                    except Exception as exc:
-                        failed += 1
-                        scope.accounts_failed += 1
-                        log_print(f"[ACCOUNT-ERR] {name}: {exc}")
-        executor.shutdown(
-            wait=not stop_event.is_set(), cancel_futures=bool(stop_event.is_set())
-        )
-
-    return (
-        success,
-        failed,
-        failure_rows,
-        cancelled_accounts,
-        anomaly_rows,
-        scope,
-    )
-
-
-def write_failure_report(
-    args: argparse.Namespace, failure_rows: list[dict[str, Any]]
-) -> None:
-    """按 --failed-output 写失败清单；无清单时给出准确的重跑提示。"""
-    if not failure_rows:
-        return
-    error_count = sum(1 for row in failure_rows if row.get("status") != "cancelled")
-    cancelled_count = len(failure_rows) - error_count
-    breakdown = f"失败 {error_count} / 取消 {cancelled_count}"
-    if args.failed_output:
-        write_failure_csv(args.failed_output, failure_rows)
-        log_print(
-            f"\n失败清单已写入: {args.failed_output}"
-            f"（共 {len(failure_rows)} 行，{breakdown}），"
-            "可用 --resume-from 重跑；确定性错误重跑仍会失败，需先人工处理。"
-        )
-    else:
-        log_print(
-            f"\n本次有 {len(failure_rows)} 条未完成（{breakdown}），未落盘失败清单；"
-            "加 --failed-output <path> 可导出明细（含 zone/name），"
-            "便于人工确认或按清单重跑。"
-        )
-
-
-def write_retry_csv(path: str, rows: list[dict[str, Any]]) -> None:
-    """写入请求异常清单 CSV（UTF-8-SIG）。包含重试后成功的请求。"""
-    import csv
-
-    parent = os.path.dirname(os.path.abspath(path))
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    with open(path, "w", newline="", encoding="utf-8-sig") as file_obj:
-        writer = csv.DictWriter(file_obj, fieldnames=RETRY_CSV_FIELDNAMES)
-        writer.writeheader()
-        for row in rows:
-            writer.writerow({key: row.get(key, "") for key in RETRY_CSV_FIELDNAMES})
-
-
-def _display_width(text: str) -> int:
-    """按终端显示列宽计算文本宽度（中文/全角字符占 2 列）。"""
-    return sum(
-        2 if unicodedata.east_asian_width(ch) in {"W", "F"} else 1 for ch in text
-    )
-
-
-def _truncate_display(text: str, width: int) -> str:
-    """按显示列宽截断文本，超长时以省略号结尾。"""
-    if _display_width(text) <= width:
-        return text
-    kept: list[str] = []
-    used = 0
-    limit = max(1, width - 1)
-    for ch in text:
-        char_width = 2 if unicodedata.east_asian_width(ch) in {"W", "F"} else 1
-        if used + char_width > limit:
-            break
-        kept.append(ch)
-        used += char_width
-    return "".join(kept) + "…"
-
-
-def _pad_cell(text: str, width: int, align: str = "left") -> str:
-    """按显示列宽补空格；数字列可用右对齐。"""
-    gap = max(0, width - _display_width(text))
-    padding = " " * gap
-    return padding + text if align == "right" else text + padding
-
-
-def _anomaly_zone_label(row: dict[str, Any]) -> str:
-    """异常行的域名定位：zone 名优先，其次 zone_id，最后账号级。"""
-    zone = str(row.get("zone") or "")
-    if zone:
-        return zone
-    zone_id = str(row.get("zone_id") or "")
-    if zone_id:
-        return f"zone_id:{zone_id[:8]}"
-    return "(账号级)"
-
-
-def _anomaly_section(row: dict[str, Any]) -> tuple[str, str]:
-    """按 HTTP 状态码 + 失败类型分段；无状态码（如网络错误）时只用类型。"""
-    status = str(row.get("http_status") or "").strip()
-    kind = str(row.get("kind") or "未知错误")
-    if status:
-        return f"http:{status}:{kind}", f"HTTP {status} — {kind}"
-    return f"kind:{kind}", kind
-
-
-def _anomaly_table_lines(rows: list[dict[str, Any]], max_rows: int = 10) -> list[str]:
-    """为同一错误码生成“账号/域名”聚合表，超过上限时提示导出 CSV。"""
-    grouped: dict[tuple[str, str], dict[str, int]] = {}
-    for row in rows:
-        account = str(row.get("account") or "-")
-        zone = _anomaly_zone_label(row)
-        item = grouped.setdefault(
-            (account, zone),
-            {"count": 0, "resolved": 0, "unresolved": 0, "max_attempts": 0},
-        )
-        item["count"] += 1
-        if str(row.get("resolved", "")) == "yes":
-            item["resolved"] += 1
-        else:
-            item["unresolved"] += 1
-        try:
-            attempts = int(row.get("attempts") or 0)
-        except (TypeError, ValueError):
-            attempts = 0
-        item["max_attempts"] = max(item["max_attempts"], attempts)
-
-    ordered = sorted(
-        grouped.items(), key=lambda kv: (-kv[1]["count"], kv[0][0], kv[0][1])
-    )
-    shown = ordered[:max_rows]
-    headers = ["账号", "域名", "异常请求", "已恢复", "未恢复", "最大尝试"]
-    aligns = ["left", "left", "right", "right", "right", "right"]
-    rows_text = [
-        [
-            _truncate_display(account, 24),
-            _truncate_display(zone, 40),
-            str(item["count"]),
-            str(item["resolved"]),
-            str(item["unresolved"]),
-            str(item["max_attempts"]),
-        ]
-        for (account, zone), item in shown
-    ]
-    widths = [
-        max(
-            _display_width(header),
-            max((_display_width(line[idx]) for line in rows_text), default=0),
-        )
-        for idx, header in enumerate(headers)
-    ]
-    indent = "  "
-    lines = [
-        indent
-        + "  ".join(
-            _pad_cell(header, widths[idx], aligns[idx])
-            for idx, header in enumerate(headers)
-        ),
-        indent + "  ".join("-" * width for width in widths),
-    ]
-    lines.extend(
-        indent
-        + "  ".join(
-            _pad_cell(cell, widths[idx], aligns[idx]) for idx, cell in enumerate(line)
-        )
-        for line in rows_text
-    )
-    remaining = len(ordered) - len(shown)
-    if remaining > 0:
-        lines.append(
-            f"{indent}… 另有 {remaining} 个账号/域名组合未显示；"
-            "加 --retry-output <path> 导出完整明细。"
-        )
-    return lines
-
-
-def scope_summary_lines(scope: RunScopeStats | None) -> list[str]:
-    """生成本次运行的账号/域名范围统计。"""
-    if scope is None:
-        return []
-    lines = [
-        "",
-        "本次处理范围:",
-        (
-            f"- 账号: 尝试 {scope.accounts_total} 个，成功 {scope.accounts_ok} 个，"
-            f"失败 {scope.accounts_failed} 个，取消 {scope.accounts_cancelled} 个"
-        ),
-    ]
-    if scope.zones_attempted:
-        lines.append(
-            f"- 域名: 尝试 {scope.zones_attempted} 个，"
-            f"最终成功 {scope.zones_succeeded} 个（含重试后成功），"
-            f"最终失败 {scope.zones_failed} 个，取消 {scope.zones_cancelled} 个"
-        )
-    else:
-        lines.append(
-            "- 域名: 未统计（没有匹配到可处理的 zone，"
-            "或账号在取得 zone 列表前失败/取消）"
-        )
-    if scope.accounts_failed or scope.accounts_cancelled:
-        lines.append(
-            "- 说明: 账号在取得 zone 列表前失败/取消时，其 zone 无法计入域名统计。"
-        )
-    return lines
-
-
-def retry_summary_lines(
-    rows: list[dict[str, Any]], max_rows_per_code: int = 10
-) -> list[str]:
-    """生成请求异常汇总：按 HTTP 状态码分段，每段附账号/域名聚合表。"""
-    if not rows:
-        return []
-    resolved = sum(1 for row in rows if str(row.get("resolved", "")) == "yes")
-    zones = {
-        _anomaly_zone_label(row)
-        for row in rows
-        if str(row.get("zone") or "") or str(row.get("zone_id") or "")
-    }
-    accounts = {str(row.get("account") or "") for row in rows if row.get("account")}
-    account_level = sum(
-        1
-        for row in rows
-        if not str(row.get("zone") or "") and not str(row.get("zone_id") or "")
-    )
-    section_counts: Counter[str] = Counter()
-    sections: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        key, title = _anomaly_section(row)
-        section_counts[key] += 1
-        section = sections.setdefault(key, {"title": title, "rows": []})
-        section["rows"].append(row)
-
-    scope = f"异常涉及账号 {len(accounts)} 个、域名 {len(zones)} 个"
-    if account_level:
-        scope += f"，账号级请求 {account_level} 次"
-    lines = [
-        "",
-        "请求异常汇总（含重试后成功）:",
-        (
-            f"- 异常请求 {len(rows)} 次：已恢复 {resolved}，未恢复 {len(rows) - resolved}；"
-            f"{scope}"
-        ),
-        "- 按错误码: "
-        + "，".join(
-            f"{sections[key]['title']} {count}"
-            for key, count in section_counts.most_common()
-        ),
-    ]
-    for index, (key, count) in enumerate(section_counts.most_common(), start=1):
-        section_rows = sections[key]["rows"]
-        section_resolved = sum(
-            1 for row in section_rows if str(row.get("resolved", "")) == "yes"
-        )
-        lines.append("")
-        lines.append(
-            f"[{index}] {sections[key]['title']}（{count} 次："
-            f"已恢复 {section_resolved}，未恢复 {count - section_resolved}）"
-        )
-        lines.extend(_anomaly_table_lines(section_rows, max_rows_per_code))
-    return lines
-
-
-def write_retry_report(
-    args: argparse.Namespace,
-    rows: list[dict[str, Any]],
-    scope: RunScopeStats | None = None,
-) -> None:
-    """输出处理范围与请求异常汇总；给了 --retry-output 时同时写 CSV。"""
-    for line in scope_summary_lines(scope):
-        log_print(line)
-    if not rows:
-        if scope is not None and scope.zones_attempted:
-            log_print(
-                "\n请求异常汇总: 无异常请求（本次未出现需要重试的 429/5xx/网络错误）。"
-            )
-        retry_output = getattr(args, "retry_output", None)
-        if retry_output:
-            log_print(f"请求异常清单: 本次无异常请求，未写入 {retry_output}。")
-        return
-    for line in retry_summary_lines(rows):
-        log_print(line)
-    retry_output = getattr(args, "retry_output", None)
-    if retry_output:
-        write_retry_csv(retry_output, rows)
-        log_print(
-            f"请求异常清单已写入: {retry_output}"
-            f"（共 {len(rows)} 行，UTF-8-SIG，含重试后成功）"
-        )
-    elif any(str(row.get("resolved", "")) == "yes" for row in rows):
-        log_print(
-            "提示: 加 --retry-output <path> 可导出逐条异常请求（含重试后成功），"
-            "便于按账号/域名复盘限流与 5xx 分布。"
-        )
-
-
-def main() -> None:
-    args = parse_args()
-    global QUIET
-    QUIET = bool(getattr(args, "quiet", False))
-    configure_logging(args.log_file, args.log_level, args.log_overwrite)
-    configure_rate_limit_args(args)
-    log_startup(args)
-    validate_worker_args(args)
-    validate_action_args(args)
-
-    stop_event = Event()
-    install_ctrl_c_handler(stop_event)
-    rate_limiter = build_shared_rate_limiter(args, stop_event)
-    proxy_pool = build_proxy_pool(args)
-    if args.request_interval and args.request_interval > 0:
-        scope_text = "全进程共享" if args.rate_limit_scope == "global" else "每账号独立"
-        log_print(
-            f"API 限速已启用: scope={args.rate_limit_scope}({scope_text}), "
-            f"相邻 Cloudflare API 请求至少间隔 {args.request_interval:.3f}s；"
-            f"官方常规限额参考 {CF_GLOBAL_RATE_LIMIT_PER_5_MIN}/5min。"
-        )
-
-    accounts = build_accounts(args)
-
-    # 重跑清单：提前加载，账号/zone 过滤在 run_operation_for_account 内完成。
-    if getattr(args, "resume_from", None):
-        try:
-            args._resume_entries = load_resume_entries(args.resume_from)
-        except FileNotFoundError:
-            log_print(f"重跑文件不存在: {args.resume_from}")
-            sys.exit(1)
-        except ValueError as exc:
-            log_print(f"重跑文件错误: {exc}")
-            sys.exit(1)
-        log_print(
-            f"已加载重跑清单: {args.resume_from}（{len(args._resume_entries)} 行），"
-            "仅处理清单中的域名"
-        )
-
-    # 模式 0：列出可用账号。
-    if args.list_accounts:
-        list_accounts(accounts, show_secrets=args.show_secrets)
-        sys.exit(0)
-
-    # 模式 0.5：列出所有账号的 zone（域名），可导出 CSV。
-    if args.list_zones:
-        code = run_list_zones_mode(
-            accounts=accounts,
-            args=args,
-            stop_event=stop_event,
-            rate_limiter=rate_limiter,
-            proxy_pool=proxy_pool,
-        )
-        sys.exit(code)
-
-    # 模式 0.6：按表格配置域名（DNS/邮箱/SSL/安全/加速）。
-    if args.provision:
-        code = run_provision_mode(
-            accounts=accounts,
-            args=args,
-            stop_event=stop_event,
-            rate_limiter=rate_limiter,
-            proxy_pool=proxy_pool,
-        )
-        sys.exit(code)
-
-    # 模式 0.7：列出指定 zone 的 DNS 记录。
-    if args.list_dns:
-        code = run_list_dns_mode(
-            accounts=accounts,
-            args=args,
-            stop_event=stop_event,
-            rate_limiter=rate_limiter,
-            proxy_pool=proxy_pool,
-        )
-        sys.exit(code)
-
-    # 模式 1：快速查域名。
-    if args.find_domain:
-        code = run_find_mode(
-            accounts=accounts,
-            domain=args.find_domain,
-            account_workers=args.account_workers,
-            zone_workers=args.workers,
-            stop_event=stop_event,
-            rate_limiter=rate_limiter,
-            args=args,
-            proxy_pool=proxy_pool,
-        )
-        sys.exit(code)
-
-    # 模式 2：批量更新 / 删除 / 属性设置 / 导出记录。
-    if (
-        args.new_content
-        or args.delete_wildcard
-        or args.delete_ip
-        or args.delete_zone
-        or args.export
-        or args.set_proxied is not None
-        or args.set_ttl is not None
-    ):
-        whitelist: Optional[list[str]] = None
-        if args.whitelist:
-            whitelist = load_whitelist(args.whitelist)
-            if not whitelist:
-                log_print("白名单文件为空或未解析到有效域名")
-                sys.exit(1)
-            log_print(f"已加载白名单: {len(whitelist)}")
-
-        print_lock = Lock()
-        success, failed, failure_rows, cancelled_accounts, anomaly_rows, scope = (
-            run_accounts_fanout(
-                accounts,
-                args,
-                whitelist,
-                print_lock,
-                stop_event,
-                rate_limiter,
-                proxy_pool,
-            )
-        )
-        write_failure_report(args, failure_rows)
-        write_retry_report(args, anomaly_rows, scope)
-
-        exit_code, verdict_lines = build_final_verdict(
-            success,
-            failed,
-            cancelled_accounts,
-            failure_rows,
-            interrupted=bool(stop_event.is_set()),
-            failed_output=args.failed_output,
-            prog=os.path.basename(sys.argv[0]) or "cloudflare_dns_tool.py",
-        )
-        for line in verdict_lines:
-            log_print(line)
-        sys.exit(exit_code)
-
-    # 模式 3：添加域名或 DNS 记录
-    if args.add_domain or args.add_record:
-        whitelist = None  # 添加模式通常不需要白名单
-        print_lock = Lock()
-        success, failed, failure_rows, cancelled_accounts, anomaly_rows, scope = (
-            run_accounts_fanout(
-                accounts,
-                args,
-                whitelist,
-                print_lock,
-                stop_event,
-                rate_limiter,
-                proxy_pool,
-            )
-        )
-        write_failure_report(args, failure_rows)
-        write_retry_report(args, anomaly_rows, scope)
-
-        exit_code, verdict_lines = build_final_verdict(
-            success,
-            failed,
-            cancelled_accounts,
-            failure_rows,
-            interrupted=bool(stop_event.is_set()),
-            failed_output=args.failed_output,
-            prog=os.path.basename(sys.argv[0]) or "cloudflare_dns_tool.py",
-        )
-        for line in verdict_lines:
-            log_print(line)
-        sys.exit(exit_code)
-
-    # 默认模式：没有指定动作时列出账号，给用户操作提示。
-    list_accounts(accounts, show_secrets=args.show_secrets)
-    log_print("\n提示:")
-    log_print("- 使用 -s/--select-account 可交互选择账号；-s <账号名> 可直接指定账号。")
-    log_print(
-        "- 使用 --new-ip/--new-content 进入更新模式；old/new IP 版本不同会自动迁移 A/AAAA。"
-    )
-    log_print("- 使用 --delete-wildcard 进入删除通配符记录模式。")
-    log_print("- 使用 --delete-ip 删除所有指向指定 IP 的 A/AAAA 记录。")
-    log_print("- 使用 --add-domain / --add-record 添加域名或 DNS 记录。")
-    log_print("- 使用 -f/--find-domain 查询域名所在账号。")
-    log_print("- 使用 --list-zones [--zones-output out.csv] 导出所有账号的 zone。")
-    log_print("- 使用 --list-dns <zone> [--json] 查看某域名的 DNS 记录。")
-    log_print("- 使用 --provision --provision-table table.csv 批量配置域名。")
-    sys.exit(0)
-
-
-if __name__ == "__main__":
-    main()

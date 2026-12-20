@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  WebUI smoke test: start server, check meta/accounts/compat/SPA,
+  WebUI smoke test: start server, check meta/accounts/SPA,
   submit a dry_run job, poll status/logs/failures, stop server.
   Uses a temp dummy config only. No real accounts touched.
   Usage: powershell -File tools/web_smoke.ps1 [-Port 8601]
@@ -34,10 +34,6 @@ try {
   if ($a.items.Count -lt 1) { throw 'no accounts' }
   if (($a.items | ConvertTo-Json) -match 'dummy') { throw 'secret not masked' }
   Write-Output 'accounts ok (masked)'
-
-  $c = Invoke-RestMethod "http://127.0.0.1:$Port/api/meta" -TimeoutSec 5
-  if (-not $c.version) { throw 'compat endpoint failed' }
-  Write-Output 'compat ok'
 
   $wc = New-Object Net.WebClient
   $spaHtml = $wc.DownloadString("http://127.0.0.1:$Port/")

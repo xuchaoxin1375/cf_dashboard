@@ -3,7 +3,7 @@
 
 覆盖 WEBUI_LESSONS.md 约束：
 - 预设同源 / 默认 dry_run 开 / 脱敏 / 删除类限定范围 / 删域名需快照+DELETE /
-  重跑清单 2MB 上限 / 单条校验与网页版对齐 / SPA 防穿越 / /api 兼容。
+  重跑清单 2MB 上限 / 单条校验与网页版对齐 / SPA 防穿越 / 旧兼容路径已移除。
 """
 
 from __future__ import annotations
@@ -47,8 +47,10 @@ class WebContractTest(unittest.TestCase):
         self.assertEqual(body["speed_presets"]["eco"]["account_workers"], 3)
         self.assertTrue(body["defaults"]["dry_run"])
         self.assertEqual(body["defaults"]["record_type"], "auto")
-        # 旧端兼容。
-        self.assertEqual(self.c.get("/api/meta").status_code, 200)
+
+    def test_legacy_compat_routes_removed(self):
+        for path in ("/api/meta", "/api/accounts"):
+            self.assertEqual(self.c.get(path).status_code, 404, path)
 
     def test_accounts_masked(self):
         body = self.c.get("/api/v1/accounts").json()

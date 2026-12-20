@@ -222,3 +222,10 @@ sequenceDiagram
 - 为什么：项目已从 `scripts` 仓库独立拆分，但文档仍反复以遗留引擎、暂保留、按触发条件排期来框定自有代码，既让读者用户困惑，也会把历史前提当成拒绝重构的理由。项目定位和用户意图已经变化，指导文档应随当前立意调整，而不是过度保守维持遗留状态。
 - 范围：统一更新 `AGENTS.md`、`README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`WEBUI_LESSONS.md`、`webui/README.md`、`webui/API_CONTRACT.md`、`webui/BACKEND.md` 的定位、术语与债务表述；取代此前把 `cloudflare_dns_tool.py` 长期作为遗留例外、按原触发条件保留或“暂不改写”的定位。本次只对齐项目定位、文档与治理原则，不改变运行时行为与 API 契约，也不声称引擎拆分已经完成。
 - 后果：后续改动按当前独立项目目标评估重构收益并主动推进引擎模块化，不再用“遗留/兼容”默认拒绝；历史记录中的旧定位保留为历史，但以本条及更新后的现行文档为准。
+
+## 2026-12-20 移除兼容入口与 CLI（重构第 1 阶段）
+
+- 决定：删除全部旧兼容入口：`GET /api/meta`、`GET /api/accounts`、同步 `POST /api/v1/zones/batch`、同步 `GET /api/v1/find`，以及对应服务函数、请求模型与测试；接口统一只保留 `/api/v1`。删除 `cloudflare_dns_tool.py` 的 CLI 入口：argparse 解析、各命令行模式、交互式账号选择、CLI 报表/退出结论与日志文件配置合计约 2500 行；引擎配置错误改为抛异常（`FileNotFoundError`/`ValueError`），由适配层统一转为 `EngineError`，不再使用 `sys.exit`。`build_final_verdict` 去掉 `failed_output`/`prog` 参数与 CLI 重跑命令提示，改为面向 Web 任务详情的重跑提示（同时消掉 `OPT-14` 的 CLI 文案残留）。
+- 为什么：这些兼容入口在仓库内只剩测试与 `web_smoke.ps1` 使用，前端早已改用后台任务接口；CLI 占引擎约 30% 代码、无自动化测试，且把 CLI 文案与语义持续带回 Web。用户确认按独立 Web 工具定位维护，不保留没有真实使用方的兼容面。
+- 范围：后端路由、服务、模型、`engine_adapter` 错误转换与 `start_web_ui.py` 代理文件错误处理；测试改为断言已删除路由返回 `404`；同步更新 `API_CONTRACT.md`、`BACKEND.md`、`README.md`、`webui/README.md`、`USAGE.md` 与 `tools/web_smoke.ps1`。不改变其余 `/api/v1` 行为与前端调用。
+- 后果：外部调用方若仍使用旧兼容路径或 CLI 将失效；后续需要命令行时在新引擎包上重建薄 CLI。`tools/verify.ps1 -SkipVisual` 通过。

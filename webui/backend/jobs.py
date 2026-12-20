@@ -23,7 +23,6 @@ from typing import Any, Callable, Optional
 from . import db, engine_adapter
 from .services import records as records_service
 from .services import zones as zones_service
-from .validate import validate_job_params as _validate_params
 
 MAX_RESULTS = 2000
 MAX_LOGS = 2000
@@ -32,11 +31,6 @@ _job_local = threading.local()
 _log_listener_registered = False
 _log_listener_lock = Lock()
 _counter = itertools.count(1)
-
-
-def validate_job_params(params: dict[str, Any], accounts: list[str]) -> Optional[str]:
-    """兼容旧导入路径的校验入口。"""
-    return _validate_params(params, accounts)
 
 
 @dataclass
@@ -455,7 +449,7 @@ def run_operation_job(
         job.failure_rows = all_failures[:MAX_RESULTS]
     interrupted = bool(job.stop_event.is_set())
     code, lines = engine_adapter.build_final_verdict(
-        success, failed, cancelled_accounts, all_failures, interrupted, None, "webui"
+        success, failed, cancelled_accounts, all_failures, interrupted
     )
     with job._lock:
         job.verdict_lines = list(lines)

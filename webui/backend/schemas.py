@@ -61,14 +61,6 @@ class JobSubmit(BaseModel):
     label: Optional[str] = None
 
 
-class ZonesBatchCreate(BaseModel):
-    """账号级批量创建 zone 请求；只建 zone，不写 DNS 记录。"""
-
-    account: str = ""
-    domains: list[str] = Field(default_factory=list)
-    skip_existing: bool = True
-
-
 class PasswordChange(BaseModel):
     """修改 WebUI 访问口令：必须同时提供当前口令与新口令。"""
 

@@ -282,7 +282,7 @@ class FindScan:
             time.sleep(0.05)
 
     def snapshot(self) -> dict[str, Any]:
-        """线程安全快照，供 HTTP 轮询与旧接口复用。"""
+        """线程安全快照，供 HTTP 轮询读取。"""
         with self._lock:
             end = self._finished_mono or time.monotonic()
             elapsed_ms = (
@@ -402,7 +402,7 @@ def run_find_scan(
     proxy_pool: Any = None,
     query_fn: Callable[..., dict[str, Any]] = _query_account_zone,
 ) -> None:
-    """在工作线程中执行一次扫描（也供旧同步接口直接调用）。"""
+    """在工作线程中执行一次扫描。"""
     scan.start()
     workers = max(1, min(20, int(speed.get("account_workers", 3))))
     interval = max(0.0, float(speed.get("request_interval", 0.0)))
@@ -483,52 +483,6 @@ def run_find_scan(
             cancel_futures=True,
         )
         scan.finish(cancelled=cancelled, stopped_early=stopped_early)
-
-
-def find_sync(
-    domain: str,
-    accounts: list[dict[str, Any]],
-    speed: dict[str, Any],
-    proxy_pool: Any = None,
-    query_fn: Callable[..., dict[str, Any]] = _query_account_zone,
-    stop_on_first: bool = False,
-) -> dict[str, Any]:
-    """旧 `/api/v1/find` 的同步实现，返回兼容字段 + 覆盖统计。
-
-    旧接口保持原来的“扫描全部账号”语义，避免调用方只拿到第一个命中。
-    """
-    names = [a.get("name") or a.get("email") or "unknown" for a in accounts]
-    scan = FindScan(
-        id="sync",
-        domain=domain,
-        account_names=names,
-        stop_on_first=stop_on_first,
-    )
-    run_find_scan(scan, accounts, speed, proxy_pool, query_fn)
-    snap = scan.snapshot()
-    return {
-        "domain": snap["domain"],
-        "found": snap["hits"],
-        "checked": snap["checked"],
-        "missed": snap["misses"],
-        "failed": snap["failed"],
-        "complete": snap["complete"],
-        "stop_on_first": snap["stop_on_first"],
-        "stopped_early": snap["stopped_early"],
-        "unchecked": snap["unchecked"],
-        "results": [
-            {
-                "account": row["account"],
-                "zone": row["zone"],
-                "zone_id": row["zone_id"],
-                "status": row["status"],
-                "elapsed_ms": row["elapsed_ms"],
-                "nameservers": list(row.get("nameservers") or []),
-            }
-            for row in snap["results"]
-        ],
-        "errors": snap["errors"],
-    }
 
 
 class FindScanManager:

@@ -251,25 +251,6 @@ class FindScanServiceTest(unittest.TestCase):
         self.assertEqual(data["status"], "cancelled")
         self.assertFalse(data["complete"])
 
-    def test_find_sync_legacy_shape(self):
-        data = find_service.find_sync(
-            "example.com",
-            [{"name": "hit"}, {"name": "miss"}, {"name": "error"}],
-            SPEED,
-            query_fn=fake_query,
-        )
-        self.assertEqual(data["domain"], "example.com")
-        self.assertEqual(data["found"], 1)
-        self.assertEqual(data["checked"], 3)
-        self.assertEqual(data["missed"], 1)
-        self.assertEqual(data["failed"], 1)
-        self.assertEqual(data["results"][0]["zone"], "example.com")
-        self.assertEqual(
-            data["results"][0]["nameservers"],
-            ["ns1.example.com", "ns2.example.com"],
-        )
-        self.assertIn("errors", data)
-
     def test_query_account_zone_reads_nameservers(self):
         class FakeUpdater:
             def get_zone_by_name(self, domain: str) -> dict:
@@ -404,32 +385,12 @@ class FindScanRouterTest(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 400)
 
-    def test_legacy_find_still_works(self):
+    def test_legacy_sync_find_route_removed(self):
         from fastapi.testclient import TestClient
 
-        original = find_service.find_sync
-
-        def legacy(domain, accounts, speed, proxy_pool=None):
-            return original(
-                domain,
-                accounts,
-                speed,
-                proxy_pool,
-                query_fn=fake_query,
-            )
-
         client = TestClient(self.app)
-        with patch(
-            "webui.backend.services.find.find_sync",
-            side_effect=legacy,
-        ):
-            response = client.get(
-                "/api/v1/find", params={"domain": "example.com"}
-            )
-        self.assertEqual(response.status_code, 200)
-        data = response.json()
-        self.assertEqual(data["found"], 1)
-        self.assertEqual(data["checked"], 2)
+        response = client.get("/api/v1/find", params={"domain": "example.com"})
+        self.assertEqual(response.status_code, 404)
 
 
 if __name__ == "__main__":

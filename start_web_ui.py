@@ -133,7 +133,11 @@ def main() -> None:
                 print(f"代理参数错误: {exc}")
                 sys.exit(2)
     if args.proxy_file:
-        urls.extend(engine_adapter.load_proxy_file(args.proxy_file))
+        try:
+            urls.extend(engine_adapter.load_proxy_file(args.proxy_file))
+        except engine_adapter.EngineError as exc:
+            print(str(exc))
+            sys.exit(2)
     if urls:
         proxy_pool = engine_adapter.create_proxy_pool(urls, mode=args.proxy_mode)
         print(f"出口代理: 模式={proxy_pool.mode} 数量={len(proxy_pool.urls)}")
