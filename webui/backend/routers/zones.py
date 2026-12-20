@@ -71,9 +71,8 @@ def zones_csv(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     keyword = (filter or "").strip().lower()
     want_status = (status or "all").strip().lower()
-    eng = engine_adapter.engine()
     buf = io.StringIO()
-    writer = csv.DictWriter(buf, fieldnames=list(eng.ZONES_CSV_FIELDNAMES))
+    writer = csv.DictWriter(buf, fieldnames=engine_adapter.zones_csv_fieldnames())
     writer.writeheader()
     count = 0
     for z in all_zones:

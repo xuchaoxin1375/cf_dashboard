@@ -41,8 +41,9 @@ def utc_now() -> str:
 
 def normalize_domain(value: str) -> str:
     """从域名/URL/白名单行提取 Cloudflare zone 名；无效返回空字符串。"""
-    eng = engine_adapter.engine()
-    target = (eng.get_main_domain_name_from_str(value) or str(value or "").strip()).lower()
+    target = (
+        engine_adapter.main_domain_name(value) or str(value or "").strip()
+    ).lower()
     target = target.strip().strip(".")
     if not target or not DOMAIN_RE.fullmatch(target):
         return ""
@@ -55,10 +56,8 @@ def scan_speed(speed: str, max_retries: int) -> dict[str, Any]:
     Raises:
         engine_adapter.EngineError: 档位不存在。
     """
-    eng = engine_adapter.engine()
-    presets = getattr(eng, "SPEED_PRESETS", {})
-    preset = presets.get(speed)
-    if not isinstance(preset, dict):
+    preset = engine_adapter.speed_preset(speed)
+    if preset is None:
         raise engine_adapter.EngineError(f"不支持的速度档位: {speed}")
     try:
         account_workers = int(preset.get("account_workers", 3))

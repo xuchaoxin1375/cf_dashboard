@@ -16,18 +16,17 @@ router = APIRouter(dependencies=[Depends(require_auth)])
 
 
 def _meta() -> dict[str, Any]:
-    eng = engine_adapter.engine()
     dirs = deps.default_dirs()
     proxy = proxy_payload()
     return {
-        "version": str(getattr(eng, "VERSION", "")),
-        "speed_presets": dict(getattr(eng, "SPEED_PRESETS", {})),
+        "version": engine_adapter.engine_version(),
+        "speed_presets": engine_adapter.speed_presets(),
         "defaults": {
             "dry_run": True,
             "record_type": "auto",
             "speed": "eco",
             "scope": "account",
-            "max_retries": int(getattr(eng, "DEFAULT_API_MAX_RETRIES", 5)),
+            "max_retries": engine_adapter.default_api_max_retries(),
             "export_fmt": "json",
         },
         "dirs": dirs,

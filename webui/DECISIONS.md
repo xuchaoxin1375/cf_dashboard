@@ -192,3 +192,10 @@ sequenceDiagram
 - 为什么：服务层承担业务规则与校验，不应知道 HTTP 框架类型；此前服务函数直接抛 `HTTPException`，导致独立调用、后台复用和测试都依赖 FastAPI 异常，框架边界不清。保留 FastAPI 不影响现有路由、鉴权与 OpenAPI 契约。
 - 范围：只改异常表达与映射，不改 API 路径、状态码、错误文案、请求响应字段或前端调用；`routers/` 内与 HTTP 语义直接相关的 `HTTPException`(如任务不存在、导出路径越界等)保持不变。补充 `tests/test_webui_extra.py` 覆盖服务层领域异常类型、应用层映射与 `EngineError` 502；同时修正批量建域重试/继续测试对响应快照竞态的断言，并在 `API_CONTRACT.md` 明确响应可能是当前任意有效快照。
 - 后果：服务层可在无 FastAPI 上下文中调用与测试；后续新增领域可沿用 `errors.py` 并在应用层统一映射，不再把 `HTTPException` 引入业务模块。`webui/BACKEND.md` 债务表移除该项；引擎访问收敛、遗留单文件引擎与 CI 仍在债务表按触发条件排期。
+
+## 2026-12-20 收敛路由与服务的引擎访问（第 2 波切片 2）
+
+- 决定：把路由、服务和启动入口对遗留引擎模块的直接访问收敛到 `engine_adapter` 的受控函数：新增 `engine_version`、`speed_presets`/`speed_preset`、`default_api_max_retries`、`zones_csv_fieldnames`、`failure_csv_fieldnames`、`retry_csv_fieldnames`、`main_domain_name`、`parse_add_record_spec`、`classify_failure`、`validate_proxy_url`、`sanitize_proxy_url`、`load_proxy_file`、`create_proxy_pool`；`build_updater` 增加 `always_rate_limit` 选项供批量建域保留自适应限速器。`routers/meta.py`、`routers/zones.py`、`services/jobs.py`、`services/find.py`、`services/proxy.py`、`services/zones.py`、`zone_batches/gateway.py` 与 `start_web_ui.py` 不再调用 `engine_adapter.engine()` 或 `get_engine()`，并移除未再使用的 `get_engine`。
+- 为什么：路由和服务拿到引擎模块对象后可直接访问常量、类与内部函数，容易把新逻辑继续绑到遗留实现上；受控函数把访问面收敛到一处，名称表达业务含义并便于替换实现。批量建域此前在网关内重复构造限速器/updater，复用 `build_updater` 后减少一处构造差异。
+- 范围：行为与 API 不变，速度档位/元信息/代理/域名规范化/CSV 列顺序/批量建域限速器行为由现有测试与新增检查回归。遗留 `jobs.py` 旧任务执行器(run_operation_job/_run_provision 与 log_print 全局替换)、`_safe_print` 包装与适配层内 `_request` 调用暂留，已更新为 `BACKEND.md` 债务表中的残留项，待修改任务执行器、日志/传输层或拆分引擎时处理。
+- 后果：路由与 `services/` 不再直接接触引擎模块对象；后续新增能力只需在 `engine_adapter` 或领域网关补充受控函数并配测试。完整验证与常驻服务只读检查通过。

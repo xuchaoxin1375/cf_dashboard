@@ -118,26 +118,24 @@ def main() -> None:
         sys.exit(2)
 
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from webui.backend import deps
+    from webui.backend import deps, engine_adapter
     from webui.backend.app import create_app
     from webui.backend.auth_store import AuthFileError
-    from webui.backend.engine_adapter import get_engine
 
-    eng = get_engine()
     # 全局代理池（任务级代理已移除，仅驻内存全局池；页面可运行时替换；审计只记数量与模式）。
     proxy_pool = None
     urls: list[str] = []
     if args.proxy:
         for raw in args.proxy:
             try:
-                urls.append(eng.validate_proxy_url(raw))
+                urls.append(engine_adapter.validate_proxy_url(raw))
             except ValueError as exc:
                 print(f"代理参数错误: {exc}")
                 sys.exit(2)
     if args.proxy_file:
-        urls.extend(eng.load_proxy_file(args.proxy_file))
+        urls.extend(engine_adapter.load_proxy_file(args.proxy_file))
     if urls:
-        proxy_pool = eng.ProxyPool(urls, mode=args.proxy_mode)
+        proxy_pool = engine_adapter.create_proxy_pool(urls, mode=args.proxy_mode)
         print(f"出口代理: 模式={proxy_pool.mode} 数量={len(proxy_pool.urls)}")
 
     try:

@@ -58,9 +58,111 @@ def engine() -> Any:
     return _engine_module
 
 
-def get_engine() -> Any:
-    """供 start_web_ui 复用：直接返回引擎模块（含 ProxyPool/校验函数）。"""
-    return engine()
+def engine_version() -> str:
+    """返回遗留引擎版本标识。"""
+    return str(getattr(engine(), "VERSION", ""))
+
+
+def speed_presets() -> dict[str, Any]:
+    """返回速度档位定义（浅拷贝，避免调用方修改引擎常量）。"""
+    presets = getattr(engine(), "SPEED_PRESETS", {})
+    return dict(presets) if isinstance(presets, dict) else {}
+
+
+def speed_preset(name: str) -> Optional[dict[str, Any]]:
+    """返回指定速度档位，不存在或格式非法时返回 None。"""
+    preset = speed_presets().get(name)
+    return dict(preset) if isinstance(preset, dict) else None
+
+
+def default_api_max_retries() -> int:
+    """返回默认最大重试次数。"""
+    return int(getattr(engine(), "DEFAULT_API_MAX_RETRIES", 5))
+
+
+def zones_csv_fieldnames() -> list[str]:
+    """zone CSV 导出列顺序。"""
+    return [
+        str(item) for item in (getattr(engine(), "ZONES_CSV_FIELDNAMES", []) or [])
+    ]
+
+
+def failure_csv_fieldnames() -> list[str]:
+    """失败清单 CSV 列名；引擎未定义时使用兼容默认值。"""
+    fieldnames = list(getattr(engine(), "FAILURE_CSV_FIELDNAMES", []) or [])
+    if fieldnames:
+        return [str(item) for item in fieldnames]
+    return [
+        "account",
+        "zone",
+        "record_id",
+        "name",
+        "type",
+        "old_content",
+        "new_content",
+        "action",
+        "status",
+        "attempts",
+        "error",
+        "timestamp",
+    ]
+
+
+def retry_csv_fieldnames() -> list[str]:
+    """请求异常 CSV 列名；引擎未定义时使用兼容默认值。"""
+    fieldnames = list(getattr(engine(), "RETRY_CSV_FIELDNAMES", []) or [])
+    if fieldnames:
+        return [str(item) for item in fieldnames]
+    return [
+        "account",
+        "zone",
+        "zone_id",
+        "method",
+        "endpoint",
+        "kind",
+        "http_status",
+        "attempts",
+        "resolved",
+        "error",
+        "timestamp",
+    ]
+
+
+def main_domain_name(value: str) -> str:
+    """从输入文本提取根域名；无法解析时返回空字符串。"""
+    result = engine().get_main_domain_name_from_str(str(value or ""))
+    return str(result or "")
+
+
+def parse_add_record_spec(spec: str) -> tuple[str, str, str]:
+    """解析添加记录规格；格式错误时由引擎抛 ValueError。"""
+    return engine().parse_add_record_spec(spec)
+
+
+def classify_failure(message: str) -> tuple[str, bool]:
+    """调用引擎失败分类，返回(分类文案, 是否可重试)。"""
+    label, retryable = engine().classify_failure(message)
+    return str(label or ""), bool(retryable)
+
+
+def validate_proxy_url(url: str) -> str:
+    """校验代理 URL；格式错误时抛 ValueError。"""
+    return str(engine().validate_proxy_url(url))
+
+
+def sanitize_proxy_url(url: str) -> str:
+    """返回代理 URL 的脱敏展示形式。"""
+    return str(engine().sanitize_proxy_url(url))
+
+
+def load_proxy_file(path: str) -> list[str]:
+    """读取代理列表文件。"""
+    return list(engine().load_proxy_file(path))
+
+
+def create_proxy_pool(urls: list[str], mode: str = "round-robin") -> Any:
+    """构造引擎代理池。"""
+    return engine().ProxyPool(list(urls), mode=mode)
 
 
 def get_accounts(config_path: str) -> list[dict]:
@@ -103,13 +205,20 @@ def build_updater(
     proxy_pool: Any = None,
     stop_event: Optional[Event] = None,
     print_lock: Optional[Lock] = None,
+    always_rate_limit: bool = False,
 ) -> Any:
-    """为单个账号构造引擎 updater（限速器按传入间隔创建）。"""
+    """为单个账号构造引擎 updater（限速器按传入间隔创建）。
+
+    always_rate_limit=True 时即使 interval=0 也保留限速器实例，用于需要
+    触发 429/临时错误后自适应退避的调用方。
+    """
     mod = engine()
     stop = stop_event or Event()
     limiter = None
-    if interval and interval > 0:
-        limiter = mod.ApiRateLimiter(min_interval=interval, stop_event=stop)
+    if (interval and interval > 0) or always_rate_limit:
+        limiter = mod.ApiRateLimiter(
+            min_interval=max(0.0, float(interval)), stop_event=stop
+        )
     return mod.CloudflareDNSUpdater(
         auth_method=account["auth_method"],
         api_token=account.get("token"),

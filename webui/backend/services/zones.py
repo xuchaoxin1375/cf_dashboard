@@ -84,7 +84,6 @@ def batch_create_zones(
     已存在的域名默认跳过；关闭 skip_existing 时记为失败。单个域名失败不会
     中断后续域名，结果按输入顺序返回，便于在页面直接展示 nameservers。
     """
-    mod = engine_adapter.engine()
     account_name = str(account.get("name") or account.get("email") or "unknown")
     try:
         updater = engine_adapter.build_updater(account)
@@ -106,7 +105,7 @@ def batch_create_zones(
         text = str(raw or "").strip()
         if not text:
             continue
-        domain = mod.get_main_domain_name_from_str(text)
+        domain = engine_adapter.main_domain_name(text)
         if not domain:
             failed += 1
             results.append(

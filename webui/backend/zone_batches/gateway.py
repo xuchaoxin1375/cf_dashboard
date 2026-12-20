@@ -58,23 +58,14 @@ def create_zone_client(
     与旧任务执行器不同，这里即使 interval=0 也保留限速器实例：没有固定间隔时
     不额外限速，但触发 429 或可重试错误后仍可叠加自适应退避。
     """
-    mod = engine_adapter.engine()
-    stop = stop_event or Event()
-    limiter = mod.ApiRateLimiter(
-        min_interval=max(0.0, float(interval)),
-        stop_event=stop,
-    )
-    updater = mod.CloudflareDNSUpdater(
-        auth_method=account["auth_method"],
-        api_token=account.get("token"),
-        api_email=account.get("email"),
-        api_key=account.get("key"),
-        max_workers=max(1, int(workers)),
-        stop_event=stop,
-        account_name=account.get("name") or account.get("email") or "unknown",
-        rate_limiter=limiter,
-        api_max_retries=max(0, int(max_retries)),
+    updater = engine_adapter.build_updater(
+        account,
+        workers=workers,
+        interval=interval,
+        max_retries=max_retries,
         proxy_pool=proxy_pool,
+        stop_event=stop_event,
+        always_rate_limit=True,
     )
     return ZoneAccountClient(updater)
 
@@ -84,7 +75,7 @@ def normalize_domain(text: str) -> str:
     raw = str(text or "").strip()
     if not raw:
         return ""
-    value = engine_adapter.engine().get_main_domain_name_from_str(raw)
+    value = engine_adapter.main_domain_name(raw)
     return str(value or "").strip().lower()
 
 
@@ -104,7 +95,7 @@ def zone_payload(zone: dict[str, Any]) -> dict[str, Any]:
 
 def classify_error(message: str) -> tuple[str, bool]:
     """把引擎失败分类映射为契约中的 (error_kind, retryable)。"""
-    label, retryable = engine_adapter.engine().classify_failure(message)
+    label, retryable = engine_adapter.classify_failure(message)
     label_text = str(label or "")
     if "中断" in label_text or "取消" in label_text:
         return "cancelled", False

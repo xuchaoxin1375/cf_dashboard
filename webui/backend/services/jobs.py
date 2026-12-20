@@ -71,10 +71,9 @@ def build_job_params(body: JobSubmit, matched: list[dict]) -> dict[str, Any]:
 
     # add_records 服务端预检，避免整任务跑起来才报错
     if params.get("add_records"):
-        eng = engine_adapter.engine()
         for spec in params["add_records"]:
             try:
-                eng.parse_add_record_spec(spec)
+                engine_adapter.parse_add_record_spec(spec)
             except ValueError as exc:
                 raise InvalidInputError(str(exc)) from exc
 
@@ -86,12 +85,11 @@ def build_job_params(body: JobSubmit, matched: list[dict]) -> dict[str, Any]:
 
 def build_speed(body: JobSubmit) -> dict[str, Any]:
     """解析速度档位与显式覆盖参数，范围与旧实现一致。"""
-    eng = engine_adapter.engine()
-    if body.speed not in getattr(eng, "SPEED_PRESETS", {}):
+    preset = engine_adapter.speed_preset(body.speed)
+    if preset is None:
         raise InvalidInputError(f"不支持的速度档位: {body.speed}")
     if body.scope not in {"account", "global"}:
         raise InvalidInputError(f"不支持的限速范围: {body.scope}")
-    preset = eng.SPEED_PRESETS[body.speed]
     workers = (
         int(preset["workers"])
         if body.workers is None

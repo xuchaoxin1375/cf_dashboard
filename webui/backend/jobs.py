@@ -169,23 +169,7 @@ class Job:
 
 def failures_csv_text(job: Job) -> str:
     """失败清单 CSV 文本（无 BOM，调用方按需加 BOM 下发）。"""
-    mod = engine_adapter.engine()
-    fieldnames: list[str] = list(getattr(mod, "FAILURE_CSV_FIELDNAMES", []))
-    if not fieldnames:
-        fieldnames = [
-            "account",
-            "zone",
-            "record_id",
-            "name",
-            "type",
-            "old_content",
-            "new_content",
-            "action",
-            "status",
-            "attempts",
-            "error",
-            "timestamp",
-        ]
+    fieldnames = engine_adapter.failure_csv_fieldnames()
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=fieldnames)
     writer.writeheader()
@@ -198,22 +182,7 @@ def failures_csv_text(job: Job) -> str:
 
 def anomalies_csv_text(job: Job) -> str:
     """请求异常 CSV 文本（无 BOM，调用方按需加 BOM 下发）。"""
-    mod = engine_adapter.engine()
-    fieldnames: list[str] = list(getattr(mod, "RETRY_CSV_FIELDNAMES", []))
-    if not fieldnames:
-        fieldnames = [
-            "account",
-            "zone",
-            "zone_id",
-            "method",
-            "endpoint",
-            "kind",
-            "http_status",
-            "attempts",
-            "resolved",
-            "error",
-            "timestamp",
-        ]
+    fieldnames = engine_adapter.retry_csv_fieldnames()
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=fieldnames)
     writer.writeheader()
@@ -728,7 +697,7 @@ def _run_provision(
             records: list[dict[str, Any]] = []
             if specs:
                 for spec in specs:
-                    name, rtype, content = mod.parse_add_record_spec(spec)
+                    name, rtype, content = engine_adapter.parse_add_record_spec(spec)
                     records.append(
                         {
                             "name": name,

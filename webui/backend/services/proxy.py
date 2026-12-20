@@ -15,11 +15,11 @@ PROXY_MODES = ("round-robin", "sticky", "failover")
 MAX_PROXIES = 50
 
 
-def _validate_proxy_url(eng: Any, text: str) -> str:
+def _validate_proxy_url(text: str) -> str:
     try:
-        return eng.validate_proxy_url(text)
+        return engine_adapter.validate_proxy_url(text)
     except ValueError as exc:
-        shown = eng.sanitize_proxy_url(text)
+        shown = engine_adapter.sanitize_proxy_url(text)
         raise ValueError(
             "代理地址格式错误，需为 http(s)://[user:pass@]host:port，"
             f"收到: {shown}"
@@ -28,13 +28,12 @@ def _validate_proxy_url(eng: Any, text: str) -> str:
 
 def proxy_payload() -> dict[str, Any]:
     """返回可下发的代理配置；proxies 中 url 已脱敏，不含 userinfo。"""
-    eng = engine_adapter.engine()
     state = deps.get_proxy_config()
     with state.lock:
         entries = [
             {
                 "id": entry.id,
-                "url": eng.sanitize_proxy_url(entry.url),
+                "url": engine_adapter.sanitize_proxy_url(entry.url),
                 "enabled": bool(entry.enabled),
             }
             for entry in state.entries
@@ -65,7 +64,6 @@ def apply_proxy_settings(
 
     已有条目可只传 id 保留原地址与凭据；新增条目必须带 url。
     """
-    eng = engine_adapter.engine()
     normalized_mode = (mode or "round-robin").strip().lower()
     if normalized_mode not in PROXY_MODES:
         raise ValueError(f"不支持的代理模式: {mode}")
@@ -86,7 +84,7 @@ def apply_proxy_settings(
                 seen_ids.add(item_id)
                 url = current.url
                 if raw_url is not None and str(raw_url).strip():
-                    url = _validate_proxy_url(eng, str(raw_url))
+                    url = _validate_proxy_url(str(raw_url))
                 new_entries.append(
                     deps.ProxyEntry(id=current.id, url=url, enabled=item_enabled)
                 )
@@ -94,7 +92,7 @@ def apply_proxy_settings(
                 text = str(raw_url or "").strip()
                 if not text:
                     raise ValueError("新增代理必须提供地址")
-                url = _validate_proxy_url(eng, text)
+                url = _validate_proxy_url(text)
                 new_id = deps.new_proxy_id()
                 while new_id in existing or new_id in seen_ids:
                     new_id = deps.new_proxy_id()
@@ -119,7 +117,9 @@ def apply_proxy_settings(
             [entry.url for entry in new_entries if entry.enabled] if enabled else []
         )
         pool = (
-            eng.ProxyPool(active_urls, mode=normalized_mode) if active_urls else None
+            engine_adapter.create_proxy_pool(active_urls, mode=normalized_mode)
+            if active_urls
+            else None
         )
         state.enabled = bool(enabled)
         state.mode = normalized_mode
