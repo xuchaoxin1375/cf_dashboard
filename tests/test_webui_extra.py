@@ -355,6 +355,35 @@ class ExtraContractTest(unittest.TestCase):
         self.assertEqual(conflict.status_code, 409)
         self.assertEqual(conflict.json(), {"detail": "状态冲突"})
 
+    def test_engine_log_listener_and_job_log_capture(self):
+        import tempfile
+
+        from webui.backend import engine_adapter
+        from webui.backend import jobs as jobs_module
+
+        received: list[str] = []
+        engine_adapter.add_log_listener(received.append)
+        manager = jobs_module.JobManager()
+        job = jobs_module.Job(id="job-log-test", label="log", kind="preview")
+        jobs_module._job_local.current = job
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "whitelist.txt")
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write("example.com\n")
+                self.assertEqual(engine_adapter.load_whitelist_strict(path), ["example.com"])
+        finally:
+            jobs_module._job_local.current = None
+            manager._pool.shutdown(wait=False)
+        self.assertTrue(
+            any("解析到白名单域名: example.com" in line for line in received)
+        )
+        total, entries = job.read_log_entries(0, 50)
+        self.assertGreater(total, 0)
+        self.assertTrue(
+            any("解析到白名单域名: example.com" in item["text"] for item in entries)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

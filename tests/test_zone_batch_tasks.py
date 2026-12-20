@@ -797,6 +797,20 @@ class ZoneBatchUnitTest(unittest.TestCase):
         self.assertIs(updater_kwargs["proxy_pool"], proxy_pool)
         self.assertIs(updater_kwargs["stop_event"], stop)
 
+    def test_gateway_client_uses_public_output_listener(self) -> None:
+        captured: dict[str, Any] = {}
+
+        class FakeUpdater:
+            def set_output_listener(self, listener: Any) -> None:
+                captured["listener"] = listener
+
+        client = gateway.ZoneAccountClient(FakeUpdater())
+        listener = lambda text: captured.setdefault("text", text)
+        client.set_log_listener(listener)
+        self.assertIs(captured["listener"], listener)
+        captured["listener"]("line")
+        self.assertEqual(captured["text"], "line")
+
     def test_manager_prunes_finished_tasks_but_keeps_active(self) -> None:
         release = threading.Event()
         mode = {"block": True}

@@ -5,10 +5,11 @@
 
 ## 一、必须保留的后端设计
 
-1. 引擎零侵入：`engine_adapter` 以 `importlib` 按路径加载 `cloudflare_dns_tool.py`；
-   引擎内 `sys.exit` 全部转为 `EngineError`，密钥经 `mask_secret` 脱敏后才返给界面。
+1. 引擎经受控适配层访问：`engine_adapter` 以 `importlib` 按路径加载 `cloudflare_dns_tool.py`；
+   引擎内 `sys.exit` 全部转为 `EngineError`，密钥经 `mask_secret` 脱敏后才返给界面；
+   传输请求走 `api_request`，日志监听走 `set_output_listener` / `add_log_listener`。
 2. 任务模型：`jobs.JobManager` 线程池执行，`threading.local` 绑定当前任务，
-   `log_print` 打补丁分流一份到任务日志，同时保留控制台输出；取消走 `stop_event`，
+   通过引擎显式日志监听器分流一份到任务日志，同时保留控制台输出；取消走 `stop_event`，
    与 CLI 语义一致；结果集上限 `max_results=2000`，日志 `deque(maxlen=2000)`。
 3. 三级进度：任务（账号完成数）→ 账号卡（`account_status`）→ 域名明细
   （`zone_order`/`zone_states`，`progress_cb` 回调上报 `done/error/cancelled`）。

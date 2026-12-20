@@ -357,16 +357,44 @@ def logging_enabled() -> bool:
     return bool(LOGGER.handlers)
 
 
+_LOG_LISTENERS: list[Callable[[str], None]] = []
+_LOG_LISTENERS_LOCK = Lock()
+
+
+def add_log_listener(listener: Callable[[str], None]) -> None:
+    """注册全局日志监听器（幂等）；回调异常不影响正常输出。"""
+    with _LOG_LISTENERS_LOCK:
+        if listener not in _LOG_LISTENERS:
+            _LOG_LISTENERS.append(listener)
+
+
+def remove_log_listener(listener: Callable[[str], None]) -> None:
+    """移除已注册的全局日志监听器。"""
+    with _LOG_LISTENERS_LOCK:
+        try:
+            _LOG_LISTENERS.remove(listener)
+        except ValueError:
+            pass
+
+
 def log_print(*args, level: int = logging.INFO, **kwargs) -> None:
     """同时输出到控制台和日志文件。--quiet 时改道 stderr。"""
     if QUIET:
         kwargs.setdefault("file", sys.stderr)
+    sep = kwargs.get("sep", " ")
+    if sep is None:
+        sep = " "
+    message = sep.join(str(arg) for arg in args)
+    with _LOG_LISTENERS_LOCK:
+        listeners = list(_LOG_LISTENERS)
+    for listener in listeners:
+        try:
+            listener(message)
+        except Exception:
+            pass
     builtins.print(*args, **kwargs)
     if not logging_enabled():
         return
-
-    sep = kwargs.get("sep", " ")
-    message = sep.join(str(arg) for arg in args)
     LOGGER.log(level, message)
 
 
@@ -1587,6 +1615,8 @@ class CloudflareDNSUpdater:
         # 可选进度回调 progress_cb(zone_name, state)，state 为 done/error/cancelled。
         # CLI 不设置；Web 任务层可设置以接收 zone 级进度，回调异常不影响引擎。
         self.progress_cb: Optional[Callable[[str, str], None]] = None
+        # 可选输出监听器(例如 Web 批量建域解析重试日志)；回调异常不影响日志与请求。
+        self._output_listener: Optional[Callable[[str], None]] = None
         self._api_max_retries = max(0, int(api_max_retries))
         self._api_retry_base_delay = max(0.1, float(api_retry_base_delay))
         self._api_retry_max_sleep = max(1.0, float(api_retry_max_sleep))
@@ -1626,8 +1656,27 @@ class CloudflareDNSUpdater:
             self._thread_local.session = session
         return session
 
+    def set_output_listener(
+        self, listener: Optional[Callable[[str], None]]
+    ) -> None:
+        """设置本 updater 的输出监听器；回调异常不影响日志与请求。"""
+        self._output_listener = listener
+
+    def stop_requested(self) -> bool:
+        """是否已请求停止(供 Web 侧只读判断)。"""
+        return self._stop_event.is_set()
+
     def _safe_print(self, *args, **kwargs) -> None:
-        """多线程环境下串行打印，避免多线程输出交错。"""
+        """多线程环境下串行打印，并通知可选输出监听器。"""
+        listener = self._output_listener
+        if listener is not None:
+            sep = kwargs.get("sep", " ")
+            if sep is None:
+                sep = " "
+            try:
+                listener(sep.join(str(arg) for arg in args))
+            except Exception:
+                pass
         with self._print_lock:
             log_print(*args, **kwargs)
 
@@ -1637,6 +1686,10 @@ class CloudflareDNSUpdater:
     def _check_stop(self) -> None:
         if self._should_stop():
             raise KeyboardInterrupt
+
+    def api_request(self, method: str, endpoint: str, **kwargs) -> dict:
+        """受控公开传输入口，供 Web 适配层复用限速、重试与异常记录。"""
+        return self._request(method, endpoint, **kwargs)
 
     def _request(self, method: str, endpoint: str, **kwargs) -> dict:
         """

@@ -2,7 +2,7 @@
 """引擎适配层：按文件路径加载 cloudflare_dns_tool.py，提供 Web 所需原语。
 
 设计原则：
-- 引擎文件保持不动，本层只做转接；引擎内 sys.exit 路径全部转换为 EngineError。
+- 遗留引擎保持向后兼容，本层只做转接；引擎内 sys.exit 路径全部转换为 EngineError。
 - 密钥永不原文返回界面层，一律经引擎 mask_secret 脱敏。
 """
 
@@ -12,7 +12,7 @@ import importlib.util
 import os
 import sys
 from threading import Event, Lock
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 ENGINE_FILENAME = "cloudflare_dns_tool.py"
 
@@ -165,6 +165,16 @@ def create_proxy_pool(urls: list[str], mode: str = "round-robin") -> Any:
     return engine().ProxyPool(list(urls), mode=mode)
 
 
+def add_log_listener(listener: Callable[[str], None]) -> None:
+    """注册全局引擎日志监听器；回调异常不影响引擎输出。"""
+    engine().add_log_listener(listener)
+
+
+def remove_log_listener(listener: Callable[[str], None]) -> None:
+    """移除全局引擎日志监听器。"""
+    engine().remove_log_listener(listener)
+
+
 def get_accounts(config_path: str) -> list[dict]:
     """读取账号列表，失败抛 EngineError（不直接退出进程）。"""
     mod = engine()
@@ -303,7 +313,7 @@ def write_record_full(
     body = {k: v for k, v in payload.items() if k in allowed}
     if body.get("priority") is None:
         body.pop("priority", None)
-    return updater._request(  # noqa: SLF001 - 适配层复用引擎传输能力
+    return updater.api_request(
         "PUT", f"/zones/{zone_id}/dns_records/{record_id}", json=body
     )
 
@@ -318,7 +328,7 @@ def create_record_full(
         body.pop("priority", None)
     if not str(body.get("comment") or ""):
         body.pop("comment", None)
-    return updater._request(  # noqa: SLF001 - 适配层复用引擎传输能力
+    return updater.api_request(
         "POST", f"/zones/{zone_id}/dns_records", json=body
     )
 
@@ -335,7 +345,7 @@ def list_email_routing_addresses(updater: Any) -> list[dict[str, Any]]:
         raw_items: list[Any] = []
         page = 1
         while True:
-            data = updater._request(  # noqa: SLF001 - 适配层复用引擎传输能力
+            data = updater.api_request(
                 "GET",
                 f"/accounts/{account_id}/email/routing/addresses",
                 params={"page": page, "per_page": 50},
@@ -386,7 +396,7 @@ def list_email_routing_addresses(updater: Any) -> list[dict[str, Any]]:
 def get_email_routing_catch_all(updater: Any, zone_id: str) -> dict[str, Any]:
     """读取 zone 的 catch-all 规则；未配置或无权读取时返回空状态。"""
     try:
-        data = updater._request(  # noqa: SLF001 - 适配层复用引擎传输能力
+        data = updater.api_request(
             "GET", f"/zones/{zone_id}/email/routing/rules/catch_all"
         )
     except Exception:  # noqa: BLE001 - 未配置时 Cloudflare 可能返回 404

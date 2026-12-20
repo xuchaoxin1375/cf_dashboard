@@ -66,7 +66,7 @@ class FakeUpdater:
     def get_account_id(self) -> str:
         return "acc1"
 
-    def _request(
+    def api_request(
         self,
         method: str,
         path: str,

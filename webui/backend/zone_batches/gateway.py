@@ -22,18 +22,9 @@ class ZoneAccountClient:
 
     def set_log_listener(self, listener: Callable[[str], None]) -> None:
         """监听引擎重试日志；回调异常不影响原日志与请求。"""
-        original = getattr(self._updater, "_safe_print", None)
-        if not callable(original):
-            return
-
-        def hooked(*args: Any, **kwargs: Any) -> Any:
-            try:
-                listener(" ".join(str(arg) for arg in args))
-            except Exception:  # noqa: BLE001 - 日志监听不能影响请求
-                pass
-            return original(*args, **kwargs)
-
-        self._updater._safe_print = hooked  # noqa: SLF001
+        setter = getattr(self._updater, "set_output_listener", None)
+        if callable(setter):
+            setter(listener)
 
     def list_zones(self) -> list[dict[str, Any]]:
         zones = self._updater.get_all_zones()

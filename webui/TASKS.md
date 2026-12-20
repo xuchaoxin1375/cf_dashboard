@@ -43,4 +43,5 @@
 - [x] 工程基线规范化第 1 波（2026-12-20）：新增 `AGENTS.md`、`webui/BACKEND.md` 与根 README 文档归属地图；Ruff/Pyright 配置收敛到 `pyproject.toml` 并由 `verify.ps1` 读取；记录服务层去除 FastAPI `HTTPException` 依赖(保留 FastAPI 作为 HTTP 框架)、引擎访问收敛、CI 等技术债触发条件
 - [x] 服务层去除 HTTPException 依赖（2026-12-20，第 2 波首切片）：新增 `errors.py` 领域异常，应用层统一映射 400/404/409/502；服务层不再依赖 FastAPI 异常类型，API 路径、状态码与错误文案保持不变
 - [x] 收敛路由与服务的引擎访问（2026-12-20，第 2 波切片 2）：路由、services、批量建域网关与启动入口改用 `engine_adapter` 受控函数，不再直接获取引擎模块；遗留任务执行器与日志/传输私有钩子保留为债务表残留项
+- [x] 显式日志与传输接口替换私有钩子（2026-12-20，第 2 波切片 3）：引擎新增 `api_request`、`set_output_listener`、`stop_requested` 与模块级日志监听器；后端不再访问 `_request`/`_safe_print`/`_stop_event` 或替换 `log_print`，仅剩旧任务执行器直接使用引擎模块对象
 - [ ] 有意未做：配置切换、任务级代理、日志文件（见 WEBUI_LESSONS 第五节）；配额上限数（见 DECISIONS 最新节）

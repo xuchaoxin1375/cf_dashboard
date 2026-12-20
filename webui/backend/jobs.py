@@ -2,7 +2,7 @@
 """任务管理：线程池执行引擎批量操作，界面轮询进度。
 
 - 长耗时批量在线程池中执行，界面轮询 Job 状态（线程安全读取）。
-- 引擎的 log_print 打补丁分流一份到任务日志，同时保留控制台输出。
+- 通过引擎显式日志监听器分流一份到当前线程的任务日志，同时保留控制台输出。
 - 取消走 stop_event，与 CLI 语义一致；结果集上限 2000，日志 deque 2000。
 """
 
@@ -29,8 +29,8 @@ MAX_RESULTS = 2000
 MAX_LOGS = 2000
 
 _job_local = threading.local()
-_orig_log_print: Optional[Callable[..., None]] = None
-_patch_lock = Lock()
+_log_listener_registered = False
+_log_listener_lock = Lock()
 _counter = itertools.count(1)
 
 
@@ -193,27 +193,22 @@ def anomalies_csv_text(job: Job) -> str:
     return buf.getvalue()
 
 
-def _ensure_log_patch() -> None:
-    global _orig_log_print
-    with _patch_lock:
-        if _orig_log_print is not None:
+def _ensure_log_listener() -> None:
+    global _log_listener_registered
+    with _log_listener_lock:
+        if _log_listener_registered:
             return
-        mod = engine_adapter.engine()
-        _orig_log_print = mod.log_print
 
-        def _patched(*args: Any, **kwargs: Any) -> None:
-            sep = kwargs.get("sep", " ")
-            text = sep.join(str(a) for a in args)
+        def _relay(text: str) -> None:
             current = getattr(_job_local, "current", None)
             if current is not None:
                 try:
                     current.append_log(text)
                 except Exception:
                     pass
-            assert _orig_log_print is not None
-            _orig_log_print(*args, **kwargs)
 
-        mod.log_print = _patched  # type: ignore[method-assign]
+        engine_adapter.add_log_listener(_relay)
+        _log_listener_registered = True
 
 
 def _now_iso() -> str:
@@ -227,7 +222,7 @@ class JobManager:
         self._pool = ThreadPoolExecutor(max_workers=max_workers)
         self._jobs: dict[str, Job] = {}
         self._lock = Lock()
-        _ensure_log_patch()
+        _ensure_log_listener()
 
     def submit(
         self,
@@ -628,7 +623,7 @@ def _run_provision(
         raise ValueError("激活等待参数必须大于 0")
     create_zone = bool(params.get("create_zone", False))
     for domain in domains:
-        if updater._stop_event.is_set():
+        if updater.stop_requested():
             stats.inc_cancelled()
             results.append(
                 mod.DNSOperationResult(

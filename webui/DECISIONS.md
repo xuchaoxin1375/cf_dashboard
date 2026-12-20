@@ -199,3 +199,10 @@ sequenceDiagram
 - 为什么：路由和服务拿到引擎模块对象后可直接访问常量、类与内部函数，容易把新逻辑继续绑到遗留实现上；受控函数把访问面收敛到一处，名称表达业务含义并便于替换实现。批量建域此前在网关内重复构造限速器/updater，复用 `build_updater` 后减少一处构造差异。
 - 范围：行为与 API 不变，速度档位/元信息/代理/域名规范化/CSV 列顺序/批量建域限速器行为由现有测试与新增检查回归。遗留 `jobs.py` 旧任务执行器(run_operation_job/_run_provision 与 log_print 全局替换)、`_safe_print` 包装与适配层内 `_request` 调用暂留，已更新为 `BACKEND.md` 债务表中的残留项，待修改任务执行器、日志/传输层或拆分引擎时处理。
 - 后果：路由与 `services/` 不再直接接触引擎模块对象；后续新增能力只需在 `engine_adapter` 或领域网关补充受控函数并配测试。完整验证与常驻服务只读检查通过。
+
+## 2026-12-20 显式日志与传输接口替换私有钩子（第 2 波切片 3）
+
+- 决定：在遗留引擎 `CloudflareDNSUpdater` 增加公共方法 `api_request`(转发内部请求实现)、`set_output_listener`(替代对 `_safe_print` 的包装)与 `stop_requested`(替代 `_stop_event` 访问)；模块级新增 `add_log_listener`/`remove_log_listener`，`log_print` 向已注册监听器分发消息。`engine_adapter` 暴露日志监听注册函数并改用 `api_request`；`zone_batches/gateway.py` 改用 `set_output_listener`；`jobs.py` 不再替换模块级 `log_print`，改用显式监听器捕获任务日志，并把 provision 的停止判断改为 `stop_requested`；邮箱转发测试替身同步改用 `api_request`。
+- 为什么：此前后端依赖 `_request`、`_safe_print`、`_stop_event` 和模块级 `log_print` 全局替换，属于对引擎内部实现和进程级全局状态的隐式耦合，重构或并发任务时容易失效；显式公共接口让日志监听与停止状态可发现、可测试、可替换。
+- 范围：引擎对外行为、日志输出内容与任务日志分流语义不变，API 契约与前端不变。遗留 `jobs.py` 旧任务执行器仍直接使用引擎模块对象(`run_operation_job`/`_run_provision`)，作为 `BACKEND.md` 债务表唯一引擎访问残留项保留。新增测试覆盖显式日志监听与任务日志捕获、网关输出监听器委托。
+- 后果：后端不再访问上述引擎私有成员或替换全局函数；后续拆引擎或替换日志/传输实现时按公共接口替换。完整验证与常驻服务只读检查通过。
