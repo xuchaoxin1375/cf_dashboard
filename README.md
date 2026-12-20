@@ -14,6 +14,8 @@ Cloudflare DNS WebUI：FastAPI 后端 + React/Vite 单工作台，独立维护�
 
 | 路径 | 职责 |
 | --- | --- |
+| `AGENTS.md` | 代理协作入口：项目定位、验证命令、文档入口与改动约束 |
+| `pyproject.toml` | Ruff 与 Pyright 工具配置 |
 | `cloudflare_dns_tool.py` | 仓库自有的遗留引擎模块，提供 Cloudflare API、DNS 与 zone 操作 |
 | `start_web_ui.py` | FastAPI 启动入口 |
 | `serve-webui.ps1` | Windows 后台服务管理 |
@@ -106,16 +108,26 @@ python -m playwright install chromium
 
 ## 文档
 
-- [webui/README.md](webui/README.md)：架构、接口与启动方式
-- [webui/API_CONTRACT.md](webui/API_CONTRACT.md)：后端 API 契约与批量建域任务状态模型
-- [webui/FEATURES.md](webui/FEATURES.md)：独立项目功能清单与批量建域功能点
-- [webui/DEPLOY.md](webui/DEPLOY.md)：依赖、首次部署、升级与排障
-- [webui/USAGE.md](webui/USAGE.md)：页面操作
-- [webui/DECISIONS.md](webui/DECISIONS.md)：关键决策
-- [webui/OPTIMIZE.md](webui/OPTIMIZE.md)：优化项与验收证据
-- [WEBUI_LESSONS.md](WEBUI_LESSONS.md)：设计约束与历史教训
-- [CONTRIBUTING.md](CONTRIBUTING.md)：开发、验证与提交约定
-- [SECURITY.md](SECURITY.md)：漏洞报告与敏感信息处理
+下表是文档唯一归属地图：同一事实只在本表指定的正本维护，其他文档只保留入口或最短提示。
+
+| 文档 | 负责内容 |
+| --- | --- |
+| [README.md](README.md) | 项目概览、快速开始、服务管理、验证入口与文档地图 |
+| [AGENTS.md](AGENTS.md) | 代理协作入口、验证命令、改动约束与文档入口 |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 开发环境、验证要求、提交约定与模块边界 |
+| [SECURITY.md](SECURITY.md) | 敏感信息边界与漏洞报告 |
+| [webui/BACKEND.md](webui/BACKEND.md) | 后端模块职责、依赖方向、状态归属、扩展步骤与技术债触发条件 |
+| [webui/API_CONTRACT.md](webui/API_CONTRACT.md) | 后端接口约定、错误模型与批量建域任务状态机 |
+| [webui/FEATURES.md](webui/FEATURES.md) | 产品定位、功能清单、批量建域功能点与非目标 |
+| [webui/DECISIONS.md](webui/DECISIONS.md) | 架构与产品决策及其取代关系 |
+| [webui/README.md](webui/README.md) | 启动方式、架构概览与接口索引 |
+| [webui/DEPLOY.md](webui/DEPLOY.md) | 依赖、首次部署、升级、回滚与排障 |
+| [webui/USAGE.md](webui/USAGE.md) | 页面操作手册 |
+| [webui/v2/README.md](webui/v2/README.md) | 前端结构、加载策略、已接真实 API 与验收覆盖 |
+| [webui/OPTIMIZE.md](webui/OPTIMIZE.md) | 历史优化项与验收记录(含未完成旧项) |
+| [webui/REDESIGN.md](webui/REDESIGN.md) | v2 重设计方案与实施历史 |
+| [webui/TASKS.md](webui/TASKS.md) | 历史开发清单与阶段记录 |
+| [WEBUI_LESSONS.md](WEBUI_LESSONS.md) | 设计约束与历史教训 |
 
 ## 安全
 

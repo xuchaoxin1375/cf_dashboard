@@ -3,8 +3,9 @@
 后端 `webui/backend/`，前端 `webui/v2/`（Vite + React + TypeScript，单工作台）。旧 v1 四页前端已移除。
 
 前端源码与构建产物在 `webui/v2/`；依赖、首次部署、升级与回滚见
-[DEPLOY.md](DEPLOY.md)。后端接口契约见 [API_CONTRACT.md](API_CONTRACT.md)，独立项目功能清单见
-[FEATURES.md](FEATURES.md)，状态与功能对照见 [v2/README.md](v2/README.md) 与 [REDESIGN.md](REDESIGN.md)。
+[DEPLOY.md](DEPLOY.md)。后端模块职责、依赖方向与扩展步骤见 [BACKEND.md](BACKEND.md)，后端接口契约见
+[API_CONTRACT.md](API_CONTRACT.md)，独立项目功能清单见 [FEATURES.md](FEATURES.md)，状态与功能对照见
+[v2/README.md](v2/README.md) 与 [REDESIGN.md](REDESIGN.md)。
 
 交互方案草稿见 [drafts/index.html](drafts/index.html)：三版静态 mock，不接后端。
 已选定草稿 B（全局侧栏 + 顶栏资源切换 + 弹窗编辑 + 右侧批量抽屉）并在
@@ -78,7 +79,7 @@ flowchart LR
     API --> SPA["SPA 回退防穿越"]
 ```
 
-批量建域任务由 `ZoneBatchManager` 在进程内管理，`zone_batches` 领域网关把并发、请求间隔与重试参数传给遗留引擎并映射逐项状态；任务与逐项结果不落库，服务重启后失效并返回 `404`。
+批量建域任务由 `ZoneBatchManager` 在进程内管理，`zone_batches` 领域网关把并发、请求间隔与重试参数传给遗留引擎并映射逐项状态；任务与逐项结果不落库，服务重启后失效并返回 `404`。模块职责、依赖规则、状态归属与扩展步骤见 [BACKEND.md](BACKEND.md)。
 
 ```mermaid
 sequenceDiagram
@@ -107,7 +108,7 @@ sequenceDiagram
 
 ## 约束
 
-- 契约先行与模块边界：新能力先更新 [API_CONTRACT.md](API_CONTRACT.md) 与契约测试，再实现；批量建域放在独立的 `webui/backend/zone_batches/` 领域模块，路由只做鉴权、校验与响应映射，经网关封装遗留引擎调用。存量 `engine_adapter` 与旧服务层暂不改写，`cloudflare_dns_tool.py` 作为本仓库自有遗留引擎不再要求与外部仓库逐字同步。
+- 契约先行与模块边界：新能力先更新 [API_CONTRACT.md](API_CONTRACT.md) 与契约测试，再实现；批量建域放在独立的 `webui/backend/zone_batches/` 领域模块，路由只做鉴权、校验与响应映射，经网关封装遗留引擎调用。详细边界、扩展步骤与现存债务见 [BACKEND.md](BACKEND.md)；存量 `engine_adapter` 与旧服务层暂不改写，`cloudflare_dns_tool.py` 作为本仓库自有遗留引擎不再要求与外部仓库逐字同步。
 - `engine_adapter` 按路径加载 `cloudflare_dns_tool.py`，`sys.exit` 转 `EngineError`，密钥脱敏。
 - 提交校验与 CLI 对齐：删除类限定范围，删域名需快照目录 + `DELETE` 确认，`add_records` 预检，清单 2MB 上限。
 - 单条校验与网页版对齐：仅 A/AAAA/CNAME 可开代理，代理开时 TTL 锁定 1，TTL 仅 1 或 60~86400。

@@ -78,19 +78,19 @@ try {
     & python -m compileall -q start_web_ui.py cloudflare_dns_tool.py webui/backend tests
   }
 
-  # Ruff（缺失则 SKIP 并给出安装指引）
+  # Ruff（规则在 pyproject.toml；缺失则 SKIP 并给出安装指引）
   if (Get-Command ruff -ErrorAction SilentlyContinue) {
     Invoke-Step 'backend-ruff' {
-      & ruff check --select F401,F811,E9 webui/backend tests start_web_ui.py
+      & ruff check webui/backend tests start_web_ui.py
     }
   }
   else {
     Add-Step 'backend-ruff' 'SKIP' '未安装：pip install -r webui/requirements-dev.txt'
   }
 
-  # Pyright（缺失则 SKIP）
+  # Pyright（检查范围在 pyproject.toml；缺失则 SKIP）
   if (Get-Command pyright -ErrorAction SilentlyContinue) {
-    Invoke-Step 'backend-pyright' { & pyright cloudflare_dns_tool.py }
+    Invoke-Step 'backend-pyright' { & pyright }
   }
   else {
     Add-Step 'backend-pyright' 'SKIP' '未安装 pyright'
