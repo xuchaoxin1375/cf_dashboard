@@ -153,7 +153,7 @@ def load_config(config_path: str) -> dict:
         try:
             import pandas as pd
         except ImportError as exc:
-            raise ValueError("读取表格格式需要安装 pandas：pip install pandas openpyxl") from exc
+            raise ValueError("读取表格格式需要 pandas 与 openpyxl，请执行 uv sync 同步依赖") from exc
 
         if ext == ".csv":
             df = pd.read_csv(config_path)
@@ -210,8 +210,8 @@ def get_cf_accounts(config_path: str) -> list[dict]:
     从配置文件读取 Cloudflare 账号。
 
     支持格式：
-      - JSON（旧格式）
-      - CSV / Excel 表格（新格式）
+      - JSON
+      - CSV / Excel 表格
 
     表格表头（必需）：
         cf_api_email, cf_api_key
@@ -230,7 +230,7 @@ def get_cf_accounts(config_path: str) -> list[dict]:
     cf_config = load_config(config_path)
     raw_accounts = cf_config.get("accounts", {})
 
-    # 原脚本使用 dict；这里额外兼容 list，便于未来迁移配置格式。
+    # accounts 支持 dict 与 list 两种结构。
     if isinstance(raw_accounts, list):
         iterable_accounts = [
             (acc.get("name") or acc.get("cf_api_email") or f"account-{idx}", acc)
@@ -248,7 +248,7 @@ def get_cf_accounts(config_path: str) -> list[dict]:
         email = normalize_config_text(acc_obj.get("cf_api_email"))
         key = normalize_config_text(acc_obj.get("cf_api_key"))
         account_name = normalize_config_text(name) or email or "unknown"
-        # 透传旧配置里的可选字段(默认服务器 IP、邮箱路由验证状态),供上层编排使用。
+        # 透传可选字段（默认服务器 IP、邮箱路由验证状态），供上层编排使用。
         extras: dict = {}
         server_ip = normalize_config_text(acc_obj.get("default_server_ip"))
         if server_ip:

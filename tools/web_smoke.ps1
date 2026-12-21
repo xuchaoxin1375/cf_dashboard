@@ -11,14 +11,22 @@ param([int]$Port = 8601)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $here
+$python = Join-Path $root '.venv\Scripts\python.exe'
+if (-not (Test-Path -LiteralPath $python)) {
+  throw '未找到项目环境 .venv：请在仓库根目录执行 uv sync --locked'
+}
+& $python -c 'import fastapi, uvicorn, multipart, requests' 2>$null
+if ($LASTEXITCODE -ne 0) {
+  throw 'Python 依赖缺失：请在仓库根目录执行 uv sync --locked'
+}
 $tmp = Join-Path $env:TEMP 'cf_web_smoke'
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 $cfg = Join-Path $tmp 'cf_config.json'
 [System.IO.File]::WriteAllText($cfg, '{"accounts":{"smoke":{"cf_api_token":"dummy"}}}')
 
-$proc = Start-Process python -ArgumentList @(
+$proc = Start-Process $python -ArgumentList @(
   (Join-Path $root 'start_web_ui.py'), '--port', "$Port", '--config', $cfg
-) -PassThru -WindowStyle Hidden
+) -WorkingDirectory $root -PassThru -WindowStyle Hidden
 try {
   $ok = $false
   for ($i = 0; $i -lt 30; $i++) {

@@ -2,7 +2,7 @@
 .SYNOPSIS
   Cloudflare DNS WebUI 服务：启动 / 状态 / 重启 / 停止 / 日志查看（Hidden 后台，不占 shell）。
 .DESCRIPTION
-  对标 frontend_design/serve-preview.ps1 的管理模型，适配 Python FastAPI（start_web_ui.py + uvicorn）：
+  适配 Python FastAPI（start_web_ui.py + uvicorn）：
   Start-Process -WindowStyle Hidden 后台拉起，shell 立即返回；排障看 webui.log（--log-file 追加，>512KB 转 .1）。
   启动逻辑：端口空闲直接拉起并即时反馈进度；已是本服务则复用不重起；
   被别的程序占用则询问新端口，直接回车自动顺延找空闲端口。
@@ -100,7 +100,7 @@
 .OUTPUTS
   中文状态文本。退出码：0 正常；1 启动失败（5 秒未就绪）；2 参数无效、依赖缺失或前端未构建。
 .NOTES
-  要求 PowerShell 5.1+，Python 3.10+ 且已装 webui/requirements.txt 中的依赖。
+  要求 PowerShell 5.1+；先在仓库根目录执行 uv sync --locked 准备 .venv 环境。
   约定：参数用单横线；Hidden 进程不保证跨会话存活，每次先 -Status 确认。
 .LINK
   webui/README.md
@@ -176,9 +176,16 @@ function Get-Meta([int]$Port, [string]$Token = '') {
   } catch { return $null }
 }
 
-function Find-WebUI([int]$Port) {
+function Get-WebUIProcesses([int]$Port) {
   Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" |
     Where-Object { $_.CommandLine -match 'start_web_ui\.py' -and $_.CommandLine -match "--port\s+$Port(\s|$|[""'])" }
+}
+
+function Find-WebUI([int]$Port) {
+  # 虚拟环境启动器会再拉起实际工作进程，只保留工作进程避免重复计数。
+  $procs = @(Get-WebUIProcesses $Port)
+  $parentIds = @($procs | ForEach-Object { $_.ParentProcessId })
+  return @($procs | Where-Object { $parentIds -notcontains $_.ProcessId })
 }
 
 function Split-CmdArgs([string]$Cmd) {
@@ -284,6 +291,8 @@ function Stop-WebUI([int]$Port) {
   $procs = @(Find-WebUI $Port)
   if (-not $procs.Count) { echo "端口 $Port 没有 WebUI 服务进程。"; return }
   $procs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; echo "已停 PID $($_.ProcessId)" }
+  Start-Sleep -Milliseconds 300
+  @(Get-WebUIProcesses $Port) | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 
 function Get-LanIps {
@@ -378,13 +387,13 @@ function Start-WebUI([int]$Port, [string]$HostName, [string]$Cfg, [string]$Token
     Start-WebUI (Resolve-Conflict $Port) $HostName $Cfg $Token $Proxies $ProxyFileArg $ProxyModeArg $AuthFileArg
     return
   }
-  if (Get-Command python -ErrorAction SilentlyContinue) { $py = 'python' }
-  else { echo '未找到 python（需 Python 3.10+ 且装 webui/requirements.txt）'; exit 2 }
+  $py = Join-Path $here '.venv\Scripts\python.exe'
+  if (-not (Test-Path -LiteralPath $py)) { echo '未找到项目环境 .venv：请在仓库根目录执行 uv sync --locked'; exit 2 }
   & $py -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 3)' 2>$null
   if ($LASTEXITCODE -eq 3) { echo 'Python 版本过低：需 3.10+（见 webui/DEPLOY.md）'; exit 2 }
-  if ($LASTEXITCODE -ne 0) { echo 'Python 不可用：检查安装与虚拟环境（见 webui/DEPLOY.md）'; exit 2 }
+  if ($LASTEXITCODE -ne 0) { echo 'Python 不可用：请重新执行 uv sync --locked（见 webui/DEPLOY.md）'; exit 2 }
   & $py -c 'import fastapi, uvicorn, multipart, requests' 2>$null
-  if ($LASTEXITCODE -ne 0) { echo 'Python 依赖缺失：pip install -r webui/requirements.txt'; exit 2 }
+  if ($LASTEXITCODE -ne 0) { echo 'Python 依赖缺失：请在仓库根目录执行 uv sync --locked'; exit 2 }
   Write-Host "端口 $Port 空闲，正在拉起 WebUI…"
   $pyArgs = @('-u', 'start_web_ui.py', '--host', $HostName, '--port', "$Port", '--config', $Cfg, '--log-file', $LOG_FILE)
   if ($Token) { $pyArgs += @('--password', $Token) }
@@ -393,7 +402,7 @@ function Start-WebUI([int]$Port, [string]$HostName, [string]$Cfg, [string]$Token
   if ($ProxyFileArg) { $pyArgs += @('--proxy-file', $ProxyFileArg) }
   if ($ProxyModeArg) { $pyArgs += @('--proxy-mode', $ProxyModeArg) }
   $proc = Start-Process $py -ArgumentList $pyArgs -WorkingDirectory $here -WindowStyle Hidden -PassThru
-  Write-Host ("启动请求已发送 (PID " + $proc.Id + ")，等待端口就绪") -NoNewline
+  Write-Host '启动请求已发送，等待端口就绪' -NoNewline
   $ready = $false
   for ($i = 0; $i -lt 20; $i++) {
     if (Test-TcpPort $Port 250) { $ready = $true; break }
@@ -401,8 +410,10 @@ function Start-WebUI([int]$Port, [string]$HostName, [string]$Cfg, [string]$Token
   }
   Write-Host ''
   if ($ready -and (Test-Http200 $Port)) {
+    $worker = @(Find-WebUI $Port | Select-Object -First 1)
+    $shownPid = if ($worker.Count) { $worker[0].ProcessId } else { $proc.Id }
     $sec = '{0:N1}' -f ((Get-Date) - $t0).TotalSeconds
-    Write-Host "已启动：http://localhost:$Port/（用时 ${sec}s，PID $($proc.Id)，日志 webui.log）"
+    Write-Host "已启动：http://localhost:$Port/（用时 ${sec}s，PID $shownPid，日志 webui.log）"
     Show-Endpoints $Port $HostName $Cfg $Token $AuthFileArg
     return
   }
@@ -468,9 +479,11 @@ function Show-Status([int]$Port) {
 
 function Get-ServerList {
   try {
-    $procs = @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" |
+    $allProcs = @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" |
       Where-Object { $_.CommandLine -match 'start_web_ui\.py' })
   } catch { Write-Host "查进程失败：$($_.Exception.Message)"; return }
+  $parentIds = @($allProcs | ForEach-Object { $_.ParentProcessId })
+  $procs = @($allProcs | Where-Object { $parentIds -notcontains $_.ProcessId })
   foreach ($p in $procs) {
     $cmd = $p.CommandLine
     $port = $null

@@ -6,8 +6,8 @@
 .DESCRIPTION
   按步骤输出 PASS/FAIL/SKIP 与汇总 JSON，任一步 FAIL 即返回非零退出码。
   默认执行 L2 全量；-SkipVisual 跳过 Playwright 浏览器验收。
-  运行前应已安装 webui/requirements.txt，并在需要浏览器验收时安装
-  webui/requirements-dev.txt 与 Chromium。
+  运行前应已执行 uv sync --locked；需要浏览器验收时还要安装
+  Playwright Chromium（uv run --locked playwright install chromium）。
 
 .PARAMETER Level
   验收级别标签，仅写入汇总与输出，不改变步骤集合。默认 L2。
@@ -31,6 +31,11 @@ $ErrorActionPreference = 'Continue'
 $here = $PSScriptRoot
 $root = Split-Path -Parent $here
 $steps = New-Object System.Collections.ArrayList
+
+if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
+  Write-Output '未找到 uv：请先安装 uv，并在仓库根目录执行 uv sync --locked'
+  exit 2
+}
 
 function Add-Step {
   param([string]$Name, [string]$Status, [string]$Detail)
@@ -58,7 +63,7 @@ Push-Location $root
 try {
   # 后端契约与回归测试
   Invoke-Step 'backend-unittest' {
-    & python -X utf8 -m unittest `
+    & uv run --locked python -X utf8 -m unittest `
       tests.test_webui `
       tests.test_webui_extra `
       tests.test_webui_auth `
@@ -77,25 +82,17 @@ try {
 
   # Python 语法编译
   Invoke-Step 'backend-compile' {
-    & python -m compileall -q start_web_ui.py cf_engine webui/backend tests
+    & uv run --locked python -m compileall -q start_web_ui.py cf_engine webui/backend tests
   }
 
-  # Ruff（规则在 pyproject.toml；缺失则 SKIP 并给出安装指引）
-  if (Get-Command ruff -ErrorAction SilentlyContinue) {
-    Invoke-Step 'backend-ruff' {
-      & ruff check cf_engine webui/backend tests start_web_ui.py
-    }
-  }
-  else {
-    Add-Step 'backend-ruff' 'SKIP' '未安装：pip install -r webui/requirements-dev.txt'
+  # Ruff（规则在 pyproject.toml）
+  Invoke-Step 'backend-ruff' {
+    & uv run --locked ruff check cf_engine webui/backend tests start_web_ui.py
   }
 
-  # Pyright（检查范围在 pyproject.toml；缺失则 SKIP）
-  if (Get-Command pyright -ErrorAction SilentlyContinue) {
-    Invoke-Step 'backend-pyright' { & pyright }
-  }
-  else {
-    Add-Step 'backend-pyright' 'SKIP' '未安装 pyright'
+  # Pyright（检查范围在 pyproject.toml）
+  Invoke-Step 'backend-pyright' {
+    & uv run --locked pyright
   }
 
   # 前端构建
@@ -112,7 +109,7 @@ try {
   }
   else {
     Invoke-Step 'visual-accept' {
-      & python -X utf8 (Join-Path $root 'webui/frontend/tests/browser_accept.py')
+      & uv run --locked python -X utf8 (Join-Path $root 'webui/frontend/tests/browser_accept.py')
     }
   }
 

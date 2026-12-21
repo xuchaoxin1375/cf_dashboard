@@ -2,12 +2,17 @@
 
 ## 开发环境
 
+前置：已安装 uv 与 Node.js（版本要求见 [webui/DEPLOY.md](webui/DEPLOY.md)）。以下命令在仓库根目录执行：
+
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r webui/requirements.txt -r webui/requirements-dev.txt
+uv sync --locked
 npm ci --prefix webui/frontend
+npm --prefix webui/frontend run build
 ```
+
+- `uv sync --locked` 按 `uv.lock` 创建或同步 `.venv`，包含运行时依赖与 `dev` 依赖组。
+- 升级 Python 依赖使用 `uv add <包>` 或 `uv add --dev <包>`，同时提交 `pyproject.toml` 与 `uv.lock`；不要手改锁文件。
+- 浏览器验收首次需要执行 `uv run --locked playwright install chromium`。
 
 前端改动后重新构建：
 
@@ -15,7 +20,7 @@ npm ci --prefix webui/frontend
 npm --prefix webui/frontend run build
 ```
 
-Ruff 与 Pyright 规则在 [pyproject.toml](pyproject.toml) 统一维护，`tools/verify.ps1` 直接读取该配置；新增检查规则前先验证能拦住真实错误。
+Ruff 与 Pyright 规则在 [pyproject.toml](pyproject.toml) 统一维护，`tools/verify.ps1` 通过 `uv run --locked` 调用；新增检查规则前先验证能拦住真实错误。
 
 ## 验证
 
@@ -25,7 +30,7 @@ Ruff 与 Pyright 规则在 [pyproject.toml](pyproject.toml) 统一维护，`tool
 powershell -File tools/verify.ps1
 ```
 
-无法运行 Playwright 浏览器验收时，至少运行 `tools/verify.ps1 -SkipVisual`，并在说明中注明未执行的项。项目代理协作入口与改动约束见 [AGENTS.md](AGENTS.md)。
+无法运行 Playwright 浏览器验收时，至少运行 `powershell -File tools/verify.ps1 -SkipVisual`，并在说明中注明未执行的项。项目代理协作入口与改动约束见 [AGENTS.md](AGENTS.md)。
 
 ## 提交约定
 
@@ -33,6 +38,6 @@ powershell -File tools/verify.ps1
 - 一个提交只处理一个完整目的；界面改动请在验收确认后提交。
 - 不提交真实配置、凭据、客户数据、导出文件与日志；示例统一使用 `example.com` 等保留域名和 RFC 5737 文档地址。
 
-## 引擎模块与模块边界
+## 模块边界
 
-根目录 `cf_engine/` 是本仓库自有的引擎包，按当前项目定位持续重构与演进，不以历史同步或“遗留”标签作为保留旧结构的理由。新增能力先更新 [webui/API_CONTRACT.md](webui/API_CONTRACT.md) 与契约测试，再按 [webui/BACKEND.md](webui/BACKEND.md) 的模块职责与扩展步骤实现，经领域网关(如 `webui/backend/zone_batches/`)封装引擎调用，不在路由或服务层继续堆逻辑；改动引擎后重跑完整验证。
+根目录 `cf_engine/` 是 Cloudflare 引擎包。新增能力先更新 [webui/API_CONTRACT.md](webui/API_CONTRACT.md) 与契约测试，再按 [webui/BACKEND.md](webui/BACKEND.md) 的模块职责与扩展步骤实现；引擎调用经 `engine_adapter` 或领域网关（如 `webui/backend/zone_batches/`），路由保持鉴权、校验与响应映射。改动引擎后重跑完整验证。

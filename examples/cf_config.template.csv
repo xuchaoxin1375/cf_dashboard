@@ -1,0 +1,2 @@
+account,cf_api_email,cf_api_key
+example-account,user@example.com,<YOUR_CLOUDFLARE_GLOBAL_API_KEY>

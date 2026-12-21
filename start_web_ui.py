@@ -122,7 +122,7 @@ def main() -> None:
     from webui.backend.app import create_app
     from webui.backend.auth_store import AuthFileError
 
-    # 全局代理池（任务级代理已移除，仅驻内存全局池；页面可运行时替换；审计只记数量与模式）。
+    # 全局代理池仅驻内存；页面可运行时替换；审计只记数量与模式。
     proxy_pool = None
     urls: list[str] = []
     if args.proxy:

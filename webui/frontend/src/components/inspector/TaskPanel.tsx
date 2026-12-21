@@ -412,7 +412,7 @@ export default function TaskPanel({
           </div>
         ) : (
           <p className="form-hint">
-            暂无结构化事件；展开原始日志查看引擎输出。
+            暂无结构化事件；展开原始日志查看详细输出。
           </p>
         )}
       </div>

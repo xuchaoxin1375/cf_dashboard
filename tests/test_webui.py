@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """WebUI 后端契约回归测试（标准库 unittest + FastAPI TestClient，无外网依赖）。
 
-覆盖 WEBUI_LESSONS.md 约束：
+覆盖核心契约约束：
 - 预设同源 / 默认 dry_run 开 / 脱敏 / 删除类限定范围 / 删域名需快照+DELETE /
-  重跑清单 2MB 上限 / 单条校验与网页版对齐 / SPA 防穿越 / 旧兼容路径已移除。
+  重跑清单 2MB 上限 / 单条校验与网页版对齐 / SPA 防穿越 / 仅保留 /api/v1 接口。
 """
 
 from __future__ import annotations

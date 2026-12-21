@@ -403,8 +403,8 @@ export default function ZoneBatchTaskView({
         <div className="inline-warning zone-batch-retry-note" role="status">
           <AlertTriangle size={14} aria-hidden="true" />
           <span>
-            {task.retrying} 个域名触发限流或临时错误，正在自动退避重试；引擎会按
-            Retry-After 或指数退避等待，不需要手动操作。
+            {task.retrying} 个域名触发限流或临时错误，正在自动退避重试；等待时间按
+            Retry-After 或指数退避计算，不需要手动操作。
           </span>
         </div>
       )}

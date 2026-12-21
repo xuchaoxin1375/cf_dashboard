@@ -2125,7 +2125,7 @@ def main() -> None:
                 "sessionStorage.setItem('cf-find-scan', 'scan-offline')"
             )
             page.reload(wait_until="networkidle")
-            page.wait_for_selector("text=无法连接后端", timeout=10_000)
+            page.wait_for_selector("text=无法连接服务", timeout=10_000)
             if page.get_by_text("Failed to fetch").count():
                 raise AssertionError("仍显示原始 Failed to fetch")
             if not page.get_by_placeholder("example.com").first.is_visible():
@@ -2677,20 +2677,20 @@ def main() -> None:
                 path=os.path.join(shots, "email_routing_390.png"), full_page=True
             )
 
-            legacy = browser.new_page(viewport={"width": 390, "height": 900})
-            legacy.on("pageerror", lambda exc: errors.append(f"legacy pageerror: {exc}"))
-            legacy.route("**/api/v1/**", api)
-            legacy.goto(
+            hash_page = browser.new_page(viewport={"width": 390, "height": 900})
+            hash_page.on("pageerror", lambda exc: errors.append(f"hash pageerror: {exc}"))
+            hash_page.route("**/api/v1/**", api)
+            hash_page.goto(
                 base + "/advanced/history#/advanced/transfer",
                 wait_until="networkidle",
             )
-            legacy.wait_for_function(
+            hash_page.wait_for_function(
                 "window.location.pathname === '/advanced/transfer'", timeout=10_000
             )
-            legacy.wait_for_selector(".advanced-page h1", timeout=10_000)
-            if legacy.locator(".advanced-page h1").inner_text() != "导入 / 导出":
-                raise AssertionError("旧 hash 链接未迁移到对应分区")
-            legacy.close()
+            hash_page.wait_for_selector(".advanced-page h1", timeout=10_000)
+            if hash_page.locator(".advanced-page h1").inner_text() != "导入 / 导出":
+                raise AssertionError("hash 链接未跳转到对应分区")
+            hash_page.close()
 
             large_items = [
                 {

@@ -70,8 +70,8 @@ export default function RuntimePanel({
       </div>
       <p className="form-hint">
         {Object.keys(preset).length
-          ? `workers=${preset.workers ?? "—"} · account_workers=${preset.account_workers ?? "—"} · interval=${preset.request_interval ?? "—"}s`
-          : "档位参数由后端 meta 提供。"}
+          ? `并发 ${preset.workers ?? "—"} · 每账号并发 ${preset.account_workers ?? "—"} · 请求间隔 ${preset.request_interval ?? "—"} 秒`
+          : "当前档位参数由服务提供。"}
       </p>
     </section>
   );

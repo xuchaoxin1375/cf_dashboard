@@ -148,7 +148,7 @@ export default function App() {
   useEffect(() => {
     if (!jobs.length) return;
     if (!seenJobs.current) {
-      // 首次加载只记录历史任务，不因旧任务触发记录重拉。
+      // 首次加载只记录历史任务，不因已有任务触发记录重拉。
       seenJobs.current = new Set(jobs.map((job) => job.id));
       return;
     }

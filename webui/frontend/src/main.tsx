@@ -7,10 +7,10 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import { ApiError } from "./api/client";
 import "./styles/index.css";
 
-// 兼容旧 HashRouter 链接：/#/advanced/transfer -> /advanced/transfer
-const legacyRoute = window.location.hash;
-if (legacyRoute.startsWith("#/")) {
-  window.history.replaceState(null, "", legacyRoute.slice(1));
+// 将 #/ 形式的链接转换为路径路由：/advanced/history#/advanced/transfer -> /advanced/transfer
+const hashRoute = window.location.hash;
+if (hashRoute.startsWith("#/")) {
+  window.history.replaceState(null, "", hashRoute.slice(1));
 }
 
 const queryClient = new QueryClient({

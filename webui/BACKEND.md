@@ -1,6 +1,6 @@
 ## 后端架构与扩展指南
 
-本文是后端模块职责、依赖方向、状态归属、扩展步骤与技术债触发条件的正本。接口字段与状态机以 [API_CONTRACT.md](API_CONTRACT.md) 为准，关键取舍记录在 [DECISIONS.md](DECISIONS.md)。
+本文是后端模块职责、依赖方向、状态归属与扩展步骤的正本。接口字段与状态机以 [API_CONTRACT.md](API_CONTRACT.md) 为准，关键取舍记录在 [DECISIONS.md](DECISIONS.md)。
 
 ### 运行形态
 
@@ -21,7 +21,7 @@
 | `webui/backend/zone_batches/` | 批量建域完整领域切片：`contracts` 请求/响应模型与校验、`gateway` 引擎网关、`task` 状态机、`runner` 执行器、`manager` 注册表与线程池 | 被前端状态或页面布局反向渗透 |
 | `webui/backend/engine_adapter.py` | 导入 `cf_engine` 公开 API、`EngineError` 包装、账号读取与脱敏、元信息/速度档位/域名规范化/代理/CSV 字段等受控函数、updater 构造(含重试与显式域名)、任务结果/失败汇总/provision 辅助、记录与邮箱转发基础调用、显式日志监听器与受控传输入口(`api_request`)；唯一导入 `cf_engine` 的后端模块 | 承载具体领域任务状态机；让路由、服务与任务执行器直接拿到引擎对象或模块 |
 | `webui/backend/deps.py` | 进程级依赖单例：配置路径、口令/认证记录、代理池与配置、任务/扫描/批量管理器、账号读取入口；`configure` 可重复调用 | 存储业务结果或跨请求缓存业务数据 |
-| `webui/backend/db.py` | SQLite 初始化、增量补列/旧表迁移、任务历史与审计读写 | 领域状态机或 HTTP 错误映射 |
+| `webui/backend/db.py` | SQLite 初始化、增量补列与表结构迁移、任务历史与审计读写 | 领域状态机或 HTTP 错误映射 |
 | `webui/backend/auth.py`、`auth_store.py` | `X-Auth-Token` 校验依赖；PBKDF2 哈希口令文件读写与原子替换 | 多用户、角色或会话管理 |
 | `webui/backend/pagination.py` | 服务端分页辅助与泛型 `Page[T]` 响应模型 | 领域专属字段或业务校验 |
 | `webui/backend/log_events.py` | 把引擎日志解析为任务时间线事件 | 修改引擎输出格式 |
@@ -50,7 +50,7 @@
 | 代理列表、总开关与单项开关 | `deps.py` 内存配置与引擎 `ProxyPool` | 仅当前进程；进行中任务保留原代理池 | 重启恢复启动参数或直连 |
 | 批量任务、批量建域任务、查找扫描 | `jobs.manager.JobManager`、`zone_batches.manager.ZoneBatchManager`、`services.find.FindScanManager` | 内存保存；批量建域与查找保留最近若干终态任务 | 重启或淘汰后失效，前端提示重新提交/查找 |
 | zone/记录列表缓存 | `services/zones.py`、`services/records.py` | 内存 TTL 缓存 | 写入、任务收敛、批量建域新建、显式刷新后失效 |
-| 任务历史与审计 | `db.py` SQLite | 跨重启保留 | 增量迁移；旧库缺列自动补齐 |
+| 任务历史与审计 | `db.py` SQLite | 跨重启保留 | 增量迁移；已有数据库缺列自动补齐 |
 | 导出、快照、日志、口令文件 | 配置文件同目录或用户配置目录 | 文件系统 | 不进入仓库；按部署/安全文档保护 |
 
 异步任务约定：
@@ -75,20 +75,10 @@
 | `tools/verify.ps1` | 后端 unittest、compileall、Ruff、Pyright、前端构建与入口体积门禁、`web_smoke.ps1` API 冒烟、Playwright 浏览器验收、跟踪文件空白检查 |
 | `tests/test_cf_engine.py` | 引擎包领域规则、失败分类与最终结论、自适应限速器、代理池、配置读取错误与 429 重试/异常记录 |
 | `tests/test_zone_batch_tasks.py` | 批量建域契约、生命周期、取消/继续/重试、边界值、限流重试日志映射、管理器淘汰 |
-| `tests/test_zones_api.py` | zone 列表、nameservers、催激活与已移除兼容路由 |
+| `tests/test_zones_api.py` | zone 列表、nameservers、催激活与批量建域接口 |
 | `tests/test_records_api.py`、`tests/test_find_scan.py`、`tests/test_webui_email_routing.py`、`tests/test_webui_proxy.py` | 记录 CRUD/缓存与模型校验、跨账号查找、邮箱转发状态、代理配置 |
 | `tests/test_webui_auth.py`、`tests/test_db_migrate.py`、`tests/test_log_events.py` | 访问口令与持久化、SQLite 迁移、任务日志事件解析 |
 | `tests/test_webui_extra.py` | 增量端点回归、服务层领域异常类型、应用层 `400/404/409/502` 映射、日志监听 |
 | `tests/test_jobs_runner.py` | 任务执行器经适配层的 updater 构造、重跑过滤、失败汇总、provision 结果映射与后端模块不得直接导入 `cf_engine` 的守卫 |
 | `tests/test_webui_api_paths.py` | 前端源码中的 `/api/v1` 路径与后端 OpenAPI 路由表一致性、全 JSON 响应声明 schema |
 | `webui/frontend/tests/browser_accept.py` | 拦截 `/api/v1` 的真实 `dist` 界面流程、状态与窄屏验收，不访问 Cloudflare |
-
-### 当前技术债与整改安排
-
-以下债务按当前项目定位主动整改；触发条件与复查时间用于排期，不构成默认保留或拒绝重构的理由。项目定位或用户意图变化时，先更新本节与 `DECISIONS.md` 再推进拆分/替换。新增代码不要扩大这些模式；完成整改或决定接受时更新本节并记录理由与退出条件。
-
-| 债务 | 影响 | 触发处理条件 | 处理方向与验证 |
-| --- | --- | --- | --- |
-| 验证依赖本地 `tools/verify.ps1`，暂无 CI 流水线 | 远端提交缺少自动门禁，依赖人工执行 | 出现多环境协作、回归漏检或需要远程分支保护时 | 先评估轻量 CI 跑单测、静态检查与构建；浏览器验收按运行环境成本单独决定；复验命令保持同一入口 |
-| 前端入口包包含部分公共弹窗，随功能增长接近预算 | 首屏体积继续上升时可能触发 `check-bundle.mjs` 失败 | 入口超过或接近 450 kB / gzip 140 kB 预算时 | 优先按需加载非首屏弹窗或拆分依赖，再评估调整预算并记录理由 |
-| `routers/records.py` 仍承载部分记录写入编排逻辑 | 路由文件较大，复杂记录流程与 HTTP 适配耦合 | 下次扩展记录编辑/导入流程或拆分记录领域包时 | 将编排下沉到 `services/records.py` 或独立记录领域模块，路由只保留参数校验、异常映射与 `response_model`；现有契约测试保持通过 |

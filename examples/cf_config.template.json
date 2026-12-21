@@ -1,0 +1,7 @@
+{
+  "accounts": {
+    "example-account": {
+      "cf_api_token": "<YOUR_CLOUDFLARE_API_TOKEN>"
+    }
+  }
+}
