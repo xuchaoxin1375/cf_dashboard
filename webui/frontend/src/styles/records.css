@@ -216,13 +216,24 @@ body.col-resizing * {
   border-bottom: 0;
 }
 
-.records-table .check-cell {
+.records-table .check-cell,
+.zones-table .check-cell {
+  position: sticky;
+  left: 0;
+  z-index: 1;
   width: 38px;
   padding-right: 5px !important;
   padding-left: 5px !important;
   overflow: hidden;
+  background: var(--surface);
   text-align: center !important;
   text-overflow: clip;
+}
+
+.records-table thead .check-cell,
+.zones-table thead .check-cell {
+  z-index: 3;
+  background: var(--surface-2);
 }
 
 .checkbox-hit {

@@ -34,11 +34,38 @@ export function useZones(account: string, enabled = true) {
   });
 }
 
+export async function requestZoneActivation(
+  payload: { account: string; zone: string },
+  signal?: AbortSignal,
+): Promise<{ triggered: boolean }> {
+  return apiPost<{ triggered: boolean }>(
+    "/api/v1/zones/activation-check",
+    payload,
+    { signal },
+  );
+}
+
+export type ZoneDeleteResult = {
+  account: string;
+  zone: string;
+  zone_id: string;
+  deleted: boolean;
+};
+
+export async function requestZoneDelete(
+  payload: { account: string; zone: string },
+  signal?: AbortSignal,
+): Promise<ZoneDeleteResult> {
+  return apiPost<ZoneDeleteResult>("/api/v1/zones/delete", payload, {
+    signal,
+  });
+}
+
 export function useZoneActivationCheck() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (payload: { account: string; zone: string }) =>
-      apiPost<{ triggered: boolean }>("/api/v1/zones/activation-check", payload),
+    mutationFn: (payload: { account: string; zone: string }) =>
+      requestZoneActivation(payload),
     onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({
         queryKey: ["zones", variables.account],

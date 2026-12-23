@@ -54,8 +54,11 @@ export function useColumnWidths(
   specs: ColSpec[],
   fixedExtra: number,
   fillerMin: number,
+  storageKey: string = STORAGE_KEY,
 ) {
-  const [widths, setWidths] = useState(() => loadWidths(STORAGE_KEY, specs));
+  const [widths, setWidths] = useState(() =>
+    loadWidths(storageKey, specs),
+  );
   const cols = useRef(new Map<string, HTMLTableColElement>());
   const table = useRef<HTMLTableElement | null>(null);
   const latest = useRef({ widths, specs, fixedExtra, fillerMin });
@@ -115,11 +118,11 @@ export function useColumnWidths(
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(widths));
+      localStorage.setItem(storageKey, JSON.stringify(widths));
     } catch {
       /* 隐私模式：仅保存在内存。 */
     }
-  }, [widths]);
+  }, [storageKey, widths]);
 
   const colRef = useCallback(
     (id: string) => (element: HTMLTableColElement | null) => {
@@ -148,6 +151,8 @@ export function useColumnWidths(
     isDefault,
   };
 }
+
+export type ColumnWidths = ReturnType<typeof useColumnWidths>;
 
 export function ResizeHandle({
   column,

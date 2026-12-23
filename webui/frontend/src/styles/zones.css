@@ -88,66 +88,353 @@
   border-top: 0;
 }
 
-.zones-table {
-  width: 100%;
-  min-width: 820px;
-  border-collapse: collapse;
-  table-layout: fixed;
+/* 复用 records-table 的表格协议、列宽与粘性列；这里只保留域名表差异。 */
+.zones-table.records-table tbody tr {
+  cursor: default;
+}
+
+.zones-table.records-table th,
+.zones-table.records-table td {
+  vertical-align: middle;
+}
+
+.zones-table.records-table .zone-ns-cell {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.zones-table.records-table tbody tr.zone-row-exit {
+  pointer-events: none;
+}
+
+.zones-table.records-table tbody tr.zone-row-exit td {
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+
+.zone-card.zone-card-exit {
+  opacity: 0;
+  transform: translateY(-4px);
+  transition:
+    opacity 200ms ease,
+    transform 200ms ease;
+  pointer-events: none;
+}
+
+.zones-toolbar .zones-sort {
+  min-width: 140px;
+}
+
+@media (min-width: 1024px) {
+  .zones-toolbar .sort-select {
+    display: none;
+  }
+}
+
+.zones-toolbar .sort-reset {
+  min-height: 32px;
+}
+
+.zones-bulk-bar {
+  margin-top: 10px;
+}
+
+.zones-bulk-bar .bulk-hint {
+  padding: 0 4px;
+  color: color-mix(in srgb, var(--bulk-ink) 70%, transparent);
+  font-size: 11px;
+}
+
+/* ---------- 域名移除弹窗 ---------- */
+
+.remove-zones-backdrop {
+  animation: remove-zones-fade-in 140ms ease-out both;
+}
+
+.remove-zones-modal {
+  width: min(600px, 100%);
+  outline: none;
+  animation: remove-zones-dialog-in 170ms ease-out both;
+}
+
+@keyframes remove-zones-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes remove-zones-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.remove-zones-body {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+
+.remove-zones-warning {
+  margin: 0;
+}
+
+.remove-zones-warning > div {
+  display: grid;
+  gap: 4px;
+}
+
+.remove-zones-warning strong {
   font-size: 12px;
 }
 
-.zones-table th,
-.zones-table td {
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--line);
-  text-align: left;
-  vertical-align: top;
+.remove-zones-warning p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.55;
 }
 
-.zones-table thead th {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  background: var(--surface-2);
+.remove-zones-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  margin-bottom: 0;
+}
+
+.remove-zones-name-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  white-space: normal;
+}
+
+.remove-zones-name-row strong {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remove-zones-name-row em {
+  flex: none;
+  font-style: normal;
+}
+
+.remove-zones-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  animation: remove-zones-result-in 200ms ease-out both;
+}
+
+.remove-zones-result svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.remove-zones-result strong {
+  display: block;
+  font-size: 12px;
+}
+
+.remove-zones-result p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.remove-zones-result.is-done {
+  border-color: color-mix(in srgb, var(--success) 35%, var(--line));
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.remove-zones-result.is-warning {
+  border-color: color-mix(in srgb, var(--warning) 40%, var(--line));
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+@keyframes remove-zones-result-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.remove-zones-progress span {
+  transition: width 220ms ease;
+}
+
+.remove-zones-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(42vh, 360px);
+  overflow: auto;
+}
+
+.remove-zones-item {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease;
+}
+
+.remove-zones-item-icon {
+  display: inline-flex;
+  flex: none;
+  margin-top: 1px;
+  color: var(--muted-2);
+}
+
+.remove-zones-item-copy {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+}
+
+.remove-zones-item-copy strong {
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.remove-zones-item-error {
+  overflow-wrap: anywhere;
+  color: var(--danger);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.remove-zones-item-state {
+  flex: none;
   color: var(--muted);
   font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
-.zones-table tbody tr:hover {
-  background: var(--surface-2);
+.remove-zones-item.is-running {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--accent-soft);
 }
 
-.zones-table .zones-actions-head {
-  width: 240px;
+.remove-zones-item.is-running .remove-zones-item-icon,
+.remove-zones-item.is-running .remove-zones-item-state {
+  color: var(--accent-strong);
+}
+
+.remove-zones-item.is-removed {
+  border-color: color-mix(in srgb, var(--success) 36%, var(--line));
+  background: var(--success-soft);
+}
+
+.remove-zones-item.is-removed .remove-zones-item-icon,
+.remove-zones-item.is-removed .remove-zones-item-state {
+  color: var(--success);
+}
+
+.remove-zones-item.is-removed .remove-zones-item-icon svg {
+  animation: remove-zones-pop 220ms ease-out both;
+}
+
+.remove-zones-item.is-error {
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
+  background: var(--danger-soft);
+}
+
+.remove-zones-item.is-error .remove-zones-item-icon,
+.remove-zones-item.is-error .remove-zones-item-state {
+  color: var(--danger);
+}
+
+@keyframes remove-zones-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.65);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.remove-zones-actions {
+  flex-wrap: wrap;
+}
+
+.remove-zones-running-hint {
+  color: var(--muted);
+  font-size: 11px;
 }
 
 .zone-domain-name {
+  display: block;
+  overflow: hidden;
   color: var(--ink);
   font-family: var(--font-mono);
   font-size: 12px;
-  word-break: break-all;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .zone-id {
   display: block;
-  margin-top: 3px;
+  overflow: hidden;
   color: var(--muted-2);
   font-size: 10px;
-  word-break: break-all;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .zone-ns-list {
   display: grid;
-  gap: 2px;
+  gap: 1px;
 }
 
 .zone-ns-list code {
+  display: block;
+  overflow: hidden;
   color: var(--ink);
   font-size: 10px;
-  word-break: break-all;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .zone-muted {
@@ -346,6 +633,11 @@
     background: var(--surface);
   }
 
+  .zone-card.selected {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
   .zone-card-head {
     display: flex;
     align-items: center;
@@ -371,6 +663,17 @@
 
   .zone-card-meta .zone-id {
     margin: 0;
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .zone-card .zone-ns-list code {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .zone-card-ns {
@@ -396,7 +699,8 @@
 
   .zones-account,
   .zones-search,
-  .zones-status {
+  .zones-status,
+  .zones-toolbar .zones-sort {
     flex: 1 1 100%;
   }
 

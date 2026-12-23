@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import time
 from threading import Lock
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel
 
-from .. import engine_adapter
-from ..errors import NotFoundError
+from .. import db, engine_adapter
+from ..errors import InvalidInputError, NotFoundError
 from ..pagination import Page
 
 _CACHE_TTL = 30.0
@@ -40,6 +40,18 @@ class ZoneActivationCheckResponse(BaseModel):
     account: str
     zone: str
     triggered: bool
+
+
+class ZoneDeleteRequest(BaseModel):
+    account: str = ""
+    zone: str = ""
+
+
+class ZoneDeleteResponse(BaseModel):
+    account: str
+    zone: str
+    zone_id: str
+    deleted: bool
 _cache: dict[str, tuple[float, list[dict]]] = {}
 _lock = Lock()
 
@@ -78,3 +90,34 @@ def resolve_zone(account: dict, zone: str) -> tuple[str, str]:
         if str(item.get("name", "")).lower() == zone.strip().lower():
             return str(item.get("id", "")), str(item.get("name", zone))
     raise NotFoundError(f"域名不在该账号中: {zone}")
+
+
+def remove_zone(account: dict[str, Any], zone: str) -> dict[str, Any]:
+    """从账号永久删除单个 zone；删除后失效缓存并写审计。"""
+    zone_name = (zone or "").strip()
+    if not zone_name:
+        raise InvalidInputError("请选择要移除的域名")
+    account_name = str(
+        account.get("name") or account.get("email") or "unknown"
+    )
+    zone_id, resolved = resolve_zone(account, zone_name)
+    try:
+        updater = engine_adapter.build_updater(account)
+        updater.delete_zone(zone_id)
+    except Exception as exc:  # noqa: BLE001 - 上游失败统一转 502
+        raise engine_adapter.EngineError(f"移除域名失败: {exc}") from exc
+    invalidate(account_name)
+    try:
+        db.audit(
+            "single_delete",
+            account=account_name,
+            detail=f"zone {resolved} {zone_id}",
+        )
+    except Exception:  # noqa: BLE001 - 审计失败不影响删除结果
+        pass
+    return {
+        "account": account_name,
+        "zone": resolved,
+        "zone_id": zone_id,
+        "deleted": True,
+    }

@@ -14,6 +14,7 @@ import {
 } from "../api/hooks";
 import { copyText } from "../shared/clipboard";
 import { downloadCsv } from "../shared/csv";
+import { timestamp } from "../shared/format";
 import { useDialogFocus } from "../shared/useDialogFocus";
 import {
   clearStoredZoneBatchId,
@@ -37,7 +38,6 @@ import {
   detectPreset,
   messageOf,
   parseDomains,
-  timestamp,
 } from "./add-zones/helpers";
 
 

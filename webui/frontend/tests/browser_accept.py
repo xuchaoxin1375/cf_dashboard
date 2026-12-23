@@ -5,7 +5,7 @@
 覆盖：默认不选账号/不读取域名、顶栏账号与域名选择器分离并按需读取、加载态（域名选择器/管理页骨架、刷新保留旧数据、批量建域/设代理/预览执行忙态）、侧栏域名二级菜单默认折叠、从侧栏直接建 zone 不加载已有域名、
 记录按总量分档（小 zone 本地、大 zone 服务端分页）、两态排序与工具栏重置、列宽键盘调整/还原/刷新持久化、复选框单元格无省略号、
 搜索、预览真实结果、任务详情、单条编辑、批量内容/删除、侧栏高级工具分区与查找/历史/上传、查找命中详情弹窗（Zone 信息、DNS 记录加载/失败重试、390 无横滚）、
-邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、域名管理批量建 zone 与 NS 结果、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
+邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、域名管理批量建 zone 与 NS 结果、域名表排序/列宽与粘性列/布局量测、域名列表勾选与批量复制 NS/导出所选/批量催激活/移除域名（刷新后恢复勾选、二次确认、多域名弹窗列表滚动、进度动画、部分失败重试与行淡出）、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
 390 窄屏无横滚与零 pageerror。
 """
 
@@ -343,6 +343,10 @@ def main() -> None:
     find_continue_posts: list[int] = []
     find_scan_polls = {"count": 0}
     records_failures = {"remaining": 0}
+    activation_requests: list[dict] = []
+    activation_failures = {"remaining": 0}
+    zone_delete_requests: list[dict] = []
+    zone_delete_fail_zones: set[str] = set()
     meta_state = json.loads(json.dumps(META))
     proxy_state = {
         "enabled": False,
@@ -1082,6 +1086,53 @@ def main() -> None:
                     body=json.dumps(body),
                 )
                 return
+        elif path.endswith("/api/v1/zones/activation-check") and method == "POST":
+            payload = json.loads(request.post_data or "{}")
+            activation_requests.append(payload)
+            if activation_failures["remaining"] > 0:
+                activation_failures["remaining"] -= 1
+                route.fulfill(
+                    status=502,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "模拟催激活失败"}),
+                )
+                return
+            body = {
+                "account": payload.get("account"),
+                "zone": payload.get("zone"),
+                "triggered": True,
+            }
+        elif path.endswith("/api/v1/zones/delete") and method == "POST":
+            payload = json.loads(request.post_data or "{}")
+            zone_delete_requests.append(payload)
+            delete_name = str(payload.get("zone") or "")
+            existing_zone = next(
+                (z for z in ZONES["items"] if z["name"] == delete_name), None
+            )
+            if existing_zone is None:
+                route.fulfill(
+                    status=404,
+                    content_type="application/json",
+                    body=json.dumps({"detail": f"域名不在该账号中: {delete_name}"}),
+                )
+                return
+            if delete_name in zone_delete_fail_zones:
+                route.fulfill(
+                    status=502,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "模拟移除失败"}),
+                )
+                return
+            ZONES["items"] = [
+                z for z in ZONES["items"] if z["name"] != delete_name
+            ]
+            ZONES["total"] = len(ZONES["items"])
+            body = {
+                "account": payload.get("account"),
+                "zone": delete_name,
+                "zone_id": existing_zone.get("id", ""),
+                "deleted": True,
+            }
         elif path.endswith("/api/v1/zones"):
             body = ZONES
         elif path.endswith("/api/v1/records/refresh") and method == "POST":
@@ -2426,7 +2477,532 @@ def main() -> None:
                 "document.querySelectorAll('[data-zone-row]').length === 3",
                 timeout=10_000,
             )
+            zone_name_header = page.locator(".zones-table thead th").filter(
+                has=page.get_by_role("button", name="域名", exact=True)
+            ).first
+            zone_name_button = zone_name_header.get_by_role(
+                "button", name="域名", exact=True
+            )
+            if zone_name_header.get_attribute("aria-sort") != "none":
+                raise AssertionError("域名表初始 aria-sort 应为 none")
+            if page.locator(".zones-sort").is_visible():
+                raise AssertionError("桌面域名表头存在时不应显示工具栏排序下拉")
+            zone_name_button.click()
+            page.wait_for_timeout(80)
+            if zone_name_header.get_attribute("aria-sort") != "ascending":
+                raise AssertionError("域名表首次点击排序应为升序")
+            zone_order = page.locator("[data-zone-row]").evaluate_all(
+                "(els) => els.map((el) => el.getAttribute('data-zone-row'))"
+            )
+            if zone_order != ["example.com", "new.example.org", "shop.example.net"]:
+                raise AssertionError(f"域名按名称升序结果异常: {zone_order}")
+            zone_name_button.click()
+            page.wait_for_timeout(80)
+            if zone_name_header.get_attribute("aria-sort") != "descending":
+                raise AssertionError("域名表第二次点击排序应为降序")
+            zone_order = page.locator("[data-zone-row]").evaluate_all(
+                "(els) => els.map((el) => el.getAttribute('data-zone-row'))"
+            )
+            if zone_order != ["shop.example.net", "new.example.org", "example.com"]:
+                raise AssertionError(f"域名按名称降序结果异常: {zone_order}")
+            zone_name_button.click()
+            page.wait_for_timeout(80)
+            if zone_name_header.get_attribute("aria-sort") != "ascending":
+                raise AssertionError("域名表第三次点击应切回升序（两态）")
+            page.get_by_role("button", name="重置排序", exact=True).click()
+            page.wait_for_timeout(80)
+            if zone_name_header.get_attribute("aria-sort") != "none":
+                raise AssertionError("域名表重置排序后 aria-sort 应回到 none")
+            zone_order = page.locator("[data-zone-row]").evaluate_all(
+                "(els) => els.map((el) => el.getAttribute('data-zone-row'))"
+            )
+            if zone_order != ["example.com", "shop.example.net", "new.example.org"]:
+                raise AssertionError(f"域名重置排序后未回到默认顺序: {zone_order}")
+            zone_status_button = (
+                page.locator(".zones-table thead th")
+                .filter(has=page.get_by_role("button", name="状态", exact=True))
+                .first.get_by_role("button", name="状态", exact=True)
+            )
+            zone_status_button.click()
+            page.wait_for_timeout(80)
+            zone_order = page.locator("[data-zone-row]").evaluate_all(
+                "(els) => els.map((el) => el.getAttribute('data-zone-row'))"
+            )
+            if zone_order != ["example.com", "shop.example.net", "new.example.org"]:
+                raise AssertionError(f"域名按状态升序结果异常: {zone_order}")
+            page.get_by_role("button", name="重置排序", exact=True).click()
+            page.wait_for_timeout(80)
+            if (
+                page.locator(".zones-table thead .check-cell").evaluate(
+                    "el => getComputedStyle(el).position"
+                )
+                != "sticky"
+            ):
+                raise AssertionError("域名表勾选列未粘左")
+            if (
+                page.locator(".zones-table thead .sticky-action").evaluate(
+                    "el => getComputedStyle(el).position"
+                )
+                != "sticky"
+            ):
+                raise AssertionError("域名表操作列未粘右")
+            resize_handle = page.locator(
+                '.zones-table .col-resizer[data-column="name"]'
+            )
+            width_before = zone_name_header.bounding_box()["width"]
+            resize_handle.focus()
+            page.keyboard.press("ArrowRight")
+            page.wait_for_timeout(80)
+            width_after = zone_name_header.bounding_box()["width"]
+            if width_after < width_before + 7:
+                raise AssertionError(
+                    f"域名表方向键未增加列宽: {width_before} -> {width_after}"
+                )
+            saved_width = json.loads(
+                page.evaluate("localStorage.getItem('cf-zones-cols')")
+            )["name"]
+            if saved_width != round(width_after):
+                raise AssertionError(
+                    f"域名表列宽未持久化: 实际 {width_after}，存储 {saved_width}"
+                )
+            resized_width = round(width_after)
+            page.screenshot(path=os.path.join(shots, "zones_table_1440.png"))
+            page.reload(wait_until="networkidle")
+            page.wait_for_selector("[data-zones-page]", timeout=10_000)
+            page.locator(".zones-account select").select_option("t1")
+            page.wait_for_selector("[data-zone-row]", timeout=10_000)
+            zone_name_header = page.locator(".zones-table thead th").filter(
+                has=page.get_by_role("button", name="域名", exact=True)
+            ).first
+            if round(zone_name_header.bounding_box()["width"]) != resized_width:
+                raise AssertionError(
+                    f"刷新后域名表列宽未保持: {resized_width} -> {round(zone_name_header.bounding_box()['width'])}"
+                )
+            page.locator('.zones-table .col-resizer[data-column="name"]').focus()
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(80)
+            if abs(zone_name_header.bounding_box()["width"] - 210) > 1:
+                raise AssertionError("域名表 Enter 未把列宽恢复默认")
+
+            def zone_table_layout_issues() -> list[str]:
+                return page.evaluate(
+                    """() => {
+                      const table = document.querySelector('.zones-table');
+                      if (!table) return ['missing-table'];
+                      const issues = [];
+                      for (const th of table.querySelectorAll('thead th')) {
+                        const btn = th.querySelector('button');
+                        const handle = th.querySelector('.col-resizer');
+                        if (!btn || !handle) continue;
+                        const b = btn.getBoundingClientRect();
+                        const h = handle.getBoundingClientRect();
+                        if (b.right > h.left + 0.5) {
+                          issues.push('表头文字与把手重叠:' + (btn.textContent || '').trim());
+                        }
+                      }
+                      for (const td of table.querySelectorAll('tbody td')) {
+                        const box = td.getBoundingClientRect();
+                        for (const el of td.querySelectorAll('button, input, code')) {
+                          const r = el.getBoundingClientRect();
+                          if (r.left < box.left - 0.5 || r.right > box.right + 0.5) {
+                            issues.push('单元格内容越界:' + el.tagName + ':' + (el.textContent || '').trim().slice(0, 24));
+                          }
+                        }
+                      }
+                      return issues;
+                    }"""
+                )
+
+            default_issues = zone_table_layout_issues()
+            if default_issues:
+                raise AssertionError(f"域名表默认列宽布局异常: {default_issues}")
+            for column_id in ["name", "status", "id", "nameservers"]:
+                column_handle = page.locator(
+                    f'.zones-table .col-resizer[data-column="{column_id}"]'
+                )
+                column_handle.focus()
+                page.keyboard.press("Home")
+                page.wait_for_timeout(60)
+                min_issues = zone_table_layout_issues()
+                if min_issues:
+                    raise AssertionError(
+                        f"域名表 {column_id} 最小列宽布局异常: {min_issues}"
+                    )
+                column_handle.focus()
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(60)
+            page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+            page.locator('[data-zone-row="new.example.org"] .check-cell input').check()
+            page.wait_for_selector(".zones-bulk-bar", timeout=5_000)
+            zone_bulk = page.locator(".zones-bulk-bar")
+            if "已选 1 个域名" not in zone_bulk.inner_text():
+                raise AssertionError(f"域名批量条计数异常: {zone_bulk.inner_text()}")
+            zone_header_check = page.locator(
+                ".zones-table thead .check-cell input"
+            )
+            if not page.evaluate(
+                "(el) => el.indeterminate", zone_header_check.element_handle()
+            ):
+                raise AssertionError("域名表头全选未显示半选状态")
+            activate_button = zone_bulk.get_by_role(
+                "button", name="批量催激活（1）", exact=True
+            )
+            activation_requests.clear()
+            activate_button.click()
+            page.wait_for_function(
+                "document.querySelector('.toast')?.textContent.includes('已催激活 1 个域名')",
+                timeout=10_000,
+            )
+            if activation_requests != [{"account": "t1", "zone": "new.example.org"}]:
+                raise AssertionError(f"批量催激活请求异常: {activation_requests}")
+            expected_resource_errors["remaining"] += 1
+            activation_failures["remaining"] = 1
+            zone_bulk.get_by_role(
+                "button", name="批量催激活（1）", exact=True
+            ).click()
+            page.wait_for_function(
+                "document.querySelector('.toast')?.textContent.includes('失败 1 个')",
+                timeout=10_000,
+            )
+            if "已催激活 0 个" not in page.locator(".toast").inner_text():
+                raise AssertionError("批量催激活失败汇总异常")
+            zone_bulk.get_by_role("button", name="复制 NS", exact=True).click()
+            page.wait_for_function(
+                "document.querySelector('.toast')?.textContent.includes('已复制 1 个域名的 NS')",
+                timeout=10_000,
+            )
+            copied_ns = page.evaluate("navigator.clipboard.readText()")
+            if copied_ns != "new.example.org: ns1.new.example.org ns2.new.example.org":
+                raise AssertionError(f"批量复制 NS 内容异常: {copied_ns!r}")
+            with page.expect_download() as download_info:
+                zone_bulk.get_by_role("button", name="导出所选", exact=True).click()
+            download = download_info.value
+            export_name = download.suggested_filename
+            if not export_name.startswith("zones_selected_t1_") or not export_name.endswith(".csv"):
+                raise AssertionError(f"导出所选文件名异常: {export_name}")
+            with open(download.path(), "r", encoding="utf-8-sig") as export_file:
+                exported = export_file.read()
+            exported_lines = [line for line in exported.splitlines() if line.strip()]
+            if (
+                len(exported_lines) != 2
+                or not exported_lines[0].startswith("account,name,status,id,nameservers")
+                or "new.example.org" not in exported_lines[1]
+                or "example.com" in exported_lines[1]
+            ):
+                raise AssertionError(f"导出所选 CSV 内容异常: {exported}")
+            zone_header_check.check()
+            page.wait_for_function(
+                "document.querySelector('.zones-bulk-bar .bulk-count')?.textContent.includes('3')",
+                timeout=5_000,
+            )
+            if not zone_header_check.is_checked():
+                raise AssertionError("域名表头全选未选中筛选内全部域名")
+            page.locator(".zones-status select").select_option("pending")
+            page.wait_for_selector(".zones-bulk-bar", state="detached", timeout=5_000)
+            page.locator(".zones-status select").select_option("all")
+            page.wait_for_selector("[data-zone-row]", timeout=5_000)
             page.screenshot(path=os.path.join(shots, "zones_1440.png"))
+
+            page.locator('[data-zone-row="shop.example.net"] .check-cell input').check()
+            page.locator('[data-zone-row="new.example.org"] .check-cell input').check()
+            if "已选 2 个域名" not in page.locator(".zones-bulk-bar").inner_text():
+                raise AssertionError("移除前域名选择计数异常")
+            page.reload(wait_until="networkidle")
+            page.wait_for_selector("[data-zones-page]", timeout=10_000)
+            page.locator(".zones-account select").select_option("t1")
+            page.wait_for_selector("[data-zone-row]", timeout=10_000)
+            if (
+                not page.locator(
+                    '[data-zone-row="shop.example.net"] .check-cell input'
+                ).is_checked()
+                or not page.locator(
+                    '[data-zone-row="new.example.org"] .check-cell input'
+                ).is_checked()
+                or page.locator(
+                    '[data-zone-row="example.com"] .check-cell input'
+                ).is_checked()
+            ):
+                raise AssertionError("刷新后未恢复已勾选域名")
+            zone_bulk = page.locator(".zones-bulk-bar")
+            if "已选 2 个域名" not in zone_bulk.inner_text():
+                raise AssertionError("刷新后域名批量条计数异常")
+            zone_bulk.get_by_role("button", name="移除域名", exact=True).click()
+            remove_modal = page.locator(".remove-zones-modal")
+            remove_modal.wait_for(timeout=10_000)
+            modal_text = remove_modal.inner_text()
+            if (
+                "从账号移除域名" not in modal_text
+                or "shop.example.net" not in modal_text
+                or "new.example.org" not in modal_text
+                or "待激活" not in modal_text
+                or "已激活" not in modal_text
+            ):
+                raise AssertionError(f"移除确认弹窗内容异常: {modal_text[:300]}")
+            if (
+                page.evaluate(
+                    "getComputedStyle(document.querySelector('.remove-zones-modal')).animationName"
+                )
+                == "none"
+            ):
+                raise AssertionError("移除弹窗缺少入场过渡动画")
+            page.wait_for_timeout(200)
+            page.screenshot(path=os.path.join(shots, "zones_remove_confirm_1440.png"))
+            remove_submit = remove_modal.get_by_role(
+                "button", name="移除 2 个域名", exact=True
+            )
+            if remove_submit.is_disabled():
+                raise AssertionError("二次确认弹窗内移除按钮应可直接点击")
+            if remove_modal.locator("input").count() != 0:
+                raise AssertionError("移除弹窗不应要求输入确认词")
+            focused_text = page.evaluate(
+                "document.activeElement?.textContent?.trim() ?? ''"
+            )
+            if focused_text != "取消":
+                raise AssertionError(f"移除弹窗默认焦点应在取消按钮，实际: {focused_text}")
+            zone_delete_requests.clear()
+            zone_delete_fail_zones.add("new.example.org")
+            expected_resource_errors["remaining"] += 1
+            hold_paths.add("/api/v1/zones/delete")
+            remove_submit.click()
+            page.wait_for_selector(
+                '.remove-zones-modal[aria-busy="true"]', timeout=5_000
+            )
+            page.wait_for_selector(
+                '[data-remove-item="shop.example.net"][data-remove-status="running"]',
+                timeout=5_000,
+            )
+            running_text = remove_modal.inner_text()
+            if "正在移除 0/2：shop.example.net" not in running_text:
+                raise AssertionError(f"移除进行中进度文案异常: {running_text[:300]}")
+            if not remove_modal.get_by_role("button", name="关闭", exact=True).is_disabled():
+                raise AssertionError("移除进行中不应允许关闭弹窗")
+            if not page.evaluate(
+                "getComputedStyle(document.querySelector('.remove-zones-modal .progress-track span')).transitionProperty.includes('width')"
+            ):
+                raise AssertionError("移除进度条缺少宽度过渡动画")
+            page.screenshot(path=os.path.join(shots, "zones_remove_running_1440.png"))
+            held_delete = held_routes["/api/v1/zones/delete"].pop(0)
+            hold_paths.discard("/api/v1/zones/delete")
+            ZONES["items"] = [
+                z for z in ZONES["items"] if z["name"] != "shop.example.net"
+            ]
+            ZONES["total"] = len(ZONES["items"])
+            held_delete.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(
+                    {
+                        "account": "t1",
+                        "zone": "shop.example.net",
+                        "zone_id": "z2",
+                        "deleted": True,
+                    }
+                ),
+            )
+            page.wait_for_selector(
+                '[data-remove-item="shop.example.net"][data-remove-status="removed"]',
+                timeout=10_000,
+            )
+            page.wait_for_selector(
+                '[data-remove-item="new.example.org"][data-remove-status="error"]',
+                timeout=10_000,
+            )
+            page.wait_for_selector(".remove-zones-result.is-warning", timeout=10_000)
+            result_text = remove_modal.inner_text()
+            if "已移除 1 个，1 个失败" not in result_text or "模拟移除失败" not in result_text:
+                raise AssertionError(f"移除部分失败结果异常: {result_text[:300]}")
+            page.wait_for_function(
+                "document.querySelector('[data-zone-row=\"shop.example.net\"]') === null",
+                timeout=5_000,
+            )
+            page.screenshot(path=os.path.join(shots, "zones_remove_result_1440.png"))
+            zone_delete_fail_zones.discard("new.example.org")
+            remove_modal.get_by_role(
+                "button", name="重试失败项（1）", exact=True
+            ).click()
+            page.wait_for_selector(
+                '[data-remove-item="new.example.org"][data-remove-status="removed"]',
+                timeout=10_000,
+            )
+            page.wait_for_selector(".remove-zones-result.is-done", timeout=10_000)
+            if "已移除 2 个域名" not in remove_modal.inner_text():
+                raise AssertionError("重试失败项后移除汇总异常")
+            if not page.evaluate(
+                "document.querySelector('.remove-zones-modal .progress-track').classList.contains('done')"
+            ):
+                raise AssertionError("移除完成进度条未进入完成态")
+            held_payload = json.loads(held_delete.request.post_data or "{}")
+            if (
+                held_payload
+                != {"account": "t1", "zone": "shop.example.net"}
+                or zone_delete_requests
+                != [
+                    {"account": "t1", "zone": "new.example.org"},
+                    {"account": "t1", "zone": "new.example.org"},
+                ]
+            ):
+                raise AssertionError(
+                    f"移除请求序列异常: held={held_payload} rest={zone_delete_requests}"
+                )
+            remove_modal.get_by_role("button", name="完成", exact=True).click()
+            page.wait_for_selector(".remove-zones-modal", state="detached", timeout=5_000)
+            page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 1",
+                timeout=5_000,
+            )
+            if page.locator(".zones-bulk-bar").count() != 0:
+                raise AssertionError("移除完成后应清空已选域名")
+
+            zones_snapshot = {
+                "items": [dict(item) for item in ZONES["items"]],
+                "total": ZONES["total"],
+            }
+            extra_zones = []
+            for index in range(20):
+                domain = f"stress-{index + 1:02d}.example.com"
+                extra_zones.append(
+                    {
+                        "name": domain,
+                        "status": ["moved", "pending", "active"][index % 3],
+                        "id": f"zs{index + 1}",
+                        "name_servers": [f"ns1.{domain}", f"ns2.{domain}"],
+                    }
+                )
+            ZONES["items"] = [dict(item) for item in ZONES["items"]] + extra_zones
+            ZONES["total"] = len(ZONES["items"])
+            stress_page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            stress_page.on(
+                "pageerror",
+                lambda exc: errors.append(f"zones stress pageerror: {exc}"),
+            )
+            stress_page.route("**/api/v1/**", api)
+            stress_page.goto(f"{base}/zones", wait_until="networkidle")
+            stress_page.locator(".zones-account select").select_option("t1")
+            stress_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 21",
+                timeout=10_000,
+            )
+            stress_page.locator(
+                ".zones-table thead .check-cell input"
+            ).check()
+            stress_page.locator(".zones-bulk-bar").get_by_role(
+                "button", name="移除域名", exact=True
+            ).click()
+            stress_modal = stress_page.locator(".remove-zones-modal")
+            stress_modal.wait_for(timeout=10_000)
+            stress_page.wait_for_timeout(220)
+            many_confirm = stress_page.evaluate(
+                """() => {
+                  const list = document.querySelector('.remove-zones-list');
+                  const rows = [...list.querySelectorAll('.remove-zones-name-row')];
+                  const box = list.getBoundingClientRect();
+                  const heights = rows.map((row) => row.getBoundingClientRect().height);
+                  const first = rows[0]?.getBoundingClientRect();
+                  return {
+                    count: rows.length,
+                    minHeight: Math.min(...heights),
+                    scrollHeight: list.scrollHeight,
+                    clientHeight: list.clientHeight,
+                    firstVisible: !!first && first.top >= box.top - 1 && first.bottom <= box.bottom + 1,
+                  };
+                }"""
+            )
+            if (
+                many_confirm["count"] != 21
+                or many_confirm["minHeight"] < 16
+                or many_confirm["scrollHeight"] <= many_confirm["clientHeight"]
+                or not many_confirm["firstVisible"]
+            ):
+                raise AssertionError(f"多域名移除确认列表渲染异常: {many_confirm}")
+            stress_page.screenshot(
+                path=os.path.join(shots, "zones_remove_many_1440.png")
+            )
+            stress_modal.get_by_role("button", name="取消", exact=True).click()
+            stress_page.wait_for_selector(
+                ".remove-zones-modal", state="detached", timeout=5_000
+            )
+            stress_page.set_viewport_size({"width": 390, "height": 900})
+            stress_page.wait_for_timeout(120)
+            stress_page.locator(".zones-bulk-bar").get_by_role(
+                "button", name="移除域名", exact=True
+            ).click()
+            stress_modal.wait_for(timeout=10_000)
+            stress_page.wait_for_timeout(220)
+            many_confirm_mobile = stress_page.evaluate(
+                """() => {
+                  const list = document.querySelector('.remove-zones-list');
+                  const rows = [...list.querySelectorAll('.remove-zones-name-row')];
+                  const heights = rows.map((row) => row.getBoundingClientRect().height);
+                  const modal = document.querySelector('.remove-zones-modal').getBoundingClientRect();
+                  return {
+                    count: rows.length,
+                    minHeight: Math.min(...heights),
+                    scrollHeight: list.scrollHeight,
+                    clientHeight: list.clientHeight,
+                    overflow: document.documentElement.scrollWidth - window.innerWidth,
+                    modalWithin: modal.left >= -1 && modal.right <= window.innerWidth + 1,
+                  };
+                }"""
+            )
+            if (
+                many_confirm_mobile["count"] != 21
+                or many_confirm_mobile["minHeight"] < 16
+                or many_confirm_mobile["scrollHeight"]
+                <= many_confirm_mobile["clientHeight"]
+                or many_confirm_mobile["overflow"] > 1
+                or not many_confirm_mobile["modalWithin"]
+            ):
+                raise AssertionError(
+                    f"390 多域名移除确认弹窗异常: {many_confirm_mobile}"
+                )
+            stress_page.screenshot(
+                path=os.path.join(shots, "zones_remove_many_390.png")
+            )
+            stress_modal.get_by_role("button", name="取消", exact=True).click()
+            stress_page.wait_for_selector(
+                ".remove-zones-modal", state="detached", timeout=5_000
+            )
+            stress_page.set_viewport_size({"width": 1440, "height": 1000})
+            stress_page.wait_for_timeout(120)
+            stress_page.locator(".zones-bulk-bar").get_by_role(
+                "button", name="移除域名", exact=True
+            ).click()
+            stress_modal.wait_for(timeout=10_000)
+            stress_page.wait_for_timeout(200)
+            stress_modal.get_by_role(
+                "button", name="移除 21 个域名", exact=True
+            ).click()
+            stress_page.wait_for_selector(
+                ".remove-zones-result.is-done", timeout=20_000
+            )
+            many_done = stress_page.evaluate(
+                """() => {
+                  const list = document.querySelector('.remove-zones-items');
+                  const rows = [...list.querySelectorAll('.remove-zones-item')];
+                  const heights = rows.map((row) => row.getBoundingClientRect().height);
+                  return {
+                    count: rows.length,
+                    minHeight: Math.min(...heights),
+                    scrollHeight: list.scrollHeight,
+                    clientHeight: list.clientHeight,
+                    removed: rows.filter((row) => row.dataset.removeStatus === 'removed').length,
+                  };
+                }"""
+            )
+            if (
+                many_done["count"] != 21
+                or many_done["removed"] != 21
+                or many_done["minHeight"] < 16
+                or many_done["scrollHeight"] <= many_done["clientHeight"]
+            ):
+                raise AssertionError(f"多域名移除逐项明细渲染异常: {many_done}")
+            stress_modal.get_by_role("button", name="完成", exact=True).click()
+            stress_page.wait_for_selector(
+                ".remove-zones-modal", state="detached", timeout=5_000
+            )
+            stress_page.close()
+            ZONES["items"] = zones_snapshot["items"]
+            ZONES["total"] = zones_snapshot["total"]
             page.get_by_role("link", name="DNS 记录", exact=True).click()
             page.wait_for_function(
                 "window.location.pathname === '/'", timeout=10_000
@@ -2501,7 +3077,42 @@ def main() -> None:
                 raise AssertionError(f"390 域名管理横滚 {zones_overflow}px")
             if mobile.locator(".zones-table-wrap").is_visible():
                 raise AssertionError("390 域名管理不应显示桌面表格")
+            if not mobile.locator(".zones-sort select").is_visible():
+                raise AssertionError("390 域名卡片视图缺少排序下拉")
+            mobile.locator(".zones-sort select").select_option("-name")
+            mobile.wait_for_timeout(80)
+            if mobile.locator(".zones-sort select").input_value() != "-name":
+                raise AssertionError("390 域名排序下拉选择未生效")
+            mobile.locator(".zones-sort select").select_option("")
+            if mobile.locator(".zone-card .checkbox-hit input").first.is_hidden():
+                raise AssertionError("390 域名卡片缺少勾选框")
+            mobile.locator(".zone-card .checkbox-hit input").first.check()
+            mobile.wait_for_selector(".zones-bulk-bar", timeout=5_000)
+            mobile_overflow = mobile.evaluate(
+                "document.documentElement.scrollWidth - window.innerWidth"
+            )
+            if mobile_overflow > 1:
+                raise AssertionError(f"390 域名批量条横滚 {mobile_overflow}px")
             mobile.screenshot(path=os.path.join(shots, "zones_390.png"))
+            mobile.locator(".zones-bulk-bar").get_by_role(
+                "button", name="移除域名", exact=True
+            ).click()
+            mobile.wait_for_selector(".remove-zones-modal", timeout=5_000)
+            mobile.wait_for_timeout(220)
+            mobile_modal_overflow = mobile.evaluate(
+                "document.documentElement.scrollWidth - window.innerWidth"
+            )
+            if mobile_modal_overflow > 1:
+                raise AssertionError(
+                    f"390 移除域名弹窗横滚 {mobile_modal_overflow}px"
+                )
+            mobile.screenshot(path=os.path.join(shots, "zones_remove_390.png"))
+            mobile.locator(".remove-zones-modal").get_by_role(
+                "button", name="取消", exact=True
+            ).click()
+            mobile.wait_for_selector(
+                ".remove-zones-modal", state="detached", timeout=5_000
+            )
             mobile.goto(base, wait_until="networkidle")
             pick_account(mobile)
             pick_zone(mobile, selector=".record-card:not(.skeleton-card)")

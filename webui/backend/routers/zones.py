@@ -17,8 +17,11 @@ from ..services.accounts import lookup_accounts
 from ..services.zones import (
     ZoneActivationCheckRequest,
     ZoneActivationCheckResponse,
+    ZoneDeleteRequest,
+    ZoneDeleteResponse,
     ZoneListResponse,
     get_zones,
+    remove_zone,
     resolve_zone,
 )
 
@@ -109,3 +112,12 @@ def activation_check(payload: ZoneActivationCheckRequest) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"催激活失败: {exc}") from exc
     return {"account": payload.account, "zone": zone_name, "triggered": True}
+
+
+@router.post("/api/v1/zones/delete", response_model=ZoneDeleteResponse)
+def delete_zone(payload: ZoneDeleteRequest) -> dict[str, Any]:
+    account_name = (payload.account or "").strip()
+    if not account_name:
+        raise HTTPException(status_code=400, detail="请选择目标账号")
+    matched = lookup_accounts([account_name])
+    return remove_zone(matched[0], payload.zone)
