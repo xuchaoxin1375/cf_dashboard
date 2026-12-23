@@ -5,7 +5,7 @@
 覆盖：默认不选账号/不读取域名、顶栏账号与域名选择器分离并按需读取、加载态（域名选择器/管理页骨架、刷新保留旧数据、批量建域/设代理/预览执行忙态）、侧栏域名二级菜单默认折叠、从侧栏直接建 zone 不加载已有域名、
 记录按总量分档（小 zone 本地、大 zone 服务端分页）、两态排序与工具栏重置、列宽键盘调整/还原/刷新持久化、复选框单元格无省略号、
 搜索、预览真实结果、任务详情、单条编辑、批量内容/删除、侧栏高级工具分区与查找/历史/上传、查找命中详情弹窗（Zone 信息、DNS 记录加载/失败重试、390 无横滚）、
-邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、域名管理批量建 zone 与 NS 结果、域名表排序/列宽与粘性列/布局量测、域名列表勾选与批量复制 NS/导出所选/批量催激活/移除域名（刷新后恢复勾选、二次确认、多域名弹窗列表滚动、进度动画、部分失败重试与行淡出）、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
+邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、域名管理批量建 zone 与 NS 结果、域名表排序/列宽与粘性列/布局量测、域名列表勾选与批量复制 NS/导出所选/批量催激活/移除域名（刷新后恢复勾选、二次确认、多域名弹窗列表滚动、并发移除请求与并发槽位/状态展示、进度动画、部分失败重试与行淡出）、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
 390 窄屏无横滚与零 pageerror。
 """
 
@@ -2736,6 +2736,7 @@ def main() -> None:
                 or "new.example.org" not in modal_text
                 or "待激活" not in modal_text
                 or "已激活" not in modal_text
+                or "最多同时移除 2 个域名" not in modal_text
             ):
                 raise AssertionError(f"移除确认弹窗内容异常: {modal_text[:300]}")
             if (
@@ -2771,9 +2772,40 @@ def main() -> None:
                 '[data-remove-item="shop.example.net"][data-remove-status="running"]',
                 timeout=5_000,
             )
-            running_text = remove_modal.inner_text()
-            if "正在移除 0/2：shop.example.net" not in running_text:
-                raise AssertionError(f"移除进行中进度文案异常: {running_text[:300]}")
+            page.wait_for_selector(
+                '[data-remove-item="new.example.org"][data-remove-status="running"]',
+                timeout=5_000,
+            )
+            wait_until = time.time() + 5
+            while (
+                len(held_routes.get("/api/v1/zones/delete", [])) < 2
+                and time.time() < wait_until
+            ):
+                page.wait_for_timeout(50)
+            held_batch = list(held_routes.get("/api/v1/zones/delete", []))
+            if len(held_batch) != 2:
+                raise AssertionError(f"未按并发发出移除请求: {len(held_batch)}")
+            live_panel = remove_modal.locator("[data-remove-live]")
+            live_text = live_panel.inner_text()
+            if (
+                "正在并发移除" not in live_text
+                or "并发 2" not in live_text
+                or "进行中 2/2" not in live_text
+                or "已移除 0" not in live_text
+                or "等待 0" not in live_text
+                or "%" in live_text
+            ):
+                raise AssertionError(f"移除并发状态展示异常: {live_text}")
+            if (
+                live_panel.get_attribute("data-remove-concurrency") != "2"
+                or live_panel.get_attribute("data-remove-active") != "2"
+                or live_panel.locator('[data-remove-slot="active"]').count() != 2
+            ):
+                raise AssertionError(
+                    "移除并发槽位未展示 2 路同时进行: "
+                    f"concurrency={live_panel.get_attribute('data-remove-concurrency')} "
+                    f"active={live_panel.get_attribute('data-remove-active')}"
+                )
             if not remove_modal.get_by_role("button", name="关闭", exact=True).is_disabled():
                 raise AssertionError("移除进行中不应允许关闭弹窗")
             if not page.evaluate(
@@ -2781,13 +2813,24 @@ def main() -> None:
             ):
                 raise AssertionError("移除进度条缺少宽度过渡动画")
             page.screenshot(path=os.path.join(shots, "zones_remove_running_1440.png"))
-            held_delete = held_routes["/api/v1/zones/delete"].pop(0)
-            hold_paths.discard("/api/v1/zones/delete")
+            held_payloads = {
+                json.loads(route.request.post_data or "{}").get("zone"): route
+                for route in held_batch
+            }
+            if sorted(held_payloads) != ["new.example.org", "shop.example.net"]:
+                raise AssertionError(f"并发移除请求域名异常: {sorted(held_payloads)}")
+            for name, held in held_payloads.items():
+                payload = json.loads(held.request.post_data or "{}")
+                if payload != {"account": "t1", "zone": name}:
+                    raise AssertionError(f"移除请求载荷异常: {payload}")
+            held_routes.pop("/api/v1/zones/delete", None)
+            shop_delete = held_payloads["shop.example.net"]
+            new_delete = held_payloads["new.example.org"]
             ZONES["items"] = [
                 z for z in ZONES["items"] if z["name"] != "shop.example.net"
             ]
             ZONES["total"] = len(ZONES["items"])
-            held_delete.fulfill(
+            shop_delete.fulfill(
                 status=200,
                 content_type="application/json",
                 body=json.dumps(
@@ -2802,6 +2845,21 @@ def main() -> None:
             page.wait_for_selector(
                 '[data-remove-item="shop.example.net"][data-remove-status="removed"]',
                 timeout=10_000,
+            )
+            if (
+                not page.locator(
+                    '[data-remove-item="new.example.org"][data-remove-status="running"]'
+                ).count()
+                or live_panel.locator('[data-remove-slot="active"]').count() != 1
+                or "进行中 1/2" not in live_panel.inner_text()
+                or "已移除 1" not in live_panel.inner_text()
+            ):
+                raise AssertionError("一项完成后并发状态未更新")
+            hold_paths.discard("/api/v1/zones/delete")
+            new_delete.fulfill(
+                status=502,
+                content_type="application/json",
+                body=json.dumps({"detail": "模拟移除失败"}),
             )
             page.wait_for_selector(
                 '[data-remove-item="new.example.org"][data-remove-status="error"]',
@@ -2831,18 +2889,11 @@ def main() -> None:
                 "document.querySelector('.remove-zones-modal .progress-track').classList.contains('done')"
             ):
                 raise AssertionError("移除完成进度条未进入完成态")
-            held_payload = json.loads(held_delete.request.post_data or "{}")
-            if (
-                held_payload
-                != {"account": "t1", "zone": "shop.example.net"}
-                or zone_delete_requests
-                != [
-                    {"account": "t1", "zone": "new.example.org"},
-                    {"account": "t1", "zone": "new.example.org"},
-                ]
-            ):
+            if zone_delete_requests != [
+                {"account": "t1", "zone": "new.example.org"}
+            ]:
                 raise AssertionError(
-                    f"移除请求序列异常: held={held_payload} rest={zone_delete_requests}"
+                    f"重试失败项请求序列异常: {zone_delete_requests}"
                 )
             remove_modal.get_by_role("button", name="完成", exact=True).click()
             page.wait_for_selector(".remove-zones-modal", state="detached", timeout=5_000)

@@ -6,7 +6,9 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from unittest import mock
 
@@ -111,7 +113,7 @@ class ZonesApiTest(unittest.TestCase):
         )
         self.assertEqual(r.status_code, 400)
 
-    def test_zone_delete_removes_zone_and_invalidates_cache(self) -> None:
+    def test_zone_delete_updates_cache_without_refetch(self) -> None:
         fake = FakeUpdater()
         rows = [
             {"id": "z1", "name": "example.com", "status": "moved"},
@@ -148,8 +150,55 @@ class ZonesApiTest(unittest.TestCase):
             self.assertEqual(fake.deleted, ["z1"])
             audit.assert_called_once()
             self.assertEqual(audit.call_args.args[0], "single_delete")
+            r = self.c.get("/api/v1/zones", params={"account": "t1"})
+            self.assertEqual(get_zones.call_count, 1)
+            self.assertEqual(
+                [item["name"] for item in r.json()["items"]],
+                ["example.net"],
+            )
+            zones_service.invalidate("t1")
             self.c.get("/api/v1/zones", params={"account": "t1"})
             self.assertEqual(get_zones.call_count, 2)
+
+    def test_concurrent_deletes_share_fetch_and_update_cache(self) -> None:
+        fake = FakeUpdater()
+        rows = [
+            {"id": f"z{i}", "name": f"example{i}.com", "status": "active"}
+            for i in range(1, 5)
+        ]
+        account = {"name": "t1", "auth_method": "token", "token": "x"}
+
+        def slow_get_zones(_account: dict) -> list[dict]:
+            time.sleep(0.05)
+            return rows
+
+        with (
+            mock.patch(
+                "webui.backend.services.zones.engine_adapter.get_zones",
+                side_effect=slow_get_zones,
+            ) as get_zones,
+            mock.patch(
+                "webui.backend.engine_adapter.build_updater",
+                return_value=fake,
+            ),
+            mock.patch("webui.backend.services.zones.db.audit") as audit,
+        ):
+            zones_service.invalidate()
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(
+                    pool.map(
+                        lambda i: zones_service.remove_zone(
+                            account, f"example{i}.com"
+                        ),
+                        range(1, 5),
+                    )
+                )
+            self.assertEqual(len(results), 4)
+            self.assertEqual(get_zones.call_count, 1)
+            self.assertEqual(sorted(fake.deleted), ["z1", "z2", "z3", "z4"])
+            self.assertEqual(audit.call_count, 4)
+            self.assertEqual(zones_service.get_zones(account), [])
+            self.assertEqual(get_zones.call_count, 1)
 
     def test_zone_delete_reports_missing_and_upstream_failure(self) -> None:
         with mock.patch(

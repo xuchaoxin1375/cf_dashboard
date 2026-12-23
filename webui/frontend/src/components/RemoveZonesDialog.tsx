@@ -14,6 +14,8 @@ import { apiErrorText } from "../shared/errors";
 import { useDialogFocus } from "../shared/useDialogFocus";
 import { zoneListStatusLabel } from "../shared/zoneStatus";
 
+const REMOVE_CONCURRENCY = 4;
+
 type RemoveStatus = "queued" | "running" | "removed" | "error";
 
 type RemoveItem = {
@@ -45,7 +47,11 @@ export default function RemoveZonesDialog({
       message: "",
     })),
   );
-  const [runProgress, setRunProgress] = useState({ done: 0, total: 0 });
+  const [runProgress, setRunProgress] = useState({
+    done: 0,
+    total: 0,
+    concurrency: 0,
+  });
   const busyRef = useRef(false);
   const removedRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -54,7 +60,9 @@ export default function RemoveZonesDialog({
   const busy = phase === "running";
   const removedCount = items.filter((item) => item.status === "removed").length;
   const failedItems = items.filter((item) => item.status === "error");
-  const runningItem = items.find((item) => item.status === "running");
+  const failedCount = failedItems.length;
+  const runningCount = items.filter((item) => item.status === "running").length;
+  const queuedCount = items.filter((item) => item.status === "queued").length;
   const progressPercent =
     runProgress.total > 0
       ? Math.min(100, Math.round((runProgress.done / runProgress.total) * 100))
@@ -102,28 +110,40 @@ export default function RemoveZonesDialog({
           : item,
       ),
     );
-    setRunProgress({ done: 0, total: targetNames.length });
+    const concurrency = Math.min(REMOVE_CONCURRENCY, targetNames.length);
+    setRunProgress({ done: 0, total: targetNames.length, concurrency });
     let succeeded = 0;
     let failed = 0;
-    for (let index = 0; index < targetNames.length; index += 1) {
-      if (controller.signal.aborted) break;
-      const name = targetNames[index];
-      updateItem(name, { status: "running", message: "" });
-      try {
-        await requestZoneDelete({ account, zone: name }, controller.signal);
-        if (controller.signal.aborted) break;
-        succeeded += 1;
-        removedRef.current = true;
-        updateItem(name, { status: "removed", message: "" });
-        onRemoved(name);
-      } catch (error) {
-        if (controller.signal.aborted) break;
-        failed += 1;
-        updateItem(name, { status: "error", message: apiErrorText(error) });
+    let settled = 0;
+    let cursor = 0;
+
+    async function worker() {
+      while (!controller.signal.aborted) {
+        const index = cursor;
+        cursor += 1;
+        if (index >= targetNames.length) return;
+        const name = targetNames[index];
+        updateItem(name, { status: "running", message: "" });
+        try {
+          await requestZoneDelete({ account, zone: name }, controller.signal);
+          if (controller.signal.aborted) return;
+          succeeded += 1;
+          removedRef.current = true;
+          updateItem(name, { status: "removed", message: "" });
+          onRemoved(name);
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          failed += 1;
+          updateItem(name, { status: "error", message: apiErrorText(error) });
+        }
+        settled += 1;
+        setRunProgress((current) => ({ ...current, done: settled }));
       }
-      if (controller.signal.aborted) break;
-      setRunProgress({ done: index + 1, total: targetNames.length });
     }
+
+    await Promise.all(
+      Array.from({ length: concurrency }, () => worker()),
+    );
     busyRef.current = false;
     if (controller.signal.aborted) return;
     abortRef.current = null;
@@ -198,6 +218,11 @@ export default function RemoveZonesDialog({
                   <p>
                     会同时删除这些域名在 Cloudflare 中的 DNS 记录与配置，无法恢复；不会删除注册商处的域名。此操作不写本地快照，如需备份请先导出。
                   </p>
+                  <p>
+                    确认后最多同时移除{" "}
+                    {Math.min(REMOVE_CONCURRENCY, zones.length)}{" "}
+                    个域名；已成功的项不会因后续失败回滚。
+                  </p>
                 </div>
               </div>
               <div
@@ -220,12 +245,62 @@ export default function RemoveZonesDialog({
           ) : (
             <>
               {phase === "running" ? (
-                <div className="busy-strip remove-zones-busy" role="status" aria-live="polite">
-                  <Loader2 size={15} className="spin" aria-hidden="true" />
-                  <span>
-                    正在移除 {runProgress.done}/{runProgress.total}
-                    {runningItem ? `：${runningItem.name}` : "…"}
-                  </span>
+                <div
+                  className="remove-zones-live"
+                  data-remove-live
+                  data-remove-concurrency={runProgress.concurrency}
+                  data-remove-active={runningCount}
+                >
+                  <div className="remove-zones-live-head">
+                    <span className="remove-zones-live-title">
+                      <Loader2 size={15} className="spin" aria-hidden="true" />
+                      正在并发移除
+                    </span>
+                    <span className="remove-zones-concurrency-badge">
+                      并发 {runProgress.concurrency}
+                    </span>
+                  </div>
+                  <div
+                    className="remove-zones-slots"
+                    aria-label={`并发槽位 ${runningCount}/${runProgress.concurrency}`}
+                  >
+                    {Array.from({ length: runProgress.concurrency }).map(
+                      (_, index) => (
+                        <span
+                          key={index}
+                          className={`remove-zones-slot${index < runningCount ? " is-active" : ""}`}
+                          data-remove-slot={
+                            index < runningCount ? "active" : "idle"
+                          }
+                          aria-hidden="true"
+                        />
+                      ),
+                    )}
+                    <span className="remove-zones-live-count">
+                      进行中 {runningCount}/{runProgress.concurrency}
+                    </span>
+                  </div>
+                  <div
+                    className="remove-zones-live-stats"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    <span>
+                      已移除 <strong>{removedCount}</strong>
+                    </span>
+                    <span>
+                      等待 <strong>{queuedCount}</strong>
+                    </span>
+                    <span>
+                      失败{" "}
+                      <strong className={failedCount > 0 ? "is-danger" : undefined}>
+                        {failedCount}
+                      </strong>
+                    </span>
+                    <span className="remove-zones-live-step">
+                      {runProgress.done}/{runProgress.total}
+                    </span>
+                  </div>
                 </div>
               ) : (
                 <div

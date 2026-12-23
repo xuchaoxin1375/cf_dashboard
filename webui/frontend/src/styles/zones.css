@@ -290,6 +290,110 @@
   transition: width 220ms ease;
 }
 
+.remove-zones-live {
+  display: grid;
+  gap: 8px;
+  padding: 10px 11px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+}
+
+.remove-zones-live-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.remove-zones-live-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent-strong);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.remove-zones-live-title svg {
+  flex: none;
+}
+
+.remove-zones-concurrency-badge {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--accent-strong);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.remove-zones-slots {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.remove-zones-slot {
+  flex: none;
+  width: 18px;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 20%, var(--line));
+  transition: background-color 160ms ease;
+}
+
+.remove-zones-slot.is-active {
+  background: var(--accent);
+  animation: remove-zones-slot-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes remove-zones-slot-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.remove-zones-live-count {
+  margin-left: 4px;
+  color: var(--accent-strong);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.remove-zones-live-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.remove-zones-live-stats strong {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.remove-zones-live-stats strong.is-danger {
+  color: var(--danger);
+}
+
+.remove-zones-live-stats .remove-zones-live-step {
+  margin-left: auto;
+  color: var(--accent-strong);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
 .remove-zones-items {
   display: flex;
   flex-direction: column;

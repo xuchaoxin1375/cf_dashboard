@@ -49,7 +49,7 @@
 | 账号配置、口令 | `deps.py` 与 `auth_store.py` | 进程启动加载，口令可在页面修改并写哈希文件 | 重启后按启动参数/口令文件恢复 |
 | 代理列表、总开关与单项开关 | `deps.py` 内存配置与引擎 `ProxyPool` | 仅当前进程；进行中任务保留原代理池 | 重启恢复启动参数或直连 |
 | 批量任务、批量建域任务、查找扫描 | `jobs.manager.JobManager`、`zone_batches.manager.ZoneBatchManager`、`services.find.FindScanManager` | 内存保存；批量建域与查找保留最近若干终态任务 | 重启或淘汰后失效，前端提示重新提交/查找 |
-| zone/记录列表缓存 | `services/zones.py`、`services/records.py` | 内存 TTL 缓存 | 写入、任务收敛、批量建域新建、显式刷新后失效 |
+| zone/记录列表缓存 | `services/zones.py`、`services/records.py` | 内存 TTL 缓存；同账号并发回源合并为一次读取，zone 删除后移除已删除缓存项 | 写入、任务收敛、批量建域新建、显式刷新后失效 |
 | 任务历史与审计 | `db.py` SQLite | 跨重启保留 | 增量迁移；已有数据库缺列自动补齐 |
 | 导出、快照、日志、口令文件 | 配置文件同目录或用户配置目录 | 文件系统 | 不进入仓库；按部署/安全文档保护 |
 
