@@ -114,6 +114,7 @@ uv run --locked playwright install chromium
 | [webui/DEPLOY.md](webui/DEPLOY.md) | 依赖、首次部署、配置、升级、回滚与排障 |
 | [webui/USAGE.md](webui/USAGE.md) | 页面操作手册 |
 | [webui/API_CONTRACT.md](webui/API_CONTRACT.md) | 后端接口约定、错误模型与批量建域/待迁移域名移除任务状态机 |
+| [webui/TASK_PROGRESS_DESIGN.md](webui/TASK_PROGRESS_DESIGN.md) | 批量任务进度展示设计标准、扫描条目有序编号、并发呈现与紧凑表格规范 |
 | [webui/BACKEND.md](webui/BACKEND.md) | 后端模块职责、依赖方向、状态归属与扩展步骤 |
 | [webui/DECISIONS.md](webui/DECISIONS.md) | 架构与产品决策 |
 | [webui/frontend/README.md](webui/frontend/README.md) | 前端结构、加载策略、接口覆盖与验收 |

@@ -33,6 +33,7 @@
 文档地图与唯一归属见 [README.md 的“文档”节](README.md#文档)。开始改动前先看对应正本：
 
 - API 字段、状态机与错误模型：[webui/API_CONTRACT.md](webui/API_CONTRACT.md)
+- 批量任务进度展示标准、扫描条目有序编号、并发与紧凑表格：[webui/TASK_PROGRESS_DESIGN.md](webui/TASK_PROGRESS_DESIGN.md)
 - 后端模块职责、依赖方向、状态归属与扩展步骤：[webui/BACKEND.md](webui/BACKEND.md)
 - 架构与产品决策：[webui/DECISIONS.md](webui/DECISIONS.md)
 - 启动、架构概览与接口索引：[webui/README.md](webui/README.md)
