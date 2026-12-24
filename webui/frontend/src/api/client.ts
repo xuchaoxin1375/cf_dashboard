@@ -220,6 +220,29 @@ export async function downloadFile(
   saveBlob(await response.blob(), filename);
 }
 
+export type DownloadMeta = {
+  filename: string;
+  headers: Headers;
+};
+
+export async function downloadFileWithMeta(
+  path: string,
+  fallbackFilename: string,
+  options: FetchOptions = {},
+): Promise<DownloadMeta> {
+  const response = await request(path, {
+    signal: options.signal,
+    timeoutMs: options.timeoutMs ?? 120_000,
+  });
+  const disposition = response.headers.get("content-disposition") ?? "";
+  const match = /filename=([^;]+)/i.exec(disposition);
+  const filename = match
+    ? match[1].trim().replace(/^"|"$/g, "")
+    : fallbackFilename;
+  saveBlob(await response.blob(), filename);
+  return { filename, headers: response.headers };
+}
+
 export async function downloadPostFile(
   path: string,
   filename: string,

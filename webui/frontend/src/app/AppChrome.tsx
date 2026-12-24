@@ -35,14 +35,11 @@ type Props = {
   zones: Zone[];
   account: string;
   zone: string;
-  zonesWanted: boolean;
   accountsQuery: QueryFlag;
   zonesQuery: QueryFlag & { data?: Zone[] };
   accountsError: string | null;
-  zonesError: string | null;
   chooseAccount: (name: string) => void;
-  chooseZone: (name: string) => void;
-  requestZones: () => void;
+  chooseScope: (account: string, zone: string) => void;
   openAddZones: () => void;
   onManageZones: () => void;
   inspectorTab: InspectorTab;
@@ -69,14 +66,11 @@ export default function AppChrome({
   zones,
   account,
   zone,
-  zonesWanted,
   accountsQuery,
   zonesQuery,
   accountsError,
-  zonesError,
   chooseAccount,
-  chooseZone,
-  requestZones,
+  chooseScope,
   openAddZones,
   onManageZones,
   inspectorTab,
@@ -115,22 +109,16 @@ export default function AppChrome({
         resource={
           <ResourceSwitcher
             accounts={accounts}
-            zones={zones}
             account={account}
             zone={zone}
             accountsLoading={accountsQuery.isPending}
             accountsFetching={accountsQuery.isFetching}
-            zonesLoading={zonesWanted && zonesQuery.isPending}
-            zonesFetching={zonesWanted && zonesQuery.isFetching}
             accountsError={accountsError}
-            zonesError={zonesError}
             onAccount={chooseAccount}
-            onZone={chooseZone}
-            onRequestZones={requestZones}
+            onSelectZone={chooseScope}
             onAddZone={openAddZones}
             onManageZones={onManageZones}
             onRetryAccounts={() => void accountsQuery.refetch()}
-            onRetryZones={() => void zonesQuery.refetch()}
           />
         }
       />

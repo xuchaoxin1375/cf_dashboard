@@ -26,6 +26,7 @@ from .routers import (
     records,
     uploads,
     zone_batches,
+    zone_directory,
     zone_removals,
     zones,
 )
@@ -87,6 +88,7 @@ def create_app(frontend: str = "") -> FastAPI:
     app.include_router(meta.router)
     app.include_router(proxy.router)
     app.include_router(zone_batches.router)
+    app.include_router(zone_directory.router)
     app.include_router(zone_removals.router)
     app.include_router(zones.router)
     app.include_router(records.router)

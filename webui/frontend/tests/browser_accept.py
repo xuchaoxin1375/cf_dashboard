@@ -5,12 +5,14 @@
 覆盖：默认不选账号/不读取域名、顶栏账号与域名选择器分离并按需读取、加载态（域名选择器/管理页骨架、刷新保留旧数据、批量建域/设代理/预览执行忙态）、侧栏域名二级菜单默认折叠、从侧栏直接建 zone 不加载已有域名、
 记录按总量分档（小 zone 本地、大 zone 服务端分页）、两态排序与工具栏重置、列宽键盘调整/还原/刷新持久化、复选框单元格无省略号、
 搜索、预览真实结果、任务详情、单条编辑、批量内容/删除、侧栏高级工具分区与查找/历史/上传、查找命中详情弹窗（Zone 信息、DNS 记录加载/失败重试、390 无横滚）、
-邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、域名管理批量建 zone 与 NS 结果、域名表排序/列宽与粘性列/布局量测、域名列表勾选与批量复制 NS/导出所选/批量催激活/移除域名（刷新后恢复勾选、二次确认、多域名弹窗列表滚动、并发移除请求与并发槽位/状态展示、进度动画、部分失败重试与行淡出）、跨账号待迁移域名移除（范围选择当前账号/全部账号、最多 4 个账号并行扫描与并发槽位、账号扫描明细表与待迁移数量、扫描中实时发现表格与序号、扫描/删除进度日志、账号勾选与失败账号提示、勾选/全选、更换范围、390 预览、删除进行中并发槽位与紧凑明细表、状态变化跳过与部分失败重试、取消、刷新恢复与服务重启失效提示）、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
+邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、域名管理批量建 zone 与 NS 结果、域名表排序/列宽与粘性列/布局量测、域名列表勾选与批量复制 NS/导出所选/批量催激活/移除域名（刷新后恢复勾选、二次确认、多域名弹窗列表滚动、并发移除请求与并发槽位/状态展示、进度动画、部分失败重试与行淡出）、跨账号域名目录与同步（缓存行先展示、stale_only 自动同步、并发槽位与账号明细、部分失败重试只提交失败账号、取消与重新同步、终态自动收起、账号列与本地分页、跨页选择、全部/所选 CSV、顶栏“当前账号/全部账号”跨账号选择、跨账号批量催激活与移除并发槽位/部分失败重试/`zone_id` 冲突提示、390 容器横滚与减少动效）、跨账号待迁移域名移除（范围选择当前账号/全部账号、最多 4 个账号并行扫描与并发槽位、账号扫描明细表与待迁移数量、扫描中实时发现表格与序号、扫描/删除进度日志、账号勾选与失败账号提示、勾选/全选、更换范围、390 预览、删除进行中并发槽位与紧凑明细表、状态变化跳过与部分失败重试、取消、刷新恢复与服务重启失效提示）、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
 390 窄屏无横滚与零 pageerror。
 """
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import socket
@@ -347,6 +349,15 @@ def main() -> None:
     activation_failures = {"remaining": 0}
     zone_delete_requests: list[dict] = []
     zone_delete_fail_zones: set[str] = set()
+    directory_requests: list[tuple[str, str, dict]] = []
+    directory_state = {
+        "revision": 4,
+        "sync": None,
+        "counter": 0,
+        "zone_map": {},
+        "mode": "normal",
+        "account_state": {},
+    }
     meta_state = json.loads(json.dumps(META))
     proxy_state = {
         "enabled": False,
@@ -1565,6 +1576,177 @@ def main() -> None:
             return 200, moved_snapshot(task)
         return 404, {"detail": f"not mocked: {method} {path}"}
 
+    def directory_account_names() -> list[str]:
+        return [str(item.get("name") or "unknown") for item in ACCOUNTS["items"]]
+
+    def directory_synced_at() -> str:
+        return "2026-11-15T17:00:00+08:00"
+
+    def directory_zone_rows(account: str) -> list[dict]:
+        if account == "t1":
+            zones = ZONES["items"]
+        else:
+            zones = directory_state["zone_map"].get(account, [])
+        return [
+            {
+                "account": account,
+                "name": str(zone.get("name", "")),
+                "status": str(zone.get("status", "")),
+                "id": str(zone.get("id", "")),
+                "name_servers": list(zone.get("name_servers") or []),
+            }
+            for zone in sorted(
+                zones,
+                key=lambda item: (
+                    str(item.get("name", "")).lower(),
+                    str(item.get("id", "")),
+                ),
+            )
+        ]
+
+    def directory_snapshot_body() -> dict:
+        accounts: list[dict] = []
+        items: list[dict] = []
+        for account in directory_account_names():
+            rows = directory_zone_rows(account)
+            override = directory_state["account_state"].get(account, {})
+            synced_at = override.get("synced_at", directory_synced_at())
+            last_attempt_at = override.get("last_attempt_at", synced_at)
+            last_error = override.get("last_error", "")
+            stale = override.get("stale", False)
+            needs_sync = override.get("needs_sync", False)
+            accounts.append(
+                {
+                    "account": account,
+                    "zone_count": len(rows),
+                    "active_count": sum(
+                        1 for row in rows if row["status"] == "active"
+                    ),
+                    "pending_count": sum(
+                        1 for row in rows if row["status"] == "pending"
+                    ),
+                    "moved_count": sum(
+                        1 for row in rows if row["status"] == "moved"
+                    ),
+                    "synced_at": synced_at,
+                    "last_attempt_at": last_attempt_at,
+                    "last_error": last_error,
+                    "stale": stale,
+                    "needs_sync": needs_sync,
+                    "syncing": account
+                    in (
+                        directory_state["sync"] or {}
+                    ).get("in_flight", []),
+                }
+            )
+            items.extend(rows)
+        return {
+            "revision": directory_state["revision"],
+            "generated_at": "2026-11-15T17:00:05+08:00",
+            "ttl_seconds": 300,
+            "syncing": bool(
+                directory_state["sync"]
+                and directory_state["sync"].get("status")
+                in {"pending", "running", "cancelling"}
+            ),
+            "accounts": accounts,
+            "total": len(items),
+            "items": items,
+        }
+
+    def directory_idle_snapshot() -> dict:
+        return {
+            "sync_id": "",
+            "status": "idle",
+            "stale_only": False,
+            "params": {
+                "account_workers": 4,
+                "interval": 0.5,
+                "max_retries": 5,
+            },
+            "accounts_total": 0,
+            "accounts_finished": 0,
+            "accounts_done": 0,
+            "accounts_failed": 0,
+            "accounts_cancelled": 0,
+            "zones_total": 0,
+            "retryable_failed": 0,
+            "in_flight": [],
+            "can_cancel": False,
+            "can_retry": False,
+            "accounts": [],
+            "events": [],
+            "error": "",
+            "started_at": "",
+            "finished_at": "",
+            "elapsed_ms": 0,
+            "revision": directory_state["revision"],
+        }
+
+    def directory_sync_snapshot() -> dict:
+        snapshot = directory_state["sync"]
+        if snapshot is None:
+            return directory_idle_snapshot()
+        snapshot["revision"] = directory_state["revision"]
+        return snapshot
+
+    def directory_csv_response(route, query: dict) -> None:
+        body = directory_snapshot_body()
+        keyword = str(query.get("filter", [""])[0]).strip().lower()
+        want_status = str(query.get("status", ["all"])[0]).strip().lower()
+        buf = io.StringIO()
+        writer = csv.DictWriter(
+            buf,
+            fieldnames=["account", "name", "status", "zone_id", "nameservers"],
+        )
+        writer.writeheader()
+        for item in body["items"]:
+            if keyword and keyword not in item["name"].lower():
+                continue
+            if want_status != "all" and item["status"] != want_status:
+                continue
+            writer.writerow(
+                {
+                    "account": item["account"],
+                    "name": item["name"],
+                    "status": item["status"],
+                    "zone_id": item["id"],
+                    "nameservers": ";".join(item["name_servers"]),
+                }
+            )
+        covered = sum(
+            1 for row in body["accounts"] if bool(row["synced_at"])
+        )
+        missing = sum(
+            1 for row in body["accounts"] if not row["synced_at"]
+        )
+        stale = sum(
+            1
+            for row in body["accounts"]
+            if row["synced_at"] and row["stale"]
+        )
+        if covered == 0:
+            route.fulfill(
+                status=409,
+                content_type="application/json",
+                body=json.dumps(
+                    {"detail": "暂无可导出的域名快照，请先同步账号"}
+                ),
+            )
+            return
+        route.fulfill(
+            status=200,
+            headers={
+                "content-disposition": "attachment; filename=zones_all_20261115-170000.csv",
+                "x-zone-directory-revision": str(body["revision"]),
+                "x-zone-directory-covered-count": str(covered),
+                "x-zone-directory-missing-count": str(missing),
+                "x-zone-directory-stale-count": str(stale),
+            },
+            content_type="text/csv; charset=utf-8",
+            body="\ufeff" + buf.getvalue(),
+        )
+
     def api(route) -> None:
         request = route.request
         parsed = urlparse(request.url)
@@ -1638,6 +1820,140 @@ def main() -> None:
             body = meta_state
         elif path.endswith("/api/v1/accounts"):
             body = ACCOUNTS
+        elif path.endswith("/api/v1/zones/directory.csv") and method == "GET":
+            directory_requests.append(("GET", path, {"query": query}))
+            directory_csv_response(route, query)
+            return
+        elif path.endswith("/api/v1/zones/directory/sync/cancel") and method == "POST":
+            directory_requests.append(("POST", path, {}))
+            current = directory_state["sync"]
+            if not current or current.get("status") not in {"pending", "running", "cancelling"}:
+                route.fulfill(
+                    status=409,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "当前没有可取消的同步任务"}),
+                )
+                return
+            if current["status"] != "cancelling":
+                current["status"] = "cancelling"
+                current["can_cancel"] = False
+                current.setdefault("events", []).append(
+                    {
+                        "ts": "2026-11-15T17:00:02+08:00",
+                        "level": "warning",
+                        "account": "",
+                        "message": "已请求取消，等待进行中的账号读取返回",
+                    }
+                )
+            body = current
+        elif path.endswith("/api/v1/zones/directory/sync") and method == "GET":
+            directory_requests.append(("GET", path, {}))
+            body = directory_sync_snapshot()
+        elif path.endswith("/api/v1/zones/directory/sync") and method == "POST":
+            payload = json.loads(request.post_data or "{}")
+            directory_requests.append(("POST", path, payload))
+            current = directory_state["sync"]
+            if current and current.get("status") in {"pending", "running", "cancelling"}:
+                body = current
+            else:
+                names = [
+                    str(item.get("name") or "unknown")
+                    for item in ACCOUNTS["items"]
+                ]
+                requested = [
+                    str(name).strip()
+                    for name in (payload.get("accounts") or [])
+                    if str(name).strip()
+                ]
+                targets = [
+                    name for name in names if not requested or name in requested
+                ]
+                if payload.get("stale_only"):
+                    targets = [
+                        name
+                        for name in targets
+                        if directory_state["account_state"]
+                        .get(name, {})
+                        .get("needs_sync", False)
+                    ]
+                    if not targets:
+                        body = directory_sync_snapshot()
+                        route.fulfill(
+                            status=200,
+                            content_type="application/json",
+                            body=json.dumps(body),
+                        )
+                        return
+                directory_state["counter"] += 1
+                sync_id = f"zs-{directory_state['counter']:04d}"
+                rows = []
+                for name in targets:
+                    zones = directory_zone_rows(name)
+                    rows.append(
+                        {
+                            "account": name,
+                            "status": "done",
+                            "zones_total": len(zones),
+                            "error": "",
+                            "error_kind": "",
+                            "retryable": False,
+                            "attempts": 0,
+                            "retry_delay": 0.0,
+                            "retry_until": "",
+                            "retry_kind": "",
+                            "started_at": "2026-11-15T17:00:01+08:00",
+                            "finished_at": "2026-11-15T17:00:02+08:00",
+                            "elapsed_ms": 1200,
+                        }
+                    )
+                directory_state["revision"] += 1
+                directory_state["account_state"] = {}
+                directory_state["sync"] = {
+                    "sync_id": sync_id,
+                    "status": "done",
+                    "stale_only": bool(payload.get("stale_only")),
+                    "params": {
+                        "account_workers": 4,
+                        "interval": 0.5,
+                        "max_retries": 5,
+                    },
+                    "accounts_total": len(rows),
+                    "accounts_finished": len(rows),
+                    "accounts_done": len(rows),
+                    "accounts_failed": 0,
+                    "accounts_cancelled": 0,
+                    "zones_total": sum(
+                        row["zones_total"] for row in rows
+                    ),
+                    "retryable_failed": 0,
+                    "in_flight": [],
+                    "can_cancel": False,
+                    "can_retry": False,
+                    "accounts": rows,
+                    "events": [
+                        {
+                            "ts": "2026-11-15T17:00:00+08:00",
+                            "level": "info",
+                            "account": "",
+                            "message": f"同步任务已创建，目标 {len(rows)} 个账号",
+                        },
+                        {
+                            "ts": "2026-11-15T17:00:02+08:00",
+                            "level": "success",
+                            "account": "",
+                            "message": f"同步完成：{len(rows)}/{len(rows)} 个账号，共 {sum(row['zones_total'] for row in rows)} 个域名",
+                        },
+                    ],
+                    "error": "",
+                    "started_at": "2026-11-15T17:00:01+08:00",
+                    "finished_at": "2026-11-15T17:00:02+08:00",
+                    "elapsed_ms": 1200,
+                    "revision": directory_state["revision"],
+                }
+                body = directory_state["sync"]
+        elif path.endswith("/api/v1/zones/directory") and method == "GET":
+            directory_requests.append(("GET", path, {}))
+            body = directory_snapshot_body()
         elif path.startswith("/api/v1/zones/moved-removal-tasks"):
             status_code, body = moved_api(method, path, request)
             if status_code != 200:
@@ -3086,7 +3402,7 @@ def main() -> None:
             zone_order = page.locator("[data-zone-row]").evaluate_all(
                 "(els) => els.map((el) => el.getAttribute('data-zone-row'))"
             )
-            if zone_order != ["example.com", "shop.example.net", "new.example.org"]:
+            if zone_order != ["example.com", "new.example.org", "shop.example.net"]:
                 raise AssertionError(f"域名重置排序后未回到默认顺序: {zone_order}")
             zone_status_button = (
                 page.locator(".zones-table thead th")
@@ -3255,7 +3571,7 @@ def main() -> None:
             exported_lines = [line for line in exported.splitlines() if line.strip()]
             if (
                 len(exported_lines) != 2
-                or not exported_lines[0].startswith("account,name,status,id,nameservers")
+                or not exported_lines[0].startswith("account,name,status,zone_id,nameservers")
                 or "new.example.org" not in exported_lines[1]
                 or "example.com" in exported_lines[1]
             ):
@@ -3391,7 +3707,12 @@ def main() -> None:
                 raise AssertionError(f"并发移除请求域名异常: {sorted(held_payloads)}")
             for name, held in held_payloads.items():
                 payload = json.loads(held.request.post_data or "{}")
-                if payload != {"account": "t1", "zone": name}:
+                expected_zone_id = "z2" if name == "shop.example.net" else "z3"
+                if payload != {
+                    "account": "t1",
+                    "zone": name,
+                    "zone_id": expected_zone_id,
+                }:
                     raise AssertionError(f"移除请求载荷异常: {payload}")
             held_routes.pop("/api/v1/zones/delete", None)
             shop_delete = held_payloads["shop.example.net"]
@@ -3460,7 +3781,7 @@ def main() -> None:
             ):
                 raise AssertionError("移除完成进度条未进入完成态")
             if zone_delete_requests != [
-                {"account": "t1", "zone": "new.example.org"}
+                {"account": "t1", "zone": "new.example.org", "zone_id": "z3"}
             ]:
                 raise AssertionError(
                     f"重试失败项请求序列异常: {zone_delete_requests}"
@@ -4223,6 +4544,7 @@ def main() -> None:
             scope_page.route("**/api/v1/**", api)
             scope_page.goto(f"{base}/zones", wait_until="networkidle")
             scope_page.wait_for_selector("[data-zones-page]", timeout=10_000)
+            pick_account(scope_page, "t1")
             scope_page.locator(".zones-account select").select_option("t1")
             scope_page.wait_for_function(
                 "document.querySelector('.zones-account select')?.value === 't1'",
@@ -4357,8 +4679,7 @@ def main() -> None:
             mobile.screenshot(path=os.path.join(shots, "workspace_390.png"))
 
             mobile.goto(f"{base}/zones", wait_until="networkidle")
-            if not mobile.get_by_text("先选择账号", exact=True).is_visible():
-                raise AssertionError("直接打开域名管理页时未选账号应提示先选择")
+            mobile.wait_for_selector(".zone-card", state="visible", timeout=10_000)
             mobile.locator(".zones-account select").select_option("t1")
             mobile.wait_for_selector(".zone-card", state="visible", timeout=10_000)
             zones_overflow = mobile.evaluate(
@@ -4680,7 +5001,7 @@ def main() -> None:
             loading.route("**/api/v1/**", api)
             zone_count = len(ZONES["items"])
             try:
-                hold_paths.add("/api/v1/zones")
+                hold_paths.add("/api/v1/zones/directory")
                 loading.goto(base, wait_until="networkidle")
                 pick_account(loading)
                 loading.locator("[data-zone-picker]").click()
@@ -4705,7 +5026,7 @@ def main() -> None:
                 loading.screenshot(
                     path=os.path.join(shots, "loading_zone_picker_1440.png")
                 )
-                release_held("/api/v1/zones", ZONES)
+                release_held("/api/v1/zones/directory", directory_snapshot_body())
                 loading.wait_for_function(
                     f"document.querySelectorAll('[data-resource-kind=\"zone\"]').length === {zone_count}",
                     timeout=10_000,
@@ -4719,8 +5040,8 @@ def main() -> None:
                 loading.keyboard.press("Escape")
                 loading.wait_for_selector("[data-zone-menu]", state="detached", timeout=5_000)
 
-                hold_paths.add("/api/v1/zones")
-                loading.goto(base + "/zones", wait_until="networkidle")
+                hold_paths.add("/api/v1/zones/directory")
+                loading.goto(base + "/zones", wait_until="domcontentloaded")
                 loading.wait_for_selector(".zones-account select", timeout=10_000)
                 loading.locator(".zones-account select").select_option("t1")
                 loading.wait_for_selector(".zones-loading", timeout=10_000)
@@ -4736,7 +5057,7 @@ def main() -> None:
                 loading.screenshot(
                     path=os.path.join(shots, "loading_zones_page_1440.png")
                 )
-                release_held("/api/v1/zones", ZONES)
+                release_held("/api/v1/zones/directory", directory_snapshot_body())
                 loading.wait_for_function(
                     f"document.querySelectorAll('[data-zone-row]').length === {zone_count}",
                     timeout=10_000,
@@ -4749,20 +5070,21 @@ def main() -> None:
                     raise AssertionError("域名管理页加载完成后计数未恢复")
 
                 # 刷新保留旧数据并显示刷新中。
-                hold_paths.add("/api/v1/zones")
+                hold_paths.add("/api/v1/zones/directory/sync")
                 loading.get_by_role("button", name="刷新", exact=True).click()
                 loading.wait_for_selector("text=刷新中…", timeout=10_000)
                 if loading.locator("[data-zone-row]").count() != zone_count:
                     raise AssertionError("域名列表刷新中不应清空旧数据")
                 if loading.locator(".zones-panel").get_attribute("aria-busy") != "true":
                     raise AssertionError("域名列表刷新中未标记 aria-busy")
-                release_held("/api/v1/zones", ZONES)
+                release_held("/api/v1/zones/directory/sync", directory_sync_snapshot())
                 loading.wait_for_function(
                     "document.querySelector('.zones-panel')?.getAttribute('aria-busy') !== 'true'",
                     timeout=10_000,
                 )
 
                 # 批量建域执行中：真实进度、并发参数、当前项与限流退避；取消后继续完成。
+                pick_account(loading, "t1")
                 loading.locator("[data-add-zone]").click()
                 loading.wait_for_selector(".zone-add-modal", timeout=10_000)
                 loading.locator(".zone-add-modal textarea").fill(
@@ -5190,6 +5512,1355 @@ def main() -> None:
                 error_page.close()
             if error_errors:
                 errors.extend(error_errors[:3])
+
+            # 跨账号域名目录：缓存展示、stale_only 同步、部分失败重试、取消、分页选择、
+            # CSV 导出、跨账号选择器、批量催激活与移除、响应式与减少动效。
+            cross_t1 = [
+                {
+                    "name": "alpha.example.com",
+                    "status": "active",
+                    "id": "za1",
+                    "name_servers": ["ns1.alpha.example.com", "ns2.alpha.example.com"],
+                },
+                {
+                    "name": "beta.example.com",
+                    "status": "pending",
+                    "id": "za2",
+                    "name_servers": ["ns1.beta.example.com"],
+                },
+                {
+                    "name": "zeta.example.com",
+                    "status": "pending",
+                    "id": "za4",
+                    "name_servers": ["ns1.zeta.example.com"],
+                },
+                *[
+                    {
+                        "name": f"t1-fill-{index:02d}.example.com",
+                        "status": "active",
+                        "id": f"za-f{index:02d}",
+                        "name_servers": [f"ns1.t1-fill-{index:02d}.example.com"],
+                    }
+                    for index in range(1, 29)
+                ],
+            ]
+            cross_t2 = [
+                {
+                    "name": "alpha.example.com",
+                    "status": "active",
+                    "id": "zb3",
+                    "name_servers": ["ns1.t2-alpha.example.net"],
+                },
+                {
+                    "name": "gamma.example.net",
+                    "status": "moved",
+                    "id": "zb1",
+                    "name_servers": ["ns1.gamma.example.net", "ns2.gamma.example.net"],
+                },
+                {
+                    "name": "delta.example.net",
+                    "status": "pending",
+                    "id": "zb2",
+                    "name_servers": ["ns1.delta.example.net"],
+                },
+                {
+                    "name": "epsilon.example.net",
+                    "status": "pending",
+                    "id": "zb4",
+                    "name_servers": ["ns1.epsilon.example.net"],
+                },
+                *[
+                    {
+                        "name": f"t2-fill-{index:02d}.example.net",
+                        "status": "active",
+                        "id": f"zb-f{index:02d}",
+                        "name_servers": [f"ns1.t2-fill-{index:02d}.example.net"],
+                    }
+                    for index in range(1, 28)
+                ],
+            ]
+            cross_state = {
+                "revision": 20,
+                "zones": {"t1": cross_t1, "t2": cross_t2},
+                "snapshots": {
+                    "t1": {
+                        "items": [dict(cross_t1[0]), dict(cross_t1[1])],
+                        "synced_at": "2026-11-15T16:50:00+08:00",
+                        "last_attempt_at": "2026-11-15T16:50:00+08:00",
+                        "last_error": "",
+                        "stale": True,
+                        "needs_sync": True,
+                    },
+                    "t2": {
+                        "items": [],
+                        "synced_at": "",
+                        "last_attempt_at": "",
+                        "last_error": "",
+                        "stale": True,
+                        "needs_sync": True,
+                    },
+                },
+                "sync": None,
+                "phase": "initial",
+                "sync_posts": [],
+                "cancel_posts": 0,
+                "delete_payloads": [],
+                "activation_payloads": [],
+                "csv_queries": [],
+                "hold_delete": False,
+                "held_delete": [],
+                "hold_activation": False,
+                "held_activation": [],
+                "delete_fail": set(),
+                "delete_conflict": set(),
+                "csv_forced_meta": None,
+            }
+            cross_sync_active = {"pending", "running", "cancelling"}
+
+            def cross_zone_item(zone: dict, account: str) -> dict:
+                return {
+                    "account": account,
+                    "name": str(zone.get("name", "")),
+                    "status": str(zone.get("status", "")),
+                    "id": str(zone.get("id", "")),
+                    "name_servers": list(zone.get("name_servers") or []),
+                }
+
+            def cross_directory_body() -> dict:
+                accounts_out: list[dict] = []
+                items: list[dict] = []
+                current_sync = cross_state["sync"]
+                in_flight = (
+                    set(current_sync.get("in_flight", []))
+                    if current_sync
+                    and current_sync.get("status") in cross_sync_active
+                    else set()
+                )
+                for account_name in ("t1", "t2"):
+                    snap = cross_state["snapshots"][account_name]
+                    rows = [
+                        cross_zone_item(zone, account_name)
+                        for zone in sorted(
+                            snap["items"],
+                            key=lambda item: (
+                                str(item.get("name", "")).lower(),
+                                str(item.get("id", "")),
+                            ),
+                        )
+                    ]
+                    accounts_out.append(
+                        {
+                            "account": account_name,
+                            "zone_count": len(rows),
+                            "active_count": sum(
+                                1 for row in rows if row["status"] == "active"
+                            ),
+                            "pending_count": sum(
+                                1 for row in rows if row["status"] == "pending"
+                            ),
+                            "moved_count": sum(
+                                1 for row in rows if row["status"] == "moved"
+                            ),
+                            "synced_at": snap["synced_at"],
+                            "last_attempt_at": snap["last_attempt_at"],
+                            "last_error": snap["last_error"],
+                            "stale": snap["stale"],
+                            "needs_sync": snap["needs_sync"],
+                            "syncing": account_name in in_flight,
+                        }
+                    )
+                    items.extend(rows)
+                return {
+                    "revision": cross_state["revision"],
+                    "generated_at": "2026-11-15T17:00:05+08:00",
+                    "ttl_seconds": 300,
+                    "syncing": bool(
+                        current_sync
+                        and current_sync.get("status") in cross_sync_active
+                    ),
+                    "accounts": accounts_out,
+                    "total": len(items),
+                    "items": items,
+                }
+
+            def cross_idle_snapshot() -> dict:
+                return {
+                    "sync_id": "",
+                    "status": "idle",
+                    "stale_only": False,
+                    "params": {
+                        "account_workers": 4,
+                        "interval": 0.5,
+                        "max_retries": 5,
+                    },
+                    "accounts_total": 0,
+                    "accounts_finished": 0,
+                    "accounts_done": 0,
+                    "accounts_failed": 0,
+                    "accounts_cancelled": 0,
+                    "zones_total": 0,
+                    "retryable_failed": 0,
+                    "in_flight": [],
+                    "can_cancel": False,
+                    "can_retry": False,
+                    "accounts": [],
+                    "events": [],
+                    "error": "",
+                    "started_at": "",
+                    "finished_at": "",
+                    "elapsed_ms": 0,
+                    "revision": cross_state["revision"],
+                }
+
+            def cross_sync_account(
+                name: str,
+                status: str,
+                zones_total: int = 0,
+                *,
+                error: str = "",
+                retryable: bool = False,
+                attempts: int = 0,
+                retry_kind: str = "",
+                retry_delay: float = 0.0,
+            ) -> dict:
+                return {
+                    "account": name,
+                    "status": status,
+                    "zones_total": zones_total,
+                    "error": error,
+                    "error_kind": "server_error" if error else "",
+                    "retryable": retryable,
+                    "attempts": attempts,
+                    "retry_delay": retry_delay,
+                    "retry_until": "" if not retry_kind else "2026-11-15T17:00:03+08:00",
+                    "retry_kind": retry_kind,
+                    "started_at": "2026-11-15T17:00:01+08:00",
+                    "finished_at": "" if status in {"pending", "syncing"} else "2026-11-15T17:00:04+08:00",
+                    "elapsed_ms": 0 if status == "pending" else 1200,
+                }
+
+            def cross_snapshot(
+                sync_id: str,
+                status: str,
+                *,
+                stale_only: bool,
+                accounts: list[dict],
+                events: list[dict],
+                error: str = "",
+                can_cancel: bool = False,
+                can_retry: bool = False,
+                finished: bool = False,
+                in_flight: list[str] | None = None,
+            ) -> dict:
+                done = sum(1 for row in accounts if row["status"] == "done")
+                failed = sum(1 for row in accounts if row["status"] == "error")
+                cancelled = sum(1 for row in accounts if row["status"] == "cancelled")
+                return {
+                    "sync_id": sync_id,
+                    "status": status,
+                    "stale_only": stale_only,
+                    "params": {
+                        "account_workers": 4,
+                        "interval": 0.5,
+                        "max_retries": 5,
+                    },
+                    "accounts_total": len(accounts),
+                    "accounts_finished": done + failed + cancelled,
+                    "accounts_done": done,
+                    "accounts_failed": failed,
+                    "accounts_cancelled": cancelled,
+                    "zones_total": sum(
+                        row["zones_total"]
+                        for row in accounts
+                        if row["status"] == "done"
+                    ),
+                    "retryable_failed": sum(
+                        1
+                        for row in accounts
+                        if row["status"] == "error" and row["retryable"]
+                    ),
+                    "in_flight": in_flight
+                    if in_flight is not None
+                    else [
+                        row["account"]
+                        for row in accounts
+                        if row["status"] == "syncing"
+                    ],
+                    "can_cancel": can_cancel,
+                    "can_retry": can_retry,
+                    "accounts": accounts,
+                    "events": events,
+                    "error": error,
+                    "started_at": "2026-11-15T17:00:01+08:00",
+                    "finished_at": "2026-11-15T17:00:04+08:00" if finished else "",
+                    "elapsed_ms": 1200,
+                    "revision": cross_state["revision"],
+                }
+
+            def cross_sync_get() -> dict:
+                current = cross_state["sync"]
+                if current is None:
+                    return cross_idle_snapshot()
+                phase = cross_state["phase"]
+                if phase == "initial_poll":
+                    snap_t1 = cross_state["snapshots"]["t1"]
+                    snap_t2 = cross_state["snapshots"]["t2"]
+                    snap_t1.update(
+                        items=[dict(zone) for zone in cross_state["zones"]["t1"]],
+                        synced_at="2026-11-15T17:00:04+08:00",
+                        last_attempt_at="2026-11-15T17:00:04+08:00",
+                        last_error="",
+                        stale=False,
+                        needs_sync=False,
+                    )
+                    snap_t2.update(
+                        items=[],
+                        last_attempt_at="2026-11-15T17:00:04+08:00",
+                        last_error="模拟读取失败",
+                        stale=True,
+                        needs_sync=True,
+                    )
+                    cross_state["revision"] += 1
+                    cross_state["phase"] = "partial"
+                    cross_state["sync"] = cross_snapshot(
+                        current["sync_id"],
+                        "partial",
+                        stale_only=current["stale_only"],
+                        accounts=[
+                            cross_sync_account("t1", "done", len(cross_t1)),
+                            cross_sync_account(
+                                "t2",
+                                "error",
+                                error="模拟读取失败",
+                                retryable=True,
+                                attempts=1,
+                                retry_kind="server_error",
+                            ),
+                        ],
+                        events=[
+                            {
+                                "ts": "2026-11-15T17:00:00+08:00",
+                                "level": "info",
+                                "account": "",
+                                "message": "同步任务已创建，目标 2 个账号",
+                            },
+                            {
+                                "ts": "2026-11-15T17:00:01+08:00",
+                                "level": "info",
+                                "account": "t1",
+                                "message": "开始读取账号 t1 的 zone 列表",
+                            },
+                            {
+                                "ts": "2026-11-15T17:00:01+08:00",
+                                "level": "info",
+                                "account": "t2",
+                                "message": "开始读取账号 t2 的 zone 列表",
+                            },
+                            {
+                                "ts": "2026-11-15T17:00:02+08:00",
+                                "level": "success",
+                                "account": "t1",
+                                "message": f"读取完成：{len(cross_t1)} 个域名",
+                            },
+                            {
+                                "ts": "2026-11-15T17:00:03+08:00",
+                                "level": "warning",
+                                "account": "t2",
+                                "message": "服务端临时错误，1 秒后重试（第 1/5 次）",
+                            },
+                            {
+                                "ts": "2026-11-15T17:00:04+08:00",
+                                "level": "error",
+                                "account": "t2",
+                                "message": "读取账号 t2 失败：模拟读取失败",
+                            },
+                            {
+                                "ts": "2026-11-15T17:00:04+08:00",
+                                "level": "warning",
+                                "account": "",
+                                "message": f"同步部分完成：成功 1，失败 1，已读取 {len(cross_t1)} 个域名",
+                            },
+                        ],
+                        can_retry=True,
+                        finished=True,
+                    )
+                    return cross_state["sync"]
+                if phase == "retry_poll":
+                    snap_t2 = cross_state["snapshots"]["t2"]
+                    snap_t2.update(
+                        items=[dict(zone) for zone in cross_state["zones"]["t2"]],
+                        synced_at="2026-11-15T17:00:08+08:00",
+                        last_attempt_at="2026-11-15T17:00:08+08:00",
+                        last_error="",
+                        stale=False,
+                        needs_sync=False,
+                    )
+                    cross_state["revision"] += 1
+                    cross_state["phase"] = "done"
+                    cross_state["sync"] = cross_snapshot(
+                        current["sync_id"],
+                        "done",
+                        stale_only=False,
+                        accounts=[
+                            cross_sync_account("t2", "done", len(cross_t2))
+                        ],
+                        events=[
+                            {
+                                "ts": "2026-11-15T17:00:05+08:00",
+                                "level": "info",
+                                "account": "",
+                                "message": "同步任务已创建，目标 1 个账号",
+                            },
+                            {
+                                "ts": "2026-11-15T17:00:06+08:00",
+                                "level": "info",
+                                "account": "t2",
+                                "message": "开始读取账号 t2 的 zone 列表",
+                            },
+                            {
+                                "ts": "2026-11-15T17:00:08+08:00",
+                                "level": "success",
+                                "account": "t2",
+                                "message": f"读取完成：{len(cross_t2)} 个域名",
+                            },
+                            {
+                                "ts": "2026-11-15T17:00:08+08:00",
+                                "level": "success",
+                                "account": "",
+                                "message": f"同步完成：1/1 个账号，共 {len(cross_t2)} 个域名",
+                            },
+                        ],
+                        finished=True,
+                    )
+                    return cross_state["sync"]
+                if phase == "cancelled_poll":
+                    cross_state["phase"] = "cancelled"
+                    cross_state["sync"] = cross_snapshot(
+                        current["sync_id"],
+                        "cancelled",
+                        stale_only=False,
+                        accounts=[
+                            cross_sync_account("t1", "cancelled"),
+                            cross_sync_account("t2", "cancelled"),
+                        ],
+                        events=[
+                            {
+                                "ts": "2026-11-15T17:00:09+08:00",
+                                "level": "info",
+                                "account": "",
+                                "message": "同步任务已创建，目标 2 个账号",
+                            },
+                            {
+                                "ts": "2026-11-15T17:00:10+08:00",
+                                "level": "warning",
+                                "account": "",
+                                "message": "已请求取消，等待进行中的账号读取返回",
+                            },
+                            {
+                                "ts": "2026-11-15T17:00:11+08:00",
+                                "level": "warning",
+                                "account": "",
+                                "message": "同步已取消：已完成 0/2 个账号，已读取 0 个域名，2 个账号未完成",
+                            },
+                        ],
+                        finished=True,
+                    )
+                    return cross_state["sync"]
+                if phase == "final_poll":
+                    cross_state["phase"] = "final_done"
+                    cross_state["revision"] += 1
+                    cross_state["sync"] = cross_snapshot(
+                        current["sync_id"],
+                        "done",
+                        stale_only=False,
+                        accounts=[
+                            cross_sync_account("t1", "done", len(cross_state["zones"]["t1"])),
+                            cross_sync_account("t2", "done", len(cross_state["zones"]["t2"])),
+                        ],
+                        events=[
+                            {
+                                "ts": "2026-11-15T17:00:12+08:00",
+                                "level": "info",
+                                "account": "",
+                                "message": "同步任务已创建，目标 2 个账号",
+                            },
+                            {
+                                "ts": "2026-11-15T17:00:13+08:00",
+                                "level": "success",
+                                "account": "",
+                                "message": "同步完成：2/2 个账号",
+                            },
+                        ],
+                        finished=True,
+                    )
+                    return cross_state["sync"]
+                return current
+
+            def cross_remove_zone(account: str, zone_id: str, zone_name: str) -> None:
+                cross_state["zones"][account] = [
+                    zone
+                    for zone in cross_state["zones"][account]
+                    if str(zone.get("id")) != zone_id
+                ]
+                snap = cross_state["snapshots"][account]
+                snap["items"] = [
+                    zone
+                    for zone in snap["items"]
+                    if str(zone.get("id")) != zone_id
+                ]
+                cross_state["revision"] += 1
+
+            def cross_csv(route, query: dict) -> None:
+                cross_state["csv_queries"].append(dict(query))
+                body = cross_directory_body()
+                keyword = str(query.get("filter", [""])[0]).strip().lower()
+                want_status = str(query.get("status", ["all"])[0]).strip().lower()
+                buf = io.StringIO()
+                writer = csv.DictWriter(
+                    buf,
+                    fieldnames=[
+                        "account",
+                        "name",
+                        "status",
+                        "zone_id",
+                        "nameservers",
+                    ],
+                )
+                writer.writeheader()
+                for item in body["items"]:
+                    if keyword and keyword not in item["name"].lower():
+                        continue
+                    if want_status != "all" and item["status"] != want_status:
+                        continue
+                    writer.writerow(
+                        {
+                            "account": item["account"],
+                            "name": item["name"],
+                            "status": item["status"],
+                            "zone_id": item["id"],
+                            "nameservers": ";".join(item["name_servers"]),
+                        }
+                    )
+                meta = cross_state["csv_forced_meta"] or {
+                    "covered": 2,
+                    "missing": 0,
+                    "stale": 0,
+                }
+                route.fulfill(
+                    status=200,
+                    headers={
+                        "content-disposition": "attachment; filename=zones_all_20261115-170000.csv",
+                        "x-zone-directory-revision": str(body["revision"]),
+                        "x-zone-directory-covered-count": str(meta["covered"]),
+                        "x-zone-directory-missing-count": str(meta["missing"]),
+                        "x-zone-directory-stale-count": str(meta["stale"]),
+                    },
+                    content_type="text/csv; charset=utf-8",
+                    body="\ufeff" + buf.getvalue(),
+                )
+
+            def cross_api(route) -> None:
+                request = route.request
+                parsed = urlparse(request.url)
+                path = parsed.path
+                method = request.method
+                query = parse_qs(parsed.query)
+                if path.endswith("/api/v1/accounts") and method == "GET":
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps(
+                            {
+                                "items": [
+                                    {
+                                        "name": "t1",
+                                        "auth": "token",
+                                        "email": "不可用",
+                                        "secret": "secr...",
+                                        "has_secret": True,
+                                    },
+                                    {
+                                        "name": "t2",
+                                        "auth": "token",
+                                        "email": "不可用",
+                                        "secret": "secr...",
+                                        "has_secret": True,
+                                    },
+                                ]
+                            }
+                        ),
+                    )
+                    return
+                if path.endswith("/api/v1/zones/directory.csv") and method == "GET":
+                    cross_csv(route, query)
+                    return
+                if path.endswith("/api/v1/zones/directory") and method == "GET":
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps(cross_directory_body()),
+                    )
+                    return
+                if path.endswith("/api/v1/zones/directory/sync") and method == "GET":
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps(cross_sync_get()),
+                    )
+                    return
+                if path.endswith("/api/v1/zones/directory/sync/cancel") and method == "POST":
+                    cross_state["cancel_posts"] += 1
+                    current = cross_state["sync"]
+                    if not current or current.get("status") not in {"pending", "running", "cancelling"}:
+                        route.fulfill(
+                            status=409,
+                            content_type="application/json",
+                            body=json.dumps({"detail": "当前没有可取消的同步任务"}),
+                        )
+                        return
+                    if current["status"] != "cancelling":
+                        current["status"] = "cancelling"
+                        current["can_cancel"] = False
+                        current["can_retry"] = False
+                        current["events"].append(
+                            {
+                                "ts": "2026-11-15T17:00:10+08:00",
+                                "level": "warning",
+                                "account": "",
+                                "message": "已请求取消，等待进行中的账号读取返回",
+                            }
+                        )
+                        cross_state["phase"] = "cancelled_poll"
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps(current),
+                    )
+                    return
+                if path.endswith("/api/v1/zones/directory/sync") and method == "POST":
+                    payload = json.loads(request.post_data or "{}")
+                    cross_state["sync_posts"].append(payload)
+                    current = cross_state["sync"]
+                    if current and current.get("status") in {"pending", "running", "cancelling"}:
+                        route.fulfill(
+                            status=200,
+                            content_type="application/json",
+                            body=json.dumps(current),
+                        )
+                        return
+                    phase = cross_state["phase"]
+                    if phase == "initial":
+                        cross_state["phase"] = "initial_poll"
+                        snapshot = cross_snapshot(
+                            "zs-0001",
+                            "running",
+                            stale_only=bool(payload.get("stale_only")),
+                            accounts=[
+                                cross_sync_account(
+                                    "t1", "syncing", retry_kind="server_error", attempts=1, retry_delay=1.0
+                                ),
+                                cross_sync_account("t2", "syncing"),
+                            ],
+                            events=[
+                                {
+                                    "ts": "2026-11-15T17:00:00+08:00",
+                                    "level": "info",
+                                    "account": "",
+                                    "message": "同步任务已创建，目标 2 个账号",
+                                },
+                                {
+                                    "ts": "2026-11-15T17:00:01+08:00",
+                                    "level": "info",
+                                    "account": "t1",
+                                    "message": "开始读取账号 t1 的 zone 列表",
+                                },
+                                {
+                                    "ts": "2026-11-15T17:00:01+08:00",
+                                    "level": "info",
+                                    "account": "t2",
+                                    "message": "开始读取账号 t2 的 zone 列表",
+                                },
+                            ],
+                            can_cancel=True,
+                        )
+                        cross_state["sync"] = snapshot
+                        body = snapshot
+                    elif phase == "partial":
+                        target_accounts = payload.get("accounts") or ["t1", "t2"]
+                        if target_accounts == ["t2"]:
+                            cross_state["phase"] = "retry_poll"
+                            body = cross_snapshot(
+                                "zs-0002",
+                                "running",
+                                stale_only=False,
+                                accounts=[cross_sync_account("t2", "syncing")],
+                                events=[
+                                    {
+                                        "ts": "2026-11-15T17:00:05+08:00",
+                                        "level": "info",
+                                        "account": "",
+                                        "message": "同步任务已创建，目标 1 个账号",
+                                    },
+                                    {
+                                        "ts": "2026-11-15T17:00:06+08:00",
+                                        "level": "info",
+                                        "account": "t2",
+                                        "message": "开始读取账号 t2 的 zone 列表",
+                                    },
+                                ],
+                                can_cancel=True,
+                            )
+                            cross_state["sync"] = body
+                        else:
+                            cross_state["phase"] = "cancel_poll"
+                            body = cross_snapshot(
+                                "zs-0003",
+                                "running",
+                                stale_only=False,
+                                accounts=[
+                                    cross_sync_account("t1", "syncing"),
+                                    cross_sync_account("t2", "syncing"),
+                                ],
+                                events=[
+                                    {
+                                        "ts": "2026-11-15T17:00:09+08:00",
+                                        "level": "info",
+                                        "account": "",
+                                        "message": "同步任务已创建，目标 2 个账号",
+                                    },
+                                    {
+                                        "ts": "2026-11-15T17:00:10+08:00",
+                                        "level": "info",
+                                        "account": "t1",
+                                        "message": "开始读取账号 t1 的 zone 列表",
+                                    },
+                                    {
+                                        "ts": "2026-11-15T17:00:10+08:00",
+                                        "level": "info",
+                                        "account": "t2",
+                                        "message": "开始读取账号 t2 的 zone 列表",
+                                    },
+                                ],
+                                can_cancel=True,
+                            )
+                            cross_state["sync"] = body
+                    else:
+                        cross_state["phase"] = "final_poll"
+                        body = cross_snapshot(
+                            "zs-0004",
+                            "running",
+                            stale_only=False,
+                            accounts=[
+                                cross_sync_account("t1", "syncing"),
+                                cross_sync_account("t2", "syncing"),
+                            ],
+                            events=[
+                                {
+                                    "ts": "2026-11-15T17:00:12+08:00",
+                                    "level": "info",
+                                    "account": "",
+                                    "message": "同步任务已创建，目标 2 个账号",
+                                },
+                                {
+                                    "ts": "2026-11-15T17:00:13+08:00",
+                                    "level": "info",
+                                    "account": "t1",
+                                    "message": "开始读取账号 t1 的 zone 列表",
+                                },
+                                {
+                                    "ts": "2026-11-15T17:00:13+08:00",
+                                    "level": "info",
+                                    "account": "t2",
+                                    "message": "开始读取账号 t2 的 zone 列表",
+                                },
+                            ],
+                            can_cancel=True,
+                        )
+                        cross_state["sync"] = body
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps(body),
+                    )
+                    return
+                if path.endswith("/api/v1/zones") and method == "GET":
+                    account_name = query.get("account", ["t1"])[0]
+                    zones = cross_state["zones"].get(account_name, [])
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps(
+                            {
+                                "total": len(zones),
+                                "page": 1,
+                                "per_page": 200,
+                                "items": zones,
+                                "account": account_name,
+                            }
+                        ),
+                    )
+                    return
+                if path.endswith("/api/v1/zones/activation-check") and method == "POST":
+                    payload = json.loads(request.post_data or "{}")
+                    cross_state["activation_payloads"].append(payload)
+                    if cross_state["hold_activation"]:
+                        cross_state["held_activation"].append(route)
+                        return
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps(
+                            {
+                                "account": payload.get("account"),
+                                "zone": payload.get("zone"),
+                                "triggered": True,
+                            }
+                        ),
+                    )
+                    return
+                if path.endswith("/api/v1/zones/delete") and method == "POST":
+                    payload = json.loads(request.post_data or "{}")
+                    cross_state["delete_payloads"].append(payload)
+                    if cross_state["hold_delete"]:
+                        cross_state["held_delete"].append(route)
+                        return
+                    zone_name = str(payload.get("zone") or "")
+                    zone_id = str(payload.get("zone_id") or "")
+                    account_name = str(payload.get("account") or "")
+                    if zone_name in cross_state["delete_conflict"]:
+                        route.fulfill(
+                            status=409,
+                            content_type="application/json",
+                            body=json.dumps(
+                                {"detail": "域名信息已变化，请刷新列表后重试"}
+                            ),
+                        )
+                        return
+                    if zone_name in cross_state["delete_fail"]:
+                        route.fulfill(
+                            status=502,
+                            content_type="application/json",
+                            body=json.dumps({"detail": "模拟移除失败"}),
+                        )
+                        return
+                    cross_remove_zone(account_name, zone_id, zone_name)
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps(
+                            {
+                                "account": account_name,
+                                "zone": zone_name,
+                                "zone_id": zone_id,
+                                "deleted": True,
+                            }
+                        ),
+                    )
+                    return
+                route.fallback()
+
+            cross_errors: list[str] = []
+            cross_page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            cross_page.on(
+                "pageerror", lambda exc: cross_errors.append(f"cross pageerror: {exc}")
+            )
+            cross_page.route("**/api/v1/**", api)
+            cross_page.route("**/api/v1/**", cross_api)
+            cross_page.goto(base + "/zones", wait_until="networkidle")
+            cross_page.wait_for_selector("[data-zone-directory-sync-panel]", timeout=10_000)
+            cross_page.wait_for_function(
+                "document.querySelector('[data-zone-directory-sync-panel]')?.getAttribute('data-sync-status') === 'running'",
+                timeout=10_000,
+            )
+            if cross_state["sync_posts"][0] != {"accounts": [], "stale_only": True}:
+                raise AssertionError(f"目录页自动同步请求异常: {cross_state['sync_posts']}")
+            initial_rows = cross_page.locator("[data-zone-row]").count()
+            if initial_rows != 2:
+                raise AssertionError(f"同步中应先展示缓存行，实际 {initial_rows}")
+            sync_panel = cross_page.locator("[data-zone-directory-sync-panel]")
+            if (
+                sync_panel.locator('[data-sync-slot="active"]').count() != 2
+                or sync_panel.locator("[data-directory-sync-account]").count() != 2
+                or "并发 4" not in sync_panel.inner_text()
+                or "已完成 0/2 个账号" not in sync_panel.inner_text()
+                or "第 1 次重试，等待 1 秒" not in sync_panel.inner_text()
+                or sync_panel.get_by_role("button", name="重试失败账号（1）", exact=True).count() != 0
+            ):
+                raise AssertionError(f"同步运行中面板内容异常: {sync_panel.inner_text()[:400]}")
+            progress_text = sync_panel.locator('[role="progressbar"]').get_attribute(
+                "aria-valuetext"
+            )
+            if progress_text != "已完成 0/2 个账号":
+                raise AssertionError(f"同步进度 aria-valuetext 异常: {progress_text}")
+            if sync_panel.locator("[data-directory-sync-log] li").count() < 3:
+                raise AssertionError("同步运行中缺少事件日志")
+            slot_labels = sync_panel.locator(
+                '[data-sync-slot="active"]'
+            ).evaluate_all("(els) => els.map((el) => el.getAttribute('aria-label'))")
+            if sorted(slot_labels) != ["t1", "t2"]:
+                raise AssertionError(f"并发槽位账号标签异常: {slot_labels}")
+
+            # 轮询返回部分失败：保留旧数据，展示失败与重试入口。
+            cross_page.wait_for_function(
+                "document.querySelector('[data-zone-directory-sync-panel]')?.getAttribute('data-sync-status') === 'partial'",
+                timeout=10_000,
+            )
+            if "部分账号失败" not in sync_panel.inner_text():
+                raise AssertionError("部分失败摘要缺失")
+            if (
+                sync_panel.locator('[data-directory-sync-account="t1"][data-directory-sync-state="done"]').count()
+                != 1
+                or sync_panel.locator('[data-directory-sync-account="t2"][data-directory-sync-state="error"]').count()
+                != 1
+                or "模拟读取失败" not in sync_panel.inner_text()
+            ):
+                raise AssertionError(f"部分失败账号明细异常: {sync_panel.inner_text()[:500]}")
+            retry_button = sync_panel.get_by_role(
+                "button", name="重试失败账号（1）", exact=True
+            )
+            if not retry_button.is_visible():
+                raise AssertionError("部分失败缺少重试失败账号按钮")
+            cross_page.wait_for_function(
+                f"document.querySelectorAll('[data-zone-row]').length === {len(cross_t1)}",
+                timeout=10_000,
+            )
+            if sync_panel.locator("[data-directory-sync-log] li").count() < 7:
+                raise AssertionError("同步日志未保留重试与失败事件")
+            progress_text = sync_panel.locator('[role="progressbar"]').get_attribute(
+                "aria-valuetext"
+            )
+            if progress_text != "已完成 2/2 个账号":
+                raise AssertionError(f"部分失败进度计数异常: {progress_text}")
+
+            # 重试失败账号：只提交 t2，成功后自动收起详情。
+            retry_button.click()
+            cross_page.wait_for_function(
+                "document.querySelector('[data-zone-directory-sync-panel]')?.getAttribute('data-sync-status') === 'done'",
+                timeout=10_000,
+            )
+            if cross_state["sync_posts"][-1] != {
+                "accounts": ["t2"],
+                "stale_only": False,
+            }:
+                raise AssertionError(f"重试失败账号请求范围异常: {cross_state['sync_posts'][-1]}")
+            if "同步完成" not in sync_panel.inner_text():
+                raise AssertionError("同步完成摘要缺失")
+            if sync_panel.locator("[data-directory-sync-toggle]").get_attribute("aria-expanded") != "false":
+                raise AssertionError("全部成功后同步详情应自动收起")
+            cross_page.wait_for_function(
+                f"document.querySelectorAll('[data-zone-row]').length === {min(50, len(cross_t1) + len(cross_t2))}",
+                timeout=10_000,
+            )
+            if sync_panel.locator("[data-directory-sync-toggle]").get_attribute("aria-expanded") != "false":
+                raise AssertionError("同步完成后详情应保持收起")
+            if cross_page.locator(".zones-table tbody tr").count() != 50:
+                raise AssertionError("全部账号范围默认每页应显示 50 条")
+            pagination_text = cross_page.locator(".zones-pagination").inner_text()
+            if "第 1–50 条，共 62 条" not in pagination_text or "1 / 2" not in pagination_text:
+                raise AssertionError(f"目录分页信息异常: {pagination_text}")
+            if "账号" not in cross_page.locator(".zones-table thead").inner_text():
+                raise AssertionError("全部账号目录缺少账号列")
+
+            # 跨页选择、复制 NS 与导出所选。
+            cross_page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+            cross_page.locator(
+                '[data-zone-row="alpha.example.com"][data-zone-account="t1"] .check-cell input'
+            ).check()
+            cross_page.locator(".zones-pagination").get_by_role(
+                "button", name="下一页", exact=True
+            ).click()
+            cross_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 12",
+                timeout=5_000,
+            )
+            if "2 / 2" not in cross_page.locator(".zones-pagination").inner_text():
+                raise AssertionError("分页下一页未切换页码")
+            cross_page.locator(
+                '[data-zone-row="t2-fill-20.example.net"] .check-cell input'
+            ).check()
+            if "已选 2 个域名（跨 2 个账号）" not in cross_page.locator(
+                ".zones-bulk-bar"
+            ).inner_text():
+                raise AssertionError("跨页选择计数异常")
+            cross_page.locator(".zones-pagination").get_by_role(
+                "button", name="上一页", exact=True
+            ).click()
+            cross_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 50",
+                timeout=5_000,
+            )
+            if not cross_page.locator(
+                '[data-zone-row="alpha.example.com"][data-zone-account="t1"] .check-cell input'
+            ).is_checked():
+                raise AssertionError("返回上一页后跨页选择未保留")
+            cross_page.locator(".zones-bulk-bar").get_by_role(
+                "button", name="复制 NS", exact=True
+            ).click()
+            cross_page.wait_for_function(
+                "document.querySelector('.toast')?.textContent.includes('已复制 2 个域名的 NS')",
+                timeout=10_000,
+            )
+            copied_cross = cross_page.evaluate("navigator.clipboard.readText()")
+            if (
+                "t1/alpha.example.com: ns1.alpha.example.com ns2.alpha.example.com"
+                not in copied_cross
+                or "t2/t2-fill-20.example.net:" not in copied_cross
+            ):
+                raise AssertionError(f"跨账号复制 NS 内容异常: {copied_cross!r}")
+            with cross_page.expect_download() as cross_download:
+                cross_page.locator(".zones-bulk-bar").get_by_role(
+                    "button", name="导出所选", exact=True
+                ).click()
+            selected_download = cross_download.value
+            if not selected_download.suggested_filename.startswith(
+                "zones_selected_all_"
+            ):
+                raise AssertionError(
+                    f"跨账号导出所选文件名异常: {selected_download.suggested_filename}"
+                )
+            with open(selected_download.path(), "r", encoding="utf-8-sig") as handle:
+                selected_csv = [line for line in handle.read().splitlines() if line.strip()]
+            if (
+                len(selected_csv) != 3
+                or not selected_csv[0].startswith(
+                    "account,name,status,zone_id,nameservers"
+                )
+                or "t1,alpha.example.com,active,za1" not in selected_csv[1]
+                or "t2,t2-fill-20.example.net" not in selected_csv[2]
+            ):
+                raise AssertionError(f"跨账号导出所选 CSV 异常: {selected_csv}")
+            cross_page.locator(".zones-bulk-bar").get_by_role(
+                "button", name="清除", exact=True
+            ).click()
+
+            # 全部账号目录 CSV：响应头缺失账号提示。
+            cross_state["csv_forced_meta"] = {"covered": 2, "missing": 1, "stale": 1}
+            with cross_page.expect_download() as all_download:
+                cross_page.locator(".page-actions").get_by_role(
+                    "button", name="导出 CSV", exact=True
+                ).click()
+            all_csv_download = all_download.value
+            if not all_csv_download.suggested_filename.startswith("zones_all_"):
+                raise AssertionError(
+                    f"全部账号导出文件名异常: {all_csv_download.suggested_filename}"
+                )
+            cross_page.wait_for_function(
+                "document.querySelector('.toast')?.textContent.includes('1 个账号未同步')",
+                timeout=10_000,
+            )
+            cross_state["csv_forced_meta"] = None
+
+            # 批量催激活：5 个目标跨账号路由，最多 4 并发。
+            activation_targets = [
+                ("t1", "beta.example.com"),
+                ("t1", "zeta.example.com"),
+                ("t2", "delta.example.net"),
+                ("t2", "epsilon.example.net"),
+                ("t2", "gamma.example.net"),
+            ]
+            for account_name, zone_name in activation_targets:
+                cross_page.locator(
+                    f'[data-zone-row="{zone_name}"][data-zone-account="{account_name}"] .check-cell input'
+                ).check()
+            cross_state["activation_payloads"].clear()
+            cross_state["hold_activation"] = True
+            cross_page.locator(".zones-bulk-bar").get_by_role(
+                "button", name="批量催激活（5）", exact=True
+            ).click()
+            deadline = time.time() + 5
+            while len(cross_state["held_activation"]) < 4 and time.time() < deadline:
+                cross_page.wait_for_timeout(30)
+            if len(cross_state["held_activation"]) != 4:
+                raise AssertionError(
+                    f"批量催激活未限制 4 并发: {len(cross_state['held_activation'])}"
+                )
+            held_activation_routes = list(cross_state["held_activation"])
+            cross_state["held_activation"] = []
+            cross_state["hold_activation"] = False
+            for held in held_activation_routes:
+                held.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {"account": "x", "zone": "x", "triggered": True}
+                    ),
+                )
+            cross_page.wait_for_function(
+                "document.querySelector('.toast')?.textContent.includes('已催激活 5 个域名')",
+                timeout=10_000,
+            )
+            payload_pairs = {
+                (row["account"], row["zone"])
+                for row in cross_state["activation_payloads"]
+            }
+            if payload_pairs != set(activation_targets):
+                raise AssertionError(f"跨账号催激活路由异常: {payload_pairs}")
+            if cross_page.locator(".zones-bulk-bar").get_by_role(
+                "button", name="清除", exact=True
+            ).count():
+                cross_page.locator(".zones-bulk-bar").get_by_role(
+                    "button", name="清除", exact=True
+                ).click()
+
+            # 跨账号移除：并发 4、成功淡出、502/409 保留并重试。
+            remove_targets = [
+                ("t1", "alpha.example.com"),
+                ("t1", "beta.example.com"),
+                ("t2", "gamma.example.net"),
+                ("t2", "delta.example.net"),
+                ("t2", "epsilon.example.net"),
+            ]
+            for account_name, zone_name in remove_targets:
+                cross_page.locator(
+                    f'[data-zone-row="{zone_name}"][data-zone-account="{account_name}"] .check-cell input'
+                ).check()
+            if "已选 5 个域名（跨 2 个账号）" not in cross_page.locator(
+                ".zones-bulk-bar"
+            ).inner_text():
+                raise AssertionError("跨账号移除选择计数异常")
+            cross_page.locator(".zones-bulk-bar").get_by_role(
+                "button", name="移除域名", exact=True
+            ).click()
+            cross_modal = cross_page.locator(".remove-zones-modal")
+            cross_modal.wait_for(timeout=10_000)
+            cross_modal_text = cross_modal.inner_text()
+            if (
+                "跨账号移除域名" not in cross_modal_text
+                or "跨 2 个账号、共 5 个域名" not in cross_modal_text
+                or "alpha.example.com" not in cross_modal_text
+                or "gamma.example.net" not in cross_modal_text
+                or "最多同时移除 4 个域名" not in cross_modal_text
+            ):
+                raise AssertionError(f"跨账号移除确认弹窗异常: {cross_modal_text[:400]}")
+            cross_state["hold_delete"] = True
+            cross_modal.get_by_role("button", name="移除 5 个域名", exact=True).click()
+            deadline = time.time() + 5
+            while len(cross_state["held_delete"]) < 4 and time.time() < deadline:
+                cross_page.wait_for_timeout(30)
+            if len(cross_state["held_delete"]) != 4:
+                raise AssertionError(
+                    f"跨账号移除未限制 4 并发: {len(cross_state['held_delete'])}"
+                )
+            live_cross = cross_modal.locator("[data-remove-live]")
+            if (
+                live_cross.get_attribute("data-remove-concurrency") != "4"
+                or live_cross.get_attribute("data-remove-active") != "4"
+                or live_cross.locator('[data-remove-slot="active"]').count() != 4
+            ):
+                raise AssertionError("跨账号移除并发槽位异常")
+            held_delete_routes = list(cross_state["held_delete"])
+            cross_state["held_delete"] = []
+            cross_state["hold_delete"] = False
+            for held in held_delete_routes:
+                payload = json.loads(held.request.post_data or "{}")
+                zone_id = str(payload.get("zone_id") or "")
+                account_name = str(payload.get("account") or "")
+                zone_name = str(payload.get("zone") or "")
+                if zone_id in {"za1", "zb1", "zb4"}:
+                    cross_remove_zone(account_name, zone_id, zone_name)
+                    held.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps(
+                            {
+                                "account": account_name,
+                                "zone": zone_name,
+                                "zone_id": zone_id,
+                                "deleted": True,
+                            }
+                        ),
+                    )
+                elif zone_id == "za2":
+                    held.fulfill(
+                        status=502,
+                        content_type="application/json",
+                        body=json.dumps({"detail": "模拟移除失败"}),
+                    )
+                else:
+                    held.fulfill(
+                        status=409,
+                        content_type="application/json",
+                        body=json.dumps(
+                            {"detail": "域名信息已变化，请刷新列表后重试"}
+                        ),
+                    )
+            cross_page.wait_for_selector(
+                ".remove-zones-result.is-warning", timeout=10_000
+            )
+            cross_result_text = cross_modal.inner_text()
+            if (
+                "已移除 3 个，2 个失败" not in cross_result_text
+                or "模拟移除失败" not in cross_result_text
+                or "域名信息已变化，请刷新列表后重试" not in cross_result_text
+            ):
+                raise AssertionError(f"跨账号移除部分失败结果异常: {cross_result_text[:500]}")
+            cross_page.wait_for_function(
+                "document.querySelector('[data-zone-row=\"gamma.example.net\"]') === null",
+                timeout=3_000,
+            )
+            delete_zone_ids = {row.get("zone_id") for row in cross_state["delete_payloads"]}
+            if delete_zone_ids != {"za1", "za2", "zb1", "zb2", "zb4"}:
+                raise AssertionError(f"移除请求 zone_id 异常: {delete_zone_ids}")
+            cross_state["delete_fail"].clear()
+            cross_state["delete_conflict"].clear()
+            cross_modal.get_by_role("button", name="重试失败项（2）", exact=True).click()
+            cross_page.wait_for_selector(
+                ".remove-zones-result.is-done", timeout=10_000
+            )
+            if "已移除 5 个域名" not in cross_modal.inner_text():
+                raise AssertionError("跨账号移除重试后汇总异常")
+            cross_modal.get_by_role("button", name="完成", exact=True).click()
+            cross_page.wait_for_selector(
+                ".remove-zones-modal", state="detached", timeout=5_000
+            )
+            cross_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 50",
+                timeout=10_000,
+            )
+            if cross_page.locator(".zones-bulk-bar").count() != 0:
+                raise AssertionError("跨账号移除完成后应清空选择")
+
+            # 取消同步与重新同步。
+            sync_panel.get_by_role("button", name="同步全部", exact=True).click()
+            cross_page.wait_for_function(
+                "document.querySelector('[data-zone-directory-sync-panel]')?.getAttribute('data-sync-status') === 'running'",
+                timeout=10_000,
+            )
+            if cross_state["sync_posts"][-1] != {
+                "accounts": [],
+                "stale_only": False,
+            }:
+                raise AssertionError(f"手动同步全部请求异常: {cross_state['sync_posts'][-1]}")
+            # 顶栏选择器在同步中展示简短状态。
+            cross_page.locator("[data-zone-picker]").click()
+            cross_page.wait_for_selector("[data-zone-menu]", timeout=10_000)
+            if cross_page.locator('[data-resource-sync-status="active"]').count() != 1:
+                raise AssertionError("顶栏域名选择器缺少同步中简短状态")
+            cross_page.keyboard.press("Escape")
+            cross_page.wait_for_selector(
+                "[data-zone-menu]", state="detached", timeout=5_000
+            )
+            sync_panel = cross_page.locator("[data-zone-directory-sync-panel]")
+            sync_panel.get_by_role("button", name="取消同步", exact=True).click()
+            cross_page.wait_for_function(
+                "document.querySelector('[data-zone-directory-sync-panel]')?.getAttribute('data-sync-status') === 'cancelled'",
+                timeout=10_000,
+            )
+            if cross_state["cancel_posts"] < 1:
+                raise AssertionError("取消同步接口未调用")
+            if "已取消" not in sync_panel.inner_text():
+                raise AssertionError("取消同步后摘要异常")
+            sync_panel.get_by_role(
+                "button", name="重新同步全部", exact=True
+            ).click()
+            cross_page.wait_for_function(
+                "document.querySelector('[data-zone-directory-sync-panel]')?.getAttribute('data-sync-status') === 'done'",
+                timeout=10_000,
+            )
+            if cross_state["sync_posts"][-1] != {
+                "accounts": [],
+                "stale_only": False,
+            }:
+                raise AssertionError(f"取消后重新同步请求异常: {cross_state['sync_posts'][-1]}")
+
+            # 顶栏跨账号选择器：全部账号标签、搜索账号与域名、选择后切换账号与域名。
+            cross_page.locator("[data-zone-picker]").click()
+            cross_page.wait_for_selector("[data-zone-menu]", timeout=10_000)
+            if cross_page.locator('[data-zone-tab="all"]').get_attribute("aria-selected") != "true":
+                raise AssertionError("未选账号时域名选择器应默认展示全部账号")
+            search_input = cross_page.locator("[data-zone-menu] input")
+            search_input.fill("t1")
+            cross_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-menu] [data-resource-kind=\"zone\"]').length > 0",
+                timeout=5_000,
+            )
+            if "t1" not in cross_page.locator("[data-zone-menu]").inner_text():
+                raise AssertionError("全部账号域名选项缺少账号标签")
+            search_input.fill("t2-fill-05")
+            target_t2_option = cross_page.locator(
+                '[data-zone-menu] [data-resource-kind="zone"]',
+                has_text="t2-fill-05.example.net",
+            ).first
+            target_t2_option.wait_for(timeout=5_000)
+            target_t2_option.click()
+            cross_page.wait_for_function(
+                "document.querySelector('[data-account-picker]')?.textContent?.includes('t2') && document.querySelector('[data-zone-picker]')?.textContent?.includes('t2-fill-05.example.net')",
+                timeout=10_000,
+            )
+            cross_page.wait_for_selector("[data-zone-menu]", state="detached", timeout=5_000)
+            cross_page.locator("[data-zone-picker]").click()
+            cross_page.wait_for_selector("[data-zone-menu]", timeout=10_000)
+            if (
+                cross_page.locator('[data-zone-tab="current"]').count() != 1
+                or cross_page.locator('[data-zone-tab="current"]').get_attribute("aria-selected") != "true"
+            ):
+                raise AssertionError("已选账号时域名选择器应默认当前账号标签")
+            cross_page.locator('[data-zone-tab="all"]').click()
+            cross_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-menu] [data-resource-kind=\"zone\"]').length > 0",
+                timeout=5_000,
+            )
+            cross_page.keyboard.press("Escape")
+            cross_page.wait_for_selector("[data-zone-menu]", state="detached", timeout=5_000)
+            cross_page.locator(".zones-account select").select_option("__all__")
+            cross_page.wait_for_function(
+                "document.querySelector('.zones-account select')?.value === '__all__'",
+                timeout=5_000,
+            )
+
+            # 响应式、同步面板可访问性与减少动效。
+            sync_panel = cross_page.locator("[data-zone-directory-sync-panel]")
+            if sync_panel.locator("[data-directory-sync-toggle]").get_attribute("aria-expanded") != "true":
+                sync_panel.locator("[data-directory-sync-toggle]").click()
+            cross_page.wait_for_selector("[data-directory-sync-log]", timeout=5_000)
+            if sync_panel.locator('[role="progressbar"]').count() != 1:
+                raise AssertionError("同步面板缺少进度条角色")
+            if sync_panel.locator('[data-sync-slot]').count() != 4:
+                raise AssertionError("同步面板槽位数量应固定为 4")
+            if sync_panel.locator('[data-directory-sync-log]').get_attribute("aria-label") != "同步日志":
+                raise AssertionError("同步日志缺少可访问名称")
+            for width in (1024, 768, 390):
+                cross_page.set_viewport_size({"width": width, "height": 900})
+                cross_page.wait_for_timeout(150)
+                overflow = cross_page.evaluate(
+                    "document.documentElement.scrollWidth - window.innerWidth"
+                )
+                if overflow > 1:
+                    raise AssertionError(f"跨账号目录 {width} 出现页面横滚 {overflow}px")
+                if width == 390:
+                    if not cross_page.locator(".zone-card").first.is_visible():
+                        raise AssertionError("390 跨账号目录未切换为卡片视图")
+                    if cross_page.locator(".zones-table-wrap").is_visible():
+                        raise AssertionError("390 跨账号目录不应显示桌面表格")
+                    table_wrap = sync_panel.locator(".zone-directory-sync-table-wrap")
+                    if table_wrap.count() == 0:
+                        raise AssertionError("390 同步面板缺少账号明细容器")
+                    wrap_metrics = table_wrap.evaluate(
+                        "(el) => ({overflowX: getComputedStyle(el).overflowX, scroll: el.scrollWidth, client: el.clientWidth})"
+                    )
+                    if wrap_metrics["overflowX"] not in {"auto", "scroll"} or wrap_metrics["scroll"] < wrap_metrics["client"]:
+                        raise AssertionError(f"390 同步面板表格未容器内横滚: {wrap_metrics}")
+            cross_page.screenshot(
+                path=os.path.join(shots, "zones_cross_account_390.png"),
+                full_page=True,
+            )
+            cross_page.emulate_media(reduced_motion="reduce")
+            hidden_motion = cross_page.evaluate(
+                """() => {
+                  const progress = document.querySelector('.zone-directory-sync-progress span');
+                  const slot = document.querySelector('.remove-zones-slot');
+                  return {
+                    transition: progress ? getComputedStyle(progress).transitionDuration : '',
+                    animation: slot ? getComputedStyle(slot).animationName : '',
+                  };
+                }"""
+            )
+            if hidden_motion["transition"] not in {"0s", "0s, 0s, 0s, 0s"} or hidden_motion["animation"] not in {"none", ""}:
+                raise AssertionError(f"减少动效未关闭过渡/脉冲: {hidden_motion}")
+            cross_page.set_viewport_size({"width": 1440, "height": 1000})
+            cross_page.close()
+            if cross_errors:
+                errors.extend(cross_errors[:3])
 
             # 局域网口令：401 -> 口令页；错误口令提示；正确口令进入；刷新免输；页面修改口令。
             auth_password = "lan-test-pass"

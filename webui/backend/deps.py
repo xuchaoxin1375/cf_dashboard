@@ -58,6 +58,8 @@ _manager: Optional[JobManager] = None
 _find_manager: Any = None
 _zone_batch_manager: Any = None
 _moved_removal_manager: Any = None
+_zone_directory_manager: Any = None
+_directory_config_path: str = ""
 
 
 def configure(
@@ -74,6 +76,10 @@ def configure(
     """
     global _config_path, _password, _auth_file, _auth_record
     global _verified_token_hash, _proxy_pool, _proxy_config, _manager
+    global _zone_directory_manager, _directory_config_path
+    if config_path != _directory_config_path:
+        reset_zone_directory_manager()
+        _directory_config_path = config_path
     _config_path = config_path
     _password = password or ""
     _auth_file = auth_file or ""
@@ -251,6 +257,32 @@ def reset_moved_removal_manager() -> None:
         except Exception:
             pass
         _moved_removal_manager = None
+
+
+def get_zone_directory_manager() -> Any:
+    """跨账号域名目录管理器单例；延迟导入避免循环依赖。"""
+    global _zone_directory_manager
+    if _zone_directory_manager is None:
+        from .zone_directory.manager import ZoneDirectoryManager
+
+        _zone_directory_manager = ZoneDirectoryManager()
+    return _zone_directory_manager
+
+
+def get_zone_directory_store() -> Any:
+    """目录快照存储单例，供 services.zones 门面复用。"""
+    return get_zone_directory_manager().store
+
+
+def reset_zone_directory_manager() -> None:
+    """测试或配置切换时释放同步线程池与目录快照存储。"""
+    global _zone_directory_manager
+    if _zone_directory_manager is not None:
+        try:
+            _zone_directory_manager.shutdown()
+        except Exception:
+            pass
+        _zone_directory_manager = None
 
 
 def get_accounts() -> list[dict]:

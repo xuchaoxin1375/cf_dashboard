@@ -14,6 +14,10 @@ export type Zone = {
   nameservers?: string[];
 };
 
+export type DirectoryZone = Zone & {
+  account: string;
+};
+
 export type DnsRecord = {
   id: string;
   name: string;

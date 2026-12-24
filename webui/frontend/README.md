@@ -46,13 +46,15 @@ npm --prefix webui/frontend run dev
   任务日志仅在运行中自动刷新。
 - 批量抽屉关闭时，预览任务详情与任务日志停止轮询；重新打开后再拉取。
 - 高级页按分区路由加载，只请求当前分区需要的数据；离开工作台后不再加载记录。
-- 账号默认不选中，需在顶栏账号选择器显式选择；域名列表默认不读取，打开顶栏域名选择器、进入 `/zones` 或邮箱转发面板时才按账号加载。添加域名直接打开建域弹窗，不依赖已有域名列表，也不会自动选中第一个域名。
+- 工作台账号默认不选中，需在顶栏账号选择器显式选择；域名目录默认不读取，打开顶栏域名选择器、进入 `/zones` 或邮箱转发面板时才按需加载。顶栏域名选择器不要求先选账号：未选账号时只展示“全部账号”标签，选中账号时提供“当前账号/全部账号”标签，搜索同时匹配域名与账号，选择后一次更新顶栏账号与域名。添加域名直接打开建域弹窗，不依赖已有域名列表，也不会自动选中第一个域名。
 - 域名列表加载态：顶栏账号/域名选择器与域名管理页使用骨架行/骨架卡片，加载中不显示误导性的 0 计数并显示读取中状态；刷新时保留当前列表并显示刷新中，刷新失败保留上次结果并可就地重试；邮箱转发域名下拉在加载中显示“正在读取域名…”。加载样式收在 `src/styles/loading.css`，复用 `.skeleton-line`、`.progress-track` 等现有原语。
 - 批量建域为后台任务：提交后弹窗进入执行/结果面板，按 1 秒轮询 `GET /api/v1/zones/batch-tasks/{id}`（页面进入后台时暂停轮询，恢复焦点时立即刷新），展示真实进度、已用时与估算剩余、本轮生效参数、“正在处理”域名（含限流退避倒计时与重试次数）、结构化执行记录与逐项明细表；支持需关注筛选、取消、继续未处理项、重试可重试失败项、复制 NS 与导出 CSV，执行中禁止关闭，终态聚焦完成。任务标识写入 `sessionStorage`（`cf-zone-batch`），刷新后自动恢复弹窗与轮询；服务重启导致任务 `404` 时保留最后快照并提示重新填写。上次参数写入 `cf-zone-batch-params`。
 - 域名表复用 `records-table` 协议与 `ColumnResize` 原语：固定列组 + 填充列吸收剩余空间，勾选列粘左、操作列粘右；域名/状态/Zone ID/Nameservers 表头两态排序，激活时显示工具栏“重置排序”，1023px 以下卡片视图使用工具栏排序下拉；列宽支持拖动、方向键 8px、Shift 32px、Home/End、Enter/双击恢复默认并持久化到 `cf-zones-cols`。
-- 域名管理页支持勾选域名（表头复选框全选当前筛选结果并显示半选，切换搜索/状态清空选择；1023px 以下卡片同样可勾选；已选按账号存 `sessionStorage` 的 `cf-zones-selected`，刷新后重新选择该账号时恢复并按最新域名列表裁剪），底部批量条提供复制 NS、导出所选 CSV、批量催激活与移除域名；批量催激活只对所选 `pending`/`moved` 域名逐个调用 `POST /api/v1/zones/activation-check`，运行中禁用勾选与操作并显示进度，结束后汇总成功与失败明细。
+- 跨账号域名目录：域名管理页账号范围默认取顶栏已选账号，顶栏未选账号时默认“全部账号（N 个）”；页面内切换范围不改变顶栏账号与域名。`ZoneDirectorySyncPanel` 位于范围摘要条与工具栏之间：展示状态摘要、真实账号完成计数与进度条、并发 4 槽位、已读取域名数、用时、上次同步时间、逐账号明细紧凑表与自动跟随的同步日志；活跃或部分失败时默认展开，全部成功后收起摘要，提供取消同步、重试失败账号与同步当前范围/全部；`useZoneDirectory` / `useZoneDirectorySync` 使用查询键 `["zone-directory"]` 与 `["zone-directory-sync"]`，活跃运行每 1 秒轮询，`revision` 变化时重读目录并在终态刷新受影响账号查询。首次进入先展示缓存行与旧数据；缺失或过期账号触发一次 `stale_only=true` 自动同步，失败后不自动循环重试，仅在用户重试、手动刷新、重新进入页面或重新打开选择器时再次触发。
+- 全部账号范围表格增加“账号”列，支持表头域名/账号/状态/Zone ID/Nameservers 两态排序、本地分页（默认 50，可选 50/100/200）与跨页选择；选择按账号与 `zone_id` 标识并保存到 `sessionStorage` 的 `cf-zones-directory-selected`。当前账号范围沿用原列集合与 `cf-zones-selected`。页头“导出 CSV”在全部账号范围调用目录 CSV 并解析覆盖/缺失/过期响应头提示；所选导出在跨账号时生成 `zones_selected_all_<时间戳>.csv`（含账号与 `zone_id` 列）；复制 NS 跨账号使用 `账号/域名: ns1 ns2`。
+- 域名管理页支持勾选域名（表头复选框全选当前页/当前筛选结果并显示半选，切换搜索/状态清空选择；1023px 以下卡片同样可勾选），底部批量条提供复制 NS、导出所选 CSV、批量催激活与移除域名；批量催激活只对所选 `pending`/`moved` 域名按所属账号逐项调用 `POST /api/v1/zones/activation-check`（最多 4 并发），运行中禁用勾选与操作并显示进度，结束后汇总成功与失败明细并支持重试失败项。
 - 批量移除所选域名（任意状态）：确认弹窗列出域名与状态、警示不可恢复，说明最多同时移除的并发数，点击移除按钮二次确认（默认焦点在取消）；执行阶段冻结目标快照并以最多 4 个并发调用 `POST /api/v1/zones/delete`，展示并发槽位、并发数、进行中/等待/已移除/失败计数与逐项状态（不显示百分比数值，进度条仅作视觉反馈），成功后行淡出并从列表缓存移除，失败项保留错误与“重试失败项”；弹窗入场、进度条宽度、并发槽位、状态项与结果提示使用 CSS 过渡，`prefers-reduced-motion` 下由全局规则关闭。关闭弹窗后清空已移除项选择并按需刷新列表。
-- 跨账号待迁移域名移除：域名管理页顶部“移除待迁移”打开 `MovedRemovalDialog`，先展示范围选择（“当前账号”仅在域名管理页已选账号时可用并默认选中，否则默认“全部账号”；已选账号时默认“当前账号”），点击“扫描待迁移域名”后调用 `POST /api/v1/zones/moved-removal-tasks`（提交 `scope` 与 `account`）并按 1 秒轮询快照（`scanning` / `deleting` / `cancelling` 活跃，`awaiting_confirm` 停止自动轮询）。扫描阶段后端最多 4 个账号并发，前端展示扫描并发槽位（复用 `remove-zones-slots`）、正在扫描数量/已扫描计数、各账号扫描明细紧凑表（序号、账号、状态、Zone 总数、待迁移、说明）以及按发现顺序实时列出已发现待迁移域名的紧凑表（序号、域名、账号、Zone ID、状态），并显示结构化“扫描进度日志”面板（自动跟随最新事件、限高滚动）；扫描完成用发现表格展示并默认全选，支持逐项勾选、表格上方按账号快速勾选、清空与“更换范围”（取消待确认任务并返回范围选择）；点击移除按钮二次确认后提交 `confirm`。删除阶段展示并发槽位（固定 4 并发）、进行中/等待/跳过/已移除/失败计数与“删除进度日志”，并用同一紧凑表格展示序号、域名、账号、Zone ID、状态与说明，支持取消任务与重试可重试失败项；终态刷新受影响账号的 `["zones", account]` 缓存并提示结果。任务标识写入 `sessionStorage`（`cf-moved-removal-task`），刷新后自动恢复弹窗；服务重启 `404` 时保留最后状态并提示重新选择范围；关闭等待确认的弹窗会请求取消任务并清理标识。弹窗宽度 `min(720px, 100%)`，表格在容器内限高滚动、窄屏容器内横滚且页面不横滚。
+- 跨账号待迁移域名移除：域名管理页顶部“移除待迁移”打开 `MovedRemovalDialog`，先展示范围选择（“当前账号”仅在顶栏已选账号时可用并默认选中，否则默认“全部账号”；顶栏已选账号时默认“当前账号”），点击“扫描待迁移域名”后调用 `POST /api/v1/zones/moved-removal-tasks`（提交 `scope` 与 `account`）并按 1 秒轮询快照（`scanning` / `deleting` / `cancelling` 活跃，`awaiting_confirm` 停止自动轮询）。扫描阶段后端最多 4 个账号并发，前端展示扫描并发槽位（复用 `remove-zones-slots`）、正在扫描数量/已扫描计数、各账号扫描明细紧凑表（序号、账号、状态、Zone 总数、待迁移、说明）以及按发现顺序实时列出已发现待迁移域名的紧凑表（序号、域名、账号、Zone ID、状态），并显示结构化“扫描进度日志”面板（自动跟随最新事件、限高滚动）；扫描完成用发现表格展示并默认全选，支持逐项勾选、表格上方按账号快速勾选、清空与“更换范围”（取消待确认任务并返回范围选择）；点击移除按钮二次确认后提交 `confirm`。删除阶段展示并发槽位（固定 4 并发）、进行中/等待/跳过/已移除/失败计数与“删除进度日志”，并用同一紧凑表格展示序号、域名、账号、Zone ID、状态与说明，支持取消任务与重试可重试失败项；终态刷新受影响账号的 `["zones", account]` 缓存并提示结果。任务标识写入 `sessionStorage`（`cf-moved-removal-task`），刷新后自动恢复弹窗；服务重启 `404` 时保留最后状态并提示重新选择范围；关闭等待确认的弹窗会请求取消任务并清理标识。弹窗宽度 `min(720px, 100%)`，表格在容器内限高滚动、窄屏容器内横滚且页面不横滚。
 - 其他批量操作执行反馈：批量改内容/删除在弹窗顶部显示忙态条并给按钮加 spinner；批量设代理在批量条按钮上显示“设置中…”并防重入；预览任务与任务详情用真实进度条、中文状态与骨架占位，提交执行/重跑/取消在请求期间禁用并显示忙态。
 - 局域网/口令模式：后端要求 `X-Auth-Token` 时，前端在 401 后显示访问口令页；验证成功写入 `localStorage`（`cf_token`），刷新免输。登录后顶栏钥匙图标可修改口令，校验当前口令后把新口令写入后端口令文件（PBKDF2 哈希），本浏览器自动改用新口令，其他设备旧口令立即失效。服务为 HTTP 明文，只用于可信局域网。
 - 跨账号查找创建后台扫描后每 1 秒轮询进度；默认“找到第一个就停止”，可切换
@@ -75,7 +77,7 @@ npm --prefix webui/frontend run dev
 - 任务详情：结构化执行时间线 + 折叠的原始日志；`/api/v1/jobs/{id}/logs`
   同时返回 `events` 与 `logs`。
 - 单条记录编辑（`PATCH /api/v1/records`）与新增（`POST /api/v1/records`）都在弹窗内直接写入，不经过预览任务。
-- 域名管理（`/zones`）：账号级后台批量建 zone（`/api/v1/zones/batch-tasks`），只创建域名、不写 DNS 记录；弹窗可调并发、请求间隔与最大重试次数，执行中展示真实进度、限流退避、逐项状态与执行记录，支持取消、继续、重试失败项，结果包含 zone id、状态与 nameservers，可复制或导出 CSV；待激活域名可单条催激活，也可勾选后批量复制 NS、导出所选 CSV、批量催激活或移除所选域名（`POST /api/v1/zones/delete`，弹窗二次确认，最多 4 个并发、并发槽位与逐项状态展示，成功行淡出移除、失败可重试）。顶部“移除待迁移”并行扫描全部账号的 `moved` zone（最多 4 个账号并发），展示并发槽位、账号扫描明细与进度日志，按账号勾选确认后由后端任务复核删除（`/api/v1/zones/moved-removal-tasks`），支持取消、失败重试、刷新恢复与状态变化跳过。侧栏“域名”→“添加域名”直接打开同一建域弹窗，不需要先加载已有域名。
+- 域名管理（`/zones`）：跨账号域名目录（`/api/v1/zones/directory`、`/api/v1/zones/directory/sync`、`/api/v1/zones/directory/sync/cancel`、`/api/v1/zones/directory.csv`），支持全部账号/当前账号范围、页内同步面板、账号列与本地分页、跨账号选择/复制 NS/导出/批量催激活/移除；账号级后台批量建 zone（`/api/v1/zones/batch-tasks`），只创建域名、不写 DNS 记录；弹窗可调并发、请求间隔与最大重试次数，执行中展示真实进度、限流退避、逐项状态与执行记录，支持取消、继续、重试失败项，结果包含 zone id、状态与 nameservers，可复制或导出 CSV；待激活域名可单条催激活，也可勾选后批量复制 NS、导出所选 CSV、批量催激活或移除所选域名（`POST /api/v1/zones/delete`，请求携带行内 `zone_id`，弹窗二次确认，最多 4 个并发、并发槽位与逐项状态展示，成功行淡出移除、失败可重试；跨账号时按目标账号路由并显示账号标签）。顶部“移除待迁移”并行扫描全部账号的 `moved` zone（最多 4 个账号并发），展示并发槽位、账号扫描明细与进度日志，按账号勾选确认后由后端任务复核删除（`/api/v1/zones/moved-removal-tasks`），支持取消、失败重试、刷新恢复与状态变化跳过。侧栏“域名”→“添加域名”直接打开同一建域弹窗，不需要先加载已有域名。
 - 选中记录批量设置代理、按 ID 批量改内容、按 ID 批量删除
   （`POST /api/v1/records/bulk-update` / `bulk-delete`）。
 - 记录 JSON 导出（`POST /api/v1/records/export`）与 zone CSV 导出。
@@ -92,6 +94,7 @@ npm --prefix webui/frontend run dev
 - 运行参数只保存本机浏览器，不写回账号配置文件。
 - 超过 500 条的 zone 仍走服务端分页；超大 zone 的上游分页/分段加载需要后端支持。
 - 账号级批量建 zone 已通过后端契约测试与浏览器路由拦截验收（执行中、限流退避、取消继续、失败重试、刷新恢复与失效流程）；尚未在真实账号创建域名，首次使用请先用测试域名确认 nameservers 与注册商流程。
+- 跨账号域名目录与同步已通过后端契约测试、假客户端与浏览器路由拦截验收（缓存行先展示、`stale_only` 自动同步、并发槽位与账号明细、部分失败重试只提交失败账号、取消与重新同步、同步终态自动收起、全部账号分页与跨页选择、复制 NS、导出全部/所选 CSV 与缺失账号提示、顶栏跨账号选择器、跨账号批量催激活与移除并发槽位/部分失败重试/`zone_id` 冲突提示、390 同步面板容器横滚与减少动效），不访问真实 Cloudflare；首次真实使用请监控账号同步与批量操作范围。
 - 跨账号待迁移域名移除已通过后端契约测试、假客户端与浏览器路由拦截验收（范围选择当前账号/全部账号、最多 4 个账号并行扫描与并发槽位、账号扫描明细表与待迁移数量、扫描/删除进度日志、扫描中实时发现表格与序号、紧凑预览表格与失败账号提示、账号快速勾选与更换范围、删除前跳过状态变化/不存在、部分失败重试、取消、刷新恢复与服务重启失效），不访问真实 Cloudflare；首次真实使用请先在测试账号确认 `moved` 状态与删除结果。
 
 ## 结构
@@ -99,26 +102,26 @@ npm --prefix webui/frontend run dev
 - `src/main.tsx`：BrowserRouter 路径路由；引入样式入口。
 - `src/App.tsx` + `src/app/`：应用壳与编排。`AppRoutes.tsx` 按路由懒加载 Workspace/ZonesPage/Advanced；`AppOverlays.tsx` 挂载登录后弹窗与 toast；`useRecordPage.ts` 负责记录本地筛选/排序/分页与服务端分页合并；`preferences.ts` 管理主题与侧栏固定；`constants.ts` 保存默认筛选与错误文案映射。
 - `src/types/`：`domain.ts` 为页面模型，`api.ts` 为后端接口形状，`index.ts` 统一导出。
-- `src/api/client.ts`：请求、取消、超时、下载与 `X-Auth-Token` 口令；`src/api/hooks/` 按领域组织：`meta`（meta/口令/代理）、`accounts`（账号/域名/催激活/单账号移除）、`zoneBatch`、`movedRemoval`、`emailRouting`、`records`、`jobs`、`find`、`admin`（历史/审计/上传/下载）与共享映射 `shared.ts`。
-- `src/shared/`：动作 payload、运行参数、批量建域与待迁移移除辅助、代理/域名/格式化工具与弹窗焦点 Hook。
+- `src/api/client.ts`：请求、取消、超时、下载、带响应头下载与 `X-Auth-Token` 口令；`src/api/hooks/` 按领域组织：`meta`（meta/口令/代理）、`accounts`（账号/域名/催激活/单账号移除）、`zoneDirectory`（目录查询、同步快照轮询、同步/取消与目录 CSV 下载头解析）、`zoneBatch`、`movedRemoval`、`emailRouting`、`records`、`jobs`、`find`、`admin`（历史/审计/上传/下载）与共享映射 `shared.ts`。
+- `src/shared/`：动作 payload、运行参数、批量建域与待迁移移除辅助、域名目录范围/时间/状态辅助（`zoneDirectory.ts`）、代理/域名/格式化工具与弹窗焦点 Hook。
 - `src/styles/`：按区域组织 `base/shell/workspace/buttons/records/inspector/email-routing/drawer/preview/tasks/dialogs-tables/find-details/advanced/toast/auth/responsive/zones/loading.css`，`index.css` 按顺序汇总。
 - `src/components/AuthGate.tsx`、`PasswordDialog.tsx`：局域网口令页与登录后修改口令弹窗。
 - `src/components/Sidebar.tsx`：全局导航（桌面默认展开 264，页脚按钮收起为 Rail 64；Rail 悬停/键盘进入临时展开，只覆盖不推挤主内容；折叠态点击导航保持到指针离开；高级工具按分区列出；“域名”二级菜单默认折叠；窄屏抽屉）。
-- `src/components/ResourceSwitcher.tsx`：顶栏账号与域名两个独立选择器（搜索、加载与重试、空态）；账号显式选择，打开域名选择器后才读取当前账号域名。
+- `src/components/ResourceSwitcher.tsx`：顶栏账号与域名两个独立选择器（搜索、加载与重试、空态）；域名选择器支持“当前账号/全部账号”标签、账号标签、跨账号选择与简短同步状态，打开时才读取目录。
 - `src/components/ScopeBar.tsx`：页头、范围条、附件与刷新。
 - `src/components/RecordsTable.tsx`、`ColumnResize.tsx`、`RecordDialogs.tsx`：按总量分档的记录表、两态排序与工具栏重置、可调列宽、1023px 以下记录卡片、单条编辑与新增弹窗。
 - `src/components/Inspector.tsx` + `src/components/inspector/`：右侧动作与任务面板。`ActionPicker` 动作列表与已选记录、`ActionForm` 参数表单、`PreviewPanel` 真实 Diff 预览与执行、`TaskPanel` 任务列表/详情/时间线/导出、`Field` 与 `actionConfig`/`types` 共享定义。
 - `src/components/OperationsDrawer.tsx`：右侧批量抽屉、操作/任务页签、焦点与遮罩。
 - `src/components/ProxySettingsDialog.tsx`：出口代理设置弹窗（代理列表、总开关、单项开关、脱敏状态与未保存修改提示）。
-- `src/components/RemoveZonesDialog.tsx`、`MovedRemovalDialog.tsx`：单账号移除所选域名弹窗与跨账号待迁移域名移除弹窗（范围选择、并行扫描槽位、账号扫描明细、实时发现与进度日志、按账号勾选、删除进度、取消/重试与刷新恢复）。
+- `src/components/ZoneDirectorySyncPanel.tsx`：页内域名目录同步面板（摘要、真实计数进度条、并发槽位、账号同步明细紧凑表、自动跟随日志、取消/重试/同步与详情折叠）。
+- `src/components/RemoveZonesDialog.tsx`、`MovedRemovalDialog.tsx`：单账号/跨账号移除所选域名弹窗（冻结账号、域名、状态与 `zone_id`，按目标账号路由并发队列与失败重试）与跨账号待迁移域名移除弹窗（范围选择、并行扫描槽位、账号扫描明细、实时发现与进度日志、按账号勾选、删除进度、取消/重试与刷新恢复）。
 - `src/components/AddZonesDialog.tsx` + `src/components/add-zones/`：批量建 zone 弹窗。`ComposeForm` 填写表单与参数档位、`TaskFooter` 执行/结果操作、`ResumeSection` 会话恢复加载、`helpers.ts` 域名解析/参数档位/导出命名辅助。
 - `src/components/ZoneBatchTaskView.tsx`：批量建域执行/结果面板（进度、计数、参数条、正在处理与限流退避、执行记录、需关注筛选、逐项明细表与滚动提示）。
 - `src/components/EmailRoutingPanel.tsx` + `src/components/email-routing/`：邮箱转发面板。`AddressRow` 目标地址行、`AddAddressForm` 添加表单、`StatusCard` 域名级状态与操作、`ConfirmBox` 覆盖确认、`AdvancedDetails` 高级详情、`helpers.ts` 邮箱比较与错误文案。
 - `src/components/FindPanel.tsx`、`FindDetailDialog.tsx`、`EmailRoutingNotes.tsx`：跨账号扫描、命中详情弹窗、邮箱转发注意事项。
 - `src/pages/Workspace.tsx` + `src/pages/workspace/`：工作台与 `BulkContentDialog`/`BulkDeleteDialog` 批量弹窗。
-- `src/components/RemoveZonesDialog.tsx`：域名移除确认与执行弹窗（二次确认、进度条、逐项状态、失败重试与结果提示）。
 - `src/components/ColumnResize.tsx`：共享列宽原语（`useColumnWidths` 支持自定义存储键；记录表用 `cf-records-cols`，域名表用 `cf-zones-cols`；`ResizeHandle` 支持拖动、键盘与还原）。
-- `src/pages/ZonesPage.tsx`：账号级域名管理页（状态/NS 列表、列宽调整与持久化、表头排序与重置、搜索筛选、按账号会话持久化的勾选恢复、单条与批量催激活、多选复制 NS/导出所选/移除域名、成功行淡出、导出、批量建域入口）。
+- `src/pages/ZonesPage.tsx`：跨账号域名管理页（全部账号/当前账号范围、页内同步面板、账号列与本地分页、列宽调整与持久化、表头排序与重置、搜索筛选、当前账号与目录两套会话选择恢复、单条与批量催激活、多选复制 NS/导出所选/移除域名、成功行淡出、导出全部/所选 CSV、批量建域入口）。
 - `src/pages/Advanced.tsx` + `src/pages/advanced/`：高级页路由壳与各分区面板（`ProvisionPanel`、`TransferPanel`、`AttachmentPanel`、`HistoryPanel`、`RuntimePanel`、`helpers.ts`、`types.ts`）。
 - `src/shared/zoneBatch.ts`、`actions.ts`、`runtime.ts`、`advancedSections.ts`：批量建域辅助、动作 payload、本机运行参数与高级工具分区定义。
 
@@ -129,7 +132,7 @@ npm --prefix webui/frontend run dev
 ```bash
 npm --prefix webui/frontend run build
 uv run --locked python -X utf8 webui/frontend/tests/browser_accept.py
-uv run --locked python -X utf8 -m unittest tests.test_webui_email_routing tests.test_webui_api_paths tests.test_zones_api tests.test_zone_batch_tasks
+uv run --locked python -X utf8 -m unittest tests.test_webui_email_routing tests.test_webui_api_paths tests.test_zones_api tests.test_zone_directory tests.test_zone_batch_tasks
 ```
 
 浏览器验收启动新的 FastAPI 进程托管真实 `dist`，但用 Playwright 拦截 `/api/v1` 返回固定 JSON；
@@ -140,7 +143,7 @@ uv run --locked python -X utf8 -m unittest tests.test_webui_email_routing tests.
 覆盖记录分页、默认不选账号与不读取域名、顶栏账号/域名选择器分离、按需加载、空态入口、加载态（域名选择器与管理页骨架、刷新保留当前数据、批量建域执行中面板/取消继续/失败重试/会话恢复/过期提示、设代理/预览执行忙态）、访问口令页与错误口令、登录后修改口令（错误当前口令、两次输入不一致、成功后新令牌、旧口令 401、刷新免输、390 入口）、侧栏域名二级菜单默认折叠、资源切换、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
 新增与编辑弹窗焦点、批量抽屉真实预览、任务详情与日志、批量内容/删除、侧栏高级工具分区与查找/历史/上传、
 查找命中详情弹窗（行单击与域名按钮、Zone 信息与 NS、DNS 记录加载/失败重试/空态、不离开查找页、Escape 回焦、390 无横滚）、
-邮箱转发目标验证与完成 catch-all（账号级/域名级双列在 1024/768/390 下堆叠）、Provision/Inspector 只选已验证目标、域名管理批量建 zone（默认参数、结果与 NS、执行中真实进度/限流退避事件与当前项、需关注筛选、取消与继续、失败结果与重试、390 弹窗与表格容器横滚、刷新恢复与 404 失效重填）、域名列表表格协议与批量操作（表头两态排序/重置排序/状态升序、列宽键盘调整与刷新持久化、`cf-zones-cols`、勾选列粘左与操作列粘右、默认与最小列宽下表头文字与把手不重叠/单元格控件不越界、半选状态、批量催激活成功与失败汇总、复制 NS 剪贴板内容、导出所选 CSV 文件名与内容、筛选清空选择、刷新后重新选账号恢复勾选并裁剪失效项、移除域名弹窗二次确认/最多并发数说明/多域名（21 个）确认列表滚动可见不塌陷/并发 2 路请求同时挂起与并发槽位和进行中计数/不显示百分比数值/一项完成后槽位与计数更新/部分失败结果与重试失败项/完成态进度条/成功行淡出移除/390 弹窗与 390 多域名弹窗无横滚、390 卡片勾选/排序下拉与批量条无横滚）、1023px 以下域名列表转卡片，1440/1024/768/390 无页面横滚、390 侧栏与抽屉、零 pageerror。
+邮箱转发目标验证与完成 catch-all（账号级/域名级双列在 1024/768/390 下堆叠）、Provision/Inspector 只选已验证目标、域名管理批量建 zone（默认参数、结果与 NS、执行中真实进度/限流退避事件与当前项、需关注筛选、取消与继续、失败结果与重试、390 弹窗与表格容器横滚、刷新恢复与 404 失效重填）、跨账号域名目录（缓存行先展示、stale_only 自动同步、并发槽位与账号明细表、部分失败重试只提交失败账号、取消与重新同步、同步终态自动收起详情、全部账号分页与跨页选择、复制 NS、导出全部/所选 CSV 与缺失账号提示、顶栏“当前账号/全部账号”选择器与跨账号切换、跨账号批量催激活与移除并发槽位/部分失败重试/`zone_id` 冲突提示、390 同步面板容器横滚与减少动效）、域名列表表格协议与批量操作（表头两态排序/重置排序/状态升序、列宽键盘调整与刷新持久化、`cf-zones-cols`、勾选列粘左与操作列粘右、默认与最小列宽下表头文字与把手不重叠/单元格控件不越界、半选状态、批量催激活成功与失败汇总、复制 NS 剪贴板内容、导出所选 CSV 文件名与内容、筛选清空选择、刷新后重新选账号恢复勾选并裁剪失效项、移除域名弹窗二次确认/最多并发数说明/多域名（21 个）确认列表滚动可见不塌陷/并发 2 路请求同时挂起与并发槽位和进行中计数/不显示百分比数值/一项完成后槽位与计数更新/部分失败结果与重试失败项/完成态进度条/成功行淡出移除/390 弹窗与 390 多域名弹窗无横滚、390 卡片勾选/排序下拉与批量条无横滚）、1023px 以下域名列表转卡片，1440/1024/768/390 无页面横滚、390 侧栏与抽屉、零 pageerror。
 
 ## 邮箱转发限制
 

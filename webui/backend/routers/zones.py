@@ -88,7 +88,7 @@ def zones_csv(
                 "account": account,
                 "name": z.get("name", ""),
                 "status": z.get("status", ""),
-                "id": z.get("id", ""),
+                "zone_id": z.get("id", ""),
                 "nameservers": ";".join(z.get("name_servers") or []),
             }
         )
@@ -120,4 +120,4 @@ def delete_zone(payload: ZoneDeleteRequest) -> dict[str, Any]:
     if not account_name:
         raise HTTPException(status_code=400, detail="请选择目标账号")
     matched = lookup_accounts([account_name])
-    return remove_zone(matched[0], payload.zone)
+    return remove_zone(matched[0], payload.zone, payload.zone_id)

@@ -52,17 +52,22 @@ flowchart LR
     API --> MGR["jobs 包：JobManager 线程池<br>log 分流/三级进度/verdict"]
     API --> ZB["ZoneBatchManager<br>后台建域任务/逐项快照"]
     API --> ZR["MovedRemovalManager<br>跨账号待迁移移除任务"]
+    API --> ZD["ZoneDirectoryManager<br>目录快照与单活动同步"]
     MGR --> ENG["engine_adapter 受控适配<br>cf_engine 包"]
     ZB --> GW["zone_batches 领域网关<br>限速/重试/错误分类"]
     ZR --> ZGW["zone_removals 领域网关<br>复核/删除/限速"]
+    ZD --> ZDGW["zone_directory 网关<br>4 账号并发/单飞/重试映射"]
+    ZD --> ZSTORE["ZoneSnapshotStore<br>内存快照 + 账号单飞锁"]
+    ZSTORE --> DB
     GW --> ENG
     ZGW --> ENG
+    ZDGW --> ENG
     ENG --> CF["Cloudflare REST API"]
-    API --> DB[("sqlite cf_web.db<br>jobs_history/audit_log")]
+    API --> DB[("sqlite cf_web.db<br>jobs_history/audit_log<br>zone_directory_accounts")]
     API --> SPA["SPA 回退防穿越"]
 ```
 
-批量建域任务由 `ZoneBatchManager` 在进程内管理，`zone_batches` 领域网关把并发、请求间隔与重试参数传给引擎模块并映射逐项状态；待迁移域名移除任务由 `MovedRemovalManager` 在进程内管理，`zone_removals` 领域网关负责 fresh zone 列表读取、复核删除与错误分类。两类任务与逐项结果都不落库，服务重启后失效并返回 `404`。模块职责、依赖规则、状态归属与扩展步骤见 [BACKEND.md](BACKEND.md)。
+批量建域任务由 `ZoneBatchManager` 在进程内管理，`zone_batches` 领域网关把并发、请求间隔与重试参数传给引擎模块并映射逐项状态；待迁移域名移除任务由 `MovedRemovalManager` 在进程内管理，`zone_removals` 领域网关负责 fresh zone 列表读取、复核删除与错误分类。两类任务与逐项结果都不落库，服务重启后失效并返回 `404`。跨账号域名目录由 `ZoneDirectoryManager` 与 `zone_directory` 领域包管理：按账号快照写穿 SQLite `zone_directory_accounts`，单账号读取与目录同步共用账号单飞锁；同一时间最多一个同步运行、账号并发上限 4，运行快照驻内存并在重启后回到 `idle`。模块职责、依赖规则、状态归属与扩展步骤见 [BACKEND.md](BACKEND.md)，缓存与同步设计见 [CROSS_ACCOUNT_DESIGN.md](CROSS_ACCOUNT_DESIGN.md)。
 
 ```mermaid
 sequenceDiagram
@@ -80,17 +85,17 @@ sequenceDiagram
 
 ## 接口
 
-- 唯一接口前缀 `/api/v1`：`meta/auth/password(POST)/accounts/proxy(GET|PUT)/zones(status|csv|batch-tasks[POST|GET]|batch-tasks/{id}[/cancel|continue|retry]|moved-removal-tasks[POST|GET]|moved-removal-tasks/{id}[/confirm|cancel|retry])/records(GET/POST/PATCH/DELETE/bulk-delete/bulk-update/bulk-restore/import/export/refresh)/email-routing(addresses|status|complete)/find/scans(POST|GET|cancel|continue)/zones/activation-check/jobs/jobs/{id}[/logs|results|failures|anomalies|failures.csv|anomalies.csv|cancel|zones|exports|exports/{n}|rerun|execute]/resume-preview/resume-upload/whitelist-upload/history/audit`。
+- 唯一接口前缀 `/api/v1`：`meta/auth/password(POST)/accounts/proxy(GET|PUT)/zones(status|csv|directory|directory/sync[GET|POST]|directory/sync/cancel|directory.csv|batch-tasks[POST|GET]|batch-tasks/{id}[/cancel|continue|retry]|moved-removal-tasks[POST|GET]|moved-removal-tasks/{id}[/confirm|cancel|retry])/records(GET/POST/PATCH/DELETE/bulk-delete/bulk-update/bulk-restore/import/export/refresh)/email-routing(addresses|status|complete)/find/scans(POST|GET|cancel|continue)/zones/activation-check/jobs/jobs/{id}[/logs|results|failures|anomalies|failures.csv|anomalies.csv|cancel|zones|exports|exports/{n}|rerun|execute]/resume-preview/resume-upload/whitelist-upload/history/audit`。
 - 分页一律服务端，上限 200/页；日志增量 `offset/limit`，同时返回原始 `logs` 与结构化 `events`；失败清单 CSV 含 BOM。
-- 域名管理：`/zones` 账号级列表与后台批量建 zone。批量建域使用 `POST/GET /api/v1/zones/batch-tasks` 与 `POST /api/v1/zones/batch-tasks/{id}/cancel|continue|retry`，快照包含实时进度、生效参数、逐项状态、限流退避字段与结构化事件，完整契约见 [API_CONTRACT.md](API_CONTRACT.md)；任务由进程内 `ZoneBatchManager` 管理，服务重启后失效并返回 `404`。批量建域只创建 zone、默认跳过已存在，返回 zone id/状态/nameservers，不写 DNS 记录。跨账号待迁移域名移除使用 `POST/GET /api/v1/zones/moved-removal-tasks` 与 `POST /api/v1/zones/moved-removal-tasks/{id}/confirm|cancel|retry`：创建任务时通过 `scope=account|all` 选择当前账号或全部账号，扫描过程中实时在快照 `items` 中追加发现的 `moved` zone，确认删除前复核最新状态；任务由进程内 `MovedRemovalManager` 管理，服务重启后返回 `404`。顶栏账号与域名是两个独立选择器，账号需显式选中；侧栏“域名”二级菜单默认折叠，含“添加域名”和“域名管理”；账号域名列表默认不读取，打开顶栏域名选择器或进入 `/zones` 时才按需加载。每轮建域收敛且存在新建项时失效后端 zone 缓存；待迁移移除在账号存在已移除项时失效该账号 zone 缓存。
+- 域名管理：`/zones` 账号目录与后台批量建 zone。跨账号目录使用 `GET /api/v1/zones/directory`、`GET/POST /api/v1/zones/directory/sync`、`POST /api/v1/zones/directory/sync/cancel` 与 `GET /api/v1/zones/directory.csv`：目录读取只读缓存并按账号配置对账，同步运行按账号并发读取并支持取消、失败保留旧快照与按失败账号重试；单账号 `GET /api/v1/zones`、记录解析与删除共用同一快照存储，删除成功后精确移除快照项。批量建域使用 `POST/GET /api/v1/zones/batch-tasks` 与 `POST /api/v1/zones/batch-tasks/{id}/cancel|continue|retry`，快照包含实时进度、生效参数、逐项状态、限流退避字段与结构化事件，完整契约见 [API_CONTRACT.md](API_CONTRACT.md)；任务由进程内 `ZoneBatchManager` 管理，服务重启后失效并返回 `404`。批量建域只创建 zone、默认跳过已存在，返回 zone id/状态/nameservers，不写 DNS 记录。跨账号待迁移域名移除使用 `POST/GET /api/v1/zones/moved-removal-tasks` 与 `POST /api/v1/zones/moved-removal-tasks/{id}/confirm|cancel|retry`：创建任务时通过 `scope=account|all` 选择当前账号或全部账号，扫描过程中实时在快照 `items` 中追加发现的 `moved` zone，确认删除前复核最新状态；任务由进程内 `MovedRemovalManager` 管理，服务重启后返回 `404`。顶栏账号与域名是两个独立选择器，工作台账号需显式选中；域名选择器支持“当前账号/全部账号”跨账号搜索与选择；侧栏“域名”二级菜单默认折叠，含“添加域名”和“域名管理”；目录与单账号域名列表按需加载，写操作按快照规则精确移除或失效缓存。
 - 记录表按总量分档：首请求 50 条；`total <= 50` 直接本地，`51–500` 再用 `all=true` 取一次全量，`>500` 保持服务端分页。小 zone 的筛选/排序/翻页在前端本地完成，其他列表仍服务端分页。
 - 记录读取在进程内缓存 30 秒，减少切换域名/刷新时的重复 Cloudflare 请求；单条/批量/导入/任务执行与邮箱转发写入后自动失效，`POST /api/v1/records/refresh` 供前端“刷新”显式绕过。
-- 持久化 `sqlite3`（WAL），库文件在配置同目录 `cf_web.db`；已有数据库缺列时自动补齐。
+- 持久化 `sqlite3`（WAL），库文件在配置同目录 `cf_web.db`，保存任务终态历史、审计与跨账号目录快照 `zone_directory_accounts`；已有数据库缺列或旧表时自动补齐迁移。
 - `meta` 下发 `SPEED_PRESETS`、默认值、快照/导出目录与代理解析状态（启用数/总数/总开关），前端只读展示；代理列表与开关走 `GET/PUT /api/v1/proxy`（URL 脱敏、仅内存）。
 
 ## 约束
 
-- 接口与模块边界：新增或修改接口先更新 [API_CONTRACT.md](API_CONTRACT.md) 与契约测试，再实现；批量建域放在独立的 `webui/backend/zone_batches/` 领域包，待迁移域名移除放在 `webui/backend/zone_removals/` 领域包，任务状态与执行放在 `webui/backend/jobs/` 领域包，路由只做鉴权、校验与响应映射，经网关封装引擎调用。详细边界与扩展步骤见 [BACKEND.md](BACKEND.md)；后端其他模块不直接导入 `cf_engine`，统一经 `engine_adapter` 访问，服务层使用领域异常而非 `HTTPException`。
+- 接口与模块边界：新增或修改接口先更新 [API_CONTRACT.md](API_CONTRACT.md) 与契约测试，再实现；跨账号目录放在独立的 `webui/backend/zone_directory/` 领域包，批量建域放在 `webui/backend/zone_batches/` 领域包，待迁移域名移除放在 `webui/backend/zone_removals/` 领域包，任务状态与执行放在 `webui/backend/jobs/` 领域包，路由只做鉴权、校验与响应映射，经网关封装引擎调用。详细边界与扩展步骤见 [BACKEND.md](BACKEND.md)；后端其他模块不直接导入 `cf_engine`，统一经 `engine_adapter` 访问，服务层使用领域异常而非 `HTTPException`。
 - `engine_adapter` 直接导入 `cf_engine` 公开 API，配置/文件错误转 `EngineError`，密钥脱敏；请求与 JSON 响应由领域 Pydantic 模型和 `response_model` 声明。
 - 提交校验：删除类限定范围，删域名需快照目录 + `DELETE` 确认，`add_records` 预检，清单 2MB 上限。
 - 单条校验与网页版对齐：仅 A/AAAA/CNAME 可开代理，代理开时 TTL 锁定 1，TTL 仅 1 或 60~86400。

@@ -6,6 +6,7 @@
 
 - 多账号、多域名 DNS 记录的查询、预览、批量更新、删除、导入与导出
 - 域名管理：账号级批量创建 zone、默认跳过已存在、查看/复制/导出 nameservers；批量建域为后台异步任务，支持调整并发与重试参数、实时进度、逐项状态、限流退避、取消、继续未处理项与重试失败项
+- 跨账号域名目录与同步：按账号缓存全部 zone 到内存与 SQLite，服务重启后先展示上次快照，缺失或过期账号在后台以最多 4 个账号并发同步；域名管理页提供页内同步面板（进度、并发槽位、账号明细、事件日志、取消与失败重试），支持全部账号查看/搜索/筛选/排序/本地分页、顶栏“当前账号/全部账号”跨账号选择、导出全部或所选 CSV、跨账号批量催激活与移除所选域名；单条删除携带 `zone_id` 校验并精确移除缓存
 - 跨账号待迁移域名移除：域名管理页顶部“移除待迁移”打开弹窗，先选择“当前账号”或“全部账号”范围，再创建后端异步任务并行扫描选中账号（最多同时扫描 4 个账号）中状态为 `moved` 的域名；扫描过程中显示并发槽位、各账号状态与 Zone 总数/待迁移数量明细、实时发现域名紧凑表格与进度日志，完成后在同一表格勾选确认，后台删除前逐项复核状态；支持取消、失败项重试、更换范围、刷新恢复、缓存失效与审计
 - 批量操作任务、失败清单重跑、请求异常报告、任务进度与日志
 - 邮箱转发、跨账号查找、出口代理与速度档位
@@ -50,7 +51,7 @@ Copy-Item examples/cf_config.template.json "$HOME/cf_dashboard_config/cf_config.
 .\serve-webui.ps1 -Status
 ```
 
-打开 [http://localhost:8600/](http://localhost:8600/)，在顶栏依次选择账号和域名，能看到 DNS 记录即启动成功；`-Status` 应显示 `WebUI 正常（200）`。默认仅监听 `127.0.0.1`。配置格式、CSV/Excel 配置与更多部署细节见 [webui/DEPLOY.md](webui/DEPLOY.md#首次部署)。
+打开 [http://localhost:8600/](http://localhost:8600/)，在顶栏选择账号与域名（也可直接打开域名选择器跨账号搜索），能看到 DNS 记录即启动成功；`-Status` 应显示 `WebUI 正常（200）`。默认仅监听 `127.0.0.1`。配置格式、CSV/Excel 配置与更多部署细节见 [webui/DEPLOY.md](webui/DEPLOY.md#首次部署)。
 
 局域网访问：
 
@@ -90,7 +91,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/verify.ps1            
 uv run --locked python -X utf8 -m unittest tests.test_webui tests.test_webui_extra tests.test_webui_auth `
   tests.test_db_migrate tests.test_records_api tests.test_find_scan tests.test_log_events `
   tests.test_webui_api_paths tests.test_webui_email_routing tests.test_webui_proxy `
-  tests.test_zones_api tests.test_zone_batch_tasks tests.test_zone_removal_tasks tests.test_jobs_runner tests.test_cf_engine
+  tests.test_zones_api tests.test_zone_directory tests.test_zone_batch_tasks tests.test_zone_removal_tasks tests.test_jobs_runner tests.test_cf_engine
 ```
 
 浏览器验收需要安装 Chromium：
@@ -113,8 +114,9 @@ uv run --locked playwright install chromium
 | [webui/FEATURES.md](webui/FEATURES.md) | 产品定位、功能清单与边界 |
 | [webui/DEPLOY.md](webui/DEPLOY.md) | 依赖、首次部署、配置、升级、回滚与排障 |
 | [webui/USAGE.md](webui/USAGE.md) | 页面操作手册 |
-| [webui/API_CONTRACT.md](webui/API_CONTRACT.md) | 后端接口约定、错误模型与批量建域/待迁移域名移除任务状态机 |
+| [webui/API_CONTRACT.md](webui/API_CONTRACT.md) | 后端接口约定、错误模型与跨账号域名目录、批量建域/待迁移域名移除任务状态机 |
 | [webui/TASK_PROGRESS_DESIGN.md](webui/TASK_PROGRESS_DESIGN.md) | 批量任务进度展示设计标准、扫描条目有序编号、并发呈现与紧凑表格规范 |
+| [webui/CROSS_ACCOUNT_DESIGN.md](webui/CROSS_ACCOUNT_DESIGN.md) | 跨账号域名目录、快照缓存、同步并发策略与页内进度展示规范 |
 | [webui/BACKEND.md](webui/BACKEND.md) | 后端模块职责、依赖方向、状态归属与扩展步骤 |
 | [webui/DECISIONS.md](webui/DECISIONS.md) | 架构与产品决策 |
 | [webui/frontend/README.md](webui/frontend/README.md) | 前端结构、加载策略、接口覆盖与验收 |

@@ -196,6 +196,8 @@ export default function AddZonesDialog({
     void queryClient.invalidateQueries({
       queryKey: ["zones", currentTask.account],
     });
+    void queryClient.invalidateQueries({ queryKey: ["zone-directory"] });
+    void queryClient.invalidateQueries({ queryKey: ["zone-directory-sync"] });
     void queryClient.invalidateQueries({ queryKey: ["accounts"] });
     if (currentTask.account !== account) onAccount(currentTask.account);
     if (currentTask.status === "done") {

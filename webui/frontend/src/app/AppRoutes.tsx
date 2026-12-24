@@ -71,7 +71,6 @@ type Props = {
   openAddZones: () => void;
   openScope: (account: string, zone: string) => void;
   openJob: (jobId: string) => void;
-  chooseAccount: (name: string) => void;
   notify: (message: string) => void;
   handlePreview: (draft: ActionDraft) => Promise<string | null>;
   handleExecutePreview: (jobId: string) => Promise<boolean>;
@@ -141,7 +140,6 @@ export default function AppRoutes({
   openAddZones,
   openScope,
   openJob,
-  chooseAccount,
   notify,
   handlePreview,
   handleExecutePreview,
@@ -249,7 +247,6 @@ export default function AppRoutes({
             element={
               <ZonesPage
                 account={account}
-                onAccount={chooseAccount}
                 onOpenZone={openScope}
                 onAddZone={openAddZones}
                 onNotify={notify}

@@ -9,31 +9,39 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import type { Account, Zone } from "../types";
+import type { Account, ApiZoneDirectoryItem } from "../types";
+import {
+  isDirectorySyncActive,
+  useStartDirectorySync,
+  useZoneDirectory,
+  useZoneDirectorySync,
+} from "../api/hooks";
+import { apiErrorText } from "../shared/errors";
+import { zoneListStatusLabel } from "../shared/zoneStatus";
 
 type Props = {
   accounts: Account[];
-  zones: Zone[];
   account: string;
   zone: string;
   accountsLoading: boolean;
   accountsFetching: boolean;
-  zonesLoading: boolean;
-  zonesFetching: boolean;
   accountsError: string | null;
-  zonesError: string | null;
   onAccount: (name: string) => void;
-  onZone: (name: string) => void;
-  onRequestZones: () => void;
+  onSelectZone: (account: string, zone: string) => void;
   onAddZone: () => void;
   onManageZones: () => void;
   onRetryAccounts: () => void;
-  onRetryZones: () => void;
 };
 
 const ACCOUNT_LIMIT = 60;
 const ZONE_LIMIT = 80;
-const SKELETON_WIDTHS = ["skeleton-w-70", "skeleton-w-55", "skeleton-w-60", "skeleton-w-45", "skeleton-w-65"];
+const SKELETON_WIDTHS = [
+  "skeleton-w-70",
+  "skeleton-w-55",
+  "skeleton-w-60",
+  "skeleton-w-45",
+  "skeleton-w-65",
+];
 
 function ResourceSkeletonRows({ rows = 4 }: { rows?: number }) {
   return (
@@ -57,27 +65,42 @@ function ResourceSkeletonRows({ rows = 4 }: { rows?: number }) {
   );
 }
 
+type DirectoryZone = {
+  account: string;
+  id: string;
+  name: string;
+  status: string;
+  nameservers: string[];
+};
+
+function mapDirectoryZone(item: ApiZoneDirectoryItem): DirectoryZone {
+  return {
+    account: item.account,
+    id: item.id,
+    name: item.name,
+    status: item.status,
+    nameservers: item.name_servers ?? [],
+  };
+}
+
 export default function ResourceSwitcher({
   accounts,
-  zones,
   account,
   zone,
   accountsLoading,
   accountsFetching,
-  zonesLoading,
-  zonesFetching,
   accountsError,
-  zonesError,
   onAccount,
-  onZone,
-  onRequestZones,
+  onSelectZone,
   onAddZone,
   onManageZones,
   onRetryAccounts,
-  onRetryZones,
 }: Props) {
   const [accountOpen, setAccountOpen] = useState(false);
   const [zoneOpen, setZoneOpen] = useState(false);
+  const [zoneTab, setZoneTab] = useState<"current" | "all">(
+    account ? "current" : "all",
+  );
   const [accountQuery, setAccountQuery] = useState("");
   const [zoneQuery, setZoneQuery] = useState("");
   const accountRootRef = useRef<HTMLDivElement>(null);
@@ -86,6 +109,11 @@ export default function ResourceSwitcher({
   const zoneTriggerRef = useRef<HTMLButtonElement>(null);
   const accountSearchRef = useRef<HTMLInputElement>(null);
   const zoneSearchRef = useRef<HTMLInputElement>(null);
+  const autoSyncKeyRef = useRef("");
+
+  const directoryQuery = useZoneDirectory(zoneOpen);
+  const syncQuery = useZoneDirectorySync(zoneOpen);
+  const startSync = useStartDirectorySync();
 
   const filteredAccounts = useMemo(() => {
     const query = accountQuery.trim().toLowerCase();
@@ -97,20 +125,57 @@ export default function ResourceSwitcher({
     );
   }, [accounts, accountQuery]);
 
+  const directoryZones = useMemo<DirectoryZone[]>(
+    () =>
+      (directoryQuery.data?.items ?? []).map((item) =>
+        mapDirectoryZone(item),
+      ),
+    [directoryQuery.data],
+  );
+  const activeTab: "current" | "all" = account ? zoneTab : "all";
+  const scopedZones = useMemo(
+    () =>
+      activeTab === "current"
+        ? directoryZones.filter((item) => item.account === account)
+        : directoryZones,
+    [directoryZones, activeTab, account],
+  );
   const filteredZones = useMemo(() => {
     const query = zoneQuery.trim().toLowerCase();
-    if (!query) return zones;
-    return zones.filter((item) => item.name.toLowerCase().includes(query));
-  }, [zones, zoneQuery]);
+    if (!query) return scopedZones;
+    return scopedZones.filter((item) => {
+      if (item.name.toLowerCase().includes(query)) return true;
+      return activeTab === "all" && item.account.toLowerCase().includes(query);
+    });
+  }, [scopedZones, zoneQuery, activeTab]);
 
   const visibleAccounts = filteredAccounts.slice(0, ACCOUNT_LIMIT);
   const visibleZones = filteredZones.slice(0, ZONE_LIMIT);
-  const currentZone = zones.find((item) => item.name === zone);
+  const currentZone = useMemo(() => {
+    if (!zone) return undefined;
+    return (
+      directoryZones.find(
+        (item) =>
+          item.name === zone && (!account || item.account === account),
+      ) ?? directoryZones.find((item) => item.name === zone)
+    );
+  }, [directoryZones, zone, account]);
   const accountInitialLoading = accountsLoading && accounts.length === 0;
   const zoneInitialLoading =
-    Boolean(account) &&
-    (zonesLoading || (zonesFetching && zones.length === 0));
-  const zoneRefreshing = Boolean(account) && zonesFetching && zones.length > 0;
+    zoneOpen &&
+    directoryQuery.isPending &&
+    !directoryQuery.data;
+  const directoryError = directoryQuery.error
+    ? apiErrorText(directoryQuery.error)
+    : null;
+  const zoneRefreshing =
+    zoneOpen && directoryQuery.isFetching && Boolean(directoryQuery.data);
+  const directory = directoryQuery.data;
+  const sync = syncQuery.data;
+  const syncActive = Boolean(sync && isDirectorySyncActive(sync.status));
+  const syncFailed = Boolean(
+    sync && !syncActive && sync.accounts_failed > 0,
+  );
 
   useEffect(() => {
     if (!accountOpen) return;
@@ -119,23 +184,19 @@ export default function ResourceSwitcher({
   }, [accountOpen]);
 
   useEffect(() => {
-    if (!zoneOpen) return;
-    onRequestZones();
+    if (!zoneOpen) {
+      setZoneQuery("");
+      autoSyncKeyRef.current = "";
+      return;
+    }
+    setZoneTab(account ? "current" : "all");
     const timer = window.setTimeout(() => zoneSearchRef.current?.focus(), 20);
     return () => window.clearTimeout(timer);
-  }, [zoneOpen, onRequestZones]);
+  }, [zoneOpen, account]);
 
   useEffect(() => {
     if (!accountOpen) setAccountQuery("");
   }, [accountOpen]);
-
-  useEffect(() => {
-    if (!zoneOpen) setZoneQuery("");
-  }, [zoneOpen]);
-
-  useEffect(() => {
-    if (!account) setZoneOpen(false);
-  }, [account]);
 
   useEffect(() => {
     if (!accountOpen && !zoneOpen) return;
@@ -151,6 +212,52 @@ export default function ResourceSwitcher({
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [accountOpen, zoneOpen]);
+
+  useEffect(() => {
+    if (!zoneOpen) return;
+    if (!directory || !syncQuery.isSuccess || startSync.isPending) return;
+    const syncState = syncQuery.data;
+    const key = `${activeTab}:${account}:${directory.revision}:${syncState?.sync_id ?? ""}`;
+    const scopeNames =
+      activeTab === "current" && account
+        ? [account]
+        : accounts.map((item) => item.name);
+    const needs = directory.accounts
+      .filter(
+        (row) => scopeNames.includes(row.account) && row.needs_sync,
+      )
+      .map((row) => row.account);
+    if (!needs.length) return;
+    if (syncActive) {
+      autoSyncKeyRef.current = key;
+      return;
+    }
+    if (
+      syncState &&
+      ["failed", "partial", "cancelled"].includes(syncState.status)
+    ) {
+      autoSyncKeyRef.current = key;
+      return;
+    }
+    if (autoSyncKeyRef.current === key) return;
+    autoSyncKeyRef.current = key;
+    void startSync
+      .mutateAsync({
+        accounts: activeTab === "current" && account ? [account] : [],
+        stale_only: true,
+      })
+      .catch(() => undefined);
+  }, [
+    zoneOpen,
+    activeTab,
+    account,
+    accounts,
+    directory,
+    syncQuery.isSuccess,
+    syncQuery.data,
+    syncActive,
+    startSync,
+  ]);
 
   function closeAccountMenu() {
     setAccountOpen(false);
@@ -168,8 +275,8 @@ export default function ResourceSwitcher({
     accountTriggerRef.current?.focus();
   }
 
-  function chooseZone(name: string) {
-    onZone(name);
+  function chooseZone(item: DirectoryZone) {
+    onSelectZone(item.account, item.name);
     setZoneOpen(false);
     zoneTriggerRef.current?.focus();
   }
@@ -181,17 +288,11 @@ export default function ResourceSwitcher({
 
   function toggleZoneMenu() {
     setAccountOpen(false);
-    // 未选账号时先选账号；域名列表依赖账号。
-    if (!account) {
-      setAccountOpen(true);
-      return;
-    }
     if (zoneOpen) {
       setZoneOpen(false);
       return;
     }
-    // 同步声明“需要域名列表”，避免打开首帧闪出“该账号暂无域名”。
-    onRequestZones();
+    setZoneTab(account ? "current" : "all");
     setZoneOpen(true);
   }
 
@@ -203,6 +304,17 @@ export default function ResourceSwitcher({
   function addZone() {
     setZoneOpen(false);
     onAddZone();
+  }
+
+  function retryFailed() {
+    if (!sync || startSync.isPending) return;
+    const failed = sync.accounts
+      .filter((row) => row.status === "error")
+      .map((row) => row.account);
+    if (!failed.length) return;
+    void startSync
+      .mutateAsync({ accounts: failed, stale_only: false })
+      .catch(() => undefined);
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -219,6 +331,8 @@ export default function ResourceSwitcher({
       closeZoneMenu();
     }
   }
+
+  const headerCount = zoneInitialLoading ? "—" : scopedZones.length;
 
   return (
     <div className="resource-pickers" onKeyDown={handleKeyDown}>
@@ -363,7 +477,7 @@ export default function ResourceSwitcher({
                 )}
             </div>
             <p className="resource-hint">
-              选择账号后，再打开域名选择器读取该账号的域名。
+              未选账号时域名选择器默认展示全部账号；选择账号后可切换到“当前账号”标签。
             </p>
           </div>
         )}
@@ -377,22 +491,9 @@ export default function ResourceSwitcher({
           aria-haspopup="dialog"
           aria-expanded={zoneOpen}
           aria-controls={zoneOpen ? "resource-zone-menu" : undefined}
-          aria-label={
-            account
-              ? zone
-                ? `切换域名，当前 ${zone}`
-                : "选择域名"
-              : "选择域名，需先选择账号"
-          }
-          title={
-            account
-              ? zone
-                ? `当前域名 ${zone}`
-                : "选择域名"
-              : "先选择账号，再选择域名"
-          }
+          aria-label={zone ? `切换域名，当前 ${zone}` : "选择域名"}
+          title={zone ? `当前域名 ${zone}` : "选择域名"}
           data-zone-picker
-          data-account-required={!account}
           onClick={toggleZoneMenu}
         >
           {currentZone ? (
@@ -430,6 +531,32 @@ export default function ResourceSwitcher({
                 <Globe2 size={13} aria-hidden="true" /> 域名
               </h4>
               <span className="resource-section-actions">
+                {syncActive && sync ? (
+                  <span
+                    className="resource-sync-status is-active"
+                    role="status"
+                    data-resource-sync-status="active"
+                  >
+                    <Loader2 size={11} className="spin" aria-hidden="true" />
+                    {sync.accounts_finished}/{sync.accounts_total} 账号
+                  </span>
+                ) : syncFailed && sync ? (
+                  <span
+                    className="resource-sync-status is-failed"
+                    role="status"
+                    data-resource-sync-status="failed"
+                  >
+                    <b>失败 {sync.accounts_failed}</b>
+                    <button
+                      type="button"
+                      className="link-button"
+                      onClick={retryFailed}
+                      disabled={startSync.isPending}
+                    >
+                      {startSync.isPending ? "重试中…" : "重试"}
+                    </button>
+                  </span>
+                ) : null}
                 {zoneInitialLoading ? (
                   <span
                     className="resource-refreshing"
@@ -442,14 +569,14 @@ export default function ResourceSwitcher({
                   <span
                     className="resource-refreshing"
                     role="status"
-                    aria-label={`正在刷新域名列表，当前 ${zones.length} 个`}
+                    aria-label={`正在刷新域名列表，当前 ${scopedZones.length} 个`}
                     title="正在刷新域名列表"
                   >
                     <Loader2 size={11} className="spin" aria-hidden="true" />
-                    <span>{zones.length}</span>
+                    <span>{headerCount}</span>
                   </span>
                 ) : (
-                  <span>{zones.length}</span>
+                  <span>{headerCount}</span>
                 )}
                 <button type="button" className="link-button" onClick={addZone}>
                   <Plus size={12} aria-hidden="true" /> 添加
@@ -463,6 +590,34 @@ export default function ResourceSwitcher({
                 </button>
               </span>
             </div>
+            <div
+              className="resource-zone-tabs"
+              role="tablist"
+              aria-label="域名范围"
+            >
+              {account && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === "current"}
+                  className={`resource-tab ${activeTab === "current" ? "active" : ""}`}
+                  onClick={() => setZoneTab("current")}
+                  data-zone-tab="current"
+                >
+                  当前账号
+                </button>
+              )}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "all"}
+                className={`resource-tab ${activeTab === "all" ? "active" : ""}`}
+                onClick={() => setZoneTab("all")}
+                data-zone-tab="all"
+              >
+                全部账号
+              </button>
+            </div>
             <label className="resource-search">
               <Search size={14} aria-hidden="true" />
               <input
@@ -470,16 +625,20 @@ export default function ResourceSwitcher({
                 value={zoneQuery}
                 onChange={(event) => setZoneQuery(event.target.value)}
                 placeholder={
-                  zoneInitialLoading ? "正在读取域名…" : "过滤域名"
+                  zoneInitialLoading
+                    ? "正在读取域名…"
+                    : activeTab === "all"
+                      ? "搜索域名或账号"
+                      : "过滤域名"
                 }
                 aria-label="过滤域名"
               />
             </label>
             <div
               className="resource-list"
+              role="tabpanel"
               aria-busy={zoneInitialLoading || undefined}
             >
-              {!account && <p className="resource-empty">先选择账号</p>}
               {zoneInitialLoading && (
                 <>
                   <p
@@ -487,107 +646,139 @@ export default function ResourceSwitcher({
                     role="status"
                   >
                     <Loader2 size={13} className="spin" aria-hidden="true" />
-                    正在读取该账号的域名…
+                    {activeTab === "current"
+                      ? "正在读取该账号的域名…"
+                      : "正在读取全部账号的域名…"}
                   </p>
                   <ResourceSkeletonRows rows={5} />
                 </>
               )}
-              {account &&
-                !zoneInitialLoading &&
-                zonesError &&
-                zones.length === 0 && (
+              {!zoneInitialLoading &&
+                directoryError &&
+                scopedZones.length === 0 && (
                   <div
                     className="resource-empty resource-error resource-error-block"
                     role="alert"
                   >
                     <span className="resource-error-title">域名读取失败</span>
-                    {zonesError && (
-                      <span className="resource-error-detail">
-                        {zonesError}
-                      </span>
-                    )}
+                    <span className="resource-error-detail">
+                      {directoryError}
+                    </span>
                     <button
                       type="button"
                       className="link-button"
-                      onClick={onRetryZones}
-                      disabled={zonesFetching}
+                      onClick={() => void directoryQuery.refetch()}
+                      disabled={directoryQuery.isFetching}
                     >
-                      {zonesFetching ? (
+                      {directoryQuery.isFetching ? (
                         <Loader2 size={12} className="spin" aria-hidden="true" />
                       ) : (
                         <RefreshCw size={12} aria-hidden="true" />
                       )}
-                      {zonesFetching ? "重试中…" : "重试"}
+                      {directoryQuery.isFetching ? "重试中…" : "重试"}
                     </button>
                   </div>
                 )}
-              {account && zones.length > 0 && zonesError && (
-                <div
-                  className="resource-empty resource-error resource-error-inline"
-                  role="alert"
-                >
-                  <span>刷新失败，显示上次结果</span>
-                  <button
-                    type="button"
-                    className="link-button"
-                    onClick={onRetryZones}
-                    disabled={zonesFetching}
+              {!zoneInitialLoading &&
+                directoryError &&
+                scopedZones.length > 0 && (
+                  <div
+                    className="resource-empty resource-error resource-error-inline"
+                    role="alert"
                   >
-                    {zonesFetching ? (
-                      <Loader2 size={12} className="spin" aria-hidden="true" />
-                    ) : (
-                      <RefreshCw size={12} aria-hidden="true" />
-                    )}
-                    {zonesFetching ? "重试中…" : "重试"}
-                  </button>
-                </div>
-              )}
-              {account &&
-                !zoneInitialLoading &&
-                !zonesError &&
-                zones.length === 0 && (
-                  <p className="resource-empty">
-                    该账号暂无域名
+                    <span>刷新失败，显示上次结果</span>
                     <button
                       type="button"
                       className="link-button"
-                      onClick={addZone}
+                      onClick={() => void directoryQuery.refetch()}
+                      disabled={directoryQuery.isFetching}
                     >
-                      去添加
+                      {directoryQuery.isFetching ? (
+                        <Loader2 size={12} className="spin" aria-hidden="true" />
+                      ) : (
+                        <RefreshCw size={12} aria-hidden="true" />
+                      )}
+                      {directoryQuery.isFetching ? "重试中…" : "重试"}
                     </button>
-                  </p>
+                  </div>
                 )}
-              {account &&
-                !zoneInitialLoading &&
-                zones.length > 0 &&
+              {!zoneInitialLoading &&
+                !directoryError &&
+                scopedZones.length === 0 &&
+                (() => {
+                  const scopeNames =
+                    activeTab === "current" && account
+                      ? [account]
+                      : accounts.map((item) => item.name);
+                  const pendingSync =
+                    syncActive ||
+                    Boolean(
+                      directory?.accounts.some(
+                        (row) =>
+                          scopeNames.includes(row.account) &&
+                          row.needs_sync,
+                      ),
+                    );
+                  if (pendingSync) {
+                    return (
+                      <p className="resource-empty">
+                        <Loader2 size={13} className="spin" aria-hidden="true" />
+                        尚未同步完成，请稍候
+                      </p>
+                    );
+                  }
+                  return (
+                    <p className="resource-empty">
+                      {activeTab === "all"
+                        ? "所有账号暂无域名"
+                        : "该账号暂无域名"}
+                      <button
+                        type="button"
+                        className="link-button"
+                        onClick={addZone}
+                      >
+                        去添加
+                      </button>
+                    </p>
+                  );
+                })()}
+              {!zoneInitialLoading &&
+                scopedZones.length > 0 &&
                 filteredZones.length === 0 && (
                   <p className="resource-empty">没有匹配域名</p>
                 )}
-              {account &&
-                !zoneInitialLoading &&
-                visibleZones.map((item) => (
-                  <button
-                    type="button"
-                    key={item.id}
-                    className={`resource-option ${
-                      item.name === zone ? "active" : ""
-                    }`}
-                    data-resource-kind="zone"
-                    aria-pressed={item.name === zone}
-                    onClick={() => chooseZone(item.name)}
-                  >
-                    <span className="resource-option-name">
-                      <span
-                        className={`zone-dot ${item.status}`}
-                        aria-hidden="true"
-                      />
-                      {item.name}
-                    </span>
-                    <small>{item.status}</small>
-                  </button>
-                ))}
-              {account &&
-                !zoneInitialLoading &&
+              {!zoneInitialLoading &&
+                visibleZones.map((item) => {
+                  const selected =
+                    item.name === zone &&
+                    (!account || item.account === account);
+                  return (
+                    <button
+                      type="button"
+                      key={`${item.account}:${item.id || item.name}`}
+                      className={`resource-option ${selected ? "active" : ""}`}
+                      data-resource-kind="zone"
+                      data-zone-account={item.account}
+                      aria-pressed={selected}
+                      onClick={() => chooseZone(item)}
+                      title={`${item.account}/${item.name}`}
+                    >
+                      <span className="resource-option-name">
+                        <span
+                          className={`zone-dot ${item.status}`}
+                          aria-hidden="true"
+                        />
+                        {item.name}
+                      </span>
+                      <small>
+                        {activeTab === "all"
+                          ? `${item.account} · ${zoneListStatusLabel(item.status)}`
+                          : item.status}
+                      </small>
+                    </button>
+                  );
+                })}
+              {!zoneInitialLoading &&
                 filteredZones.length > visibleZones.length && (
                   <p className="resource-more">
                     仅显示前 {ZONE_LIMIT} 个，输入可继续过滤
@@ -595,7 +786,7 @@ export default function ResourceSwitcher({
                 )}
             </div>
             <p className="resource-hint">
-              域名列表按账号读取；记录表只加载当前域名。
+              选择域名会同时切换账号；完整同步进度与错误详情在域名管理页查看。
             </p>
           </div>
         )}

@@ -13,6 +13,127 @@ export type ApiZone = {
   name_servers?: string[];
 };
 
+export type ApiZoneDirectoryItem = {
+  account: string;
+  name: string;
+  status: string;
+  id: string;
+  name_servers: string[];
+};
+
+export type ApiZoneDirectoryAccount = {
+  account: string;
+  zone_count: number;
+  active_count: number;
+  pending_count: number;
+  moved_count: number;
+  synced_at: string;
+  last_attempt_at: string;
+  last_error: string;
+  stale: boolean;
+  needs_sync: boolean;
+  syncing: boolean;
+};
+
+export type ApiZoneDirectorySnapshot = {
+  revision: number;
+  generated_at: string;
+  ttl_seconds: number;
+  syncing: boolean;
+  accounts: ApiZoneDirectoryAccount[];
+  total: number;
+  items: ApiZoneDirectoryItem[];
+};
+
+export type ApiDirectorySyncStatus =
+  | "idle"
+  | "pending"
+  | "running"
+  | "cancelling"
+  | "done"
+  | "partial"
+  | "failed"
+  | "cancelled";
+
+export type ApiDirectorySyncAccountStatus =
+  | "pending"
+  | "syncing"
+  | "done"
+  | "error"
+  | "cancelled";
+
+export type ApiDirectorySyncErrorKind =
+  | ""
+  | "rate_limit"
+  | "server_error"
+  | "network_error"
+  | "cancelled"
+  | "manual";
+
+export type ApiDirectorySyncRetryKind =
+  | ""
+  | "rate_limit"
+  | "server_error"
+  | "network_error";
+
+export type ApiDirectorySyncParams = {
+  account_workers: number;
+  interval: number;
+  max_retries: number;
+};
+
+export type ApiDirectorySyncAccount = {
+  account: string;
+  status: ApiDirectorySyncAccountStatus;
+  zones_total: number;
+  error: string;
+  error_kind: ApiDirectorySyncErrorKind;
+  retryable: boolean;
+  attempts: number;
+  retry_delay: number;
+  retry_until: string;
+  retry_kind: ApiDirectorySyncRetryKind;
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+};
+
+export type ApiDirectorySyncEvent = {
+  ts: string;
+  level: "info" | "success" | "warning" | "error" | string;
+  account: string;
+  message: string;
+};
+
+export type ApiDirectorySyncSnapshot = {
+  sync_id: string;
+  status: ApiDirectorySyncStatus;
+  stale_only: boolean;
+  params: ApiDirectorySyncParams;
+  accounts_total: number;
+  accounts_finished: number;
+  accounts_done: number;
+  accounts_failed: number;
+  accounts_cancelled: number;
+  zones_total: number;
+  retryable_failed: number;
+  in_flight: string[];
+  can_cancel: boolean;
+  can_retry: boolean;
+  accounts: ApiDirectorySyncAccount[];
+  events: ApiDirectorySyncEvent[];
+  error: string;
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+  revision: number;
+};
+
+export type ApiDirectorySyncRequest = {
+  accounts?: string[];
+  stale_only?: boolean;
+};
+
 export type ApiZoneBatchTaskStatus =
   | "pending"
   | "running"

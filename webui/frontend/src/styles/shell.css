@@ -787,3 +787,65 @@
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+
+.resource-zone-tabs {
+  display: flex;
+  gap: 5px;
+  margin: 0 0 8px;
+}
+
+.resource-tab {
+  flex: 1;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.resource-tab:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.resource-tab.active {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 700;
+}
+
+.resource-sync-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.resource-sync-status.is-active {
+  color: var(--accent-strong);
+}
+
+.resource-sync-status.is-failed {
+  color: var(--danger);
+}
+
+.resource-sync-status .link-button {
+  font-size: 9px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.resource-option small {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

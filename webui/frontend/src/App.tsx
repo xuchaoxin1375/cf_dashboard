@@ -175,6 +175,7 @@ export default function App() {
     }
     if (zonesChanged) {
       void queryClient.invalidateQueries({ queryKey: ["zones", account] });
+      void queryClient.invalidateQueries({ queryKey: ["zone-directory"] });
     }
   }, [jobs, account, zone, queryClient]);
 
@@ -236,8 +237,6 @@ export default function App() {
     }));
   }, []);
 
-  const requestZones = useCallback(() => setZonesWanted(true), []);
-
   function chooseAccount(name: string) {
     setAccount(name);
     setZone("");
@@ -248,8 +247,10 @@ export default function App() {
     setDrawerOpen(false);
   }
 
-  function chooseZone(name: string) {
-    setZone(name);
+  function chooseScope(nextAccount: string, nextZone: string) {
+    setAccount(nextAccount);
+    setZone(nextZone);
+    setZonesWanted(Boolean(nextZone));
     setSelected(new Map());
     setFilters(DEFAULT_FILTERS);
     setNavOpen(false);
@@ -666,14 +667,11 @@ export default function App() {
         zones={zones}
         account={account}
         zone={zone}
-        zonesWanted={zonesWanted}
         accountsQuery={accountsQuery}
         zonesQuery={zonesQuery}
         accountsError={accountsError}
-        zonesError={zonesError}
         chooseAccount={chooseAccount}
-        chooseZone={chooseZone}
-        requestZones={requestZones}
+        chooseScope={chooseScope}
         openAddZones={openAddZones}
         onManageZones={() => {
           setNavOpen(false);
@@ -726,7 +724,6 @@ export default function App() {
           openAddZones={openAddZones}
           openScope={openScope}
           openJob={openJob}
-          chooseAccount={chooseAccount}
           notify={notify}
           handlePreview={handlePreview}
           handleExecutePreview={handleExecutePreview}

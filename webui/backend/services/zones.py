@@ -1,23 +1,19 @@
 # -*- coding: utf-8 -*-
-"""zone 解析与短 TTL 缓存。
+"""zone 解析与目录快照门面。
 
-Cloudflare 的 zone 列表在首屏会被账号切换、域名过滤、统计多处读取；
-缓存 30 秒可减少重复 API 调用，创建/删除 zone 后由调用方失效。
+单账号接口、记录/邮箱转发解析与删除接口都复用跨账号域名目录的快照存储；
+本模块保留原有函数签名，不维护第二份 zone 缓存。
 """
 
 from __future__ import annotations
 
-import time
-from threading import Lock
 from typing import Any, Optional
 
 from pydantic import BaseModel
 
-from .. import db, engine_adapter
-from ..errors import InvalidInputError, NotFoundError
+from .. import db, deps, engine_adapter
+from ..errors import InvalidInputError, NotFoundError, StateConflictError
 from ..pagination import Page
-
-_CACHE_TTL = 30.0
 
 
 class ZoneItem(BaseModel):
@@ -45,6 +41,7 @@ class ZoneActivationCheckResponse(BaseModel):
 class ZoneDeleteRequest(BaseModel):
     account: str = ""
     zone: str = ""
+    zone_id: str = ""
 
 
 class ZoneDeleteResponse(BaseModel):
@@ -52,72 +49,16 @@ class ZoneDeleteResponse(BaseModel):
     zone: str
     zone_id: str
     deleted: bool
-_cache: dict[str, tuple[float, list[dict]]] = {}
-_fetch_locks: dict[str, Lock] = {}
-_lock = Lock()
-
-
-def _cache_key(account: dict) -> str:
-    return str(account.get("name") or account.get("email") or "unknown")
-
-
-def _cached_zones_locked(key: str, now: float) -> Optional[list[dict]]:
-    hit = _cache.get(key)
-    if hit is None or now - hit[0] >= _CACHE_TTL:
-        return None
-    return list(hit[1])
 
 
 def get_zones(account: dict) -> list[dict]:
-    """读取账号 zone 列表；30 秒内命中缓存，并发未命中合并为一次回源。"""
-    key = _cache_key(account)
-    with _lock:
-        hit = _cached_zones_locked(key, time.monotonic())
-        if hit is not None:
-            return hit
-        fetch_lock = _fetch_locks.setdefault(key, Lock())
-    with fetch_lock:
-        with _lock:
-            hit = _cached_zones_locked(key, time.monotonic())
-            if hit is not None:
-                return hit
-        zones = engine_adapter.get_zones(account)
-        with _lock:
-            _cache[key] = (time.monotonic(), list(zones))
-            return list(zones)
+    """读取账号 zone 列表；复用目录快照，新鲜命中，缺失或过期时单飞回源。"""
+    return deps.get_zone_directory_store().get_zones(account)
 
 
 def invalidate(account: Optional[str] = None) -> None:
-    """失效单个账号或全部 zone 缓存。"""
-    with _lock:
-        if account is None:
-            _cache.clear()
-        else:
-            _cache.pop(account, None)
-
-
-def _forget_cached_zone(
-    account_name: str, zone_id: str, zone_name: str
-) -> None:
-    """删除成功后从已缓存列表移除该项，避免并发删除时反复回源整表。"""
-    with _lock:
-        hit = _cache.get(account_name)
-        if hit is None:
-            return
-        fetched_at, items = hit
-        remaining = [
-            item for item in items if not _zone_matches(item, zone_id, zone_name)
-        ]
-        if len(remaining) == len(items):
-            return
-        _cache[account_name] = (fetched_at, remaining)
-
-
-def _zone_matches(item: dict, zone_id: str, zone_name: str) -> bool:
-    item_id = str(item.get("id") or "")
-    if zone_id and item_id:
-        return item_id == zone_id
-    return str(item.get("name") or "").lower() == zone_name.lower()
+    """失效单个账号或全部目录快照（内存与 SQLite）。"""
+    deps.get_zone_directory_store().invalidate(account)
 
 
 def resolve_zone(account: dict, zone: str) -> tuple[str, str]:
@@ -129,32 +70,39 @@ def resolve_zone(account: dict, zone: str) -> tuple[str, str]:
     raise NotFoundError(f"域名不在该账号中: {zone}")
 
 
-def remove_zone(account: dict[str, Any], zone: str) -> dict[str, Any]:
-    """从账号永久删除单个 zone；成功后更新缓存并写审计。"""
+def remove_zone(
+    account: dict[str, Any], zone: str, zone_id: str = ""
+) -> dict[str, Any]:
+    """从账号永久删除单个 zone；成功后精确移除快照项并写审计。"""
     zone_name = (zone or "").strip()
     if not zone_name:
         raise InvalidInputError("请选择要移除的域名")
     account_name = str(
         account.get("name") or account.get("email") or "unknown"
     )
-    zone_id, resolved = resolve_zone(account, zone_name)
+    resolved_id, resolved = resolve_zone(account, zone_name)
+    expected_id = (zone_id or "").strip()
+    if expected_id and expected_id != resolved_id:
+        raise StateConflictError("域名信息已变化，请刷新列表后重试")
     try:
         updater = engine_adapter.build_updater(account)
-        updater.delete_zone(zone_id)
+        updater.delete_zone(resolved_id)
     except Exception as exc:  # noqa: BLE001 - 上游失败统一转 502
         raise engine_adapter.EngineError(f"移除域名失败: {exc}") from exc
-    _forget_cached_zone(account_name, zone_id, resolved)
+    deps.get_zone_directory_store().remove_zone_from_snapshot(
+        account_name, resolved_id, resolved
+    )
     try:
         db.audit(
             "single_delete",
             account=account_name,
-            detail=f"zone {resolved} {zone_id}",
+            detail=f"zone {resolved} {resolved_id}",
         )
     except Exception:  # noqa: BLE001 - 审计失败不影响删除结果
         pass
     return {
         "account": account_name,
         "zone": resolved,
-        "zone_id": zone_id,
+        "zone_id": resolved_id,
         "deleted": True,
     }

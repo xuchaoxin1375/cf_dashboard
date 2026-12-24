@@ -6,7 +6,7 @@
 
 - 单个 FastAPI 应用进程（Uvicorn 单 worker）托管 `/api/v1` 与构建后的前端静态文件；单进程是当前任务管理器、扫描任务、代理配置和缓存的内存态前提。
 - 引擎是根目录 `cf_engine/` 包，由 `engine_adapter` 直接导入公开 API 并提供受控函数；后端其他模块不直接导入 `cf_engine`。配置、文件解析与协议错误在适配层转为 `EngineError`，由应用层映射为 `502`。
-- 持久化使用标准库 `sqlite3`(WAL，配置同目录 `cf_web.db`)，只保存任务终态历史与审计；其余运行状态驻内存，服务重启后失效并返回明确错误或在页面提示重新提交。
+- 持久化使用标准库 `sqlite3`(WAL，配置同目录 `cf_web.db`)，保存任务终态历史、审计与跨账号域名目录快照；其余运行状态驻内存，服务重启后失效并返回明确错误或在页面提示重新提交，目录快照与配置指纹在重启后恢复并对账。
 
 ### 模块职责
 
@@ -16,13 +16,14 @@
 | `webui/backend/app.py` | 创建 FastAPI 应用、注册路由、422 字符串化、领域异常与 `EngineError` 到 HTTP 的统一映射、SPA 静态回退与防路径穿越 | 业务逻辑、账号或引擎调用 |
 | `webui/backend/routers/` | HTTP 适配：鉴权依赖、查询参数与领域请求模型、状态码、`response_model`、模块特有异常到 HTTP 的映射 | 跨模块业务编排、直接构造引擎对象或导入 `cf_engine` |
 | `webui/backend/errors.py` | 领域异常类型：`InvalidInputError`(400)、`NotFoundError`(404)、`StateConflictError`(409)，基类携带面向用户的中文 `detail` | FastAPI/HTTP 类型或具体 HTTP 响应 |
-| `webui/backend/services/` | 可复用业务能力：账号、记录缓存/校验与模型、zone 缓存、任务提交编排、跨账号查找、邮箱转发、代理配置；错误以领域异常或 `EngineError` 表达 | 直接依赖 FastAPI 类型或 `HTTPException` |
+| `webui/backend/services/` | 可复用业务能力：账号、记录缓存/校验与模型、zone 目录门面与删除、任务提交编排、跨账号查找、邮箱转发、代理配置；错误以领域异常或 `EngineError` 表达 | 直接依赖 FastAPI 类型或 `HTTPException` |
 | `webui/backend/jobs/` | 任务领域包：`contracts` 请求/响应模型与参数校验、`models` 任务状态与 CSV、`context` 线程日志上下文、`manager` 线程池与历史落盘、`runner` 模式分发与 provision 执行 | 让路由直接访问任务私有锁或引擎对象 |
 | `webui/backend/zone_batches/` | 批量建域完整领域切片：`contracts` 请求/响应模型与校验、`gateway` 引擎网关、`task` 状态机、`runner` 执行器、`manager` 注册表与线程池 | 被前端状态或页面布局反向渗透 |
 | `webui/backend/zone_removals/` | 跨账号待迁移域名移除完整领域切片：`contracts` 请求/快照模型与校验、`gateway` 引擎网关（fresh zone 列表与删除）、`task` 状态机（扫描/等待确认/删除/取消/重试）、`runner` 执行器、`manager` 注册表与线程池 | 被前端状态或页面布局反向渗透 |
+| `webui/backend/zone_directory/` | 跨账号域名目录完整领域切片：`contracts` 目录/同步模型、`store` 内存与 SQLite 写穿快照、账号单飞锁与失效、`gateway` fresh zone 列表与重试日志映射、`task` 同步运行状态机、`runner` 4 账号并发执行器、`manager` 单活动运行；契约见 [CROSS_ACCOUNT_DESIGN.md](CROSS_ACCOUNT_DESIGN.md) | 直接依赖 FastAPI 类型、让路由访问引擎对象或第二套 zone 缓存 |
 | `webui/backend/engine_adapter.py` | 导入 `cf_engine` 公开 API、`EngineError` 包装、账号读取与脱敏、元信息/速度档位/域名规范化/代理/CSV 字段等受控函数、updater 构造(含重试与显式域名)、任务结果/失败汇总/provision 辅助、记录与邮箱转发基础调用、显式日志监听器与受控传输入口(`api_request`)；唯一导入 `cf_engine` 的后端模块 | 承载具体领域任务状态机；让路由、服务与任务执行器直接拿到引擎对象或模块 |
-| `webui/backend/deps.py` | 进程级依赖单例：配置路径、口令/认证记录、代理池与配置、任务/扫描/批量/待迁移移除管理器、账号读取入口；`configure` 可重复调用 | 存储业务结果或跨请求缓存业务数据 |
-| `webui/backend/db.py` | SQLite 初始化、增量补列与表结构迁移、任务历史与审计读写 | 领域状态机或 HTTP 错误映射 |
+| `webui/backend/deps.py` | 进程级依赖单例：配置路径、口令/认证记录、代理池与配置、任务/扫描/批量/待迁移移除/目录管理器、账号读取入口；`configure` 可重复调用并在配置路径切换时重置目录管理器 | 存储业务结果或跨请求缓存业务数据 |
+| `webui/backend/db.py` | SQLite 初始化、增量补列与表结构迁移、任务历史、审计与目录快照读写 | 领域状态机或 HTTP 错误映射 |
 | `webui/backend/auth.py`、`auth_store.py` | `X-Auth-Token` 校验依赖；PBKDF2 哈希口令文件读写与原子替换 | 多用户、角色或会话管理 |
 | `webui/backend/pagination.py` | 服务端分页辅助与泛型 `Page[T]` 响应模型 | 领域专属字段或业务校验 |
 | `webui/backend/log_events.py` | 把引擎日志解析为任务时间线事件 | 修改引擎输出格式 |
@@ -50,7 +51,8 @@
 | 账号配置、口令 | `deps.py` 与 `auth_store.py` | 进程启动加载，口令可在页面修改并写哈希文件 | 重启后按启动参数/口令文件恢复 |
 | 代理列表、总开关与单项开关 | `deps.py` 内存配置与引擎 `ProxyPool` | 仅当前进程；进行中任务保留原代理池 | 重启恢复启动参数或直连 |
 | 批量任务、批量建域任务、待迁移移除任务、查找扫描 | `jobs.manager.JobManager`、`zone_batches.manager.ZoneBatchManager`、`zone_removals.manager.MovedRemovalManager`、`services.find.FindScanManager` | 内存保存；批量建域、待迁移移除与查找保留最近若干终态任务 | 重启或淘汰后失效，前端提示重新提交/查找/重新扫描 |
-| zone/记录列表缓存 | `services/zones.py`、`services/records.py` | 内存 TTL 缓存；同账号并发回源合并为一次读取，zone 删除后移除已删除缓存项 | 写入、任务收敛、批量建域新建、显式刷新后失效 |
+| zone 目录快照与同步运行 | `zone_directory/store.py`、`zone_directory/manager.py`；单账号门面 `services/zones.py` | 目录快照写穿 SQLite 并按账号长期保留（软过期 300 秒，读取时按配置对账，写操作精确移除或失效）；同步运行快照驻内存，保存最近一次完成运行，服务重启后目录从 SQLite 恢复且同步状态回到 `idle` | 显式同步与重试、懒加载自动同步、单条删除精确移除、建域/待迁移移除/任务收敛失效、配置变化丢弃指纹不匹配快照 |
+| 记录列表缓存 | `services/records.py` | 内存 TTL 缓存 30 秒 | 写入、任务执行与邮箱转发后失效，显式刷新绕过 |
 | 任务历史与审计 | `db.py` SQLite | 跨重启保留 | 增量迁移；已有数据库缺列自动补齐 |
 | 导出、快照、日志、口令文件 | 配置文件同目录或用户配置目录 | 文件系统 | 不进入仓库；按部署/安全文档保护 |
 
@@ -76,6 +78,7 @@
 | `tools/verify.ps1` | 后端 unittest、compileall、Ruff、Pyright、前端构建与入口体积门禁、`web_smoke.ps1` API 冒烟、Playwright 浏览器验收、跟踪文件空白检查 |
 | `tests/test_cf_engine.py` | 引擎包领域规则、失败分类与最终结论、自适应限速器、代理池、配置读取错误与 429 重试/异常记录 |
 | `tests/test_zone_batch_tasks.py` | 批量建域契约、生命周期、取消/继续/重试、边界值、限流重试日志映射、管理器淘汰 |
+| `tests/test_zone_directory.py` | 跨账号域名目录：快照缓存与 SQLite 持久化、新鲜度与对账、同步并发/取消/重试/不变量、统一读取与失效、目录 CSV 响应头 |
 | `tests/test_zone_removal_tasks.py` | 待迁移域名跨账号移除契约：扫描、预览确认、删除前状态复核、跳过、取消/重试、审计/缓存与快照不变量 |
 | `tests/test_zones_api.py` | zone 列表、nameservers、催激活与单账号域名移除接口 |
 | `tests/test_records_api.py`、`tests/test_find_scan.py`、`tests/test_webui_email_routing.py`、`tests/test_webui_proxy.py` | 记录 CRUD/缓存与模型校验、跨账号查找、邮箱转发状态、代理配置 |

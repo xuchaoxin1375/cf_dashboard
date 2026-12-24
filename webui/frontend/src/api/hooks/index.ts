@@ -1,5 +1,6 @@
 export * from "./meta";
 export * from "./accounts";
+export * from "./zoneDirectory";
 export * from "./zoneBatch";
 export * from "./movedRemoval";
 export * from "./emailRouting";

@@ -3,6 +3,8 @@ import {
   ArrowUp,
   ArrowUpDown,
   ArrowUpRight,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   Globe2,
@@ -18,15 +20,25 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  ZONE_DIRECTORY_KEY,
+  downloadDirectoryCsv,
   downloadZoneCsv,
+  isDirectorySyncActive,
   requestZoneActivation,
   useAccounts,
-  useZoneActivationCheck,
-  useZones,
+  useStartDirectorySync,
+  useZoneDirectory,
+  useZoneDirectorySync,
 } from "../api/hooks";
-import type { Zone } from "../types";
+import type {
+  ApiZoneDirectorySnapshot,
+  DirectoryZone,
+  Zone,
+} from "../types";
 import MovedRemovalDialog from "../components/MovedRemovalDialog";
 import RemoveZonesDialog from "../components/RemoveZonesDialog";
+import type { RemoveZoneTarget } from "../components/RemoveZonesDialog";
+import ZoneDirectorySyncPanel from "../components/ZoneDirectorySyncPanel";
 import {
   ResizeHandle,
   useColumnWidths,
@@ -38,30 +50,39 @@ import { downloadCsv } from "../shared/csv";
 import { timestamp } from "../shared/format";
 import { readStoredMovedRemovalId } from "../shared/movedRemoval";
 import { zoneListStatusLabel } from "../shared/zoneStatus";
+import {
+  ALL_ACCOUNTS,
+  directorySelectionKey,
+  formatCacheTime,
+  isAllAccounts,
+} from "../shared/zoneDirectory";
 
 const ZONE_EXIT_MS = 220;
 const ZONES_SELECTION_STORAGE_KEY = "cf-zones-selected";
+const DIRECTORY_SELECTION_STORAGE_KEY = "cf-zones-directory-selected";
 const CHECK_W = 38;
 const ACTION_W = 248;
 const FILLER_MIN = 40;
 const FIXED_EXTRA = CHECK_W + ACTION_W;
 const ZONES_COLS_STORAGE_KEY = "cf-zones-cols";
+const PAGE_SIZES = [50, 100, 200] as const;
+const ACTIVATION_CONCURRENCY = 4;
 
-type SortKey = "name" | "status" | "id" | "nameservers";
+type SortKey = "name" | "account" | "status" | "id" | "nameservers";
 
-const COLUMN_SPECS: Array<ColSpec & { id: SortKey }> = [
+const BASE_COLUMN_SPECS: Array<ColSpec & { id: SortKey }> = [
   { id: "name", label: "域名", min: 140, def: 210, max: 420 },
   { id: "status", label: "状态", min: 84, def: 96, max: 160 },
   { id: "id", label: "Zone ID", min: 150, def: 200, max: 400 },
   { id: "nameservers", label: "Nameservers", min: 160, def: 220, max: 480 },
 ];
 
-const SORT_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: "", label: "默认顺序" },
-  ...COLUMN_SPECS.flatMap((column) => [
-    { value: column.id, label: `${column.label}升序` },
-    { value: `-${column.id}`, label: `${column.label}降序` },
-  ]),
+const ALL_COLUMN_SPECS: Array<ColSpec & { id: SortKey }> = [
+  { id: "name", label: "域名", min: 140, def: 200, max: 420 },
+  { id: "account", label: "账号", min: 84, def: 120, max: 260 },
+  { id: "status", label: "状态", min: 84, def: 96, max: 160 },
+  { id: "id", label: "Zone ID", min: 150, def: 190, max: 400 },
+  { id: "nameservers", label: "Nameservers", min: 160, def: 210, max: 480 },
 ];
 
 const STATUS_SORT_RANK: Record<string, number> = {
@@ -70,30 +91,47 @@ const STATUS_SORT_RANK: Record<string, number> = {
   moved: 2,
 };
 
-function isSortKey(value: string): value is SortKey {
-  return COLUMN_SPECS.some((column) => column.id === value);
-}
-
-function zoneSortValue(zone: Zone, key: SortKey): string {
-  if (key === "name") return zone.name.toLowerCase();
-  if (key === "status") return zone.status;
-  if (key === "id") return (zone.id || "").toLowerCase();
-  return (zone.nameservers ?? []).join(" ").toLowerCase();
-}
-
-function compareZones(a: Zone, b: Zone, key: SortKey): number {
+function compareZones(a: DirectoryZone, b: DirectoryZone, key: SortKey): number {
+  if (key === "account") {
+    const accountResult = a.account
+      .toLowerCase()
+      .localeCompare(b.account.toLowerCase());
+    if (accountResult !== 0) return accountResult;
+    const nameResult = a.name
+      .toLowerCase()
+      .localeCompare(b.name.toLowerCase());
+    return nameResult !== 0
+      ? nameResult
+      : (a.id || "").localeCompare(b.id || "");
+  }
   if (key === "status") {
     const rankA = STATUS_SORT_RANK[a.status] ?? 9;
     const rankB = STATUS_SORT_RANK[b.status] ?? 9;
     if (rankA !== rankB) return rankA - rankB;
   }
-  const result = zoneSortValue(a, key).localeCompare(zoneSortValue(b, key));
+  const value = (zone: DirectoryZone): string => {
+    if (key === "name") return zone.name.toLowerCase();
+    if (key === "status") return zone.status;
+    if (key === "id") return (zone.id || "").toLowerCase();
+    return (zone.nameservers ?? []).join(" ").toLowerCase();
+  };
+  const result = value(a).localeCompare(value(b));
   if (result !== 0) return result;
+  const accountResult = a.account
+    .toLowerCase()
+    .localeCompare(b.account.toLowerCase());
+  if (accountResult !== 0) return accountResult;
   return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
 }
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function selectionKeyFor(zone: DirectoryZone, allScope: boolean): string {
+  return allScope
+    ? directorySelectionKey(zone.account, zone.id, zone.name)
+    : zone.name;
 }
 
 function readStoredSelection(account: string): Set<string> {
@@ -143,7 +181,39 @@ function writeStoredSelection(account: string, names: Set<string>): void {
   }
 }
 
+function readDirectorySelection(): Set<string> {
+  try {
+    const raw = sessionStorage.getItem(DIRECTORY_SELECTION_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(
+      parsed.filter(
+        (item): item is string => typeof item === "string" && item.length > 0,
+      ),
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+function writeDirectorySelection(keys: Set<string>): void {
+  try {
+    if (keys.size) {
+      sessionStorage.setItem(
+        DIRECTORY_SELECTION_STORAGE_KEY,
+        JSON.stringify([...keys]),
+      );
+    } else {
+      sessionStorage.removeItem(DIRECTORY_SELECTION_STORAGE_KEY);
+    }
+  } catch {
+    // 会话存储不可用时仅保留内存选择。
+  }
+}
+
 function ZonesTableHead({
+  columns,
   allSelected = false,
   partiallySelected = false,
   disabled = false,
@@ -152,6 +222,7 @@ function ZonesTableHead({
   onSort,
   colw,
 }: {
+  columns: Array<ColSpec & { id: SortKey }>;
   allSelected?: boolean;
   partiallySelected?: boolean;
   disabled?: boolean;
@@ -159,10 +230,12 @@ function ZonesTableHead({
   sort?: string;
   onSort?: (key: SortKey) => void;
   colw?: ColumnWidths;
-} = {}) {
+}) {
   const rawSort = sort.trim();
   const rawKey = rawSort.startsWith("-") ? rawSort.slice(1) : rawSort;
-  const sortKey = isSortKey(rawKey) ? rawKey : null;
+  const sortKey = columns.some((column) => column.id === rawKey)
+    ? (rawKey as SortKey)
+    : null;
   const sortDesc = rawSort.startsWith("-");
 
   function sortIcon(key: SortKey) {
@@ -199,7 +272,7 @@ function ZonesTableHead({
             />
           </label>
         </th>
-        {COLUMN_SPECS.map((spec) => (
+        {columns.map((spec) => (
           <th key={spec.id} scope="col" aria-sort={ariaSort(spec.id)}>
             {onSort ? (
               <button
@@ -216,7 +289,7 @@ function ZonesTableHead({
               <ResizeHandle
                 column={spec.id}
                 label={spec.label}
-                value={colw.widths[spec.id]}
+                value={colw.widths[spec.id] ?? spec.def}
                 min={spec.min}
                 max={spec.max}
                 onPreview={(width) => colw.preview(spec.id, width)}
@@ -235,31 +308,32 @@ function ZonesTableHead({
   );
 }
 
-function ZonesLoadingSkeleton() {
+function ZonesLoadingSkeleton({ showAccount }: { showAccount: boolean }) {
+  const columns = showAccount ? ALL_COLUMN_SPECS : BASE_COLUMN_SPECS;
   return (
     <div className="zones-loading" aria-busy="true">
       <div className="table-wrap zones-table-wrap" aria-hidden="true">
         <table className="records-table zones-table zones-skeleton-table">
-          <ZonesTableHead />
+          <ZonesTableHead columns={columns} />
           <tbody>
             {Array.from({ length: 5 }).map((_, index) => (
               <tr className="zone-skeleton-row" key={index}>
                 <td className="check-cell">
                   <span className="skeleton-line skeleton-dot" />
                 </td>
-                <td>
-                  <span className="skeleton-line skeleton-w-60" />
-                </td>
-                <td>
-                  <span className="skeleton-line skeleton-pill" />
-                </td>
-                <td>
-                  <span className="skeleton-line skeleton-w-45" />
-                </td>
-                <td className="zone-ns-cell">
-                  <span className="skeleton-line skeleton-w-55" />
-                  <span className="skeleton-line skeleton-w-40 skeleton-second" />
-                </td>
+                {columns.map((column) => (
+                  <td key={column.id}>
+                    <span
+                      className={`skeleton-line ${
+                        column.id === "status"
+                          ? "skeleton-pill"
+                          : column.id === "account"
+                            ? "skeleton-w-45"
+                            : "skeleton-w-60"
+                      }`}
+                    />
+                  </td>
+                ))}
                 <td className="filler-cell" aria-hidden="true" />
                 <td className="sticky-action">
                   <span className="zone-skeleton-actions">
@@ -290,37 +364,40 @@ function ZonesLoadingSkeleton() {
 
 export default function ZonesPage({
   account,
-  onAccount,
   onOpenZone,
   onAddZone,
   onNotify,
 }: {
   account: string;
-  onAccount: (name: string) => void;
   onOpenZone: (account: string, zone: string) => void;
   onAddZone: () => void;
   onNotify: (message: string) => void;
 }) {
   const queryClient = useQueryClient();
   const accountsQuery = useAccounts();
-  const zonesQuery = useZones(account);
-  const activation = useZoneActivationCheck();
-  const colw = useColumnWidths(
-    COLUMN_SPECS,
-    FIXED_EXTRA,
-    FILLER_MIN,
-    ZONES_COLS_STORAGE_KEY,
-  );
+  const directoryQuery = useZoneDirectory();
+  const syncQuery = useZoneDirectorySync();
+  const startSync = useStartDirectorySync();
+  const [scope, setScope] = useState(() => account || ALL_ACCOUNTS);
   const [filter, setFilter] = useState("");
   const [status, setStatus] = useState("all");
   const [sort, setSort] = useState("");
+  const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState<number>(50);
   const [activating, setActivating] = useState<string | null>(null);
-  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [selected, setSelected] = useState<Set<string>>(() =>
+    isAllAccounts(account || ALL_ACCOUNTS)
+      ? readDirectorySelection()
+      : readStoredSelection(account),
+  );
   const [batchActivation, setBatchActivation] = useState<{
     done: number;
     total: number;
   } | null>(null);
-  const [removeTargets, setRemoveTargets] = useState<Zone[] | null>(null);
+  const [batchFailed, setBatchFailed] = useState<DirectoryZone[]>([]);
+  const [removeTargets, setRemoveTargets] = useState<RemoveZoneTarget[] | null>(
+    null,
+  );
   const [movedDialogOpen, setMovedDialogOpen] = useState(() =>
     Boolean(readStoredMovedRemovalId()),
   );
@@ -328,81 +405,196 @@ export default function ZonesPage({
   const activationAbortRef = useRef<AbortController | null>(null);
   const removalTimersRef = useRef<Map<string, number>>(new Map());
   const selectedRef = useRef(selected);
+  const scopeRef = useRef(scope);
   selectedRef.current = selected;
+  scopeRef.current = scope;
+  const autoSyncKeyRef = useRef("");
+  const scopeMountedRef = useRef(false);
+  const topbarAccountRef = useRef(account);
+  const firstFilterEffectRef = useRef(true);
 
-  function commitSelection(
-    updater: (current: Set<string>) => Set<string>,
-  ): void {
+  const accounts = accountsQuery.data ?? [];
+  const directory = directoryQuery.data;
+  const sync = syncQuery.data;
+  const allScope = isAllAccounts(scope);
+  const columns = allScope ? ALL_COLUMN_SPECS : BASE_COLUMN_SPECS;
+  const colw = useColumnWidths(
+    columns,
+    FIXED_EXTRA,
+    FILLER_MIN,
+    ZONES_COLS_STORAGE_KEY,
+  );
+
+  function commitSelection(updater: (current: Set<string>) => Set<string>) {
     const next = updater(selectedRef.current);
     if (next === selectedRef.current) return;
     selectedRef.current = next;
     setSelected(next);
-    writeStoredSelection(account, next);
+    const currentScope = scopeRef.current;
+    if (isAllAccounts(currentScope)) writeDirectorySelection(next);
+    else writeStoredSelection(currentScope, next);
   }
 
-  const accounts = accountsQuery.data ?? [];
-  const zones = zonesQuery.data ?? [];
-  const rawSort = sort.trim();
-  const rawSortKey = rawSort.startsWith("-") ? rawSort.slice(1) : rawSort;
-  const sortKey = isSortKey(rawSortKey) ? rawSortKey : null;
-  const sortDesc = rawSort.startsWith("-");
-  const filtered = useMemo(() => {
-    const keyword = filter.trim().toLowerCase();
-    const rows = zones.filter((zone) => {
-      if (status !== "all" && zone.status !== status) return false;
-      return !keyword || zone.name.toLowerCase().includes(keyword);
-    });
-    if (!sortKey) return rows;
-    const direction = sortDesc ? -1 : 1;
-    return [...rows].sort(
-      (a, b) => direction * compareZones(a, b, sortKey),
-    );
-  }, [zones, filter, status, sortKey, sortDesc]);
-  const selectedZones = useMemo(
-    () => zones.filter((zone) => selected.has(zone.name)),
-    [zones, selected],
-  );
-  const activationTargets = useMemo(
-    () =>
-      selectedZones.filter(
-        (zone) => zone.status === "pending" || zone.status === "moved",
-      ),
-    [selectedZones],
-  );
-  const allSelected =
-    filtered.length > 0 && filtered.every((zone) => selected.has(zone.name));
-  const partiallySelected =
-    !allSelected && filtered.some((zone) => selected.has(zone.name));
-  const batchBusy = batchActivation !== null;
-  const pending = zones.filter((zone) => zone.status === "pending").length;
+  useEffect(() => {
+    if (topbarAccountRef.current === account) return;
+    topbarAccountRef.current = account;
+    setScope(account || ALL_ACCOUNTS);
+  }, [account]);
 
   useEffect(() => {
-    commitSelection((current) => (current.size ? new Set() : current));
-  }, [filter, status]);
-
-  useEffect(() => {
-    if (!zonesQuery.data) return;
-    commitSelection((current) => {
-      if (!current.size) return current;
-      const valid = new Set(zones.map((zone) => zone.name));
-      const next = new Set([...current].filter((name) => valid.has(name)));
-      return next.size === current.size ? current : next;
-    });
-  }, [zones, zonesQuery.data, selected]);
-
-  useEffect(() => {
+    if (!scopeMountedRef.current) {
+      scopeMountedRef.current = true;
+      return;
+    }
     activationAbortRef.current?.abort();
     activationAbortRef.current = null;
     setBatchActivation(null);
+    setBatchFailed([]);
     for (const timer of removalTimersRef.current.values()) {
       window.clearTimeout(timer);
     }
     removalTimersRef.current.clear();
     setExiting((current) => (current.size ? new Set() : current));
-    const restored = account ? readStoredSelection(account) : new Set<string>();
+    const restored = isAllAccounts(scope)
+      ? readDirectorySelection()
+      : readStoredSelection(scope);
     selectedRef.current = restored;
     setSelected(restored);
-  }, [account]);
+    setPage(1);
+    autoSyncKeyRef.current = "";
+  }, [scope]);
+
+  const zoneItems = useMemo<DirectoryZone[]>(() => {
+    if (!directory) return [];
+    return directory.items
+      .filter((item) => allScope || item.account === scope)
+      .map((item) => ({
+        account: item.account,
+        id: item.id,
+        name: item.name,
+        status: item.status,
+        nameservers: item.name_servers ?? [],
+      }));
+  }, [directory, allScope, scope]);
+
+  const scopeAccountRows = useMemo(
+    () =>
+      (directory?.accounts ?? []).filter(
+        (row) => allScope || row.account === scope,
+      ),
+    [directory, allScope, scope],
+  );
+  const needsSyncAccounts = scopeAccountRows
+    .filter((row) => row.needs_sync)
+    .map((row) => row.account);
+  const scopeSyncing = Boolean(
+    sync && isDirectorySyncActive(sync.status) && (allScope || sync.accounts.some((row) => row.account === scope)),
+  );
+  const syncFailed =
+    Boolean(sync) &&
+    !scopeSyncing &&
+    (sync?.status === "failed" ||
+      sync?.status === "partial" ||
+      sync?.status === "cancelled");
+  const directoryInitialLoading =
+    (accountsQuery.isPending && accounts.length === 0) ||
+    (directoryQuery.isPending && !directory);
+  const refreshing =
+    directoryQuery.isFetching || scopeSyncing || startSync.isPending;
+  const refreshingWithData = refreshing && zoneItems.length > 0;
+  const zonesErrorText = directoryQuery.error
+    ? messageOf(directoryQuery.error)
+    : "";
+  const pending = zoneItems.filter((zone) => zone.status === "pending").length;
+  const moved = zoneItems.filter((zone) => zone.status === "moved").length;
+  const cachedCount = scopeAccountRows.filter((row) =>
+    Boolean(row.synced_at),
+  ).length;
+  const missingCount = scopeAccountRows.filter(
+    (row) => !row.synced_at,
+  ).length;
+  const staleCount = scopeAccountRows.filter(
+    (row) => Boolean(row.synced_at) && row.stale,
+  ).length;
+  const lastSyncAt = scopeAccountRows
+    .map((row) => row.synced_at)
+    .filter(Boolean)
+    .sort()
+    .at(-1);
+  const scopeLabel = allScope
+    ? `全部账号（${accounts.length} 个）`
+    : scope;
+  const hasScopeReady = allScope ? accounts.length > 0 : Boolean(scope);
+
+  useEffect(() => {
+    if (!directory || !syncQuery.isSuccess || startSync.isPending) return;
+    if (!accountsQuery.isSuccess) return;
+    if (needsSyncAccounts.length === 0) return;
+    const statusKey = sync?.sync_id ?? "";
+    const key = `${allScope ? "all" : scope}|${directory.revision}|${statusKey}`;
+    if (scopeSyncing || (sync && isDirectorySyncActive(sync.status))) {
+      autoSyncKeyRef.current = key;
+      return;
+    }
+    if (syncFailed) {
+      autoSyncKeyRef.current = key;
+      return;
+    }
+    if (autoSyncKeyRef.current === key) return;
+    autoSyncKeyRef.current = key;
+    void startSync
+      .mutateAsync({
+        accounts: allScope ? [] : [scope],
+        stale_only: true,
+      })
+      .catch(() => undefined);
+  }, [
+    directory,
+    syncQuery.isSuccess,
+    accountsQuery.isSuccess,
+    sync,
+    scope,
+    allScope,
+    scopeSyncing,
+    syncFailed,
+    needsSyncAccounts.length,
+    startSync,
+  ]);
+
+  useEffect(() => {
+    if (firstFilterEffectRef.current) {
+      firstFilterEffectRef.current = false;
+      return;
+    }
+    commitSelection((current) => (current.size ? new Set() : current));
+    setPage(1);
+    setBatchFailed([]);
+  }, [filter, status]);
+
+  useEffect(() => {
+    commitSelection((current) => {
+      if (!current.size) return current;
+      const valid = new Set(
+        zoneItems.map((zone) => selectionKeyFor(zone, allScope)),
+      );
+      const next = new Set([...current].filter((key) => valid.has(key)));
+      return next.size === current.size ? current : next;
+    });
+  }, [zoneItems, directory, allScope, selected]);
+
+  useEffect(() => {
+    if (!allScope) {
+      if (page !== 1) setPage(1);
+      return;
+    }
+    const totalPages = Math.max(1, Math.ceil(zoneItems.length / perPage));
+    if (page > totalPages) setPage(totalPages);
+  }, [allScope, zoneItems.length, perPage, page]);
+
+  useEffect(() => {
+    setPage(1);
+    setBatchFailed([]);
+  }, [sort, perPage]);
 
   useEffect(
     () => () => {
@@ -414,12 +606,224 @@ export default function ZonesPage({
     },
     [],
   );
-  const zonesInitialLoading = Boolean(account) && zonesQuery.isPending;
-  const refreshing = Boolean(account) && zonesQuery.isFetching;
-  const refreshingWithData = refreshing && zones.length > 0;
-  const zonesErrorText = zonesQuery.error ? messageOf(zonesQuery.error) : "";
 
-  async function copyNameservers(zone: Zone) {
+  const rawSort = sort.trim();
+  const rawSortKey = rawSort.startsWith("-") ? rawSort.slice(1) : rawSort;
+  const sortKey = columns.some((column) => column.id === rawSortKey)
+    ? (rawSortKey as SortKey)
+    : null;
+  const sortDesc = rawSort.startsWith("-");
+  const sortOptions = useMemo(
+    () => [
+      { value: "", label: "默认顺序" },
+      ...columns.flatMap((column) => [
+        { value: column.id, label: `${column.label}升序` },
+        { value: `-${column.id}`, label: `${column.label}降序` },
+      ]),
+    ],
+    [columns],
+  );
+
+  const filtered = useMemo(() => {
+    const keyword = filter.trim().toLowerCase();
+    const rows = zoneItems.filter((zone) => {
+      if (status !== "all" && zone.status !== status) return false;
+      return !keyword || zone.name.toLowerCase().includes(keyword);
+    });
+    if (!sortKey) return rows;
+    const direction = sortDesc ? -1 : 1;
+    return [...rows].sort(
+      (a, b) => direction * compareZones(a, b, sortKey),
+    );
+  }, [zoneItems, filter, status, sortKey, sortDesc]);
+
+  const pageCount = allScope
+    ? Math.max(1, Math.ceil(filtered.length / perPage))
+    : 1;
+  const pagedZones = allScope
+    ? filtered.slice((page - 1) * perPage, page * perPage)
+    : filtered;
+  const pageStart = filtered.length === 0 ? 0 : (page - 1) * perPage + 1;
+  const pageEnd = Math.min(filtered.length, page * perPage);
+
+  const selectedZones = useMemo(
+    () =>
+      zoneItems.filter((zone) =>
+        selected.has(selectionKeyFor(zone, allScope)),
+      ),
+    [zoneItems, selected, allScope],
+  );
+  const activationTargets = useMemo(
+    () =>
+      selectedZones.filter(
+        (zone) => zone.status === "pending" || zone.status === "moved",
+      ),
+    [selectedZones],
+  );
+  const batchBusy = batchActivation !== null;
+  const allSelected =
+    pagedZones.length > 0 &&
+    pagedZones.every((zone) => selected.has(selectionKeyFor(zone, allScope)));
+  const partiallySelected =
+    !allSelected &&
+    pagedZones.some((zone) => selected.has(selectionKeyFor(zone, allScope)));
+  const selectedAccountCount = new Set(
+    selectedZones.map((zone) => zone.account),
+  ).size;
+  const selectedCountLabel = allScope
+    ? `已选 ${selectedZones.length} 个域名（跨 ${selectedAccountCount} 个账号）`
+    : `已选 ${selectedZones.length} 个域名`;
+  const zonesInitialLoading =
+    directoryInitialLoading ||
+    (zoneItems.length === 0 &&
+      hasScopeReady &&
+      needsSyncAccounts.length > 0 &&
+      !syncFailed &&
+      !directoryQuery.isError);
+  const zonesError = directoryQuery.isError && zoneItems.length === 0;
+  const scopeNeedsSync = needsSyncAccounts.length > 0;
+
+  function changeSort(key: SortKey) {
+    const next = sortKey !== key ? key : sortDesc ? key : `-${key}`;
+    setSort(next);
+  }
+
+  function toggleZone(zone: DirectoryZone) {
+    const key = selectionKeyFor(zone, allScope);
+    commitSelection((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  function toggleAll(items: DirectoryZone[]) {
+    commitSelection((current) => {
+      const next = new Set(current);
+      const keys = items.map((item) => selectionKeyFor(item, allScope));
+      const all = keys.length > 0 && keys.every((key) => current.has(key));
+      if (all) keys.forEach((key) => next.delete(key));
+      else keys.forEach((key) => next.add(key));
+      return next;
+    });
+  }
+
+  function clearSelection() {
+    commitSelection((current) => (current.size ? new Set() : current));
+  }
+
+  function openRemoveDialog() {
+    if (!selectedZones.length) return;
+    setRemoveTargets(
+      selectedZones.map((zone) => ({
+        account: zone.account,
+        name: zone.name,
+        status: zone.status,
+        zone_id: zone.id,
+      })),
+    );
+  }
+
+  function closeRemoveDialog(changed: boolean) {
+    setRemoveTargets(null);
+    if (changed) {
+      void queryClient.invalidateQueries({ queryKey: ZONE_DIRECTORY_KEY });
+      void queryClient.invalidateQueries({ queryKey: ["zones"] });
+    }
+  }
+
+  const handleMovedZonesChanged = useCallback(
+    (affected: string[]) => {
+      autoSyncKeyRef.current = "";
+      for (const name of affected) {
+        void queryClient.invalidateQueries({ queryKey: ["zones", name] });
+      }
+      void queryClient.invalidateQueries({ queryKey: ZONE_DIRECTORY_KEY });
+    },
+    [queryClient],
+  );
+
+  function markZoneRemoved(target: RemoveZoneTarget) {
+    const key = allScope
+      ? directorySelectionKey(target.account, target.zone_id, target.name)
+      : target.name;
+    commitSelection((current) => {
+      if (!current.has(key)) return current;
+      const next = new Set(current);
+      next.delete(key);
+      return next;
+    });
+    setExiting((current) => {
+      if (current.has(key)) return current;
+      const next = new Set(current);
+      next.add(key);
+      return next;
+    });
+    const existing = removalTimersRef.current.get(key);
+    if (existing) window.clearTimeout(existing);
+    const timer = window.setTimeout(() => {
+      removalTimersRef.current.delete(key);
+      queryClient.setQueryData<Zone[]>(["zones", target.account], (current) =>
+        current
+          ? current.filter(
+              (zone) =>
+                !(
+                  zone.id === target.zone_id || zone.name === target.name
+                ),
+            )
+          : current,
+      );
+      queryClient.setQueryData<ApiZoneDirectorySnapshot>(
+        ZONE_DIRECTORY_KEY,
+        (current) => {
+          if (!current) return current;
+          const items = current.items.filter(
+            (item) =>
+              !(
+                item.account === target.account &&
+                (item.id === target.zone_id || item.name === target.name)
+              ),
+          );
+          if (items.length === current.items.length) return current;
+          return {
+            ...current,
+            total: items.length,
+            items,
+            accounts: current.accounts.map((row) => {
+              if (row.account !== target.account) return row;
+              const dec = (value: number) => Math.max(0, value - 1);
+              return {
+                ...row,
+                zone_count: dec(row.zone_count),
+                active_count:
+                  target.status === "active"
+                    ? dec(row.active_count)
+                    : row.active_count,
+                pending_count:
+                  target.status === "pending"
+                    ? dec(row.pending_count)
+                    : row.pending_count,
+                moved_count:
+                  target.status === "moved"
+                    ? dec(row.moved_count)
+                    : row.moved_count,
+              };
+            }),
+          };
+        },
+      );
+      setExiting((current) => {
+        if (!current.has(key)) return current;
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
+    }, ZONE_EXIT_MS);
+    removalTimersRef.current.set(key, timer);
+  }
+
+  async function copyNameservers(zone: DirectoryZone) {
     const nameservers = zone.nameservers ?? [];
     if (!nameservers.length) {
       onNotify("该域名还没有 nameserver 信息");
@@ -433,12 +837,19 @@ export default function ZonesPage({
     );
   }
 
-  async function triggerActivation(zone: Zone) {
-    if (activating) return;
-    setActivating(zone.name);
+  async function triggerActivation(zone: DirectoryZone) {
+    if (activating || batchBusy) return;
+    const key = selectionKeyFor(zone, allScope);
+    setActivating(key);
     try {
-      await activation.mutateAsync({ account, zone: zone.name });
+      await requestZoneActivation({
+        account: zone.account,
+        zone: zone.name,
+      });
       onNotify(`已请求催激活：${zone.name}`);
+      void queryClient.invalidateQueries({
+        queryKey: ["zones", zone.account],
+      });
     } catch (error) {
       onNotify("催激活失败：" + messageOf(error));
     } finally {
@@ -447,94 +858,40 @@ export default function ZonesPage({
   }
 
   async function exportZones() {
-    if (!account) return;
+    if (!hasScopeReady) return;
     try {
-      await downloadZoneCsv(account);
-      onNotify("已导出 zone CSV");
+      if (allScope) {
+        const meta = await downloadDirectoryCsv({ filter, status });
+        if (meta.missing > 0) {
+          onNotify(
+            `已导出 ${meta.covered} 个账号的域名 CSV，${meta.missing} 个账号未同步`,
+          );
+        } else if (meta.stale > 0) {
+          onNotify(
+            `已导出 ${meta.covered} 个账号的域名 CSV，${meta.stale} 个账号使用上次缓存`,
+          );
+        } else {
+          onNotify(`已导出 ${meta.covered} 个账号的域名 CSV`);
+        }
+      } else {
+        await downloadZoneCsv(scope);
+        onNotify("已导出 zone CSV");
+      }
     } catch (error) {
       onNotify("导出失败：" + messageOf(error));
     }
   }
 
-  function changeSort(key: SortKey) {
-    const next = sortKey !== key ? key : sortDesc ? key : `-${key}`;
-    setSort(next);
-  }
-
-  function toggleZone(name: string) {
-    commitSelection((current) => {
-      const next = new Set(current);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
-      return next;
-    });
-  }
-
-  function toggleAll(items: Zone[]) {
-    commitSelection((current) => {
-      const next = new Set(current);
-      const all =
-        items.length > 0 && items.every((item) => current.has(item.name));
-      if (all) items.forEach((item) => next.delete(item.name));
-      else items.forEach((item) => next.add(item.name));
-      return next;
-    });
-  }
-
-  function clearSelection() {
-    commitSelection((current) => (current.size ? new Set() : current));
-  }
-
-  function openRemoveDialog() {
-    if (!selectedZones.length) return;
-    setRemoveTargets(selectedZones.slice());
-  }
-
-  function closeRemoveDialog(changed: boolean) {
-    setRemoveTargets(null);
-    if (changed) void zonesQuery.refetch();
-  }
-
-  const handleMovedZonesChanged = useCallback(
-    (affected: string[]) => {
-      for (const name of affected) {
-        void queryClient.invalidateQueries({ queryKey: ["zones", name] });
-      }
-    },
-    [queryClient],
-  );
-
-  function markZoneRemoved(zoneName: string) {
-    commitSelection((current) => {
-      if (!current.has(zoneName)) return current;
-      const next = new Set(current);
-      next.delete(zoneName);
-      return next;
-    });
-    setExiting((current) => {
-      if (current.has(zoneName)) return current;
-      const next = new Set(current);
-      next.add(zoneName);
-      return next;
-    });
-    const existing = removalTimersRef.current.get(zoneName);
-    if (existing) window.clearTimeout(existing);
-    const targetAccount = account;
-    const timer = window.setTimeout(() => {
-      removalTimersRef.current.delete(zoneName);
-      queryClient.setQueryData<Zone[]>(["zones", targetAccount], (current) =>
-        current
-          ? current.filter((zone) => zone.name !== zoneName)
-          : current,
-      );
-      setExiting((current) => {
-        if (!current.has(zoneName)) return current;
-        const next = new Set(current);
-        next.delete(zoneName);
-        return next;
+  async function refreshScope() {
+    if (!hasScopeReady || refreshing) return;
+    try {
+      await startSync.mutateAsync({
+        accounts: allScope ? [] : [scope],
+        stale_only: false,
       });
-    }, ZONE_EXIT_MS);
-    removalTimersRef.current.set(zoneName, timer);
+    } catch (error) {
+      onNotify("同步失败：" + messageOf(error));
+    }
   }
 
   async function copySelectedNameservers() {
@@ -547,7 +904,8 @@ export default function ZonesPage({
         empty += 1;
         continue;
       }
-      lines.push(`${zone.name}: ${nameservers.join(" ")}`);
+      const label = allScope ? `${zone.account}/${zone.name}` : zone.name;
+      lines.push(`${label}: ${nameservers.join(" ")}`);
     }
     if (!lines.length) {
       onNotify("所选域名还没有 nameserver 信息");
@@ -567,11 +925,14 @@ export default function ZonesPage({
 
   function exportSelected() {
     if (!selectedZones.length) return;
+    const filename = allScope
+      ? `zones_selected_all_${timestamp()}.csv`
+      : `zones_selected_${scope}_${timestamp()}.csv`;
     downloadCsv(
-      `zones_selected_${account}_${timestamp()}.csv`,
-      ["account", "name", "status", "id", "nameservers"],
+      filename,
+      ["account", "name", "status", "zone_id", "nameservers"],
       selectedZones.map((zone) => [
-        account,
+        zone.account,
         zone.name,
         zone.status,
         zone.id,
@@ -581,41 +942,64 @@ export default function ZonesPage({
     onNotify(`已导出所选 ${selectedZones.length} 个域名 CSV`);
   }
 
-  async function runBatchActivation() {
-    if (batchActivation || activationTargets.length === 0) return;
-    const targets = activationTargets.slice();
+  async function runBatchActivation(targetsArg?: DirectoryZone[]) {
+    const targets = (targetsArg ?? activationTargets).slice();
+    if (batchActivation || targets.length === 0) return;
     const controller = new AbortController();
     activationAbortRef.current = controller;
     setBatchActivation({ done: 0, total: targets.length });
-    const failed: Array<{ name: string; message: string }> = [];
+    setBatchFailed([]);
+    const failed: Array<{ zone: DirectoryZone; message: string }> = [];
     let succeeded = 0;
+    let settled = 0;
+    let cursor = 0;
+    const affected = new Set<string>();
     try {
-      for (let index = 0; index < targets.length; index += 1) {
-        const zone = targets[index];
-        try {
-          await requestZoneActivation(
-            { account, zone: zone.name },
-            controller.signal,
-          );
-          succeeded += 1;
-        } catch (error) {
-          if (controller.signal.aborted) break;
-          failed.push({ name: zone.name, message: messageOf(error) });
+      async function worker() {
+        while (!controller.signal.aborted) {
+          const index = cursor;
+          cursor += 1;
+          if (index >= targets.length) return;
+          const zone = targets[index];
+          affected.add(zone.account);
+          try {
+            await requestZoneActivation(
+              { account: zone.account, zone: zone.name },
+              controller.signal,
+            );
+            succeeded += 1;
+          } catch (error) {
+            if (controller.signal.aborted) return;
+            failed.push({ zone, message: messageOf(error) });
+          }
+          if (controller.signal.aborted) return;
+          settled += 1;
+          setBatchActivation({ done: settled, total: targets.length });
         }
-        if (controller.signal.aborted) break;
-        setBatchActivation({ done: index + 1, total: targets.length });
       }
+      await Promise.all(
+        Array.from(
+          { length: Math.min(ACTIVATION_CONCURRENCY, targets.length) },
+          () => worker(),
+        ),
+      );
     } finally {
       if (activationAbortRef.current === controller) {
         activationAbortRef.current = null;
       }
       if (!controller.signal.aborted) {
         setBatchActivation(null);
-        void queryClient.invalidateQueries({ queryKey: ["zones", account] });
+        setBatchFailed(failed.map((item) => item.zone));
+        for (const name of affected) {
+          void queryClient.invalidateQueries({ queryKey: ["zones", name] });
+        }
         if (failed.length) {
           const detail = failed
             .slice(0, 2)
-            .map((item) => `${item.name}（${item.message}）`)
+            .map(
+              (item) =>
+                `${item.zone.name}（${item.message}）`,
+            )
             .join("、");
           onNotify(
             `已催激活 ${succeeded} 个，失败 ${failed.length} 个：${detail}${failed.length > 2 ? " 等" : ""}`,
@@ -627,7 +1011,7 @@ export default function ZonesPage({
     }
   }
 
-  function nameservers(zone: Zone) {
+  function nameservers(zone: DirectoryZone) {
     if (!zone.nameservers?.length) {
       return <span className="zone-muted">—</span>;
     }
@@ -643,13 +1027,14 @@ export default function ZonesPage({
     );
   }
 
-  function actions(zone: Zone) {
+  function actions(zone: DirectoryZone) {
+    const key = selectionKeyFor(zone, allScope);
     return (
       <div className="zone-actions">
         <button
           type="button"
           className="table-action"
-          onClick={() => onOpenZone(account, zone.name)}
+          onClick={() => onOpenZone(zone.account, zone.name)}
         >
           <ArrowUpRight size={13} aria-hidden="true" />
           打开
@@ -668,9 +1053,9 @@ export default function ZonesPage({
             type="button"
             className="table-action"
             onClick={() => void triggerActivation(zone)}
-            disabled={activating === zone.name || batchBusy}
+            disabled={activating === key || batchBusy}
           >
-            {activating === zone.name ? (
+            {activating === key ? (
               <Loader2 size={13} className="spin" aria-hidden="true" />
             ) : (
               <ShieldCheck size={13} aria-hidden="true" />
@@ -682,6 +1067,11 @@ export default function ZonesPage({
     );
   }
 
+  const contextLoadingText =
+    directoryInitialLoading && hasScopeReady
+      ? "正在读取账号域名…"
+      : "";
+
   return (
     <div className="zones-page" data-zones-page>
       <header className="page-head zones-head">
@@ -689,7 +1079,7 @@ export default function ZonesPage({
           <div className="eyebrow">DOMAINS</div>
           <h1>域名管理</h1>
           <p className="page-sub">
-            管理 Cloudflare 账号下的 zone；这里只创建域名，不写 DNS 记录，也不修改注册商 NS。
+            统一查看全部账号或单个账号的 zone；这里只创建域名，不写 DNS 记录，也不修改注册商 NS。
           </p>
         </div>
         <div className="page-actions">
@@ -707,8 +1097,12 @@ export default function ZonesPage({
             type="button"
             className="button"
             onClick={() => void exportZones()}
-            disabled={!account}
-            title="导出该账号全部域名与 nameservers"
+            disabled={!hasScopeReady || directoryInitialLoading}
+            title={
+              allScope
+                ? "导出全部已缓存账号的域名 CSV"
+                : "导出该账号全部域名与 nameservers"
+            }
           >
             <Download size={15} aria-hidden="true" />
             导出 CSV
@@ -716,15 +1110,15 @@ export default function ZonesPage({
           <button
             type="button"
             className="button"
-            onClick={() => void zonesQuery.refetch()}
-            disabled={!account || refreshing}
+            onClick={() => void refreshScope()}
+            disabled={!hasScopeReady || refreshing}
           >
             <RefreshCw
               size={15}
               aria-hidden="true"
               className={refreshing ? "spin" : undefined}
             />
-            {refreshing ? "刷新中" : "刷新"}
+            {refreshing ? "刷新中…" : "刷新"}
           </button>
           <button
             type="button"
@@ -740,15 +1134,34 @@ export default function ZonesPage({
 
       <div className="context-strip zones-context">
         <Globe2 size={14} aria-hidden="true" />
-        <strong className="context-zone">{account || "未选择账号"}</strong>
+        <strong className="context-zone">{scopeLabel}</strong>
         {zonesInitialLoading ? (
-          <span className="context-meta">正在读取账号域名…</span>
+          <span className="context-meta">{contextLoadingText || "正在读取账号域名…"}</span>
         ) : (
           <>
-            <span className="context-meta">{zones.length} 个域名</span>
+            <span className="context-meta">{zoneItems.length} 个域名</span>
             {pending > 0 && (
               <span className="status-badge pending">{pending} 待激活</span>
             )}
+            {moved > 0 && (
+              <span className="status-badge moved">{moved} 待迁移</span>
+            )}
+            {allScope && scopeAccountRows.length > 0 && (
+              <span className="context-meta">
+                {cachedCount}/{scopeAccountRows.length} 个账号已缓存
+              </span>
+            )}
+            {missingCount > 0 ? (
+              <span className="context-meta">{missingCount} 个账号未同步</span>
+            ) : staleCount > 0 ? (
+              <span className="context-meta">
+                缓存于 {formatCacheTime(lastSyncAt ?? "")}，{staleCount} 个账号待更新
+              </span>
+            ) : lastSyncAt ? (
+              <span className="context-meta">
+                缓存于 {formatCacheTime(lastSyncAt)}
+              </span>
+            ) : null}
           </>
         )}
         <span className="strip-spacer" />
@@ -764,35 +1177,45 @@ export default function ZonesPage({
             <>
               <Loader2 size={12} className="spin" aria-hidden="true" /> 刷新中…
             </>
-          ) : account ? (
-            `已加载 ${zones.length} 个`
+          ) : hasScopeReady ? (
+            `已加载 ${zoneItems.length} 个`
           ) : (
             "未选择账号"
           )}
         </span>
       </div>
 
+      <ZoneDirectorySyncPanel
+        scope={allScope ? ALL_ACCOUNTS : scope}
+        accounts={accounts}
+        onNotify={onNotify}
+      />
+
       <section
         className="panel wide zones-panel"
-        aria-busy={zonesInitialLoading || refreshingWithData || undefined}
+        aria-busy={
+          zonesInitialLoading || refreshingWithData || undefined
+        }
       >
         <div className="zones-toolbar">
           <label className="field zones-account">
-            <span className="field-label">账号</span>
+            <span className="field-label">账号范围</span>
             <select
-              value={account}
-              onChange={(event) => onAccount(event.target.value)}
+              value={scope}
+              onChange={(event) => setScope(event.target.value)}
               disabled={accountsQuery.isPending || accounts.length === 0}
-              aria-label="账号"
+              aria-label="账号范围"
             >
               {accountsQuery.isPending ? (
-                <option value="">正在读取账号…</option>
+                <option value={ALL_ACCOUNTS}>正在读取账号…</option>
               ) : accountsQuery.isError ? (
-                <option value="">账号读取失败</option>
+                <option value={ALL_ACCOUNTS}>账号读取失败</option>
               ) : accounts.length === 0 ? (
-                <option value="">无可用账号</option>
+                <option value={ALL_ACCOUNTS}>无可用账号</option>
               ) : (
-                <option value="">选择账号</option>
+                <option value={ALL_ACCOUNTS}>
+                  全部账号（{accounts.length} 个）
+                </option>
               )}
               {accounts.map((item) => (
                 <option key={item.name} value={item.name}>
@@ -814,7 +1237,7 @@ export default function ZonesPage({
                 aria-label="过滤域名"
                 autoComplete="off"
                 spellCheck={false}
-                disabled={!account || zonesInitialLoading}
+                disabled={!hasScopeReady || zonesInitialLoading}
               />
             </span>
           </label>
@@ -824,7 +1247,7 @@ export default function ZonesPage({
               value={status}
               onChange={(event) => setStatus(event.target.value)}
               aria-label="状态筛选"
-              disabled={!account || zonesInitialLoading}
+              disabled={!hasScopeReady || zonesInitialLoading}
             >
               <option value="all">全部状态</option>
               <option value="active">已激活</option>
@@ -838,10 +1261,10 @@ export default function ZonesPage({
               value={sortKey ? rawSort : ""}
               onChange={(event) => setSort(event.target.value)}
               aria-label="排序"
-              disabled={!account || zonesInitialLoading}
+              disabled={!hasScopeReady || zonesInitialLoading}
             >
-              {SORT_OPTIONS.map((option) => (
-                <option key={option.value || "default"} value={option.value}>
+              {sortOptions.map((option) => (
+                <option key={option.value} value={option.value}>
                   {option.label}
                 </option>
               ))}
@@ -853,50 +1276,71 @@ export default function ZonesPage({
               className="button ghost sort-reset"
               onClick={() => setSort("")}
             >
-              <RotateCcw size={14} aria-hidden="true" /> 重置排序
+              <RotateCcw size={14} aria-hidden="true" />
+              重置排序
             </button>
           )}
           <span className="zones-toolbar-spacer" />
           <span className="zones-count">
-            {!account
+            {!hasScopeReady
               ? "未选择账号"
               : zonesInitialLoading
                 ? "读取中…"
-                : `显示 ${filtered.length}/${zones.length}`}
+                : `显示 ${filtered.length}/${zoneItems.length}`}
           </span>
         </div>
 
-        {!account ? (
+        {!hasScopeReady && !directoryInitialLoading ? (
           <div className="empty-state">
-            <p className="empty-title">先选择账号</p>
-            <p className="empty-copy">选择账号后即可查看和管理域名。</p>
+            <p className="empty-title">暂无可用账号</p>
+            <p className="empty-copy">请先在配置中添加 Cloudflare 账号。</p>
           </div>
         ) : zonesInitialLoading ? (
-          <ZonesLoadingSkeleton />
-        ) : zonesQuery.isError && zones.length === 0 ? (
+          <ZonesLoadingSkeleton showAccount={allScope} />
+        ) : zonesError ? (
           <div className="empty-state">
-            <p className="empty-title">域名读取失败</p>
+            <p className="empty-title">域名目录读取失败</p>
             <p className="empty-copy">{zonesErrorText}</p>
             <button
               type="button"
               className="button ghost"
-              onClick={() => void zonesQuery.refetch()}
-              disabled={refreshing}
+              onClick={() => void directoryQuery.refetch()}
+              disabled={directoryQuery.isFetching}
             >
-              {refreshing ? (
+              {directoryQuery.isFetching ? (
                 <Loader2 size={14} className="spin" aria-hidden="true" />
               ) : (
                 <RefreshCw size={15} aria-hidden="true" />
               )}
-              {refreshing ? "重试中…" : "重试"}
+              {directoryQuery.isFetching ? "重试中…" : "重试"}
             </button>
           </div>
-        ) : zones.length === 0 ? (
+        ) : zoneItems.length === 0 && syncFailed ? (
+          <div className="empty-state">
+            <p className="empty-title">域名同步失败</p>
+            <p className="empty-copy">
+              {sync?.error || "账号读取失败，请查看上方同步面板后重试。"}
+            </p>
+            <button
+              type="button"
+              className="button primary"
+              onClick={() => void refreshScope()}
+              disabled={refreshing}
+            >
+              <RefreshCw size={15} aria-hidden="true" />
+              重新同步
+            </button>
+          </div>
+        ) : zoneItems.length === 0 ? (
           <div className="empty-state">
             <Globe2 size={26} aria-hidden="true" />
-            <p className="empty-title">该账号还没有域名</p>
+            <p className="empty-title">
+              {allScope ? "全部账号暂无域名" : "该账号还没有域名"}
+            </p>
             <p className="empty-copy">
-              添加第一个域名后，回到 DNS 记录页即可管理解析。
+              {allScope
+                ? "同步完成后仍未发现域名，可添加第一个域名后回到 DNS 记录页管理解析。"
+                : "添加第一个域名后，回到 DNS 记录页即可管理解析。"}
             </p>
             <button
               type="button"
@@ -910,29 +1354,29 @@ export default function ZonesPage({
           <div className="empty-state">
             <p className="empty-title">没有匹配域名</p>
             <p className="empty-copy">调整搜索关键字或状态筛选。</p>
-            {zonesQuery.isError && (
+            {directoryQuery.isError && (
               <button
                 type="button"
                 className="button ghost"
-                onClick={() => void zonesQuery.refetch()}
-                disabled={refreshing}
+                onClick={() => void directoryQuery.refetch()}
+                disabled={directoryQuery.isFetching}
               >
-                {refreshing ? "重试中…" : "重试刷新"}
+                {directoryQuery.isFetching ? "重试中…" : "重试刷新"}
               </button>
             )}
           </div>
         ) : (
           <>
-            {zonesQuery.isError && (
+            {directoryQuery.isError && (
               <div className="error-inline zones-error-inline" role="alert">
                 <span>刷新失败，显示上次结果：{zonesErrorText}</span>
                 <button
                   type="button"
                   className="link-button"
-                  onClick={() => void zonesQuery.refetch()}
-                  disabled={refreshing}
+                  onClick={() => void directoryQuery.refetch()}
+                  disabled={directoryQuery.isFetching}
                 >
-                  {refreshing ? "重试中…" : "重试"}
+                  {directoryQuery.isFetching ? "重试中…" : "重试"}
                 </button>
               </div>
             )}
@@ -952,123 +1396,218 @@ export default function ZonesPage({
                 </caption>
                 <colgroup>
                   <col style={{ width: CHECK_W }} />
-                  {COLUMN_SPECS.map((spec) => (
+                  {columns.map((spec) => (
                     <col
                       key={spec.id}
                       ref={colw.colRef(spec.id)}
-                      style={{ width: colw.widths[spec.id] }}
+                      style={{
+                        width: colw.widths[spec.id] ?? spec.def,
+                      }}
                     />
                   ))}
                   <col />
                   <col style={{ width: ACTION_W }} />
                 </colgroup>
                 <ZonesTableHead
+                  columns={columns}
                   allSelected={allSelected}
                   partiallySelected={partiallySelected}
                   disabled={batchBusy}
-                  onToggleAll={() => toggleAll(filtered)}
+                  onToggleAll={() => toggleAll(pagedZones)}
                   sort={sort}
                   onSort={changeSort}
                   colw={colw}
                 />
                 <tbody>
-                  {filtered.map((zone) => (
-                    <tr
-                      key={zone.id || zone.name}
-                      className={[
-                        selected.has(zone.name) ? "selected" : "",
-                        exiting.has(zone.name) ? "zone-row-exit" : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" ")}
-                      data-zone-row={zone.name}
-                    >
-                      <td className="check-cell">
-                        <label className="checkbox-hit">
-                          <input
-                            type="checkbox"
-                            checked={selected.has(zone.name)}
-                            disabled={batchBusy}
-                            onChange={() => toggleZone(zone.name)}
-                            aria-label={`选择 ${zone.name}`}
-                          />
-                        </label>
-                      </td>
-                      <td>
-                        <span className="zone-domain-name" title={zone.name}>
-                          {zone.name}
-                        </span>
-                      </td>
-                      <td>
-                        <span
-                          className={`status-badge ${zone.status}`}
-                          title={zone.status}
-                        >
-                          {zoneListStatusLabel(zone.status)}
-                        </span>
-                      </td>
-                      <td>
-                        <code
-                          className="zone-id"
-                          title={zone.id || undefined}
-                        >
-                          {zone.id || "—"}
-                        </code>
-                      </td>
-                      <td className="zone-ns-cell">{nameservers(zone)}</td>
-                      <td className="filler-cell" aria-hidden="true" />
-                      <td className="sticky-action">{actions(zone)}</td>
-                    </tr>
-                  ))}
+                  {pagedZones.map((zone) => {
+                    const key = selectionKeyFor(zone, allScope);
+                    const selectedRow = selected.has(key);
+                    return (
+                      <tr
+                        key={`${zone.account}:${zone.id || zone.name}`}
+                        className={[
+                          selectedRow ? "selected" : "",
+                          exiting.has(key) ? "zone-row-exit" : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" ")}
+                        data-zone-row={zone.name}
+                        data-zone-account={zone.account}
+                        data-zone-id={zone.id}
+                      >
+                        <td className="check-cell">
+                          <label className="checkbox-hit">
+                            <input
+                              type="checkbox"
+                              checked={selectedRow}
+                              disabled={batchBusy}
+                              onChange={() => toggleZone(zone)}
+                              aria-label={`选择 ${zone.account} / ${zone.name}`}
+                            />
+                          </label>
+                        </td>
+                        <td>
+                          <span
+                            className="zone-domain-name"
+                            title={zone.name}
+                          >
+                            {zone.name}
+                          </span>
+                        </td>
+                        {allScope && (
+                          <td>
+                            <span
+                              className="zone-account-name"
+                              title={zone.account}
+                            >
+                              {zone.account}
+                            </span>
+                          </td>
+                        )}
+                        <td>
+                          <span
+                            className={`status-badge ${zone.status}`}
+                            title={zone.status}
+                          >
+                            {zoneListStatusLabel(zone.status)}
+                          </span>
+                        </td>
+                        <td>
+                          <code
+                            className="zone-id"
+                            title={zone.id || undefined}
+                          >
+                            {zone.id || "—"}
+                          </code>
+                        </td>
+                        <td className="zone-ns-cell">
+                          {nameservers(zone)}
+                        </td>
+                        <td className="filler-cell" aria-hidden="true" />
+                        <td className="sticky-action">{actions(zone)}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
 
             <div className="zone-cards">
-              {filtered.map((zone) => (
-                <article
-                  className={[
-                    "zone-card",
-                    selected.has(zone.name) ? "selected" : "",
-                    exiting.has(zone.name) ? "zone-card-exit" : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
-                  key={zone.id || zone.name}
-                  data-zone-card={zone.name}
-                >
-                  <div className="zone-card-head">
-                    <label className="checkbox-hit">
-                      <input
-                        type="checkbox"
-                        checked={selected.has(zone.name)}
-                        disabled={batchBusy}
-                        onChange={() => toggleZone(zone.name)}
-                        aria-label={`选择 ${zone.name}`}
-                      />
-                    </label>
-                    <span className="zone-domain-name" title={zone.name}>
-                      {zone.name}
-                    </span>
-                    <span
-                      className={`status-badge ${zone.status}`}
-                      title={zone.status}
-                    >
-                      {zoneListStatusLabel(zone.status)}
-                    </span>
-                  </div>
-                  <div className="zone-card-meta">
-                    <span>Zone ID</span>
-                    <code className="zone-id">{zone.id || "—"}</code>
-                  </div>
-                  <div className="zone-card-ns">
-                    <span className="zone-card-label">Nameservers</span>
-                    {nameservers(zone)}
-                  </div>
-                  {actions(zone)}
-                </article>
-              ))}
+              {pagedZones.map((zone) => {
+                const key = selectionKeyFor(zone, allScope);
+                const selectedRow = selected.has(key);
+                return (
+                  <article
+                    className={[
+                      "zone-card",
+                      selectedRow ? "selected" : "",
+                      exiting.has(key) ? "zone-card-exit" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    key={`${zone.account}:${zone.id || zone.name}`}
+                    data-zone-card={zone.name}
+                    data-zone-account={zone.account}
+                    data-zone-id={zone.id}
+                  >
+                    <div className="zone-card-head">
+                      <label className="checkbox-hit">
+                        <input
+                          type="checkbox"
+                          checked={selectedRow}
+                          disabled={batchBusy}
+                          onChange={() => toggleZone(zone)}
+                          aria-label={`选择 ${zone.account} / ${zone.name}`}
+                        />
+                      </label>
+                      <span
+                        className="zone-domain-name"
+                        title={zone.name}
+                      >
+                        {zone.name}
+                      </span>
+                      <span
+                        className={`status-badge ${zone.status}`}
+                        title={zone.status}
+                      >
+                        {zoneListStatusLabel(zone.status)}
+                      </span>
+                    </div>
+                    {allScope && (
+                      <div className="zone-card-meta">
+                        <span>账号</span>
+                        <span className="zone-account-name">
+                          {zone.account}
+                        </span>
+                      </div>
+                    )}
+                    <div className="zone-card-meta">
+                      <span>Zone ID</span>
+                      <code className="zone-id">{zone.id || "—"}</code>
+                    </div>
+                    <div className="zone-card-ns">
+                      <span className="zone-card-label">Nameservers</span>
+                      {nameservers(zone)}
+                    </div>
+                    {actions(zone)}
+                  </article>
+                );
+              })}
             </div>
+
+            {allScope && (
+              <footer className="records-footer zones-pagination">
+                <span>
+                  {filtered.length === 0
+                    ? "共 0 条"
+                    : `第 ${pageStart}–${pageEnd} 条，共 ${filtered.length} 条`}{" "}
+                  · 全部账号
+                </span>
+                <span className="zones-pagination-controls">
+                  <label className="zones-page-size">
+                    每页
+                    <select
+                      value={perPage}
+                      onChange={(event) =>
+                        setPerPage(Number(event.target.value))
+                      }
+                      aria-label="每页条数"
+                    >
+                      {PAGE_SIZES.map((size) => (
+                        <option key={size} value={size}>
+                          {size}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <span className="pager" aria-label="分页">
+                    <button
+                      type="button"
+                      className="button ghost"
+                      onClick={() => setPage((current) => Math.max(1, current - 1))}
+                      disabled={page <= 1}
+                    >
+                      <ChevronLeft size={14} aria-hidden="true" />
+                      上一页
+                    </button>
+                    <span className="page-indicator">
+                      {page} / {pageCount}
+                    </span>
+                    <button
+                      type="button"
+                      className="button ghost"
+                      onClick={() =>
+                        setPage((current) => Math.min(pageCount, current + 1))
+                      }
+                      disabled={page >= pageCount}
+                    >
+                      下一页
+                      <ChevronRight size={14} aria-hidden="true" />
+                    </button>
+                  </span>
+                </span>
+              </footer>
+            )}
           </>
         )}
       </section>
@@ -1080,7 +1619,7 @@ export default function ZonesPage({
           aria-label="域名批量操作"
           aria-busy={batchBusy || undefined}
         >
-          <span className="bulk-count">已选 {selectedZones.length} 个域名</span>
+          <span className="bulk-count">{selectedCountLabel}</span>
           <span className="bulk-divider" />
           <button
             type="button"
@@ -1121,6 +1660,16 @@ export default function ZonesPage({
           {!batchBusy && activationTargets.length === 0 && (
             <span className="bulk-hint">所选域名无需催激活</span>
           )}
+          {!batchBusy && batchFailed.length > 0 && (
+            <button
+              type="button"
+              className="button ghost"
+              onClick={() => void runBatchActivation(batchFailed)}
+            >
+              <RotateCcw size={15} aria-hidden="true" />
+              重试失败项（{batchFailed.length}）
+            </button>
+          )}
           <button
             type="button"
             className="button ghost danger-text"
@@ -1144,8 +1693,7 @@ export default function ZonesPage({
 
       {removeTargets && (
         <RemoveZonesDialog
-          account={account}
-          zones={removeTargets}
+          targets={removeTargets}
           onClose={closeRemoveDialog}
           onRemoved={markZoneRemoved}
           onNotify={onNotify}

@@ -4,6 +4,7 @@
 表：
 - jobs_history：终态 upsert，供任务页历史查询。
 - audit_log：execute 提交与单条增删改审计。
+- zone_directory_accounts：跨账号域名目录的按账号快照与最近尝试状态。
 
 旧库迁移：缺列则 ALTER TABLE 补列，数据保留（回归 no such column: kind）。
 """
@@ -36,6 +37,16 @@ AUDIT_COLUMNS = [
     ("kind", "TEXT"),
     ("account", "TEXT"),
     ("detail", "TEXT"),
+]
+
+ZONE_DIRECTORY_COLUMNS = [
+    ("account", "TEXT PRIMARY KEY"),
+    ("config_fingerprint", "TEXT"),
+    ("zones_json", "TEXT"),
+    ("zone_count", "INTEGER"),
+    ("synced_at", "TEXT"),
+    ("last_attempt_at", "TEXT"),
+    ("last_error", "TEXT"),
 ]
 
 
@@ -130,6 +141,7 @@ def init_db(config_path: str) -> str:
             conn.execute("PRAGMA journal_mode=WAL")
             _ensure_jobs_table(conn)
             _ensure_table(conn, "audit_log", AUDIT_COLUMNS)
+            _ensure_table(conn, "zone_directory_accounts", ZONE_DIRECTORY_COLUMNS)
             conn.commit()
         finally:
             conn.close()
@@ -243,5 +255,100 @@ def count_audit() -> int:
             _ensure_table(conn, "audit_log", AUDIT_COLUMNS)
             row = conn.execute("SELECT COUNT(*) AS n FROM audit_log").fetchone()
             return int(row["n"] if row is not None else 0)
+        finally:
+            conn.close()
+
+
+def load_zone_directory_rows() -> list[dict[str, Any]]:
+    """读取全部账号目录快照行；无记录返回空列表。"""
+    _require_db()
+    with _lock:
+        conn = _connect()
+        try:
+            _ensure_table(conn, "zone_directory_accounts", ZONE_DIRECTORY_COLUMNS)
+            rows = conn.execute(
+                "SELECT account, config_fingerprint, zones_json, zone_count,"
+                " synced_at, last_attempt_at, last_error"
+                " FROM zone_directory_accounts ORDER BY account"
+            ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
+
+def upsert_zone_directory_snapshot(entry: dict[str, Any]) -> None:
+    """写入账号目录快照或最近尝试状态。
+
+    synced_at 非空表示完整快照，覆盖 zones_json/zone_count/synced_at；
+    synced_at 为空时只更新最近尝试时间与错误，保留已有成功快照。
+    """
+    _require_db()
+    with _lock:
+        conn = _connect()
+        try:
+            _ensure_table(conn, "zone_directory_accounts", ZONE_DIRECTORY_COLUMNS)
+            conn.execute(
+                "INSERT INTO zone_directory_accounts("
+                "account, config_fingerprint, zones_json, zone_count,"
+                " synced_at, last_attempt_at, last_error"
+                ") VALUES(?,?,?,?,?,?,?)"
+                " ON CONFLICT(account) DO UPDATE SET"
+                " config_fingerprint=excluded.config_fingerprint,"
+                " zones_json=CASE WHEN excluded.synced_at != ''"
+                " THEN excluded.zones_json ELSE zone_directory_accounts.zones_json END,"
+                " zone_count=CASE WHEN excluded.synced_at != ''"
+                " THEN excluded.zone_count ELSE zone_directory_accounts.zone_count END,"
+                " synced_at=CASE WHEN excluded.synced_at != ''"
+                " THEN excluded.synced_at ELSE zone_directory_accounts.synced_at END,"
+                " last_attempt_at=excluded.last_attempt_at,"
+                " last_error=excluded.last_error",
+                (
+                    str(entry.get("account", "")),
+                    str(entry.get("config_fingerprint", "")),
+                    str(entry.get("zones_json", "[]")),
+                    int(entry.get("zone_count", 0) or 0),
+                    str(entry.get("synced_at", "")),
+                    str(entry.get("last_attempt_at", "")),
+                    str(entry.get("last_error", "")),
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def delete_zone_directory_account(account: str) -> None:
+    """删除单个账号的目录快照行。"""
+    _require_db()
+    with _lock:
+        conn = _connect()
+        try:
+            _ensure_table(conn, "zone_directory_accounts", ZONE_DIRECTORY_COLUMNS)
+            conn.execute(
+                "DELETE FROM zone_directory_accounts WHERE account=?",
+                (str(account),),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def delete_zone_directory_accounts_except(accounts: list[str]) -> None:
+    """删除不在保留列表中的账号目录快照行。"""
+    _require_db()
+    keep = [str(name) for name in accounts]
+    with _lock:
+        conn = _connect()
+        try:
+            _ensure_table(conn, "zone_directory_accounts", ZONE_DIRECTORY_COLUMNS)
+            if not keep:
+                conn.execute("DELETE FROM zone_directory_accounts")
+            else:
+                placeholders = ",".join("?" for _ in keep)
+                conn.execute(
+                    f"DELETE FROM zone_directory_accounts WHERE account NOT IN ({placeholders})",
+                    keep,
+                )
+            conn.commit()
         finally:
             conn.close()

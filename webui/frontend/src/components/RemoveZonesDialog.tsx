@@ -8,7 +8,6 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { Zone } from "../types";
 import { requestZoneDelete } from "../api/hooks";
 import { apiErrorText } from "../shared/errors";
 import { useDialogFocus } from "../shared/useDialogFocus";
@@ -16,33 +15,43 @@ import { zoneListStatusLabel } from "../shared/zoneStatus";
 
 const REMOVE_CONCURRENCY = 4;
 
+export type RemoveZoneTarget = {
+  account: string;
+  name: string;
+  status: string;
+  zone_id: string;
+};
+
 type RemoveStatus = "queued" | "running" | "removed" | "error";
 
-type RemoveItem = {
-  name: string;
+type RemoveItem = RemoveZoneTarget & {
+  key: string;
   status: RemoveStatus;
   message: string;
 };
 
 type RemovePhase = "confirm" | "running" | "done";
 
+function targetKey(target: RemoveZoneTarget): string {
+  return `${target.account}\u0000${target.zone_id || target.name}`;
+}
+
 export default function RemoveZonesDialog({
-  account,
-  zones,
+  targets,
   onClose,
   onRemoved,
   onNotify,
 }: {
-  account: string;
-  zones: Zone[];
+  targets: RemoveZoneTarget[];
   onClose: (changed: boolean) => void;
-  onRemoved: (zoneName: string) => void;
+  onRemoved: (target: RemoveZoneTarget) => void;
   onNotify: (message: string) => void;
 }) {
   const [phase, setPhase] = useState<RemovePhase>("confirm");
   const [items, setItems] = useState<RemoveItem[]>(() =>
-    zones.map((zone) => ({
-      name: zone.name,
+    targets.map((target) => ({
+      ...target,
+      key: targetKey(target),
       status: "queued" as RemoveStatus,
       message: "",
     })),
@@ -63,6 +72,9 @@ export default function RemoveZonesDialog({
   const failedCount = failedItems.length;
   const runningCount = items.filter((item) => item.status === "running").length;
   const queuedCount = items.filter((item) => item.status === "queued").length;
+  const accountCount = new Set(targets.map((item) => item.account)).size;
+  const singleAccount = accountCount <= 1;
+  const singleAccountName = targets[0]?.account ?? "";
   const progressPercent =
     runProgress.total > 0
       ? Math.min(100, Math.round((runProgress.done / runProgress.total) * 100))
@@ -90,28 +102,30 @@ export default function RemoveZonesDialog({
     target.focus();
   }, [phase, dialogRef]);
 
-  function updateItem(name: string, patch: Partial<RemoveItem>) {
+  function updateItem(key: string, patch: Partial<RemoveItem>) {
     setItems((current) =>
-      current.map((item) => (item.name === name ? { ...item, ...patch } : item)),
+      current.map((item) => (item.key === key ? { ...item, ...patch } : item)),
     );
   }
 
-  async function runRemove(targetNames: string[]) {
-    if (busyRef.current || targetNames.length === 0) return;
+  async function runRemove(targetKeys: string[]) {
+    if (busyRef.current || targetKeys.length === 0) return;
+    const targetItems = items.filter((item) => targetKeys.includes(item.key));
+    if (targetItems.length === 0) return;
     busyRef.current = true;
     setPhase("running");
     const controller = new AbortController();
     abortRef.current = controller;
-    const targetSet = new Set(targetNames);
+    const targetSet = new Set(targetKeys);
     setItems((current) =>
       current.map((item) =>
-        targetSet.has(item.name)
+        targetSet.has(item.key)
           ? { ...item, status: "queued", message: "" }
           : item,
       ),
     );
-    const concurrency = Math.min(REMOVE_CONCURRENCY, targetNames.length);
-    setRunProgress({ done: 0, total: targetNames.length, concurrency });
+    const concurrency = Math.min(REMOVE_CONCURRENCY, targetItems.length);
+    setRunProgress({ done: 0, total: targetItems.length, concurrency });
     let succeeded = 0;
     let failed = 0;
     let settled = 0;
@@ -121,20 +135,35 @@ export default function RemoveZonesDialog({
       while (!controller.signal.aborted) {
         const index = cursor;
         cursor += 1;
-        if (index >= targetNames.length) return;
-        const name = targetNames[index];
-        updateItem(name, { status: "running", message: "" });
+        if (index >= targetItems.length) return;
+        const target = targetItems[index];
+        updateItem(target.key, { status: "running", message: "" });
         try {
-          await requestZoneDelete({ account, zone: name }, controller.signal);
+          await requestZoneDelete(
+            {
+              account: target.account,
+              zone: target.name,
+              zone_id: target.zone_id,
+            },
+            controller.signal,
+          );
           if (controller.signal.aborted) return;
           succeeded += 1;
           removedRef.current = true;
-          updateItem(name, { status: "removed", message: "" });
-          onRemoved(name);
+          updateItem(target.key, { status: "removed", message: "" });
+          onRemoved({
+            account: target.account,
+            name: target.name,
+            status: target.status,
+            zone_id: target.zone_id,
+          });
         } catch (error) {
           if (controller.signal.aborted) return;
           failed += 1;
-          updateItem(name, { status: "error", message: apiErrorText(error) });
+          updateItem(target.key, {
+            status: "error",
+            message: apiErrorText(error),
+          });
         }
         settled += 1;
         setRunProgress((current) => ({ ...current, done: settled }));
@@ -193,9 +222,13 @@ export default function RemoveZonesDialog({
       >
         <header className="modal-head">
           <div className="modal-head-copy">
-            <h2 id="remove-zones-title">从账号移除域名</h2>
+            <h2 id="remove-zones-title">
+              {singleAccount ? "从账号移除域名" : "跨账号移除域名"}
+            </h2>
             <p className="modal-subtitle">
-              {account} · 永久删除 Cloudflare zone，不可恢复
+              {singleAccount
+                ? `${singleAccountName} · 永久删除 Cloudflare zone，不可恢复`
+                : `跨 ${accountCount} 个账号、共 ${targets.length} 个域名 · 永久删除 Cloudflare zone，不可恢复`}
             </p>
           </div>
           <button
@@ -214,13 +247,16 @@ export default function RemoveZonesDialog({
               <div className="inline-warning remove-zones-warning" role="note">
                 <AlertTriangle size={16} aria-hidden="true" />
                 <div>
-                  <strong>将永久移除 {zones.length} 个域名 zone</strong>
+                  <strong>将永久移除 {targets.length} 个域名 zone</strong>
                   <p>
                     会同时删除这些域名在 Cloudflare 中的 DNS 记录与配置，无法恢复；不会删除注册商处的域名。此操作不写本地快照，如需备份请先导出。
                   </p>
                   <p>
+                    {singleAccount
+                      ? ""
+                      : `范围覆盖 ${accountCount} 个账号；`}
                     确认后最多同时移除{" "}
-                    {Math.min(REMOVE_CONCURRENCY, zones.length)}{" "}
+                    {Math.min(REMOVE_CONCURRENCY, targets.length)}{" "}
                     个域名；已成功的项不会因后续失败回滚。
                   </p>
                 </div>
@@ -229,14 +265,23 @@ export default function RemoveZonesDialog({
                 className="dialog-list remove-zones-list"
                 aria-label="待移除域名"
               >
-                {zones.map((zone) => (
-                  <span key={zone.name} className="remove-zones-name-row">
-                    <strong>{zone.name}</strong>
+                {targets.map((target) => (
+                  <span
+                    key={targetKey(target)}
+                    className="remove-zones-name-row"
+                  >
+                    <strong>{target.name}</strong>
+                    <span className="remove-zones-account-tag">
+                      {target.account}
+                    </span>
+                    <code className="remove-zones-zone-id">
+                      {target.zone_id || "—"}
+                    </code>
                     <em
-                      className={`status-badge ${zone.status}`}
-                      title={zone.status}
+                      className={`status-badge ${target.status}`}
+                      title={target.status}
                     >
-                      {zoneListStatusLabel(zone.status)}
+                      {zoneListStatusLabel(target.status)}
                     </em>
                   </span>
                 ))}
@@ -349,16 +394,24 @@ export default function RemoveZonesDialog({
               >
                 {items.map((item) => (
                   <div
-                    key={item.name}
+                    key={item.key}
                     className={`remove-zones-item is-${item.status}`}
                     data-remove-item={item.name}
+                    data-remove-account={item.account}
                     data-remove-status={item.status}
                   >
                     <span className="remove-zones-item-icon" aria-hidden="true">
                       {statusIcon(item)}
                     </span>
                     <div className="remove-zones-item-copy">
-                      <strong>{item.name}</strong>
+                      <strong>
+                        {!singleAccount && (
+                          <span className="remove-zones-account-tag">
+                            {item.account}
+                          </span>
+                        )}
+                        {item.name}
+                      </strong>
                       {item.status === "error" && (
                         <span className="remove-zones-item-error">
                           {item.message}
@@ -388,10 +441,12 @@ export default function RemoveZonesDialog({
               <button
                 type="button"
                 className="button danger-solid"
-                onClick={() => void runRemove(zones.map((zone) => zone.name))}
+                onClick={() =>
+                  void runRemove(items.map((item) => item.key))
+                }
               >
                 <Trash2 size={15} aria-hidden="true" />
-                移除 {zones.length} 个域名
+                移除 {targets.length} 个域名
               </button>
             </>
           )}
@@ -409,7 +464,9 @@ export default function RemoveZonesDialog({
                 <button
                   type="button"
                   className="button primary"
-                  onClick={() => void runRemove(failedItems.map((item) => item.name))}
+                  onClick={() =>
+                    void runRemove(failedItems.map((item) => item.key))
+                  }
                   data-dialog-initial
                 >
                   <RotateCcw size={15} aria-hidden="true" />

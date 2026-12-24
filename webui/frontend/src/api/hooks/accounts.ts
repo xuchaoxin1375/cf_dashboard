@@ -53,7 +53,7 @@ export type ZoneDeleteResult = {
 };
 
 export async function requestZoneDelete(
-  payload: { account: string; zone: string },
+  payload: { account: string; zone: string; zone_id?: string },
   signal?: AbortSignal,
 ): Promise<ZoneDeleteResult> {
   return apiPost<ZoneDeleteResult>("/api/v1/zones/delete", payload, {

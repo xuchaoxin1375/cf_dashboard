@@ -160,13 +160,11 @@ def remove_log_listener(listener: Callable[[str], None]) -> None:
 
 
 def get_accounts(config_path: str) -> list[dict]:
-    """读取账号列表，失败抛 EngineError。"""
+    """读取账号列表；配置无效抛 EngineError，配置有效但无账号返回空列表。"""
     try:
         accounts = get_cf_accounts(config_path)
     except (OSError, ValueError) as exc:
         raise EngineError(f"配置文件无效或无可用账号: {config_path}") from exc
-    if not accounts:
-        raise EngineError(f"配置文件中没有可用账号: {config_path}")
     return accounts
 
 

@@ -229,6 +229,63 @@ class ZonesApiTest(unittest.TestCase):
         self.assertEqual(r.status_code, 502)
         self.assertIn("移除域名失败", r.json()["detail"])
 
+    def test_zone_delete_zone_id_conflict_and_csv_zone_id(self) -> None:
+        fake = FakeUpdater()
+        rows = [
+            {
+                "id": "z1",
+                "name": "example.com",
+                "status": "active",
+                "name_servers": ["ns1.example.com"],
+            }
+        ]
+        with (
+            mock.patch(
+                "webui.backend.services.zones.engine_adapter.get_zones",
+                return_value=rows,
+            ),
+            mock.patch(
+                "webui.backend.engine_adapter.build_updater",
+                return_value=fake,
+            ),
+        ):
+            conflict = self.c.post(
+                "/api/v1/zones/delete",
+                json={
+                    "account": "t1",
+                    "zone": "example.com",
+                    "zone_id": "wrong-id",
+                },
+            )
+            self.assertEqual(conflict.status_code, 409, conflict.text)
+            self.assertEqual(
+                conflict.json()["detail"], "域名信息已变化，请刷新列表后重试"
+            )
+            self.assertEqual(fake.deleted, [])
+            ok = self.c.post(
+                "/api/v1/zones/delete",
+                json={
+                    "account": "t1",
+                    "zone": "example.com",
+                    "zone_id": "z1",
+                },
+            )
+            self.assertEqual(ok.status_code, 200, ok.text)
+            self.assertEqual(fake.deleted, ["z1"])
+
+        zones_service.invalidate("t1")
+        with mock.patch(
+            "webui.backend.services.zones.engine_adapter.get_zones",
+            return_value=rows,
+        ):
+            csv_response = self.c.get(
+                "/api/v1/zones.csv", params={"account": "t1"}
+            )
+        self.assertEqual(csv_response.status_code, 200, csv_response.text)
+        lines = csv_response.content.decode("utf-8-sig").splitlines()
+        self.assertEqual(lines[0], "account,name,status,zone_id,nameservers")
+        self.assertEqual(lines[1], "t1,example.com,active,z1,ns1.example.com")
+
     def test_sync_batch_route_removed(self) -> None:
         r = self.c.post(
             "/api/v1/zones/batch",

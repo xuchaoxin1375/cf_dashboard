@@ -1378,3 +1378,337 @@
     margin-left: 0;
   }
 }
+
+/* ---------- 跨账号域名目录同步面板与分页 ---------- */
+
+.zone-directory-sync-panel {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+
+.zone-directory-sync-panel.is-running {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: var(--accent-soft);
+}
+
+.zone-directory-sync-panel.is-done {
+  border-color: color-mix(in srgb, var(--success) 30%, var(--line));
+}
+
+.zone-directory-sync-panel.is-warning {
+  border-color: color-mix(in srgb, var(--warning) 36%, var(--line));
+}
+
+.zone-directory-sync-panel.is-failed {
+  border-color: color-mix(in srgb, var(--danger) 38%, var(--line));
+}
+
+.zone-directory-sync-summary {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.zone-directory-sync-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 9px;
+  min-width: 0;
+}
+
+.zone-directory-sync-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.zone-directory-sync-panel.is-running .zone-directory-sync-title {
+  color: var(--accent-strong);
+}
+
+.zone-directory-sync-panel.is-failed .zone-directory-sync-title {
+  color: var(--danger);
+}
+
+.zone-directory-sync-panel.is-warning .zone-directory-sync-title {
+  color: var(--warning);
+}
+
+.zone-directory-sync-panel.is-done .zone-directory-sync-title {
+  color: var(--success);
+}
+
+.zone-directory-sync-scope {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zone-directory-sync-id {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted-2);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.zone-directory-sync-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 9px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.zone-directory-sync-progress-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.zone-directory-sync-progress {
+  height: 6px;
+}
+
+.zone-directory-sync-progress span {
+  transition: width 220ms ease;
+}
+
+.zone-directory-sync-progress.failed span {
+  background: var(--danger);
+}
+
+.zone-directory-sync-progress.done span {
+  background: var(--success);
+}
+
+.zone-directory-sync-count {
+  color: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.zone-directory-sync-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 11px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.zone-directory-sync-meta strong {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.zone-directory-sync-meta .remove-zones-slots {
+  flex-wrap: nowrap;
+}
+
+.zone-directory-sync-retry-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.zone-directory-sync-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.zone-directory-sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.zone-directory-sync-actions .button {
+  min-height: 30px;
+}
+
+.zone-directory-sync-toggle {
+  margin-left: auto;
+}
+
+.zone-directory-sync-details {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.zone-directory-sync-table-wrap {
+  max-height: min(32vh, 240px);
+}
+
+.zone-directory-sync-table {
+  min-width: 620px;
+  table-layout: fixed;
+}
+
+.zone-directory-sync-table .zone-directory-sync-col-account {
+  width: 140px;
+}
+
+.zone-directory-sync-table .zone-directory-sync-col-elapsed {
+  width: 82px;
+  text-align: right;
+}
+
+.zone-directory-sync-table td.zone-directory-sync-elapsed {
+  color: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.zone-directory-sync-table td.moved-removal-count {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.zone-directory-sync-empty {
+  margin: 0;
+  padding: 10px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.zone-directory-sync-log .moved-removal-log {
+  max-height: 130px;
+}
+
+.zone-account-name {
+  display: block;
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zone-card .zone-account-name {
+  color: var(--ink);
+  font-size: 11px;
+}
+
+.zones-pagination {
+  flex-wrap: wrap;
+  padding: 8px 10px;
+}
+
+.zones-pagination-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.zones-page-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.zones-page-size select {
+  min-height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+}
+
+.remove-account-pick,
+.remove-zones-account-tag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.remove-zones-name-row {
+  flex-wrap: wrap;
+}
+
+.remove-zones-zone-id {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-2);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remove-zones-item-copy strong {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+@media (max-width: 720px) {
+  .zone-directory-sync-progress-row {
+    grid-template-columns: 1fr;
+  }
+
+  .zone-directory-sync-toggle {
+    margin-left: 0;
+  }
+
+  .zones-pagination {
+    align-items: flex-start;
+  }
+}
