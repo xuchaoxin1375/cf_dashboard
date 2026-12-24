@@ -594,113 +594,70 @@
   gap: 6px;
 }
 
-.moved-removal-groups {
+.moved-removal-account-picks {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: min(42vh, 360px);
-  padding: 2px;
-  overflow: auto;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-}
-
-.moved-removal-group {
-  flex: none;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-}
-
-.moved-removal-group-head {
-  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 5px 6px;
   min-width: 0;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface-2);
-  font-size: 11px;
-  cursor: pointer;
 }
 
-.moved-removal-group-head input,
-.moved-removal-item input {
-  flex: none;
-}
-
-.moved-removal-group-head strong {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--ink);
-  font-weight: 700;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.moved-removal-group-count {
-  flex: none;
-  margin-left: auto;
+.moved-removal-account-picks-label {
   color: var(--muted);
   font-size: 10px;
-  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.moved-removal-group-items {
-  display: flex;
-  flex-direction: column;
-}
-
-.moved-removal-item {
-  display: flex;
+.moved-removal-account-pick {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 5px;
   min-width: 0;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--line);
+  max-width: 100%;
+  padding: 3px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10px;
   cursor: pointer;
 }
 
-.moved-removal-item:last-child {
-  border-bottom: 0;
-}
-
-.moved-removal-item:hover {
+.moved-removal-account-pick:hover {
+  border-color: var(--line-strong);
   background: var(--surface-2);
 }
 
-.moved-removal-item-copy {
-  display: grid;
-  flex: 1;
-  min-width: 0;
-  gap: 1px;
+.moved-removal-account-pick.is-selected {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-strong);
 }
 
-.moved-removal-item-copy strong {
+.moved-removal-account-pick:has(input:disabled) {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.moved-removal-account-pick input {
+  flex: none;
+  margin: 0;
+}
+
+.moved-removal-account-pick strong {
+  min-width: 0;
   overflow: hidden;
   color: var(--ink);
   font-family: var(--font-mono);
-  font-size: 11px;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.moved-removal-item-id {
-  overflow: hidden;
-  color: var(--muted-2);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.moved-removal-item em {
+.moved-removal-account-pick span {
   flex: none;
-  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .moved-removal-hint {
@@ -711,24 +668,6 @@
   margin: 0;
   color: var(--muted);
   font-size: 10px;
-}
-
-.moved-removal-item-account {
-  color: var(--muted-2);
-  font-size: 10px;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-
-.moved-removal-note {
-  color: var(--muted);
-  font-size: 10px;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.moved-removal-items {
-  max-height: min(42vh, 340px);
 }
 
 .remove-zones-result.is-failed {
@@ -858,41 +797,6 @@
 .moved-removal-live-found-head strong {
   color: var(--ink);
   font-variant-numeric: tabular-nums;
-}
-
-.moved-removal-live-groups {
-  max-height: min(34vh, 280px);
-}
-
-.moved-removal-group-head-plain {
-  cursor: default;
-}
-
-.moved-removal-scan-dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--accent);
-  animation: remove-zones-slot-pulse 1.2s ease-in-out infinite;
-}
-
-.moved-removal-live-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--line);
-}
-
-.moved-removal-live-item:last-child {
-  border-bottom: 0;
-}
-
-.moved-removal-live-item em {
-  flex: none;
-  font-style: normal;
 }
 
 .moved-removal-live-empty {
@@ -1116,6 +1020,147 @@
   max-width: 220px;
   color: var(--muted);
   word-break: break-word;
+}
+
+/* 待迁移移除弹窗：复用 zone-result 表格协议，仅收敛为紧凑行高与固定列宽。 */
+.moved-removal-table-wrap {
+  max-height: min(38vh, 340px);
+}
+
+.moved-removal-table-wrap-scanning {
+  max-height: min(34vh, 280px);
+}
+
+.moved-removal-table {
+  min-width: 500px;
+  table-layout: fixed;
+  font-size: 11px;
+}
+
+.moved-removal-table-wrap-preview .moved-removal-table {
+  min-width: 540px;
+}
+
+.moved-removal-table-wrap-progress .moved-removal-table,
+.moved-removal-table-wrap-result .moved-removal-table {
+  min-width: 630px;
+}
+
+.moved-removal-table th,
+.moved-removal-table td {
+  padding: 5px 7px;
+  overflow: hidden;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.moved-removal-table thead th {
+  font-size: 10px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.moved-removal-table .moved-removal-col-seq {
+  width: 34px;
+  text-align: right;
+}
+
+.moved-removal-table .moved-removal-col-check {
+  width: 28px;
+  padding-right: 2px;
+  padding-left: 6px;
+  text-align: center;
+}
+
+.moved-removal-table .moved-removal-col-account {
+  width: 80px;
+}
+
+.moved-removal-table .moved-removal-col-zoneid {
+  width: 126px;
+}
+
+.moved-removal-table .moved-removal-col-status {
+  width: 88px;
+}
+
+.moved-removal-table .moved-removal-col-message {
+  width: 160px;
+}
+
+.moved-removal-table td.moved-removal-seq {
+  color: var(--muted-2);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.moved-removal-table td.moved-removal-check {
+  padding-right: 2px;
+  padding-left: 6px;
+  text-align: center;
+}
+
+.moved-removal-table td.moved-removal-check input {
+  margin: 0;
+  vertical-align: middle;
+}
+
+.moved-removal-table td.moved-removal-domain {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.moved-removal-table td.moved-removal-account {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.moved-removal-table td.moved-removal-zoneid code {
+  color: var(--muted-2);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.moved-removal-table td.moved-removal-status .status-badge {
+  font-style: normal;
+}
+
+.moved-removal-table td.moved-removal-status .status-pill {
+  gap: 3px;
+  max-width: 100%;
+}
+
+.moved-removal-table td.moved-removal-message {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.moved-removal-table td.moved-removal-message.is-error {
+  color: var(--danger);
+}
+
+.moved-removal-table tbody tr.is-active {
+  background: var(--accent-soft);
+}
+
+.moved-removal-table tbody tr.is-removed {
+  background: color-mix(in srgb, var(--success-soft) 65%, transparent);
+}
+
+.moved-removal-table tbody tr.is-muted {
+  background: var(--surface-2);
+}
+
+.moved-removal-table tbody tr.is-error {
+  background: var(--danger-soft);
 }
 
 .modal-action-spacer {

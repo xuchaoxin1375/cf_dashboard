@@ -5,7 +5,7 @@
 覆盖：默认不选账号/不读取域名、顶栏账号与域名选择器分离并按需读取、加载态（域名选择器/管理页骨架、刷新保留旧数据、批量建域/设代理/预览执行忙态）、侧栏域名二级菜单默认折叠、从侧栏直接建 zone 不加载已有域名、
 记录按总量分档（小 zone 本地、大 zone 服务端分页）、两态排序与工具栏重置、列宽键盘调整/还原/刷新持久化、复选框单元格无省略号、
 搜索、预览真实结果、任务详情、单条编辑、批量内容/删除、侧栏高级工具分区与查找/历史/上传、查找命中详情弹窗（Zone 信息、DNS 记录加载/失败重试、390 无横滚）、
-邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、域名管理批量建 zone 与 NS 结果、域名表排序/列宽与粘性列/布局量测、域名列表勾选与批量复制 NS/导出所选/批量催激活/移除域名（刷新后恢复勾选、二次确认、多域名弹窗列表滚动、并发移除请求与并发槽位/状态展示、进度动画、部分失败重试与行淡出）、跨账号待迁移域名移除（范围选择当前账号/全部账号、扫描中实时发现列表、按账号分组预览与失败账号提示、勾选/全选、更换范围、390 预览、删除进行中并发槽位、状态变化跳过与部分失败重试、取消、刷新恢复与服务重启失效提示）、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
+邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、域名管理批量建 zone 与 NS 结果、域名表排序/列宽与粘性列/布局量测、域名列表勾选与批量复制 NS/导出所选/批量催激活/移除域名（刷新后恢复勾选、二次确认、多域名弹窗列表滚动、并发移除请求与并发槽位/状态展示、进度动画、部分失败重试与行淡出）、跨账号待迁移域名移除（范围选择当前账号/全部账号、扫描中实时发现表格与序号、账号勾选与失败账号提示、勾选/全选、更换范围、390 预览、删除进行中并发槽位与紧凑明细表、状态变化跳过与部分失败重试、取消、刷新恢复与服务重启失效提示）、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
 390 窄屏无横滚与零 pageerror。
 """
 
@@ -3539,6 +3539,28 @@ def main() -> None:
                 raise AssertionError(f"待迁移扫描态展示异常: {scan_text[:400]}")
             if moved_state["tasks"]["zr-0001"]["scope"] != "all":
                 raise AssertionError("全部账号扫描未以 scope=all 创建任务")
+            scan_table = moved_page.evaluate(
+                """() => {
+                  const wrap = document.querySelector('.moved-removal-live-found .moved-removal-table-wrap');
+                  const table = wrap?.querySelector('table');
+                  const rows = [...(table?.querySelectorAll('tbody tr') ?? [])];
+                  return {
+                    header: [...(table?.querySelectorAll('thead th') ?? [])].map((th) => th.textContent?.trim()),
+                    rows: rows.length,
+                    firstSeq: rows[0]?.querySelector('.moved-removal-seq')?.textContent?.trim(),
+                    firstHeight: rows[0]?.getBoundingClientRect().height ?? 0,
+                    firstAccount: rows[0]?.querySelector('.moved-removal-account')?.textContent?.trim(),
+                  };
+                }"""
+            )
+            if (
+                scan_table["header"] != ["序号", "域名", "账号", "Zone ID", "状态"]
+                or scan_table["rows"] != 1
+                or scan_table["firstSeq"] != "1"
+                or not scan_table["firstHeight"] <= 40
+                or scan_table["firstAccount"] != "t1"
+            ):
+                raise AssertionError(f"扫描中实时列表表格异常: {scan_table}")
             if not moved_modal.get_by_role("button", name="关闭").is_disabled():
                 raise AssertionError("扫描进行中不应允许关闭待迁移弹窗")
             moved_page.screenshot(
@@ -3579,13 +3601,31 @@ def main() -> None:
             )
             if confirm_btn.is_disabled():
                 raise AssertionError("待迁移预览默认应可确认全部目标")
+            preview_table = moved_page.evaluate(
+                """() => {
+                  const table = document.querySelector('.moved-removal-table-wrap-preview .moved-removal-table');
+                  const rows = [...(table?.querySelectorAll('tbody tr') ?? [])];
+                  return {
+                    header: [...(table?.querySelectorAll('thead th') ?? [])].map((th) => th.textContent?.trim()),
+                    serials: rows.map((row) => row.querySelector('.moved-removal-seq')?.textContent?.trim()),
+                    firstHeight: rows[0]?.getBoundingClientRect().height ?? 0,
+                  };
+                }"""
+            )
+            if (
+                preview_table["header"]
+                != ["序号", "选择", "域名", "账号", "Zone ID", "状态"]
+                or preview_table["serials"] != ["1", "2", "3"]
+                or not preview_table["firstHeight"] <= 40
+            ):
+                raise AssertionError(f"待迁移预览表格异常: {preview_table}")
             moved_modal.locator('[data-moved-item="za2"] input').uncheck()
             moved_page.wait_for_function(
                 "document.querySelector('.moved-removal-modal')?.innerText.includes('移除所选 2 个域名')",
                 timeout=5_000,
             )
             t1_group_checkbox = moved_modal.locator(
-                '[data-moved-account="t1"] .moved-removal-group-head input'
+                '[data-moved-account="t1"] input'
             )
             if not t1_group_checkbox.evaluate("el => el.indeterminate"):
                 raise AssertionError("账号分组勾选未显示半选状态")
@@ -3612,18 +3652,21 @@ def main() -> None:
             moved_preview_mobile = moved_page.evaluate(
                 """() => {
                   const modal = document.querySelector('.moved-removal-modal').getBoundingClientRect();
-                  const groups = document.querySelector('.moved-removal-groups');
+                  const wrap = document.querySelector('.moved-removal-table-wrap-preview');
+                  const wrapRect = wrap.getBoundingClientRect();
                   return {
                     overflow: document.documentElement.scrollWidth - window.innerWidth,
                     modalWithin: modal.left >= -1 && modal.right <= window.innerWidth + 1,
-                    groupsOverflow: groups.scrollWidth - groups.clientWidth,
+                    wrapWithin: wrapRect.left >= modal.left - 1 && wrapRect.right <= modal.right + 1,
+                    tableScrollable: wrap.scrollWidth > wrap.clientWidth,
                   };
                 }"""
             )
             if (
                 moved_preview_mobile["overflow"] > 1
                 or not moved_preview_mobile["modalWithin"]
-                or moved_preview_mobile["groupsOverflow"] > 1
+                or not moved_preview_mobile["wrapWithin"]
+                or not moved_preview_mobile["tableScrollable"]
             ):
                 raise AssertionError(
                     f"390 待迁移预览弹窗异常: {moved_preview_mobile}"
@@ -3647,6 +3690,24 @@ def main() -> None:
                 or "%" in live_text
             ):
                 raise AssertionError(f"待迁移删除进行中展示异常: {live_text}")
+            running_table = moved_page.evaluate(
+                """() => {
+                  const table = document.querySelector('.moved-removal-table-wrap-progress .moved-removal-table');
+                  const rows = [...(table?.querySelectorAll('tbody tr') ?? [])];
+                  return {
+                    header: [...(table?.querySelectorAll('thead th') ?? [])].map((th) => th.textContent?.trim()),
+                    serials: rows.map((row) => row.querySelector('.moved-removal-seq')?.textContent?.trim()),
+                    firstHeight: rows[0]?.getBoundingClientRect().height ?? 0,
+                  };
+                }"""
+            )
+            if (
+                running_table["header"]
+                != ["序号", "域名", "账号", "Zone ID", "状态", "说明"]
+                or running_table["serials"] != ["1", "2", "3"]
+                or not running_table["firstHeight"] <= 40
+            ):
+                raise AssertionError(f"待迁移删除进度表格异常: {running_table}")
             if (
                 moved_modal.locator('[data-moved-row="za1"]').get_attribute(
                     "data-moved-status"
@@ -3773,7 +3834,7 @@ def main() -> None:
             if "zr-0002" not in moved_state["cancels"]:
                 raise AssertionError("取消任务未调用取消接口")
 
-            # 代表性规模：30 个域名分组列表在弹窗内限高滚动，390 不横滚；关闭等待确认的弹窗会取消任务。
+            # 代表性规模：30 个域名紧凑明细表在弹窗内限高滚动并显示 1–30 序号，390 表格容器内横滚且页面不横滚；关闭等待确认的弹窗会取消任务。
             moved_state["scenario"] = "stress"
             moved_page.locator("[data-moved-removal-trigger]").click()
             moved_page.wait_for_selector(".moved-removal-modal", timeout=10_000)
@@ -3794,23 +3855,53 @@ def main() -> None:
             moved_modal = moved_page.locator(".moved-removal-modal")
             many_preview = moved_page.evaluate(
                 """() => {
-                  const groups = document.querySelector('.moved-removal-groups');
-                  const rows = [...groups.querySelectorAll('.moved-removal-item')];
+                  const wrap = document.querySelector('.moved-removal-table-wrap-preview');
+                  const table = wrap.querySelector('.moved-removal-table');
+                  const rows = [...table.querySelectorAll('tbody tr')];
                   const heights = rows.map((row) => row.getBoundingClientRect().height);
+                  const serials = rows.map((row) => row.querySelector('.moved-removal-seq')?.textContent?.trim());
+                  const cellOverflow = rows
+                    .flatMap((row) => [...row.querySelectorAll('td')])
+                    .filter((td) => {
+                      const box = td.getBoundingClientRect();
+                      return [...td.querySelectorAll('*')].some((el) => {
+                        const rect = el.getBoundingClientRect();
+                        return (
+                          rect.left < box.left - 1 ||
+                          rect.right > box.right + 1 ||
+                          rect.top < box.top - 1 ||
+                          rect.bottom > box.bottom + 1
+                        );
+                      });
+                    }).length;
+                  const titled = rows.every(
+                    (row) =>
+                      row.querySelector('.moved-removal-domain')?.getAttribute('title') &&
+                      row.querySelector('.moved-removal-zoneid code')?.getAttribute('title')
+                  );
                   const modal = document.querySelector('.moved-removal-modal').getBoundingClientRect();
                   return {
                     count: rows.length,
+                    header: [...table.querySelectorAll('thead th')].map((th) => th.textContent?.trim()),
+                    serials,
+                    cellOverflow,
+                    titled,
                     minHeight: Math.min(...heights),
-                    scrollHeight: groups.scrollHeight,
-                    clientHeight: groups.clientHeight,
-                    scrollWidth: groups.scrollWidth,
-                    clientWidth: groups.clientWidth,
+                    scrollHeight: wrap.scrollHeight,
+                    clientHeight: wrap.clientHeight,
+                    scrollWidth: wrap.scrollWidth,
+                    clientWidth: wrap.clientWidth,
                     modalWithin: modal.left >= -1 && modal.right <= window.innerWidth + 1,
                   };
                 }"""
             )
             if (
                 many_preview["count"] != 30
+                or many_preview["header"]
+                != ["序号", "选择", "域名", "账号", "Zone ID", "状态"]
+                or many_preview["serials"] != [str(i) for i in range(1, 31)]
+                or many_preview["cellOverflow"] != 0
+                or not many_preview["titled"]
                 or many_preview["minHeight"] < 16
                 or many_preview["scrollHeight"] <= many_preview["clientHeight"]
                 or many_preview["scrollWidth"] > many_preview["clientWidth"] + 1
@@ -3826,17 +3917,19 @@ def main() -> None:
             moved_page.wait_for_timeout(160)
             many_mobile = moved_page.evaluate(
                 """() => {
-                  const groups = document.querySelector('.moved-removal-groups');
-                  const rows = [...groups.querySelectorAll('.moved-removal-item')];
+                  const wrap = document.querySelector('.moved-removal-table-wrap-preview');
+                  const rows = [...wrap.querySelectorAll('tbody tr')];
                   const heights = rows.map((row) => row.getBoundingClientRect().height);
                   const modal = document.querySelector('.moved-removal-modal').getBoundingClientRect();
+                  const wrapRect = wrap.getBoundingClientRect();
                   return {
                     count: rows.length,
                     minHeight: Math.min(...heights),
-                    scrollHeight: groups.scrollHeight,
-                    clientHeight: groups.clientHeight,
+                    scrollHeight: wrap.scrollHeight,
+                    clientHeight: wrap.clientHeight,
                     overflow: document.documentElement.scrollWidth - window.innerWidth,
-                    groupsOverflow: groups.scrollWidth - groups.clientWidth,
+                    tableScrollable: wrap.scrollWidth > wrap.clientWidth,
+                    wrapWithin: wrapRect.left >= modal.left - 1 && wrapRect.right <= modal.right + 1,
                     modalWithin: modal.left >= -1 && modal.right <= window.innerWidth + 1,
                   };
                 }"""
@@ -3846,7 +3939,8 @@ def main() -> None:
                 or many_mobile["minHeight"] < 16
                 or many_mobile["scrollHeight"] <= many_mobile["clientHeight"]
                 or many_mobile["overflow"] > 1
-                or many_mobile["groupsOverflow"] > 1
+                or not many_mobile["tableScrollable"]
+                or not many_mobile["wrapWithin"]
                 or not many_mobile["modalWithin"]
             ):
                 raise AssertionError(f"390 多域名待迁移预览异常: {many_mobile}")

@@ -110,32 +110,20 @@ function AccountErrors({
   );
 }
 
-function itemToneClass(item: ApiMovedRemovalItem): string {
-  if (item.status === "in_flight" || item.status === "retrying") {
-    return "is-running";
-  }
-  if (item.status === "removed") return "is-removed";
-  if (item.status === "error") return "is-error";
-  if (item.status === "skipped" || item.status === "cancelled") {
-    return "is-skipped";
-  }
-  return "";
-}
-
 function itemIcon(item: ApiMovedRemovalItem) {
   if (item.status === "in_flight" || item.status === "retrying") {
-    return <Loader2 size={15} className="spin" aria-hidden="true" />;
+    return <Loader2 size={11} className="spin" aria-hidden="true" />;
   }
   if (item.status === "removed") {
-    return <CheckCircle2 size={15} aria-hidden="true" />;
+    return <CheckCircle2 size={11} aria-hidden="true" />;
   }
   if (item.status === "error" || item.status === "skipped") {
-    return <AlertTriangle size={15} aria-hidden="true" />;
+    return <AlertTriangle size={11} aria-hidden="true" />;
   }
   if (item.status === "cancelled") {
-    return <XCircle size={15} aria-hidden="true" />;
+    return <XCircle size={11} aria-hidden="true" />;
   }
-  return <Clock size={15} aria-hidden="true" />;
+  return <Clock size={11} aria-hidden="true" />;
 }
 
 function itemStatusText(item: ApiMovedRemovalItem, terminal: boolean): string {
@@ -149,48 +137,150 @@ function itemStatusText(item: ApiMovedRemovalItem, terminal: boolean): string {
   return terminal ? "未执行" : "等待";
 }
 
-function ItemRows({
+function itemStatusTone(item: ApiMovedRemovalItem): string {
+  if (item.status === "in_flight") return "running";
+  if (item.status === "retrying") return "warning";
+  if (item.status === "removed") return "done";
+  if (item.status === "error") return "failed";
+  return "muted";
+}
+
+function itemRowClass(item: ApiMovedRemovalItem): string {
+  if (item.status === "in_flight" || item.status === "retrying") {
+    return "is-active";
+  }
+  if (item.status === "removed") return "is-removed";
+  if (item.status === "error") return "is-error";
+  if (item.status === "skipped" || item.status === "cancelled") return "is-muted";
+  return "";
+}
+
+type MovedItemsTableMode = "scanning" | "preview" | "progress" | "result";
+
+function MovedItemsTable({
   items,
-  terminal,
+  mode,
+  label,
+  selected,
+  onToggleItem,
+  disabled = false,
+  terminal = false,
 }: {
   items: ApiMovedRemovalItem[];
-  terminal: boolean;
+  mode: MovedItemsTableMode;
+  label: string;
+  selected?: Set<string>;
+  onToggleItem?: (item: ApiMovedRemovalItem) => void;
+  disabled?: boolean;
+  terminal?: boolean;
 }) {
+  const isPreview = mode === "preview";
+  const showZoneStatus = mode === "scanning" || mode === "preview";
+  const showMessage = mode === "progress" || mode === "result";
   return (
-    <div className="remove-zones-items moved-removal-items" aria-label="逐项状态">
-      {items.map((item) => (
-        <div
-          key={`${item.account}/${item.zone_id}/${item.index}`}
-          className={`remove-zones-item ${itemToneClass(item)}`}
-          data-moved-row={item.zone_id}
-          data-moved-status={item.status}
-        >
-          <span className="remove-zones-item-icon" aria-hidden="true">
-            {itemIcon(item)}
-          </span>
-          <div className="remove-zones-item-copy">
-            <strong title={item.zone}>{item.zone}</strong>
-            <span className="moved-removal-item-account">
-              {item.account}
-              {item.zone_id ? ` · ${item.zone_id}` : ""}
-            </span>
-            {item.message && (
-              <span
-                className={
-                  item.status === "error"
-                    ? "remove-zones-item-error"
-                    : "moved-removal-note"
-                }
-              >
-                {item.message}
-              </span>
+    <div
+      className={`zone-result-scroll moved-removal-table-wrap moved-removal-table-wrap-${mode}`}
+      role="region"
+      aria-label={label}
+      tabIndex={0}
+    >
+      <table className="zone-result-table moved-removal-table">
+        <thead>
+          <tr>
+            <th scope="col" className="moved-removal-col-seq">
+              序号
+            </th>
+            {isPreview && (
+              <th scope="col" className="moved-removal-col-check">
+                <span className="sr-only">选择</span>
+              </th>
             )}
-          </div>
-          <span className="remove-zones-item-state">
-            {itemStatusText(item, terminal)}
-          </span>
-        </div>
-      ))}
+            <th scope="col" className="moved-removal-col-domain">
+              域名
+            </th>
+            <th scope="col" className="moved-removal-col-account">
+              账号
+            </th>
+            <th scope="col" className="moved-removal-col-zoneid">
+              Zone ID
+            </th>
+            <th scope="col" className="moved-removal-col-status">
+              状态
+            </th>
+            {showMessage && (
+              <th scope="col" className="moved-removal-col-message">
+                说明
+              </th>
+            )}
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((item) => {
+            const key = movedRemovalItemKey(item);
+            return (
+              <tr
+                key={`${key}/${item.index}`}
+                className={itemRowClass(item)}
+                data-moved-row={showMessage ? item.zone_id : undefined}
+                data-moved-status={showMessage ? item.status : undefined}
+                data-moved-found-item={
+                  mode === "scanning" ? item.zone_id : undefined
+                }
+                data-moved-found-account={
+                  mode === "scanning" ? item.account : undefined
+                }
+                data-moved-item={isPreview ? item.zone_id : undefined}
+              >
+                <td className="moved-removal-seq">{item.index + 1}</td>
+                {isPreview && (
+                  <td className="moved-removal-check">
+                    <input
+                      type="checkbox"
+                      checked={selected?.has(key) ?? false}
+                      onChange={() => onToggleItem?.(item)}
+                      disabled={disabled}
+                      aria-label={`选择 ${item.account} / ${item.zone}`}
+                    />
+                  </td>
+                )}
+                <td className="moved-removal-domain" title={item.zone}>
+                  {item.zone}
+                </td>
+                <td className="moved-removal-account" title={item.account}>
+                  {item.account}
+                </td>
+                <td className="moved-removal-zoneid">
+                  <code title={item.zone_id}>{item.zone_id || "—"}</code>
+                </td>
+                <td className="moved-removal-status">
+                  {showZoneStatus ? (
+                    <em
+                      className={`status-badge ${item.zone_status || "moved"}`}
+                      title={item.zone_status || "moved"}
+                    >
+                      {zoneListStatusLabel(item.zone_status || "moved")}
+                    </em>
+                  ) : (
+                    <span className={`status-pill ${itemStatusTone(item)}`}>
+                      {itemIcon(item)}
+                      {itemStatusText(item, terminal)}
+                    </span>
+                  )}
+                </td>
+                {showMessage && (
+                  <td
+                    className={`moved-removal-message${
+                      item.status === "error" ? " is-error" : ""
+                    }`}
+                  >
+                    {item.message || "—"}
+                  </td>
+                )}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -709,7 +799,6 @@ export default function MovedRemovalDialog({
     const scanned = Math.min(totalAccounts, current.accounts_scanned);
     const barWidth =
       totalAccounts > 0 ? Math.round((scanned / totalAccounts) * 100) : 0;
-    const foundGroups = groupByAccount(current.items);
     return (
       <>
         <div
@@ -761,7 +850,7 @@ export default function MovedRemovalDialog({
           </div>
         </div>
         <AccountErrors errors={current.account_errors} />
-        {foundGroups.length > 0 ? (
+        {current.items.length > 0 ? (
           <div className="moved-removal-live-found" data-moved-found>
             <div className="moved-removal-live-found-head">
               <span>
@@ -769,45 +858,11 @@ export default function MovedRemovalDialog({
               </span>
               <span>按账号实时列出，扫描完成后可统一勾选确认</span>
             </div>
-            <div className="moved-removal-groups moved-removal-live-groups">
-              {foundGroups.map((group) => (
-                <section
-                  className="moved-removal-group"
-                  key={group.account}
-                  data-moved-found-account={group.account}
-                >
-                  <div className="moved-removal-group-head moved-removal-group-head-plain">
-                    <span className="moved-removal-scan-dot" aria-hidden="true" />
-                    <strong>{group.account}</strong>
-                    <span className="moved-removal-group-count">
-                      {group.items.length} 个
-                    </span>
-                  </div>
-                  <div className="moved-removal-group-items">
-                    {group.items.map((item) => (
-                      <div
-                        className="moved-removal-live-item"
-                        key={movedRemovalItemKey(item)}
-                        data-moved-found-item={item.zone_id}
-                      >
-                        <span className="moved-removal-item-copy">
-                          <strong title={item.zone}>{item.zone}</strong>
-                          <span className="moved-removal-item-id">
-                            {item.zone_id}
-                          </span>
-                        </span>
-                        <em
-                          className={`status-badge ${item.zone_status || "moved"}`}
-                          title={item.zone_status || "moved"}
-                        >
-                          {zoneListStatusLabel(item.zone_status || "moved")}
-                        </em>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              ))}
-            </div>
+            <MovedItemsTable
+              items={current.items}
+              mode="scanning"
+              label="实时发现的待迁移域名"
+            />
           </div>
         ) : (
           <div className="moved-removal-live-empty" role="status">
@@ -875,10 +930,11 @@ export default function MovedRemovalDialog({
           </span>
         </div>
         <div
-          className="moved-removal-groups"
+          className="moved-removal-account-picks"
           role="group"
-          aria-label="待移除域名列表"
+          aria-label="按账号勾选"
         >
+          <span className="moved-removal-account-picks-label">按账号勾选</span>
           {groupedAvailable.map((group) => {
             const chosen = group.items.filter((item) =>
               selected.has(movedRemovalItemKey(item)),
@@ -886,63 +942,39 @@ export default function MovedRemovalDialog({
             const allSelected = chosen === group.items.length;
             const partiallySelected = chosen > 0 && !allSelected;
             return (
-              <section
-                className="moved-removal-group"
+              <label
+                className={`moved-removal-account-pick${
+                  allSelected ? " is-selected" : ""
+                }`}
                 key={group.account}
                 data-moved-account={group.account}
               >
-                <label className="moved-removal-group-head">
-                  <input
-                    type="checkbox"
-                    checked={allSelected}
-                    ref={(element) => {
-                      if (element) element.indeterminate = partiallySelected;
-                    }}
-                    onChange={() => toggleGroup(group.items)}
-                    disabled={actionPending}
-                    aria-label={`选择账号 ${group.account} 的全部待迁移域名`}
-                  />
-                  <strong>{group.account}</strong>
-                  <span className="moved-removal-group-count">
-                    已选 {chosen}/{group.items.length}
-                  </span>
-                </label>
-                <div className="moved-removal-group-items">
-                  {group.items.map((item) => {
-                    const key = movedRemovalItemKey(item);
-                    return (
-                      <label
-                        key={key}
-                        className="moved-removal-item"
-                        data-moved-item={item.zone_id}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={selected.has(key)}
-                          onChange={() => toggleItem(item)}
-                          disabled={actionPending}
-                          aria-label={`选择 ${item.account} / ${item.zone}`}
-                        />
-                        <span className="moved-removal-item-copy">
-                          <strong title={item.zone}>{item.zone}</strong>
-                          <span className="moved-removal-item-id">
-                            {item.zone_id}
-                          </span>
-                        </span>
-                        <em
-                          className={`status-badge ${item.zone_status || "moved"}`}
-                          title={item.zone_status || "moved"}
-                        >
-                          {zoneListStatusLabel(item.zone_status || "moved")}
-                        </em>
-                      </label>
-                    );
-                  })}
-                </div>
-              </section>
+                <input
+                  type="checkbox"
+                  checked={allSelected}
+                  ref={(element) => {
+                    if (element) element.indeterminate = partiallySelected;
+                  }}
+                  onChange={() => toggleGroup(group.items)}
+                  disabled={actionPending}
+                  aria-label={`选择账号 ${group.account} 的全部待迁移域名`}
+                />
+                <strong>{group.account}</strong>
+                <span>
+                  {chosen}/{group.items.length}
+                </span>
+              </label>
             );
           })}
         </div>
+        <MovedItemsTable
+          items={availableItems}
+          mode="preview"
+          label="待移除域名列表"
+          selected={selected}
+          onToggleItem={toggleItem}
+          disabled={actionPending}
+        />
       </>
     );
   }
@@ -1029,7 +1061,11 @@ export default function MovedRemovalDialog({
             </p>
           )}
         </div>
-        <ItemRows items={current.items} terminal={false} />
+        <MovedItemsTable
+          items={current.items}
+          mode="progress"
+          label="移除进度明细"
+        />
       </>
     );
   }
@@ -1057,7 +1093,12 @@ export default function MovedRemovalDialog({
           <span style={{ width: "100%" }} />
         </div>
         {current.total > 0 && (
-          <ItemRows items={current.items} terminal />
+          <MovedItemsTable
+            items={current.items}
+            mode="result"
+            label="移除结果明细"
+            terminal
+          />
         )}
         {current.events.length > 0 && (
           <details className="moved-removal-events">
@@ -1099,7 +1140,12 @@ export default function MovedRemovalDialog({
             </span>
           </div>
           {currentTask && currentTask.total > 0 && (
-            <ItemRows items={currentTask.items} terminal />
+            <MovedItemsTable
+              items={currentTask.items}
+              mode="result"
+              label="最后任务状态明细"
+              terminal
+            />
           )}
         </div>
       );
