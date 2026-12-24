@@ -29,7 +29,10 @@ export function displayProxyUrl(raw: string): string {
   }
 }
 
-export function parseProxyLines(text: string): ParseResult {
+export function parseProxyLines(
+  text: string,
+  options: { emptyError?: string } = {},
+): ParseResult {
   const urls: string[] = [];
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
@@ -55,7 +58,9 @@ export function parseProxyLines(text: string): ParseResult {
   if (!unique.length) {
     return {
       urls: [],
-      error: "请至少填一个代理地址；要恢复直连请点“清除代理”。",
+      error:
+        options.emptyError ??
+        "请至少填一个代理地址；要恢复直连请点“清除代理”。",
     };
   }
   if (unique.length > MAX_PROXIES) {

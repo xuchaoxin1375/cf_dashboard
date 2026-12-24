@@ -6,6 +6,10 @@ import type {
   ApiSiteProbeDeleteResponse,
   ApiSiteProbeHistoryResponse,
   ApiSiteProbeOverview,
+  ApiSiteProbeProxyConfig,
+  ApiSiteProbeProxyTestRequest,
+  ApiSiteProbeProxyTestResponse,
+  ApiSiteProbeProxyUpdate,
   ApiSiteProbeRun,
   ApiSiteProbeRunCreate,
   ApiSiteProbeSettings,
@@ -15,6 +19,7 @@ import type {
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut } from "../client";
 
 export const SITE_PROBES_KEY = ["site-probes"] as const;
+export const SITE_PROBE_PROXY_KEY = ["site-probe-proxy"] as const;
 
 export function siteProbeRunKey(runId: string) {
   return ["site-probe-run", runId] as const;
@@ -232,5 +237,48 @@ export function useUpdateSiteProbeSettings() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
     },
+  });
+}
+
+export function useSiteProbeProxy(enabled = true) {
+  return useQuery({
+    queryKey: SITE_PROBE_PROXY_KEY,
+    queryFn: async ({ signal }): Promise<ApiSiteProbeProxyConfig> =>
+      apiGet<ApiSiteProbeProxyConfig>("/api/v1/site-probes/proxy", {
+        signal,
+      }),
+    enabled,
+    staleTime: 2_000,
+    refetchOnWindowFocus: false,
+  });
+}
+
+export function useUpdateSiteProbeProxy() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (
+      payload: ApiSiteProbeProxyUpdate,
+    ): Promise<ApiSiteProbeProxyConfig> =>
+      apiPut<ApiSiteProbeProxyConfig>(
+        "/api/v1/site-probes/proxy",
+        payload,
+      ),
+    onSuccess: (data) => {
+      queryClient.setQueryData(SITE_PROBE_PROXY_KEY, data);
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+    },
+  });
+}
+
+export function useTestSiteProbeProxy() {
+  return useMutation({
+    mutationFn: async (
+      payload: ApiSiteProbeProxyTestRequest,
+    ): Promise<ApiSiteProbeProxyTestResponse> =>
+      apiPost<ApiSiteProbeProxyTestResponse>(
+        "/api/v1/site-probes/proxy/test",
+        payload,
+        { timeoutMs: 120_000 },
+      ),
   });
 }

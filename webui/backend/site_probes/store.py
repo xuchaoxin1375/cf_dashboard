@@ -14,6 +14,7 @@ from .. import db
 from .contracts import (
     DEFAULT_DOH_PROVIDER,
     DEFAULT_EGRESS_MODE,
+    DEFAULT_PROBE_MODE,
     DEFAULT_SCHEDULE_ENABLED,
     DEFAULT_SCHEDULE_INTERVAL_MINUTES,
     HISTORY_RETENTION_DAYS,
@@ -72,6 +73,7 @@ def _result_from_row(row: dict[str, Any]) -> dict[str, Any]:
         "run_id": str(row.get("run_id", "")),
         "trigger": str(row.get("trigger") or "manual"),
         "egress_mode": str(row.get("egress_mode") or "direct"),
+        "probe_mode": str(row.get("probe_mode") or "standard"),
         "checked_at": str(row.get("checked_at", "")),
         "verdict": str(row.get("verdict", "")),
         "reasons": _json_loads(row.get("reasons_json"), []),
@@ -97,6 +99,7 @@ class SiteProbeStore:
                 "schedule_interval_minutes": DEFAULT_SCHEDULE_INTERVAL_MINUTES,
                 "egress_mode": DEFAULT_EGRESS_MODE,
                 "doh_provider": DEFAULT_DOH_PROVIDER,
+                "probe_mode": DEFAULT_PROBE_MODE,
                 "updated_at": "",
             }
         return {
@@ -107,6 +110,7 @@ class SiteProbeStore:
             ),
             "egress_mode": str(row.get("egress_mode") or DEFAULT_EGRESS_MODE),
             "doh_provider": str(row.get("doh_provider") or DEFAULT_DOH_PROVIDER),
+            "probe_mode": str(row.get("probe_mode") or DEFAULT_PROBE_MODE),
             "updated_at": str(row.get("updated_at", "")),
         }
 
@@ -117,6 +121,7 @@ class SiteProbeStore:
         schedule_interval_minutes: int,
         egress_mode: str,
         doh_provider: str,
+        probe_mode: str,
         updated_at: str,
     ) -> dict[str, Any]:
         return db.upsert_site_probe_settings(
@@ -124,8 +129,18 @@ class SiteProbeStore:
             schedule_interval_minutes=schedule_interval_minutes,
             egress_mode=egress_mode,
             doh_provider=doh_provider,
+            probe_mode=probe_mode,
             updated_at=updated_at,
         )
+
+    def list_proxies(self) -> list[dict[str, Any]]:
+        return db.list_site_probe_proxies()
+
+    def save_proxies(
+        self, entries: list[dict[str, Any]], updated_at: str
+    ) -> list[dict[str, Any]]:
+        db.replace_site_probe_proxies(entries, updated_at)
+        return db.list_site_probe_proxies()
 
     def list_sites(self) -> list[dict[str, Any]]:
         return db.list_site_probe_sites()
@@ -198,6 +213,7 @@ class SiteProbeStore:
             "scope": str(row.get("scope") or "all"),
             "egress_mode": str(row.get("egress_mode") or "direct"),
             "doh_provider": str(row.get("doh_provider") or "cloudflare"),
+            "probe_mode": str(row.get("probe_mode") or "standard"),
             "total": int(row.get("total", 0) or 0),
             "counts": counts.model_dump(),
             "started_at": str(row.get("started_at", "") or ""),
@@ -224,6 +240,7 @@ class SiteProbeStore:
             "scope": str(snapshot["scope"]),
             "egress_mode": str(snapshot["egress_mode"]),
             "doh_provider": str(snapshot["doh_provider"]),
+            "probe_mode": str(snapshot.get("probe_mode") or "standard"),
             "total": int(snapshot["total"]),
             "counts_json": _json_dumps(counts_payload),
             "started_at": str(snapshot.get("started_at", "")),

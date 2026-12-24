@@ -119,6 +119,7 @@ class OldDbMigrateTest(unittest.TestCase):
                 "site_probe_runs",
                 "site_probe_results",
                 "site_probe_settings",
+                "site_probe_proxies",
                 "audit_log",
                 "jobs_history",
             }.issubset(tables)
@@ -137,10 +138,62 @@ class OldDbMigrateTest(unittest.TestCase):
             schedule_interval_minutes=30,
             egress_mode="proxy",
             doh_provider="google",
+            probe_mode="minimal",
             updated_at="t1",
         )
         self.assertTrue(saved["schedule_enabled"])
+        self.assertEqual(saved["probe_mode"], "minimal")
         self.assertEqual(db.get_site_probe_settings()["doh_provider"], "google")
+
+    def test_existing_site_probe_tables_add_probe_mode_and_proxies(self):
+        tmp = tempfile.mkdtemp(prefix="cf_oldprobe_test_")
+        cfg = os.path.join(tmp, "cf_config.json")
+        with open(cfg, "w", encoding="utf-8") as fh:
+            fh.write('{"accounts":{"u":{"cf_api_token":"dummy"}}}')
+        path = os.path.join(tmp, "cf_web.db")
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(
+                "CREATE TABLE site_probe_runs("
+                "id TEXT PRIMARY KEY, trigger TEXT NOT NULL, status TEXT NOT NULL,"
+                " scope TEXT NOT NULL, egress_mode TEXT NOT NULL, doh_provider TEXT NOT NULL,"
+                " total INTEGER NOT NULL, counts_json TEXT NOT NULL,"
+                " started_at TEXT NOT NULL, finished_at TEXT NOT NULL,"
+                " elapsed_ms INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '')"
+            )
+            conn.execute(
+                "INSERT INTO site_probe_runs("
+                "id, trigger, status, scope, egress_mode, doh_provider, total,"
+                " counts_json, started_at, finished_at, elapsed_ms, error)"
+                " VALUES('sp-old','manual','done','all','direct','cloudflare',1,"
+                "'{}','t0','t1',1,'')"
+            )
+            conn.execute(
+                "CREATE TABLE site_probe_settings("
+                "id INTEGER PRIMARY KEY CHECK (id = 1),"
+                " schedule_enabled INTEGER NOT NULL DEFAULT 0,"
+                " schedule_interval_minutes INTEGER NOT NULL DEFAULT 60,"
+                " egress_mode TEXT NOT NULL DEFAULT 'direct',"
+                " doh_provider TEXT NOT NULL DEFAULT 'cloudflare',"
+                " updated_at TEXT NOT NULL DEFAULT '')"
+            )
+            conn.execute(
+                "INSERT INTO site_probe_settings("
+                "id, schedule_enabled, schedule_interval_minutes, egress_mode,"
+                " doh_provider, updated_at) VALUES(1,1,30,'direct','google','t0')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        db.init_db(cfg)
+        restored = db.get_site_probe_settings()
+        self.assertIsNotNone(restored)
+        self.assertTrue(restored["schedule_enabled"])
+        self.assertEqual(restored["probe_mode"], "head")
+        latest = db.get_latest_site_probe_run()
+        self.assertIsNotNone(latest)
+        self.assertEqual(latest["probe_mode"], "standard")
+        self.assertEqual(db.list_site_probe_proxies(), [])
 
 
 if __name__ == "__main__":

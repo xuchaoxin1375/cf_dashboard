@@ -26,6 +26,7 @@ def _probe_error_result(
         run_id=run.run_id,
         trigger=run.trigger,
         egress_mode=run.egress.mode,
+        probe_mode=run.egress.probe_mode,
         checked_at=utc_now_ms(),
         verdict="probe_error",
         reasons=[ReasonView(code="probe_error", message=message)],

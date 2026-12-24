@@ -23,6 +23,7 @@ from webui.backend.site_probes.checker import (  # noqa: E402
     FetchResult,
     ProbeChecker,
     find_signatures,
+    test_proxy_connectivity,
 )
 from webui.backend.site_probes.contracts import (  # noqa: E402
     DnsView,
@@ -34,6 +35,8 @@ from webui.backend.site_probes.egress import (  # noqa: E402
     EgressSnapshot,
     freeze_egress,
     proxy_availability,
+    sanitize_probe_proxy_url,
+    validate_probe_proxy_url,
 )
 from webui.backend.site_probes.manager import SiteProbeManager  # noqa: E402
 from webui.backend.site_probes.normalize import (  # noqa: E402
@@ -78,6 +81,7 @@ class FakeClient:
         self,
         url: str,
         *,
+        method: str = "GET",
         params: Optional[dict[str, str]] = None,
         headers: Optional[dict[str, str]] = None,
         proxies: Optional[dict[str, str]] = None,
@@ -86,6 +90,7 @@ class FakeClient:
         self.calls.append(
             {
                 "url": url,
+                "method": method,
                 "params": dict(params or {}),
                 "headers": dict(headers or {}),
                 "proxies": proxies,
@@ -93,6 +98,36 @@ class FakeClient:
             }
         )
         return self.handler(url, params or {}, proxies, timeout)
+
+
+class MethodFakeClient(FakeClient):
+    """按请求方法分派的假客户端，用于覆盖 HEAD/GET 回退。"""
+
+    def __init__(self, handler: Callable[..., FetchResult]) -> None:
+        super().__init__(handler)
+        self.method_handler = handler
+
+    def fetch(
+        self,
+        url: str,
+        *,
+        method: str = "GET",
+        params: Optional[dict[str, str]] = None,
+        headers: Optional[dict[str, str]] = None,
+        proxies: Optional[dict[str, str]] = None,
+        timeout: tuple[float, float] = (5.0, 8.0),
+    ) -> FetchResult:
+        self.calls.append(
+            {
+                "url": url,
+                "method": method,
+                "params": dict(params or {}),
+                "headers": dict(headers or {}),
+                "proxies": proxies,
+                "timeout": timeout,
+            }
+        )
+        return self.method_handler(url, params or {}, proxies, timeout, method)
 
 
 def ok_fetch(
@@ -125,6 +160,7 @@ def make_result(
     run_id: str = "",
     trigger: str = "manual",
     egress_mode: str = "direct",
+    probe_mode: str = "standard",
     verdict: str = "ok",
     checked_at: str = NOW,
 ) -> ProbeResultView:
@@ -134,6 +170,7 @@ def make_result(
         run_id=run_id,
         trigger=trigger,  # type: ignore[arg-type]
         egress_mode=egress_mode,  # type: ignore[arg-type]
+        probe_mode=probe_mode,  # type: ignore[arg-type]
         checked_at=checked_at,
         verdict=verdict,  # type: ignore[arg-type]
         reasons=(
@@ -211,6 +248,7 @@ class FakeChecker:
                 "run_id": run_id,
                 "trigger": trigger,
                 "egress_mode": self.egress.mode,
+                "probe_mode": self.egress.probe_mode,
             }
         )
 
@@ -271,37 +309,31 @@ class NormalizeTest(unittest.TestCase):
 
 class EgressTest(unittest.TestCase):
     def test_proxy_availability_and_freeze(self):
-        disabled = deps.ProxyConfig(
-            enabled=False,
-            entries=[deps.ProxyEntry(id="1", url="http://u:p@127.0.0.1:7897", enabled=True)],
-        )
+        disabled = [
+            {"id": "1", "url": "http://u:p@127.0.0.1:7897", "enabled": False},
+        ]
         status = proxy_availability(disabled)
         self.assertFalse(status["active"])
-        self.assertEqual(status["enabled_count"], 1)
+        self.assertEqual(status["enabled_count"], 0)
         with self.assertRaises(InvalidInputError):
             freeze_egress("proxy", "cloudflare", disabled)
-
-        empty_enabled = deps.ProxyConfig(enabled=True, entries=[])
         with self.assertRaises(InvalidInputError):
-            freeze_egress("proxy", "cloudflare", empty_enabled)
+            freeze_egress("proxy", "cloudflare", [])
 
-        config = deps.ProxyConfig(
-            enabled=True,
-            mode="failover",
-            entries=[
-                deps.ProxyEntry(id="1", url="http://u:p@127.0.0.1:7897", enabled=True),
-                deps.ProxyEntry(id="2", url="http://127.0.0.1:7898", enabled=True),
-                deps.ProxyEntry(id="3", url="http://127.0.0.1:7899", enabled=False),
-            ],
-        )
-        status = proxy_availability(config)
+        rows = [
+            {"id": "1", "url": "http://u:p@127.0.0.1:7897", "enabled": True},
+            {"id": "2", "url": "http://127.0.0.1:7898", "enabled": True},
+            {"id": "3", "url": "http://127.0.0.1:7899", "enabled": False},
+        ]
+        status = proxy_availability(rows)
         self.assertTrue(status["active"])
         self.assertEqual(status["enabled_count"], 2)
         self.assertEqual(status["total"], 3)
         self.assertNotIn("u:p", json.dumps(status))
-        snapshot = freeze_egress("proxy", "google", config)
+        snapshot = freeze_egress("proxy", "google", rows, "minimal")
         self.assertEqual(snapshot.mode, "proxy")
         self.assertEqual(snapshot.doh_provider, "google")
+        self.assertEqual(snapshot.probe_mode, "minimal")
         self.assertEqual(
             snapshot.proxies_for(0),
             {"http": "http://u:p@127.0.0.1:7897", "https": "http://u:p@127.0.0.1:7897"},
@@ -309,15 +341,56 @@ class EgressTest(unittest.TestCase):
         self.assertEqual(snapshot.proxies_for(1)["http"], "http://127.0.0.1:7898")  # type: ignore[index]
         self.assertEqual(snapshot.proxies_for(2)["http"], "http://u:p@127.0.0.1:7897")  # type: ignore[index]
         self.assertNotIn("u:p", repr(snapshot))
-        direct = freeze_egress("direct", "cloudflare", config)
+        direct = freeze_egress("direct", "cloudflare", rows)
         self.assertIsNone(direct.proxies_for(0))
+        self.assertEqual(direct.probe_mode, "head")
+
+    def test_proxy_url_validation_and_sanitize(self):
+        self.assertEqual(
+            validate_probe_proxy_url(" http://u:p@127.0.0.1:7897 "),
+            "http://u:p@127.0.0.1:7897",
+        )
+        self.assertEqual(
+            validate_probe_proxy_url("https://proxy.example.com:8443/"),
+            "https://proxy.example.com:8443/",
+        )
+        self.assertEqual(
+            sanitize_probe_proxy_url("http://u:p@127.0.0.1:7897"),
+            "http://127.0.0.1:7897",
+        )
+        self.assertEqual(
+            sanitize_probe_proxy_url("http://u:p@[2001:db8::1]:7897"),
+            "http://[2001:db8::1]:7897",
+        )
+        self.assertEqual(
+            sanitize_probe_proxy_url("http://2001:db8::1:7897"), "***"
+        )
+        for raw in [
+            "",
+            "socks5://127.0.0.1:10808",
+            "http://127.0.0.1:7897/path",
+            "http://127.0.0.1:7897?x=1",
+            "127.0.0.1:7897",
+            "http://127.0.0.1:99999",
+        ]:
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValueError):
+                    validate_probe_proxy_url(raw)
 
 
 class ProbeCheckerTest(unittest.TestCase):
     def make_checker(
-        self, handler: Callable[..., FetchResult], provider: str = "cloudflare"
+        self,
+        handler: Callable[..., FetchResult],
+        provider: str = "cloudflare",
+        probe_mode: str = "standard",
     ) -> tuple[ProbeChecker, FakeClient]:
-        egress = EgressSnapshot(mode="direct", proxy_urls=(), doh_provider=provider)  # type: ignore[arg-type]
+        egress = EgressSnapshot(
+            mode="direct",
+            proxy_urls=(),
+            doh_provider=provider,  # type: ignore[arg-type]
+            probe_mode=probe_mode,  # type: ignore[arg-type]
+        )
         client = FakeClient(handler)
         checker = ProbeChecker(egress, client=client, clock=lambda: NOW)
         return checker, client
@@ -334,8 +407,11 @@ class ProbeCheckerTest(unittest.TestCase):
         self.assertFalse(result.dns.fallback_used)
         self.assertTrue(result.robots.reachable)
         self.assertEqual(result.robots.protocol, "https")
+        self.assertEqual(result.robots.method, "GET")
         self.assertEqual(result.robots.status_code, 200)
+        self.assertEqual(result.home.method, "GET")
         self.assertEqual(result.home.status_code, 200)
+        self.assertEqual(result.probe_mode, "standard")
         self.assertEqual(result.reasons, [])
         # 所有请求直连、固定 UA 与预期超时。
         self.assertTrue(all(call["proxies"] is None for call in client.calls))
@@ -594,6 +670,184 @@ class ProbeCheckerTest(unittest.TestCase):
         self.assertTrue(result.home.skipped)
         self.assertNotIn("super-secret", json.dumps(result.model_dump()))
 
+    def test_head_mode_uses_head_skips_body_and_keeps_url_signature(self):
+        secret_body = b"<html>This domain is parked. SECRET_BODY_MARKER</html>"
+
+        def handler(
+            url: str, params: dict[str, str], proxies: Any, timeout: Any, method: str
+        ) -> FetchResult:
+            if is_doh(url):
+                return ok_fetch(url, params, proxies, timeout)
+            if url.endswith("/robots.txt"):
+                return FetchResult(
+                    status_code=405,
+                    url="https://parking.sedoparking.com/robots.txt",
+                    body=b"domain is parked SECRET",
+                )
+            return FetchResult(
+                status_code=501,
+                url="https://parking.sedoparking.com/",
+                body=secret_body,
+            )
+
+        client = MethodFakeClient(handler)
+        egress = EgressSnapshot(
+            mode="direct",
+            doh_provider="cloudflare",
+            probe_mode="head",
+        )
+        checker = ProbeChecker(egress, client=client, clock=lambda: NOW)
+        result = checker.check(site_id=1, host="example.com")
+        self.assertEqual(result.verdict, "suspected_suspended")
+        self.assertEqual(result.probe_mode, "head")
+        self.assertEqual(result.robots.method, "HEAD")
+        self.assertEqual(result.home.method, "HEAD")
+        self.assertEqual(result.robots.status_code, 405)
+        self.assertEqual(result.home.status_code, 501)
+        self.assertTrue(result.robots.reachable)
+        self.assertTrue(result.home.reachable)
+        http_calls = [call for call in client.calls if not is_doh(call["url"])]
+        self.assertTrue(all(call["method"] == "HEAD" for call in http_calls))
+        sources = {(hit.code, hit.source) for hit in result.signatures}
+        self.assertEqual(sources, {("parking_host", "url")})
+        dumped = json.dumps(result.model_dump(), ensure_ascii=False)
+        self.assertNotIn("SECRET_BODY_MARKER", dumped)
+        self.assertNotIn("domain is parked", dumped.lower())
+
+    def test_head_mode_falls_back_to_get_on_connection_error_not_timeout(self):
+        calls_by_method: list[tuple[str, str]] = []
+
+        def handler(
+            url: str, params: dict[str, str], proxies: Any, timeout: Any, method: str
+        ) -> FetchResult:
+            calls_by_method.append((url, method))
+            if is_doh(url):
+                return ok_fetch(url, params, proxies, timeout)
+            if method == "HEAD" and url.startswith("https://"):
+                return FetchResult(error_kind="tls", error="TLS 错误")
+            if url.endswith("/robots.txt"):
+                return FetchResult(
+                    status_code=200, url=url, body=b"domain is parked"
+                )
+            return FetchResult(status_code=200, url=url, body=b"<html>ok</html>")
+
+        client = MethodFakeClient(handler)
+        egress = EgressSnapshot(
+            mode="direct", doh_provider="cloudflare", probe_mode="head"
+        )
+        checker = ProbeChecker(egress, client=client, clock=lambda: NOW)
+        result = checker.check(site_id=1, host="example.com")
+        self.assertEqual(result.verdict, "suspected_suspended")
+        self.assertEqual(result.robots.method, "GET")
+        self.assertEqual(result.home.method, "GET")
+        self.assertIn(
+            ("https://example.com/robots.txt", "HEAD"), calls_by_method
+        )
+        self.assertIn(
+            ("https://example.com/robots.txt", "GET"), calls_by_method
+        )
+        sources = {(hit.code, hit.source) for hit in result.signatures}
+        self.assertIn(("parking_keyword", "body"), sources)
+
+        # 超时：HEAD 超时后不立即回退 GET，只尝试下一个协议。
+        timeout_calls: list[tuple[str, str]] = []
+
+        def timeout_handler(
+            url: str, params: dict[str, str], proxies: Any, timeout: Any, method: str
+        ) -> FetchResult:
+            timeout_calls.append((url, method))
+            if is_doh(url):
+                return ok_fetch(url, params, proxies, timeout)
+            return FetchResult(error_kind="timeout", error="请求超时")
+
+        client2 = MethodFakeClient(timeout_handler)
+        checker2 = ProbeChecker(egress, client=client2, clock=lambda: NOW)
+        result2 = checker2.check(site_id=1, host="example.com")
+        self.assertEqual(result2.verdict, "web_unreachable")
+        self.assertEqual(result2.robots.method, "HEAD")
+        http_calls = [c for c in timeout_calls if not is_doh(c[0])]
+        self.assertEqual(
+            http_calls,
+            [
+                ("https://example.com/robots.txt", "HEAD"),
+                ("http://example.com/robots.txt", "HEAD"),
+            ],
+        )
+
+    def test_minimal_mode_skips_home_and_writes_reason(self):
+        def handler(
+            url: str, params: dict[str, str], proxies: Any, timeout: Any, method: str
+        ) -> FetchResult:
+            if is_doh(url):
+                return ok_fetch(url, params, proxies, timeout)
+            if url.endswith("/robots.txt"):
+                return FetchResult(status_code=200, url=url, body=b"User-agent: *")
+            raise AssertionError("极简模式不应请求首页")
+
+        client = MethodFakeClient(handler)
+        egress = EgressSnapshot(
+            mode="direct", doh_provider="cloudflare", probe_mode="minimal"
+        )
+        checker = ProbeChecker(egress, client=client, clock=lambda: NOW)
+        result = checker.check(site_id=1, host="example.com")
+        self.assertEqual(result.verdict, "ok")
+        self.assertEqual(result.probe_mode, "minimal")
+        self.assertEqual(result.robots.method, "HEAD")
+        self.assertTrue(result.home.skipped)
+        self.assertEqual(
+            [reason.code for reason in result.reasons], ["home_skipped"]
+        )
+        http_calls = [call for call in client.calls if not is_doh(call["url"])]
+        self.assertEqual(len(http_calls), 1)
+        self.assertEqual(http_calls[0]["method"], "HEAD")
+
+    def test_test_proxy_connectivity_uses_doh_and_classifies_errors(self):
+        calls: list[dict[str, Any]] = []
+
+        def handler(url: str, params: dict[str, str], proxies: Any, timeout: Any) -> FetchResult:
+            calls.append({"url": url, "params": params, "proxies": proxies})
+            return FetchResult(status_code=200, url=url, body=doh_body(0, [dns_answer(1, "1.1.1.1")]))
+
+        ok, elapsed, error = test_proxy_connectivity(
+            "http://127.0.0.1:7897",
+            "cloudflare",
+            client=FakeClient(handler),
+        )
+        self.assertTrue(ok)
+        self.assertGreaterEqual(elapsed, 0)
+        self.assertEqual(error, "")
+        self.assertEqual(calls[0]["url"], "https://cloudflare-dns.com/dns-query")
+        self.assertEqual(calls[0]["params"], {"name": "example.com", "type": "A"})
+        self.assertEqual(
+            calls[0]["proxies"],
+            {
+                "http": "http://127.0.0.1:7897",
+                "https": "http://127.0.0.1:7897",
+            },
+        )
+
+        def bad_json(url: str, params: dict[str, str], proxies: Any, timeout: Any) -> FetchResult:
+            return FetchResult(status_code=200, url=url, body=b"not-json")
+
+        ok, _elapsed, error = test_proxy_connectivity(
+            "http://127.0.0.1:7897",
+            "google",
+            client=FakeClient(bad_json),
+        )
+        self.assertFalse(ok)
+        self.assertIn("JSON", error)
+
+        def proxy_error(url: str, params: dict[str, str], proxies: Any, timeout: Any) -> FetchResult:
+            return FetchResult(error_kind="proxy", error="代理连接失败")
+
+        ok, _elapsed, error = test_proxy_connectivity(
+            "http://127.0.0.1:7897",
+            "cloudflare",
+            client=FakeClient(proxy_error),
+        )
+        self.assertFalse(ok)
+        self.assertEqual(error, "代理连接失败")
+
 
 def wait_run(
     client: Any,
@@ -635,7 +889,6 @@ def wait_manager_run(
 class SiteProbeManagerTest(unittest.TestCase):
     def setUp(self):
         self.cfg = setup_config()
-        self.proxy_config = deps.ProxyConfig()
         self.fixed_now = datetime(2026, 12, 24, 0, 0, 0, tzinfo=timezone.utc)
 
     def tearDown(self):
@@ -651,7 +904,6 @@ class SiteProbeManagerTest(unittest.TestCase):
     ) -> SiteProbeManager:
         return SiteProbeManager(
             checker_factory=lambda egress: FakeChecker(egress, hook),
-            proxy_config_provider=lambda: self.proxy_config,
             max_terminal_runs=max_terminal_runs,
             now_fn=lambda: self.fixed_now,
         )
@@ -711,8 +963,10 @@ class SiteProbeManagerTest(unittest.TestCase):
                 schedule_interval_minutes=5,
                 egress_mode="direct",
                 doh_provider="cloudflare",
+                probe_mode="minimal",
             )
             self.assertTrue(saved["schedule_enabled"])
+            self.assertEqual(saved["probe_mode"], "minimal")
             self.assertEqual(saved["next_run_at"], NOW)
 
             # 没有启用站点时不创建空轮次，并把下一次触发顺延一个间隔。
@@ -727,6 +981,7 @@ class SiteProbeManagerTest(unittest.TestCase):
             self.assertEqual(snap["trigger"], "scheduled")
             self.assertEqual(snap["scope"], "all")
             self.assertEqual(snap["status"], "done")
+            self.assertEqual(snap["probe_mode"], "minimal")
             self.assertEqual(snap["total"], 1)
 
             # 同一时刻未到下一次间隔不触发；到期再触发。
@@ -762,6 +1017,7 @@ class SiteProbeManagerTest(unittest.TestCase):
                 schedule_interval_minutes=5,
                 egress_mode="direct",
                 doh_provider="cloudflare",
+                probe_mode="head",
             )
             manual_id = manager.start_run(scope="all")["run_id"]
             self.assertTrue(started.wait(2.0))
@@ -781,24 +1037,35 @@ class SiteProbeManagerTest(unittest.TestCase):
             manager.shutdown()
 
     def test_schedule_proxy_unavailable_skips_instead_of_direct(self):
-        self.proxy_config.enabled = True
-        self.proxy_config.entries = [
-            deps.ProxyEntry(id="p1", url="http://127.0.0.1:7890", enabled=True)
-        ]
         manager = self.make_manager()
         try:
             manager.add_site("example.com")
+            saved_proxy = manager.update_proxies(
+                [{"url": "http://127.0.0.1:7890", "enabled": True}]
+            )
+            proxy_id = saved_proxy["entries"][0]["id"]
             manager.update_settings(
                 schedule_enabled=True,
                 schedule_interval_minutes=5,
                 egress_mode="proxy",
                 doh_provider="cloudflare",
+                probe_mode="head",
             )
-            # 保存后被停用：调度到期时跳过，不回退直连。
-            self.proxy_config.enabled = False
+            # 模拟数据库中的代理被停用：调度到期时跳过，不回退直连。
+            manager._store.save_proxies(  # noqa: SLF001 - 覆盖异常状态
+                [
+                    {
+                        "id": proxy_id,
+                        "url": "http://127.0.0.1:7890",
+                        "enabled": False,
+                        "created_at": NOW,
+                    }
+                ],
+                NOW,
+            )
+            manager._next_due_at = self.fixed_now
             self.assertIsNone(manager.tick_schedule(self.fixed_now))
-            runs = manager._runs  # noqa: SLF001 - 测试确认未创建轮次
-            self.assertEqual(len(runs), 0)
+            self.assertEqual(len(manager._runs), 0)
             self.assertIsNone(
                 manager.tick_schedule(self.fixed_now + timedelta(minutes=4))
             )
@@ -923,15 +1190,14 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertEqual(settings["schedule_interval_minutes"], 60)
         self.assertEqual(settings["egress_mode"], "direct")
         self.assertEqual(settings["doh_provider"], "cloudflare")
+        self.assertEqual(settings["probe_mode"], "head")
         self.assertEqual(settings["next_run_at"], "")
         self.assertEqual(
             settings["proxy"],
             {
-                "enabled": False,
                 "active": False,
                 "enabled_count": 0,
                 "total": 0,
-                "mode": "round-robin",
             },
         )
         response = self.client.get("/api/v1/site-probes/settings")
@@ -1049,6 +1315,7 @@ class SiteProbeApiTest(unittest.TestCase):
                 "schedule_interval_minutes": "bad",
                 "egress_mode": "direct",
                 "doh_provider": "cloudflare",
+                "probe_mode": "head",
             },
         )
         self.assertEqual(response.status_code, 422)
@@ -1083,6 +1350,7 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertEqual(snap["trigger"], "manual")
         self.assertEqual(snap["egress_mode"], "direct")
         self.assertEqual(snap["doh_provider"], "cloudflare")
+        self.assertEqual(snap["probe_mode"], "head")
 
         terminal = wait_run(self.client, run_id)
         self.assertEqual(terminal["status"], "done")
@@ -1099,6 +1367,7 @@ class SiteProbeApiTest(unittest.TestCase):
             self.assertEqual(result["run_id"], run_id)
             self.assertEqual(result["trigger"], "manual")
             self.assertEqual(result["egress_mode"], "direct")
+            self.assertEqual(result["probe_mode"], "head")
 
         overview = self.client.get("/api/v1/site-probes/sites").json()
         self.assertIsNone(overview["active_run"])
@@ -1124,6 +1393,7 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertEqual(len(body["items"]), 1)
         self.assertEqual(body["items"][0]["trigger"], "manual")
         self.assertEqual(body["items"][0]["egress_mode"], "direct")
+        self.assertEqual(body["items"][0]["probe_mode"], "head")
         self.assertEqual(body["items"][0]["host"], "second.example.com")
         self.assertEqual(body["items"][0]["verdict"], "suspected_suspended")
 
@@ -1135,6 +1405,7 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertIn("trigger=manual", detail)
         self.assertIn("suspected_suspended=1", detail)
         self.assertIn("egress=direct", detail)
+        self.assertIn("probe_mode=head", detail)
 
         # 删除站点连带删除其历史结果。
         self.client.delete(f"/api/v1/site-probes/sites/{two['id']}")
@@ -1287,45 +1558,64 @@ class SiteProbeApiTest(unittest.TestCase):
         audits = [row for row in db.list_audit(20) if row["kind"] == "site_probe_run"]
         self.assertTrue(any("status=cancelled" in row["detail"] for row in audits))
 
-    def test_proxy_settings_validation_and_run_uses_existing_proxy_config(self):
+    def test_proxy_settings_validation_and_run_uses_probe_proxy(self):
         self.add_site("example.com")
+        base_settings = {
+            "schedule_enabled": False,
+            "schedule_interval_minutes": 60,
+            "doh_provider": "cloudflare",
+            "probe_mode": "head",
+        }
         bad = self.client.put(
             "/api/v1/site-probes/settings",
-            json={
-                "schedule_enabled": False,
-                "schedule_interval_minutes": 60,
-                "egress_mode": "proxy",
-                "doh_provider": "cloudflare",
-            },
+            json={**base_settings, "egress_mode": "proxy"},
         )
         self.assertEqual(bad.status_code, 400)
         self.assertIn("代理", bad.json()["detail"])
         response = self.client.put(
             "/api/v1/site-probes/settings",
-            json={
-                "schedule_enabled": False,
-                "schedule_interval_minutes": 60,
-                "egress_mode": "direct",
-                "doh_provider": "cloudflare",
-            },
+            json={**base_settings, "egress_mode": "direct"},
         )
         self.assertEqual(response.status_code, 200)
 
-        secret_proxy = "http://user:proxy-pass@127.0.0.1:7897"
-        saved_proxy = self.client.put(
+        # 全局出口代理不再影响拨测代理可用性。
+        global_saved = self.client.put(
             "/api/v1/proxy",
             json={
                 "enabled": True,
                 "mode": "round-robin",
-                "proxies": [{"url": secret_proxy, "enabled": True}],
+                "proxies": [{"url": "http://127.0.0.1:7000", "enabled": True}],
             },
         )
+        self.assertEqual(global_saved.status_code, 200, global_saved.text)
+        probe_proxy = self.client.get("/api/v1/site-probes/proxy").json()
+        self.assertFalse(probe_proxy["active"])
+        self.assertEqual(probe_proxy["entries"], [])
+        still_bad = self.client.put(
+            "/api/v1/site-probes/settings",
+            json={**base_settings, "egress_mode": "proxy"},
+        )
+        self.assertEqual(still_bad.status_code, 400)
+
+        secret_proxy = "http://user:proxy-pass@127.0.0.1:7897"
+        saved_proxy = self.client.put(
+            "/api/v1/site-probes/proxy",
+            json={"entries": [{"url": secret_proxy, "enabled": True}]},
+        )
         self.assertEqual(saved_proxy.status_code, 200, saved_proxy.text)
+        proxy_body = saved_proxy.json()
+        self.assertEqual(proxy_body["enabled_count"], 1)
+        self.assertEqual(proxy_body["total"], 1)
+        self.assertTrue(proxy_body["active"])
+        self.assertEqual(proxy_body["entries"][0]["url"], "http://127.0.0.1:7897")
+        self.assertTrue(proxy_body["entries"][0]["enabled"])
+        proxy_id = proxy_body["entries"][0]["id"]
+        self.assertNotIn("proxy-pass", saved_proxy.text)
+
         response = self.client.put(
             "/api/v1/site-probes/settings",
             json={
-                "schedule_enabled": False,
-                "schedule_interval_minutes": 60,
+                **base_settings,
                 "egress_mode": "proxy",
                 "doh_provider": "google",
             },
@@ -1334,6 +1624,7 @@ class SiteProbeApiTest(unittest.TestCase):
         settings = response.json()
         self.assertEqual(settings["egress_mode"], "proxy")
         self.assertEqual(settings["doh_provider"], "google")
+        self.assertEqual(settings["probe_mode"], "head")
         self.assertTrue(settings["proxy"]["active"])
         self.assertEqual(settings["proxy"]["enabled_count"], 1)
         self.assertNotIn("proxy-pass", json.dumps(settings))
@@ -1347,6 +1638,7 @@ class SiteProbeApiTest(unittest.TestCase):
                     "proxies": proxies,
                     "mode": egress.mode,
                     "provider": egress.doh_provider,
+                    "probe_mode": egress.probe_mode,
                 }
             )
             return make_result(
@@ -1354,6 +1646,7 @@ class SiteProbeApiTest(unittest.TestCase):
                 host,
                 trigger="manual",
                 egress_mode=egress.mode,
+                probe_mode=egress.probe_mode,
             )
 
         self.hook = hook
@@ -1362,12 +1655,14 @@ class SiteProbeApiTest(unittest.TestCase):
         snap = response.json()
         self.assertEqual(snap["egress_mode"], "proxy")
         self.assertEqual(snap["doh_provider"], "google")
+        self.assertEqual(snap["probe_mode"], "head")
         run_id = snap["run_id"]
         terminal = wait_run(self.client, run_id)
         self.assertEqual(terminal["status"], "done")
         self.assertEqual(len(seen), 1)
         self.assertEqual(seen[0]["mode"], "proxy")
         self.assertEqual(seen[0]["provider"], "google")
+        self.assertEqual(seen[0]["probe_mode"], "head")
         self.assertEqual(
             seen[0]["proxies"], {"http": secret_proxy, "https": secret_proxy}
         )
@@ -1385,41 +1680,181 @@ class SiteProbeApiTest(unittest.TestCase):
         for text in (stored_detail, audit_text, overview_text):
             self.assertNotIn("proxy-pass", text)
             self.assertNotIn(secret_proxy, text)
+        proxy_audits = [
+            row
+            for row in db.list_audit(20)
+            if row["kind"] == "site_probe_proxy_config"
+        ]
+        self.assertEqual(len(proxy_audits), 1)
+        self.assertIn("total=1", proxy_audits[0]["detail"])
+        self.assertIn("enabled=1", proxy_audits[0]["detail"])
+        self.assertNotIn("127.0.0.1:7897", proxy_audits[0]["detail"])
 
-        # 关闭总开关后保存/启动 proxy 模式均拒绝，不静默回退直连。
-        self.client.put(
-            "/api/v1/proxy",
-            json={
-                "enabled": False,
-                "mode": "round-robin",
-                "proxies": [{"id": saved_proxy.json()["proxies"][0]["id"], "enabled": True}],
-            },
+        # 当前为 proxy 模式时拒绝清空全部启用项。
+        refused_proxy_save = self.client.put(
+            "/api/v1/site-probes/proxy",
+            json={"entries": [{"id": proxy_id, "enabled": False}]},
         )
+        self.assertEqual(refused_proxy_save.status_code, 400)
+        self.assertIn("至少保留一个启用", refused_proxy_save.json()["detail"])
+
+        # 切回直连后可停用；再切 proxy 模式会被拒绝。
+        self.assertEqual(
+            self.client.put(
+                "/api/v1/site-probes/settings",
+                json={**base_settings, "egress_mode": "direct"},
+            ).status_code,
+            200,
+        )
+        disabled_proxy = self.client.put(
+            "/api/v1/site-probes/proxy",
+            json={"entries": [{"id": proxy_id, "enabled": False}]},
+        )
+        self.assertEqual(disabled_proxy.status_code, 200)
+        self.assertFalse(disabled_proxy.json()["active"])
         refused_save = self.client.put(
             "/api/v1/site-probes/settings",
-            json={
-                "schedule_enabled": False,
-                "schedule_interval_minutes": 60,
-                "egress_mode": "proxy",
-                "doh_provider": "google",
-            },
+            json={**base_settings, "egress_mode": "proxy", "doh_provider": "google"},
         )
         self.assertEqual(refused_save.status_code, 400)
+
+        # 模拟已保存设置仍为 proxy 但代理被外部停用：启动时再次拒绝，不回退直连。
+        self.manager._store.save_settings(  # noqa: SLF001 - 构造异常状态
+            schedule_enabled=False,
+            schedule_interval_minutes=60,
+            egress_mode="proxy",
+            doh_provider="google",
+            probe_mode="head",
+            updated_at=NOW,
+        )
         refused_run = self.client.post("/api/v1/site-probes/runs", json={})
         self.assertEqual(refused_run.status_code, 400)
         self.assertIn("代理", refused_run.json()["detail"])
 
+    def test_probe_proxy_crud_validation_test_and_persistence(self):
+        # 添加、去重、脱敏与排序。
+        first = self.client.put(
+            "/api/v1/site-probes/proxy",
+            json={
+                "entries": [
+                    {"url": "http://u:p@127.0.0.1:7890", "enabled": True},
+                    {"url": "http://127.0.0.1:7897", "enabled": False},
+                    {"url": "http://u:p@127.0.0.1:7890", "enabled": False},
+                ]
+            },
+        )
+        self.assertEqual(first.status_code, 200, first.text)
+        body = first.json()
+        self.assertEqual(len(body["entries"]), 2)
+        self.assertEqual(body["total"], 2)
+        self.assertEqual(body["enabled_count"], 1)
+        self.assertEqual(body["entries"][0]["url"], "http://127.0.0.1:7890")
+        self.assertTrue(body["entries"][0]["enabled"])
+        self.assertEqual(body["entries"][1]["url"], "http://127.0.0.1:7897")
+        self.assertFalse(body["entries"][1]["enabled"])
+        first_id = body["entries"][0]["id"]
+        second_id = body["entries"][1]["id"]
+        self.assertNotIn("u:p", first.text)
+
+        # 已有条目只传 id 保留凭据与地址；可改启用状态。
+        toggled = self.client.put(
+            "/api/v1/site-probes/proxy",
+            json={
+                "entries": [
+                    {"id": first_id, "enabled": True},
+                    {"id": second_id, "enabled": True},
+                ]
+            },
+        )
+        self.assertEqual(toggled.status_code, 200, toggled.text)
+        self.assertEqual(toggled.json()["enabled_count"], 2)
+        raw_rows = db.list_site_probe_proxies()
+        self.assertEqual(raw_rows[0]["url"], "http://u:p@127.0.0.1:7890")
+        self.assertEqual([row["id"] for row in raw_rows], [first_id, second_id])
+
+        # 校验错误。
+        for payload in (
+            {"entries": [{"url": "socks5://127.0.0.1:10808", "enabled": True}]},
+            {"entries": [{"url": "http://127.0.0.1:7890/path", "enabled": True}]},
+            {"entries": [{"url": "", "enabled": True}]},
+            {"entries": [{"id": "missing", "enabled": True}]},
+            {
+                "entries": [
+                    {"url": f"http://127.0.0.1:{7000 + i}", "enabled": True}
+                    for i in range(51)
+                ]
+            },
+        ):
+            response = self.client.put("/api/v1/site-probes/proxy", json=payload)
+            self.assertEqual(response.status_code, 400, response.text)
+            self.assertIn("detail", response.json())
+
+        # 测试接口：使用草稿条目，逐条结果不泄露地址与凭据。
+        def fake_test(url: str, provider: str) -> tuple[bool, int, str]:
+            if "7890" in url:
+                return True, 12, ""
+            return False, 30, "代理连接失败"
+
+        with mock.patch(
+            "webui.backend.site_probes.manager.test_proxy_connectivity",
+            side_effect=fake_test,
+        ):
+            tested = self.client.post(
+                "/api/v1/site-probes/proxy/test",
+                json={
+                    "entries": [
+                        {"id": first_id, "enabled": True},
+                        {"url": "http://u:p@127.0.0.1:7897", "enabled": True},
+                        {"url": "socks5://127.0.0.1:10808", "enabled": True},
+                    ],
+                    "doh_provider": "google",
+                },
+            )
+        self.assertEqual(tested.status_code, 200, tested.text)
+        results = tested.json()["results"]
+        self.assertEqual(len(results), 3)
+        self.assertTrue(results[0]["ok"])
+        self.assertEqual(results[0]["id"], first_id)
+        self.assertEqual(results[0]["elapsed_ms"], 12)
+        self.assertFalse(results[1]["ok"])
+        self.assertEqual(results[1]["error"], "代理连接失败")
+        self.assertFalse(results[2]["ok"])
+        self.assertIn("格式错误", results[2]["error"])
+        self.assertNotIn("u:p", tested.text)
+        self.assertNotIn("127.0.0.1:7897", tested.text)
+        empty_test = self.client.post(
+            "/api/v1/site-probes/proxy/test", json={"entries": []}
+        )
+        self.assertEqual(empty_test.status_code, 400)
+
+        # 重启后拨测代理与设置仍保留，API 仍只返回脱敏地址。
+        self.manager.shutdown()
+        self.manager = SiteProbeManager()
+        self.patcher.stop()
+        self.patcher = mock.patch.object(
+            deps, "get_site_probe_manager", return_value=self.manager
+        )
+        self.patcher.start()
+        restored = self.client.get("/api/v1/site-probes/proxy")
+        self.assertEqual(restored.status_code, 200)
+        restored_body = restored.json()
+        self.assertEqual(restored_body["total"], 2)
+        self.assertEqual(restored_body["enabled_count"], 2)
+        self.assertEqual(
+            restored_body["entries"][0]["url"], "http://127.0.0.1:7890"
+        )
+        self.assertNotIn("u:p", restored.text)
+
     def test_run_freezes_proxy_snapshot_during_execution(self):
         self.add_site("example.com")
         saved = self.client.put(
-            "/api/v1/proxy",
+            "/api/v1/site-probes/proxy",
             json={
-                "enabled": True,
-                "mode": "round-robin",
-                "proxies": [{"url": "http://127.0.0.1:7897", "enabled": True}],
+                "entries": [{"url": "http://127.0.0.1:7897", "enabled": True}]
             },
         )
-        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        proxy_id = saved.json()["entries"][0]["id"]
         self.client.put(
             "/api/v1/site-probes/settings",
             json={
@@ -1427,6 +1862,7 @@ class SiteProbeApiTest(unittest.TestCase):
                 "schedule_interval_minutes": 60,
                 "egress_mode": "proxy",
                 "doh_provider": "cloudflare",
+                "probe_mode": "head",
             },
         )
         started = threading.Event()
@@ -1437,25 +1873,38 @@ class SiteProbeApiTest(unittest.TestCase):
             started.set()
             release.wait(3.0)
             seen.append(proxies)
-            return make_result(site_id, host, egress_mode=egress.mode)
+            return make_result(
+                site_id,
+                host,
+                egress_mode=egress.mode,
+                probe_mode=egress.probe_mode,
+            )
 
         self.hook = hook
         response = self.client.post("/api/v1/site-probes/runs", json={})
         self.assertEqual(response.status_code, 200, response.text)
         run_id = response.json()["run_id"]
         self.assertTrue(started.wait(2.0))
-        # 运行中修改代理不影响本轮冻结的 URL。
-        self.client.put(
-            "/api/v1/proxy",
+        # 运行中修改拨测代理不影响本轮冻结的 URL。
+        changed = self.client.put(
+            "/api/v1/site-probes/proxy",
             json={
-                "enabled": True,
-                "mode": "round-robin",
-                "proxies": [{"url": "http://127.0.0.1:9999", "enabled": True}],
+                "entries": [
+                    {
+                        "id": proxy_id,
+                        "url": "http://127.0.0.1:9999",
+                        "enabled": True,
+                    }
+                ]
             },
         )
+        self.assertEqual(changed.status_code, 200, changed.text)
         release.set()
         wait_run(self.client, run_id)
-        self.assertEqual(seen, [{"http": "http://127.0.0.1:7897", "https": "http://127.0.0.1:7897"}])
+        self.assertEqual(
+            seen,
+            [{"http": "http://127.0.0.1:7897", "https": "http://127.0.0.1:7897"}],
+        )
 
     def test_settings_validation_and_persistence(self):
         for interval in (4, 1441):
@@ -1466,9 +1915,21 @@ class SiteProbeApiTest(unittest.TestCase):
                     "schedule_interval_minutes": interval,
                     "egress_mode": "direct",
                     "doh_provider": "cloudflare",
+                    "probe_mode": "head",
                 },
             )
             self.assertEqual(response.status_code, 400)
+        invalid_mode = self.client.put(
+            "/api/v1/site-probes/settings",
+            json={
+                "schedule_enabled": True,
+                "schedule_interval_minutes": 15,
+                "egress_mode": "direct",
+                "doh_provider": "google",
+                "probe_mode": "unknown",
+            },
+        )
+        self.assertEqual(invalid_mode.status_code, 422)
         response = self.client.put(
             "/api/v1/site-probes/settings",
             json={
@@ -1476,6 +1937,7 @@ class SiteProbeApiTest(unittest.TestCase):
                 "schedule_interval_minutes": 15,
                 "egress_mode": "direct",
                 "doh_provider": "google",
+                "probe_mode": "standard",
             },
         )
         self.assertEqual(response.status_code, 200, response.text)
@@ -1483,6 +1945,7 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertTrue(settings["schedule_enabled"])
         self.assertEqual(settings["schedule_interval_minutes"], 15)
         self.assertEqual(settings["doh_provider"], "google")
+        self.assertEqual(settings["probe_mode"], "standard")
         self.assertTrue(settings["next_run_at"])
         # 重新构造管理器（模拟重启）后设置与数据库仍保留。
         self.manager.shutdown()
@@ -1496,6 +1959,7 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertTrue(restored["schedule_enabled"])
         self.assertEqual(restored["schedule_interval_minutes"], 15)
         self.assertEqual(restored["doh_provider"], "google")
+        self.assertEqual(restored["probe_mode"], "standard")
         self.assertEqual(restored["updated_at"], settings["updated_at"])
 
     def test_restart_clears_memory_run_but_keeps_history_and_settings(self):
@@ -1530,7 +1994,6 @@ class SiteProbeRetentionTest(unittest.TestCase):
         setup_config()
         manager = SiteProbeManager(
             checker_factory=lambda egress: FakeChecker(egress),
-            proxy_config_provider=lambda: deps.ProxyConfig(),
         )
         try:
             manager.add_site("example.com")

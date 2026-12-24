@@ -33,7 +33,9 @@ from .contracts import (
     DoHProvider,
     EgressMode,
     HttpErrorKind,
+    HttpMethod,
     HttpStageView,
+    ProbeMode,
     ProbeResultView,
     ReasonView,
     SignatureHit,
@@ -81,6 +83,7 @@ class ProbeClient(Protocol):
         self,
         url: str,
         *,
+        method: str = "GET",
         params: Optional[dict[str, str]] = None,
         headers: Optional[dict[str, str]] = None,
         proxies: Optional[dict[str, str]] = None,
@@ -105,22 +108,28 @@ def _classify_request_error(exc: BaseException) -> tuple[str, str]:
 
 
 class RequestsProbeClient:
-    """生产网络客户端：独立 Session、trust_env=False、流式读取前 64KB。"""
+    """生产网络客户端：独立 Session、trust_env=False、流式读取前 64KB。
+
+    HEAD 请求只读取响应头并立即关闭，不读取正文。
+    """
 
     def fetch(
         self,
         url: str,
         *,
+        method: str = "GET",
         params: Optional[dict[str, str]] = None,
         headers: Optional[dict[str, str]] = None,
         proxies: Optional[dict[str, str]] = None,
         timeout: tuple[float, float] = (5.0, 8.0),
     ) -> FetchResult:
+        normalized = "HEAD" if str(method).upper() == "HEAD" else "GET"
         session = requests.Session()
         session.trust_env = False
         session.max_redirects = MAX_REDIRECTS
         try:
-            response = session.get(
+            response = session.request(
+                normalized,
                 url,
                 params=params,
                 headers=headers,
@@ -131,23 +140,23 @@ class RequestsProbeClient:
                 verify=True,
             )
             chunks: list[bytes] = []
-            total = 0
-            try:
-                for chunk in response.iter_content(chunk_size=8192):
-                    if not chunk:
-                        continue
-                    remaining = BODY_PREFIX_BYTES - total
-                    if remaining > 0:
-                        piece = chunk[:remaining]
-                        chunks.append(piece)
-                        total += len(piece)
-                    if total >= BODY_PREFIX_BYTES:
-                        break
-            except requests.exceptions.RequestException:
-                # 已收到 HTTP 响应头但正文读取中断，仍视为收到 HTTP 响应。
-                pass
-            finally:
-                response.close()
+            if normalized == "GET":
+                total = 0
+                try:
+                    for chunk in response.iter_content(chunk_size=8192):
+                        if not chunk:
+                            continue
+                        remaining = BODY_PREFIX_BYTES - total
+                        if remaining > 0:
+                            piece = chunk[:remaining]
+                            chunks.append(piece)
+                            total += len(piece)
+                        if total >= BODY_PREFIX_BYTES:
+                            break
+                except requests.exceptions.RequestException:
+                    # 已收到 HTTP 响应头但正文读取中断，仍视为收到 HTTP 响应。
+                    pass
+            response.close()
             return FetchResult(
                 status_code=int(response.status_code),
                 url=str(response.url or url),
@@ -160,6 +169,43 @@ class RequestsProbeClient:
             return FetchResult(error_kind=kind, error=message)
         finally:
             session.close()
+
+
+def test_proxy_connectivity(
+    proxy_url: str,
+    doh_provider: DoHProvider,
+    client: Optional[ProbeClient] = None,
+) -> tuple[bool, int, str]:
+    """经指定代理查询一次 DoH example.com A 记录，返回 (ok, elapsed_ms, error)。"""
+    started = time.monotonic()
+    probe_client = client or RequestsProbeClient()
+    proxies = {"http": proxy_url, "https": proxy_url}
+    result = probe_client.fetch(
+        DOH_ENDPOINTS[doh_provider],
+        method="GET",
+        params={"name": "example.com", "type": "A"},
+        headers={
+            "Accept": "application/dns-json",
+            "User-Agent": HTTP_USER_AGENT,
+        },
+        proxies=proxies,
+        timeout=DOH_TIMEOUT,
+    )
+    elapsed = max(0, int((time.monotonic() - started) * 1000))
+    if result.error_kind:
+        return False, elapsed, _error_label(result.error_kind)
+    if result.status_code != 200:
+        return False, elapsed, f"DoH 返回 HTTP {result.status_code}"
+    try:
+        decoded = json.loads(result.body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False, elapsed, "DoH 响应不是有效 JSON"
+    if not isinstance(decoded, dict):
+        return False, elapsed, "DoH 响应格式错误"
+    status = decoded.get("Status")
+    if not isinstance(status, int) or isinstance(status, bool):
+        return False, elapsed, "DoH 响应缺少 Status"
+    return True, elapsed, ""
 
 
 class _ResolverError(Exception):
@@ -241,6 +287,7 @@ class ProbeChecker:
             "scheduled" if trigger == "scheduled" else "manual"
         )
         egress_mode: EgressMode = self.egress.mode
+        probe_mode: ProbeMode = self.egress.probe_mode
         checked_at = self._clock()
         dns = self._resolve(host, proxies)
 
@@ -251,6 +298,7 @@ class ProbeChecker:
                 run_id=run_id,
                 trigger=trigger_value,
                 egress_mode=egress_mode,
+                probe_mode=probe_mode,
                 checked_at=checked_at,
                 verdict="probe_error",
                 reasons=[
@@ -280,6 +328,7 @@ class ProbeChecker:
                 run_id=run_id,
                 trigger=trigger_value,
                 egress_mode=egress_mode,
+                probe_mode=probe_mode,
                 checked_at=checked_at,
                 verdict="suspected_suspended",
                 reasons=[ReasonView(code=code, message=message)],
@@ -304,6 +353,7 @@ class ProbeChecker:
                 run_id=run_id,
                 trigger=trigger_value,
                 egress_mode=egress_mode,
+                probe_mode=probe_mode,
                 checked_at=checked_at,
                 verdict="dns_error",
                 reasons=[ReasonView(code=code, message=message)],
@@ -313,7 +363,7 @@ class ProbeChecker:
             )
 
         robots = self._fetch_stage(
-            host, "/robots.txt", ROBOTS_TIMEOUT, proxies
+            host, "/robots.txt", ROBOTS_TIMEOUT, proxies, probe_mode
         )
         if robots.error_kind == "proxy":
             return ProbeResultView(
@@ -322,6 +372,7 @@ class ProbeChecker:
                 run_id=run_id,
                 trigger=trigger_value,
                 egress_mode=egress_mode,
+                probe_mode=probe_mode,
                 checked_at=checked_at,
                 verdict="probe_error",
                 reasons=[
@@ -343,6 +394,7 @@ class ProbeChecker:
                 run_id=run_id,
                 trigger=trigger_value,
                 egress_mode=egress_mode,
+                probe_mode=probe_mode,
                 checked_at=checked_at,
                 verdict="web_unreachable",
                 reasons=[
@@ -360,7 +412,12 @@ class ProbeChecker:
                 signatures=list(robots.signatures),
             )
 
-        home = self._fetch_stage(host, "/", HOME_TIMEOUT, proxies)
+        if probe_mode == "minimal":
+            home = HttpStageView(skipped=True)
+        else:
+            home = self._fetch_stage(
+                host, "/", HOME_TIMEOUT, proxies, probe_mode
+            )
         aggregated: list[SignatureHit] = []
         seen_hits: set[tuple[str, str, str]] = set()
         for hit in [*robots.signatures, *home.signatures]:
@@ -376,6 +433,7 @@ class ProbeChecker:
                 run_id=run_id,
                 trigger=trigger_value,
                 egress_mode=egress_mode,
+                probe_mode=probe_mode,
                 checked_at=checked_at,
                 verdict="probe_error",
                 reasons=[
@@ -406,6 +464,7 @@ class ProbeChecker:
                 run_id=run_id,
                 trigger=trigger_value,
                 egress_mode=egress_mode,
+                probe_mode=probe_mode,
                 checked_at=checked_at,
                 verdict="suspected_suspended",
                 reasons=[
@@ -428,7 +487,14 @@ class ProbeChecker:
                     ),
                 )
             )
-        if home.error_kind == "timeout":
+        if probe_mode == "minimal":
+            reasons.append(
+                ReasonView(
+                    code="home_skipped",
+                    message="极简模式跳过首页探测",
+                )
+            )
+        elif home.error_kind == "timeout":
             reasons.append(
                 ReasonView(
                     code="home_timeout",
@@ -471,6 +537,7 @@ class ProbeChecker:
             run_id=run_id,
             trigger=trigger_value,
             egress_mode=egress_mode,
+            probe_mode=probe_mode,
             checked_at=checked_at,
             verdict="ok",
             reasons=reasons,
@@ -664,55 +731,99 @@ class ProbeChecker:
         path: str,
         timeout: tuple[float, float],
         proxies: Optional[dict[str, str]],
+        probe_mode: str = "standard",
     ) -> HttpStageView:
         started = time.monotonic()
         last_result: Optional[FetchResult] = None
+        primary_method: HttpMethod = (
+            "GET" if probe_mode == "standard" else "HEAD"
+        )
+        last_method: HttpMethod = primary_method
+
+        def success(
+            result: FetchResult,
+            fallback_url: str,
+            scheme: str,
+            method: HttpMethod,
+        ) -> HttpStageView:
+            elapsed = max(0, int((time.monotonic() - started) * 1000))
+            final_url = result.url or fallback_url
+            try:
+                final_scheme = urlsplit(final_url).scheme.lower()
+            except ValueError:
+                final_scheme = scheme
+            protocol: Literal["http", "https"] = (
+                "http" if final_scheme == "http" else "https"
+            )
+            body = result.body if method == "GET" else b""
+            return HttpStageView(
+                skipped=False,
+                reachable=True,
+                protocol=protocol,
+                method=method,
+                status_code=int(result.status_code),
+                final_url=final_url,
+                elapsed_ms=elapsed,
+                error_kind="",
+                error="",
+                signatures=find_signatures(final_url, body),
+            )
+
+        def proxy_error(result: FetchResult, method: HttpMethod) -> HttpStageView:
+            elapsed = max(0, int((time.monotonic() - started) * 1000))
+            return HttpStageView(
+                skipped=False,
+                reachable=False,
+                protocol="",
+                method=method,
+                status_code=None,
+                final_url="",
+                elapsed_ms=elapsed,
+                error_kind="proxy",
+                error=result.error or "代理连接失败",
+            )
+
         for scheme in ("https", "http"):
             url = f"{scheme}://{host}{path}"
+            headers = {
+                "User-Agent": HTTP_USER_AGENT,
+                "Accept": "*/*",
+            }
             result = self.client.fetch(
                 url,
+                method=primary_method,
                 params=None,
-                headers={
-                    "User-Agent": HTTP_USER_AGENT,
-                    "Accept": "*/*",
-                },
+                headers=headers,
                 proxies=proxies,
                 timeout=timeout,
             )
+            last_method = primary_method
             if result.error_kind == "proxy":
-                elapsed = max(0, int((time.monotonic() - started) * 1000))
-                return HttpStageView(
-                    skipped=False,
-                    reachable=False,
-                    protocol="",
-                    status_code=None,
-                    final_url="",
-                    elapsed_ms=elapsed,
-                    error_kind="proxy",
-                    error=result.error or "代理连接失败",
-                )
+                return proxy_error(result, primary_method)
             if not result.error_kind:
-                elapsed = max(0, int((time.monotonic() - started) * 1000))
-                final_url = result.url or url
-                try:
-                    final_scheme = urlsplit(final_url).scheme.lower()
-                except ValueError:
-                    final_scheme = scheme
-                protocol: Literal["http", "https"] = (
-                    "http" if final_scheme == "http" else "https"
-                )
-                return HttpStageView(
-                    skipped=False,
-                    reachable=True,
-                    protocol=protocol,
-                    status_code=int(result.status_code),
-                    final_url=final_url,
-                    elapsed_ms=elapsed,
-                    error_kind="",
-                    error="",
-                    signatures=find_signatures(final_url, result.body),
-                )
-            last_result = result
+                return success(result, url, scheme, primary_method)
+            if primary_method == "GET":
+                last_result = result
+                continue
+            # 轻量 HEAD 未收到 HTTP 响应：超时不立即回退 GET，避免超时翻倍；
+            # 连接/TLS/重定向/请求错误在同一协议回退 GET 一次。
+            if result.error_kind == "timeout":
+                last_result = result
+                continue
+            get_result = self.client.fetch(
+                url,
+                method="GET",
+                params=None,
+                headers=headers,
+                proxies=proxies,
+                timeout=timeout,
+            )
+            last_method = "GET"
+            if get_result.error_kind == "proxy":
+                return proxy_error(get_result, "GET")
+            if not get_result.error_kind:
+                return success(get_result, url, scheme, "GET")
+            last_result = get_result
 
         elapsed = max(0, int((time.monotonic() - started) * 1000))
         error_kind = _normalized_error_kind(
@@ -722,6 +833,7 @@ class ProbeChecker:
             skipped=False,
             reachable=False,
             protocol="",
+            method=last_method,
             status_code=None,
             final_url="",
             elapsed_ms=elapsed,

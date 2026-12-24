@@ -5,8 +5,8 @@
 - jobs_history：终态 upsert，供任务页历史查询。
 - audit_log：execute 提交与单条增删改审计。
 - zone_directory_accounts：跨账号域名目录的按账号快照与最近尝试状态。
-- site_probe_sites / site_probe_runs / site_probe_results / site_probe_settings：
-  网站拨测站点清单、终态轮次、逐站结果与单行设置。
+- site_probe_sites / site_probe_runs / site_probe_results / site_probe_settings /
+  site_probe_proxies：网站拨测站点清单、终态轮次、逐站结果、单行设置与拨测代理。
 
 旧库迁移：缺列则 ALTER TABLE 补列，数据保留（回归 no such column: kind）。
 """
@@ -86,8 +86,17 @@ def _ensure_table(
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {coltype}")
 
 
+def _ensure_column(
+    conn: sqlite3.Connection, table: str, name: str, ddl: str
+) -> None:
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    existing = {str(r["name"]) for r in rows}
+    if name not in existing:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+
+
 def _ensure_site_probe_tables(conn: sqlite3.Connection) -> None:
-    """增量创建网站拨测表与索引；不修改既有表。"""
+    """增量创建网站拨测表与索引，并补充新增列。"""
     conn.execute(
         "CREATE TABLE IF NOT EXISTS site_probe_sites ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, host TEXT NOT NULL UNIQUE,"
@@ -98,9 +107,14 @@ def _ensure_site_probe_tables(conn: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS site_probe_runs ("
         "id TEXT PRIMARY KEY, trigger TEXT NOT NULL, status TEXT NOT NULL,"
         " scope TEXT NOT NULL, egress_mode TEXT NOT NULL, doh_provider TEXT NOT NULL,"
+        " probe_mode TEXT NOT NULL DEFAULT 'standard',"
         " total INTEGER NOT NULL, counts_json TEXT NOT NULL,"
         " started_at TEXT NOT NULL, finished_at TEXT NOT NULL,"
         " elapsed_ms INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '')"
+    )
+    _ensure_column(
+        conn, "site_probe_runs", "probe_mode",
+        "TEXT NOT NULL DEFAULT 'standard'",
     )
     conn.execute(
         "CREATE TABLE IF NOT EXISTS site_probe_results ("
@@ -124,7 +138,19 @@ def _ensure_site_probe_tables(conn: sqlite3.Connection) -> None:
         " schedule_interval_minutes INTEGER NOT NULL DEFAULT 60,"
         " egress_mode TEXT NOT NULL DEFAULT 'direct',"
         " doh_provider TEXT NOT NULL DEFAULT 'cloudflare',"
+        " probe_mode TEXT NOT NULL DEFAULT 'head',"
         " updated_at TEXT NOT NULL DEFAULT '')"
+    )
+    _ensure_column(
+        conn, "site_probe_settings", "probe_mode",
+        "TEXT NOT NULL DEFAULT 'head'",
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS site_probe_proxies ("
+        "id TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE,"
+        " enabled INTEGER NOT NULL DEFAULT 1,"
+        " position INTEGER NOT NULL DEFAULT 0,"
+        " created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')"
     )
 
 
@@ -604,7 +630,8 @@ def list_site_probe_latest_result_rows() -> list[dict[str, Any]]:
                 "SELECT r.id, r.run_id, r.site_id, r.host, r.checked_at,"
                 " r.verdict, r.reasons_json, r.dns_json, r.robots_json,"
                 " r.home_json, COALESCE(run.trigger, 'manual') AS trigger,"
-                " COALESCE(run.egress_mode, 'direct') AS egress_mode"
+                " COALESCE(run.egress_mode, 'direct') AS egress_mode,"
+                " COALESCE(run.probe_mode, 'standard') AS probe_mode"
                 " FROM site_probe_results r"
                 " LEFT JOIN site_probe_runs run ON run.id = r.run_id"
                 " WHERE r.id = ("
@@ -629,7 +656,8 @@ def list_site_probe_result_rows(
                 "SELECT r.id, r.run_id, r.site_id, r.host, r.checked_at,"
                 " r.verdict, r.reasons_json, r.dns_json, r.robots_json,"
                 " r.home_json, COALESCE(run.trigger, 'manual') AS trigger,"
-                " COALESCE(run.egress_mode, 'direct') AS egress_mode"
+                " COALESCE(run.egress_mode, 'direct') AS egress_mode,"
+                " COALESCE(run.probe_mode, 'standard') AS probe_mode"
                 " FROM site_probe_results r"
                 " LEFT JOIN site_probe_runs run ON run.id = r.run_id"
                 " WHERE r.site_id = ?"
@@ -681,9 +709,9 @@ def save_site_probe_run(
             _ensure_site_probe_tables(conn)
             conn.execute(
                 "INSERT INTO site_probe_runs("
-                "id, trigger, status, scope, egress_mode, doh_provider, total,"
-                " counts_json, started_at, finished_at, elapsed_ms, error"
-                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                "id, trigger, status, scope, egress_mode, doh_provider, probe_mode,"
+                " total, counts_json, started_at, finished_at, elapsed_ms, error"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     str(run["id"]),
                     str(run["trigger"]),
@@ -691,6 +719,7 @@ def save_site_probe_run(
                     str(run["scope"]),
                     str(run["egress_mode"]),
                     str(run["doh_provider"]),
+                    str(run.get("probe_mode") or "standard"),
                     int(run["total"]),
                     str(run["counts_json"]),
                     str(run["started_at"]),
@@ -753,7 +782,8 @@ def get_latest_site_probe_run() -> dict[str, Any] | None:
             _ensure_site_probe_tables(conn)
             row = conn.execute(
                 "SELECT id, trigger, status, scope, egress_mode, doh_provider,"
-                " total, counts_json, started_at, finished_at, elapsed_ms, error"
+                " probe_mode, total, counts_json, started_at, finished_at,"
+                " elapsed_ms, error"
                 " FROM site_probe_runs ORDER BY finished_at DESC, rowid DESC LIMIT 1"
             ).fetchone()
             return dict(row) if row is not None else None
@@ -786,7 +816,7 @@ def get_site_probe_settings() -> dict[str, Any] | None:
             _ensure_site_probe_tables(conn)
             row = conn.execute(
                 "SELECT schedule_enabled, schedule_interval_minutes,"
-                " egress_mode, doh_provider, updated_at"
+                " egress_mode, doh_provider, probe_mode, updated_at"
                 " FROM site_probe_settings WHERE id = 1"
             ).fetchone()
             if row is None:
@@ -798,6 +828,7 @@ def get_site_probe_settings() -> dict[str, Any] | None:
                 ),
                 "egress_mode": str(row["egress_mode"] or "direct"),
                 "doh_provider": str(row["doh_provider"] or "cloudflare"),
+                "probe_mode": str(row["probe_mode"] or "head"),
                 "updated_at": str(row["updated_at"] or ""),
             }
         finally:
@@ -810,6 +841,7 @@ def upsert_site_probe_settings(
     schedule_interval_minutes: int,
     egress_mode: str,
     doh_provider: str,
+    probe_mode: str,
     updated_at: str,
 ) -> dict[str, Any]:
     _require_db()
@@ -820,18 +852,20 @@ def upsert_site_probe_settings(
             conn.execute(
                 "INSERT INTO site_probe_settings("
                 "id, schedule_enabled, schedule_interval_minutes, egress_mode,"
-                " doh_provider, updated_at) VALUES(1,?,?,?,?,?)"
+                " doh_provider, probe_mode, updated_at) VALUES(1,?,?,?,?,?,?)"
                 " ON CONFLICT(id) DO UPDATE SET"
                 " schedule_enabled=excluded.schedule_enabled,"
                 " schedule_interval_minutes=excluded.schedule_interval_minutes,"
                 " egress_mode=excluded.egress_mode,"
                 " doh_provider=excluded.doh_provider,"
+                " probe_mode=excluded.probe_mode,"
                 " updated_at=excluded.updated_at",
                 (
                     1 if schedule_enabled else 0,
                     int(schedule_interval_minutes),
                     egress_mode,
                     doh_provider,
+                    probe_mode,
                     updated_at,
                 ),
             )
@@ -841,7 +875,65 @@ def upsert_site_probe_settings(
                 "schedule_interval_minutes": int(schedule_interval_minutes),
                 "egress_mode": egress_mode,
                 "doh_provider": doh_provider,
+                "probe_mode": probe_mode,
                 "updated_at": updated_at,
             }
+        finally:
+            conn.close()
+
+
+def list_site_probe_proxies() -> list[dict[str, Any]]:
+    _require_db()
+    with _lock:
+        conn = _connect()
+        try:
+            _ensure_site_probe_tables(conn)
+            rows = conn.execute(
+                "SELECT id, url, enabled, position, created_at, updated_at"
+                " FROM site_probe_proxies ORDER BY position ASC, rowid ASC"
+            ).fetchall()
+            return [
+                {
+                    "id": str(row["id"]),
+                    "url": str(row["url"]),
+                    "enabled": bool(row["enabled"]),
+                    "position": int(row["position"] or 0),
+                    "created_at": str(row["created_at"] or ""),
+                    "updated_at": str(row["updated_at"] or ""),
+                }
+                for row in rows
+            ]
+        finally:
+            conn.close()
+
+
+def replace_site_probe_proxies(
+    entries: list[dict[str, Any]], updated_at: str
+) -> None:
+    """整体替换拨测代理列表；单事务写入，失败回滚。"""
+    _require_db()
+    with _lock:
+        conn = _connect()
+        try:
+            _ensure_site_probe_tables(conn)
+            conn.execute("DELETE FROM site_probe_proxies")
+            for position, entry in enumerate(entries):
+                conn.execute(
+                    "INSERT INTO site_probe_proxies("
+                    "id, url, enabled, position, created_at, updated_at)"
+                    " VALUES(?,?,?,?,?,?)",
+                    (
+                        str(entry["id"]),
+                        str(entry["url"]),
+                        1 if entry.get("enabled") else 0,
+                        position,
+                        str(entry.get("created_at") or updated_at),
+                        updated_at,
+                    ),
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             conn.close()

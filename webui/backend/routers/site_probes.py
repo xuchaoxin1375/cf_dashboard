@@ -17,6 +17,10 @@ from ..site_probes.contracts import (
     BulkDeleteResponse,
     BulkStatusRequest,
     BulkStatusResponse,
+    ProbeProxyConfigResponse,
+    ProbeProxyTestRequest,
+    ProbeProxyTestResponse,
+    ProbeProxyUpdateRequest,
     RunCreateRequest,
     RunSnapshot,
     SiteBulkRequest,
@@ -133,4 +137,35 @@ def update_site_probe_settings(
         schedule_interval_minutes=payload.schedule_interval_minutes,
         egress_mode=payload.egress_mode,
         doh_provider=payload.doh_provider,
+        probe_mode=payload.probe_mode,
+    )
+
+
+@router.get(
+    "/api/v1/site-probes/proxy", response_model=ProbeProxyConfigResponse
+)
+def get_site_probe_proxy_config() -> dict[str, Any]:
+    return deps.get_site_probe_manager().get_proxy_config()
+
+
+@router.put(
+    "/api/v1/site-probes/proxy", response_model=ProbeProxyConfigResponse
+)
+def update_site_probe_proxy_config(
+    payload: ProbeProxyUpdateRequest,
+) -> dict[str, Any]:
+    return deps.get_site_probe_manager().update_proxies(
+        [item.model_dump() for item in payload.entries]
+    )
+
+
+@router.post(
+    "/api/v1/site-probes/proxy/test", response_model=ProbeProxyTestResponse
+)
+def test_site_probe_proxy_connectivity(
+    payload: ProbeProxyTestRequest,
+) -> dict[str, Any]:
+    return deps.get_site_probe_manager().test_proxies(
+        [item.model_dump() for item in payload.entries],
+        payload.doh_provider,
     )

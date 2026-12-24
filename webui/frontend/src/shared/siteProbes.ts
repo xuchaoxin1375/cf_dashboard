@@ -3,12 +3,35 @@ import type {
   ApiSiteProbeDohProvider,
   ApiSiteProbeEgressMode,
   ApiSiteProbeHttpStage,
+  ApiSiteProbeProbeMode,
   ApiSiteProbeResult,
   ApiSiteProbeRunStatus,
   ApiSiteProbeSite,
   ApiSiteProbeTrigger,
   ApiSiteProbeVerdict,
 } from "../types";
+
+export const SITE_PROBE_MODES: Array<{
+  value: ApiSiteProbeProbeMode;
+  label: string;
+  hint: string;
+}> = [
+  {
+    value: "standard",
+    label: "标准（GET）",
+    hint: "读取正文前 64KB，检测停放或投诉关键词",
+  },
+  {
+    value: "head",
+    label: "轻量（HEAD）",
+    hint: "不下载正文，仅检测最终 URL；无响应时按条件回退 GET",
+  },
+  {
+    value: "minimal",
+    label: "极简（仅 DNS + robots.txt）",
+    hint: "跳过首页，最省流量",
+  },
+];
 
 export const SITE_PROBE_VERDICTS: ApiSiteProbeVerdict[] = [
   "ok",
@@ -51,11 +74,17 @@ export function siteProbeTriggerLabel(trigger: ApiSiteProbeTrigger | string): st
 }
 
 export function siteProbeEgressLabel(mode: ApiSiteProbeEgressMode | string): string {
-  return mode === "proxy" ? "走出口代理" : "直连";
+  return mode === "proxy" ? "走拨测代理" : "直连";
 }
 
 export function siteProbeDohLabel(provider: ApiSiteProbeDohProvider | string): string {
   return provider === "google" ? "Google DoH" : "Cloudflare DoH";
+}
+
+export function siteProbeModeLabel(mode: ApiSiteProbeProbeMode | string): string {
+  return (
+    SITE_PROBE_MODES.find((item) => item.value === mode)?.label ?? mode
+  );
 }
 
 export function siteProbeRunStatusLabel(status: ApiSiteProbeRunStatus | string): string {
@@ -127,6 +156,7 @@ export function siteProbeHttpDetail(
   const lines = [
     stage.reachable ? "已收到 HTTP 响应" : "未收到 HTTP 响应",
     stage.protocol ? `协议：${stage.protocol.toUpperCase()}` : "",
+    stage.method ? `请求方法：${stage.method}` : "",
     stage.status_code !== null ? `状态码：${stage.status_code}` : "",
     stage.final_url ? `最终 URL：${stage.final_url}` : "",
     `耗时：${stage.elapsed_ms}ms`,

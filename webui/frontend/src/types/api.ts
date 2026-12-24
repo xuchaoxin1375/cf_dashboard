@@ -768,6 +768,7 @@ export type ApiSiteProbeRunStatus =
 export type ApiSiteProbeScope = "all" | "selected";
 export type ApiSiteProbeEgressMode = "direct" | "proxy";
 export type ApiSiteProbeDohProvider = "cloudflare" | "google";
+export type ApiSiteProbeProbeMode = "standard" | "head" | "minimal";
 export type ApiSiteProbeDnsStatus =
   | "ok"
   | "no_records"
@@ -812,6 +813,7 @@ export type ApiSiteProbeHttpStage = {
   skipped: boolean;
   reachable: boolean;
   protocol: "" | "http" | "https";
+  method: "" | "GET" | "HEAD";
   status_code: number | null;
   final_url: string;
   elapsed_ms: number;
@@ -826,6 +828,7 @@ export type ApiSiteProbeResult = {
   run_id: string;
   trigger: ApiSiteProbeTrigger;
   egress_mode: ApiSiteProbeEgressMode;
+  probe_mode: ApiSiteProbeProbeMode;
   checked_at: string;
   verdict: ApiSiteProbeVerdict;
   reasons: ApiSiteProbeReason[];
@@ -878,6 +881,7 @@ export type ApiSiteProbeRun = {
   scope: ApiSiteProbeScope;
   egress_mode: ApiSiteProbeEgressMode;
   doh_provider: ApiSiteProbeDohProvider;
+  probe_mode: ApiSiteProbeProbeMode;
   total: number;
   processed: number;
   counts: ApiSiteProbeVerdictCounts;
@@ -897,6 +901,7 @@ export type ApiSiteProbeRunSummary = {
   scope: ApiSiteProbeScope;
   egress_mode: ApiSiteProbeEgressMode;
   doh_provider: ApiSiteProbeDohProvider;
+  probe_mode: ApiSiteProbeProbeMode;
   total: number;
   counts: ApiSiteProbeVerdictCounts;
   started_at: string;
@@ -906,11 +911,49 @@ export type ApiSiteProbeRunSummary = {
 };
 
 export type ApiSiteProbeProxyAvailability = {
-  enabled: boolean;
   active: boolean;
   enabled_count: number;
   total: number;
-  mode: string;
+};
+
+export type ApiSiteProbeProxyEntry = {
+  id: string;
+  url: string;
+  enabled: boolean;
+};
+
+export type ApiSiteProbeProxyConfig = {
+  entries: ApiSiteProbeProxyEntry[];
+  enabled_count: number;
+  total: number;
+  active: boolean;
+};
+
+export type ApiSiteProbeProxyInput = {
+  id?: string;
+  url?: string;
+  enabled: boolean;
+};
+
+export type ApiSiteProbeProxyUpdate = {
+  entries: ApiSiteProbeProxyInput[];
+};
+
+export type ApiSiteProbeProxyTestResult = {
+  index: number;
+  id: string;
+  ok: boolean;
+  elapsed_ms: number;
+  error: string;
+};
+
+export type ApiSiteProbeProxyTestResponse = {
+  results: ApiSiteProbeProxyTestResult[];
+};
+
+export type ApiSiteProbeProxyTestRequest = {
+  entries: ApiSiteProbeProxyInput[];
+  doh_provider: ApiSiteProbeDohProvider;
 };
 
 export type ApiSiteProbeSettings = {
@@ -918,6 +961,7 @@ export type ApiSiteProbeSettings = {
   schedule_interval_minutes: number;
   egress_mode: ApiSiteProbeEgressMode;
   doh_provider: ApiSiteProbeDohProvider;
+  probe_mode: ApiSiteProbeProbeMode;
   updated_at: string;
   next_run_at: string;
   proxy: ApiSiteProbeProxyAvailability;
@@ -974,4 +1018,5 @@ export type ApiSiteProbeSettingsUpdate = {
   schedule_interval_minutes: number;
   egress_mode: ApiSiteProbeEgressMode;
   doh_provider: ApiSiteProbeDohProvider;
+  probe_mode: ApiSiteProbeProbeMode;
 };

@@ -17,17 +17,28 @@ from .contracts import (
     MAX_BULK_SITES,
     MAX_HISTORY_LIMIT,
     MAX_NOTE_CHARS,
+    MAX_PROBE_PROXIES,
     MAX_SCHEDULE_INTERVAL_MINUTES,
     MAX_TERMINAL_RUNS,
     MIN_SCHEDULE_INTERVAL_MINUTES,
+    PROBE_MODES,
+    PROBE_PROXY_TEST_CONCURRENCY,
     SITE_PROBE_WORKERS,
     VERDICTS,
     DoHProvider,
     EgressMode,
+    ProbeMode,
     RunScope,
     Trigger,
 )
-from .egress import EgressSnapshot, freeze_egress, proxy_availability
+from .checker import test_proxy_connectivity
+from .egress import (
+    EgressSnapshot,
+    freeze_egress,
+    proxy_availability,
+    sanitize_probe_proxy_url,
+    validate_probe_proxy_url,
+)
 from .normalize import normalize_host, parse_bulk_content
 from .runner import run_probe_run
 from .store import SiteProbeStore
@@ -36,10 +47,21 @@ from .task import ProbeRun
 logger = logging.getLogger(__name__)
 
 
-def _default_proxy_config() -> Any:
-    from .. import deps
-
-    return deps.get_proxy_config()
+def _clean_proxy_inputs(
+    entries: list[dict[str, Any]],
+) -> list[tuple[str, str, bool]]:
+    if len(entries) > MAX_PROBE_PROXIES:
+        raise InvalidInputError(f"代理数量最多 {MAX_PROBE_PROXIES} 个")
+    normalized: list[tuple[str, str, bool]] = []
+    for item in entries:
+        if not isinstance(item, dict):
+            raise InvalidInputError("代理条目格式错误")
+        item_id = str(item.get("id") or "").strip()
+        raw_url = item.get("url")
+        url_text = str(raw_url).strip() if raw_url is not None else ""
+        enabled = bool(item.get("enabled", True))
+        normalized.append((item_id, url_text, enabled))
+    return normalized
 
 
 def _as_utc(value: Optional[datetime]) -> datetime:
@@ -81,7 +103,7 @@ class SiteProbeManager:
         *,
         store: Optional[SiteProbeStore] = None,
         checker_factory: Optional[Callable[[EgressSnapshot], Any]] = None,
-        proxy_config_provider: Optional[Callable[[], Any]] = None,
+        proxy_rows_provider: Optional[Callable[[], list[dict[str, Any]]]] = None,
         workers: int = SITE_PROBE_WORKERS,
         max_terminal_runs: int = MAX_TERMINAL_RUNS,
         now_fn: Optional[Callable[[], datetime]] = None,
@@ -90,7 +112,9 @@ class SiteProbeManager:
         self._checker_factory: Callable[[EgressSnapshot], Any] = (
             checker_factory or self._default_checker_factory
         )
-        self._proxy_provider = proxy_config_provider or _default_proxy_config
+        self._proxy_rows_provider = (
+            proxy_rows_provider or self._store.list_proxies
+        )
         self._workers = max(1, int(workers))
         self._max_terminal_runs = max(1, int(max_terminal_runs))
         self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
@@ -257,7 +281,7 @@ class SiteProbeManager:
         self, settings: Optional[dict[str, Any]] = None
     ) -> dict[str, Any]:
         data = settings or self._store.get_settings()
-        proxy = proxy_availability(self._proxy_provider())
+        proxy = proxy_availability(self._proxy_rows_provider())
         now = self._now_dt()
         next_run_at = ""
         if data["schedule_enabled"]:
@@ -272,6 +296,7 @@ class SiteProbeManager:
             ),
             "egress_mode": str(data["egress_mode"]),
             "doh_provider": str(data["doh_provider"]),
+            "probe_mode": str(data.get("probe_mode") or "head"),
             "updated_at": str(data.get("updated_at", "")),
             "next_run_at": next_run_at,
             "proxy": proxy,
@@ -288,6 +313,7 @@ class SiteProbeManager:
         schedule_interval_minutes: int,
         egress_mode: str,
         doh_provider: str,
+        probe_mode: str,
     ) -> dict[str, Any]:
         if (
             int(schedule_interval_minutes) < MIN_SCHEDULE_INTERVAL_MINUTES
@@ -301,20 +327,225 @@ class SiteProbeManager:
             raise InvalidInputError(f"不支持的出口模式: {egress_mode}")
         if doh_provider not in {"cloudflare", "google"}:
             raise InvalidInputError(f"不支持的 DoH 解析器: {doh_provider}")
+        if probe_mode not in PROBE_MODES:
+            raise InvalidInputError(f"不支持的探测方式: {probe_mode}")
         mode_value = cast(EgressMode, egress_mode)
         provider_value = cast(DoHProvider, doh_provider)
+        probe_mode_value = cast(ProbeMode, probe_mode)
         if mode_value == "proxy":
-            freeze_egress("proxy", provider_value, self._proxy_provider())
+            freeze_egress(
+                "proxy",
+                provider_value,
+                self._proxy_rows_provider(),
+                probe_mode_value,
+            )
         with self._lock:
             saved = self._store.save_settings(
                 schedule_enabled=bool(schedule_enabled),
                 schedule_interval_minutes=int(schedule_interval_minutes),
                 egress_mode=mode_value,
                 doh_provider=provider_value,
+                probe_mode=probe_mode_value,
                 updated_at=self._iso_now(),
             )
             self._next_due_at = None
             return self._settings_view_unlocked(saved)
+
+    # ---- 拨测代理 ----
+
+    @staticmethod
+    def _proxy_config_view(
+        proxy_rows: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        enabled_count = sum(1 for row in proxy_rows if bool(row.get("enabled")))
+        return {
+            "entries": [
+                {
+                    "id": str(row["id"]),
+                    "url": sanitize_probe_proxy_url(str(row.get("url", ""))),
+                    "enabled": bool(row.get("enabled")),
+                }
+                for row in proxy_rows
+            ],
+            "enabled_count": enabled_count,
+            "total": len(proxy_rows),
+            "active": enabled_count > 0,
+        }
+
+    def get_proxy_config(self) -> dict[str, Any]:
+        with self._lock:
+            return self._proxy_config_view(self._proxy_rows_provider())
+
+    def update_proxies(
+        self, entries: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        normalized = _clean_proxy_inputs(entries)
+        with self._lock:
+            now = self._iso_now()
+            existing_rows = self._proxy_rows_provider()
+            existing_by_id = {
+                str(row["id"]): row for row in existing_rows
+            }
+            resolved: list[dict[str, Any]] = []
+            by_url: dict[str, dict[str, Any]] = {}
+            seen_ids: set[str] = set()
+            for item_id, url_text, enabled in normalized:
+                if item_id:
+                    current = existing_by_id.get(item_id)
+                    if current is None or item_id in seen_ids:
+                        raise InvalidInputError(
+                            "代理条目不存在或重复，请刷新后重试"
+                        )
+                    seen_ids.add(item_id)
+                    url = str(current.get("url") or "")
+                    if url_text:
+                        try:
+                            url = validate_probe_proxy_url(url_text)
+                        except ValueError as exc:
+                            raise InvalidInputError(
+                                str(exc) or "代理地址格式错误"
+                            ) from exc
+                    row = {
+                        "id": item_id,
+                        "url": url,
+                        "enabled": enabled,
+                        "created_at": str(current.get("created_at") or now),
+                    }
+                else:
+                    if not url_text:
+                        raise InvalidInputError("新增拨测代理必须提供地址")
+                    try:
+                        url = validate_probe_proxy_url(url_text)
+                    except ValueError as exc:
+                        raise InvalidInputError(
+                            str(exc) or "代理地址格式错误"
+                        ) from exc
+                    new_id = f"pp-{token_hex(6)}"
+                    while new_id in existing_by_id or new_id in seen_ids:
+                        new_id = f"pp-{token_hex(6)}"
+                    seen_ids.add(new_id)
+                    row = {
+                        "id": new_id,
+                        "url": url,
+                        "enabled": enabled,
+                        "created_at": now,
+                    }
+                if url in by_url:
+                    if enabled:
+                        by_url[url]["enabled"] = True
+                    continue
+                by_url[url] = row
+                resolved.append(row)
+            if len(resolved) > MAX_PROBE_PROXIES:
+                raise InvalidInputError(
+                    f"代理数量最多 {MAX_PROBE_PROXIES} 个"
+                )
+            settings = self._store.get_settings()
+            enabled_count = sum(
+                1 for row in resolved if bool(row["enabled"])
+            )
+            if settings.get("egress_mode") == "proxy" and enabled_count == 0:
+                raise InvalidInputError(
+                    "当前出口模式为走拨测代理，至少保留一个启用的拨测代理，"
+                    "或先切换为直连"
+                )
+            saved_rows = self._store.save_proxies(resolved, now)
+            try:
+                db.audit(
+                    "site_probe_proxy_config",
+                    account="",
+                    detail=(
+                        f"total={len(saved_rows)} enabled={enabled_count}"
+                    ),
+                )
+            except Exception:  # noqa: BLE001 - 审计失败不影响代理保存
+                pass
+            return self._proxy_config_view(saved_rows)
+
+    def test_proxies(
+        self,
+        entries: list[dict[str, Any]],
+        doh_provider: str = "cloudflare",
+    ) -> dict[str, Any]:
+        if doh_provider not in {"cloudflare", "google"}:
+            raise InvalidInputError(f"不支持的 DoH 解析器: {doh_provider}")
+        normalized = _clean_proxy_inputs(entries)
+        if not normalized:
+            raise InvalidInputError("请提供要测试的代理")
+        provider = cast(DoHProvider, doh_provider)
+        with self._lock:
+            existing_by_id = {
+                str(row["id"]): row for row in self._proxy_rows_provider()
+            }
+
+        jobs: list[tuple[int, str, str]] = []
+        results: list[Optional[dict[str, Any]]] = [None] * len(normalized)
+        for index, (item_id, url_text, _enabled) in enumerate(normalized):
+            error = ""
+            url = ""
+            if item_id:
+                current = existing_by_id.get(item_id)
+                if current is None:
+                    error = "代理条目不存在"
+                else:
+                    url = str(current.get("url") or "")
+                    if url_text:
+                        try:
+                            url = validate_probe_proxy_url(url_text)
+                        except ValueError as exc:
+                            error = str(exc) or "代理地址格式错误"
+            else:
+                if not url_text:
+                    error = "缺少代理地址"
+                else:
+                    try:
+                        url = validate_probe_proxy_url(url_text)
+                    except ValueError as exc:
+                        error = str(exc) or "代理地址格式错误"
+            if error:
+                results[index] = {
+                    "index": index,
+                    "id": item_id,
+                    "ok": False,
+                    "elapsed_ms": 0,
+                    "error": error,
+                }
+            else:
+                jobs.append((index, item_id, url))
+
+        if jobs:
+            concurrency = max(
+                1, min(PROBE_PROXY_TEST_CONCURRENCY, len(jobs))
+            )
+            with ThreadPoolExecutor(
+                max_workers=concurrency, thread_name_prefix="site-probe-proxy-test"
+            ) as executor:
+                future_map = {
+                    executor.submit(
+                        test_proxy_connectivity, url, provider
+                    ): (index, item_id)
+                    for index, item_id, url in jobs
+                }
+                for future, (index, item_id) in future_map.items():
+                    try:
+                        ok, elapsed_ms, error = future.result()
+                    except Exception:  # noqa: BLE001 - 单条测试异常不阻塞其他条目
+                        ok, elapsed_ms, error = False, 0, "代理测试异常"
+                    results[index] = {
+                        "index": index,
+                        "id": item_id,
+                        "ok": bool(ok),
+                        "elapsed_ms": int(elapsed_ms),
+                        "error": str(error)[:200] if error else "",
+                    }
+
+        return {
+            "results": [
+                result
+                for result in results
+                if result is not None
+            ]
+        }
 
     def list_overview(self) -> dict[str, Any]:
         with self._lock:
@@ -391,7 +622,8 @@ class SiteProbeManager:
         egress = freeze_egress(
             settings["egress_mode"],
             settings["doh_provider"],
-            self._proxy_provider(),
+            self._proxy_rows_provider(),
+            str(settings.get("probe_mode") or "head"),
         )
         all_sites = self._store.list_sites()
         if scope == "selected":
@@ -482,7 +714,8 @@ class SiteProbeManager:
                 f"web_unreachable={counts.get('web_unreachable', 0)} "
                 f"probe_error={counts.get('probe_error', 0)} "
                 f"egress={snapshot.get('egress_mode', '')} "
-                f"doh={snapshot.get('doh_provider', '')}"
+                f"doh={snapshot.get('doh_provider', '')} "
+                f"probe_mode={snapshot.get('probe_mode', '')}"
             )
             db.audit("site_probe_run", account="", detail=detail)
         except Exception:  # noqa: BLE001 - 审计失败不影响轮次结果

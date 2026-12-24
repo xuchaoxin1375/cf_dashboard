@@ -593,7 +593,95 @@
 }
 
 .site-probe-settings-modal {
-  width: min(640px, 100%);
+  width: min(720px, 100%);
+}
+
+.site-probe-proxy-section {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.site-probe-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.site-probe-section-head > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.site-probe-section-head strong {
+  font-size: 12px;
+}
+
+.site-probe-section-head .field-hint {
+  margin: 0;
+}
+
+.site-probe-proxy-item {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.site-probe-proxy-item code {
+  flex: 1 1 150px;
+}
+
+.site-probe-proxy-test {
+  flex: 1 1 100%;
+  padding-left: 44px;
+  font-size: 10px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.site-probe-proxy-test.is-ok {
+  color: var(--success);
+}
+
+.site-probe-proxy-test.is-bad {
+  color: var(--danger);
+}
+
+.site-probe-dialog-body .site-probe-proxy-add-row textarea {
+  min-height: 52px;
+}
+
+.site-probe-proxy-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.site-probe-proxy-presets .field-hint {
+  margin: 0;
+}
+
+.site-probe-proxy-preset {
+  padding: 4px 8px;
+  font-size: 10px;
+  min-height: 28px;
+}
+
+.site-probe-proxy-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.site-probe-proxy-note svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--muted);
 }
 
 .site-probe-history-modal {

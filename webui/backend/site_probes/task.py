@@ -209,6 +209,7 @@ class ProbeRun:
                 "scope": self.scope,
                 "egress_mode": self.egress.mode,
                 "doh_provider": self.doh_provider,
+                "probe_mode": self.egress.probe_mode,
                 "total": len(self.items),
                 "processed": processed,
                 "counts": counts,

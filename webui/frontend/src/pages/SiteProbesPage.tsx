@@ -71,6 +71,7 @@ import {
   siteProbeHomeTone,
   siteProbeHttpDetail,
   siteProbeHttpSummary,
+  siteProbeModeLabel,
   siteProbeResultReason,
   siteProbeRunStatusLabel,
   siteProbeTriggerLabel,
@@ -351,6 +352,9 @@ function RunProgressPanel({
           </span>
           <span className="site-probe-run-tag">
             出口：{siteProbeEgressLabel(run.egress_mode)}
+          </span>
+          <span className="site-probe-run-tag">
+            方式：{siteProbeModeLabel(run.probe_mode)}
           </span>
           <span className="site-probe-run-tag">
             DoH：{siteProbeDohLabel(run.doh_provider)}
@@ -725,6 +729,7 @@ export default function SiteProbesPage({
     schedule_interval_minutes: number;
     egress_mode: "direct" | "proxy";
     doh_provider: "cloudflare" | "google";
+    probe_mode: "standard" | "head" | "minimal";
   }) {
     await updateSettings.mutateAsync(payload);
     setSettingsOpen(false);
@@ -825,6 +830,7 @@ export default function SiteProbesPage({
         site.first_failure_at,
         latest ? siteProbeTriggerLabel(latest.trigger) : "",
         latest ? latest.egress_mode : "",
+        latest ? latest.probe_mode : "",
       ];
     });
     downloadCsv(
@@ -849,6 +855,7 @@ export default function SiteProbesPage({
         "first_failure_at",
         "trigger",
         "egress_mode",
+        "probe_mode",
       ],
       rows,
     );
@@ -902,7 +909,8 @@ export default function SiteProbesPage({
           <h1>网站拨测</h1>
           <p className="page-sub">
             独立站点清单的 DNS 与 Web 可达性检查；robots.txt 以任一 HTTP
-            响应作为可达主判据，首页慢、超时或 5xx 仅作附加提示。
+            响应作为可达主判据，首页慢、超时或 5xx 仅作附加提示；支持标准
+            GET、轻量 HEAD 与极简模式。
           </p>
         </div>
         <div className="page-actions">
@@ -1032,9 +1040,12 @@ export default function SiteProbesPage({
               出口：
               {overview.settings.egress_mode === "proxy"
                 ? overview.settings.proxy.active
-                  ? `走现有出口代理（${overview.settings.proxy.enabled_count}/${overview.settings.proxy.total} 启用）`
-                  : "走现有出口代理（当前不可用）"
+                  ? `走拨测代理（${overview.settings.proxy.enabled_count}/${overview.settings.proxy.total} 启用）`
+                  : "走拨测代理（当前不可用）"
                 : "直连"}
+            </span>
+            <span>
+              探测方式：{siteProbeModeLabel(overview.settings.probe_mode)}
             </span>
             <span>
               DoH 主解析器：
@@ -1379,7 +1390,15 @@ export default function SiteProbesPage({
                                 ? `连续异常 ${site.consecutive_failures} 次`
                                 : "无连续异常"}
                             </span>
-                            <span title={latest?.checked_at || ""}>
+                            <span
+                              title={
+                                latest
+                                  ? `${latest.checked_at} · ${siteProbeModeLabel(
+                                      latest.probe_mode,
+                                    )}`
+                                  : ""
+                              }
+                            >
                               {latest
                                 ? formatSiteProbeTime(latest.checked_at)
                                 : "尚未拨测"}

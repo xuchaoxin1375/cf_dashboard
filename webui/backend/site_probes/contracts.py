@@ -34,6 +34,8 @@ RunStatus = Literal["running", "cancelling", "done", "cancelled", "failed"]
 RunScope = Literal["all", "selected"]
 EgressMode = Literal["direct", "proxy"]
 DoHProvider = Literal["cloudflare", "google"]
+ProbeMode = Literal["standard", "head", "minimal"]
+HttpMethod = Literal["", "GET", "HEAD"]
 RunItemStatus = Literal["pending", "running", "done", "cancelled"]
 SignatureSource = Literal["url", "body"]
 
@@ -59,6 +61,10 @@ MIN_SCHEDULE_INTERVAL_MINUTES = 5
 MAX_SCHEDULE_INTERVAL_MINUTES = 1440
 DEFAULT_EGRESS_MODE: EgressMode = "direct"
 DEFAULT_DOH_PROVIDER: DoHProvider = "cloudflare"
+DEFAULT_PROBE_MODE: ProbeMode = "head"
+PROBE_MODES: tuple[ProbeMode, ...] = ("standard", "head", "minimal")
+MAX_PROBE_PROXIES = 50
+PROBE_PROXY_TEST_CONCURRENCY = 4
 DEFAULT_HISTORY_LIMIT = 50
 MAX_HISTORY_LIMIT = 200
 
@@ -130,6 +136,7 @@ class HttpStageView(BaseModel):
     skipped: bool = False
     reachable: bool = False
     protocol: Literal["", "http", "https"] = ""
+    method: HttpMethod = ""
     status_code: Optional[int] = None
     final_url: str = ""
     elapsed_ms: int = 0
@@ -144,6 +151,7 @@ class ProbeResultView(BaseModel):
     run_id: str = ""
     trigger: Trigger = "manual"
     egress_mode: EgressMode = "direct"
+    probe_mode: ProbeMode = "standard"
     checked_at: str
     verdict: Verdict
     reasons: list[ReasonView] = Field(default_factory=list)
@@ -196,6 +204,7 @@ class RunSnapshot(BaseModel):
     scope: RunScope
     egress_mode: EgressMode
     doh_provider: DoHProvider
+    probe_mode: ProbeMode = "standard"
     total: int
     processed: int
     counts: VerdictCounts
@@ -215,6 +224,7 @@ class RunSummary(BaseModel):
     scope: RunScope
     egress_mode: EgressMode
     doh_provider: DoHProvider
+    probe_mode: ProbeMode = "standard"
     total: int
     counts: VerdictCounts
     started_at: str = ""
@@ -223,12 +233,50 @@ class RunSummary(BaseModel):
     error: str = ""
 
 
-class ProxyAvailability(BaseModel):
-    enabled: bool = False
+class ProbeProxyAvailability(BaseModel):
     active: bool = False
     enabled_count: int = 0
     total: int = 0
-    mode: str = "round-robin"
+
+
+class ProbeProxyEntryView(BaseModel):
+    id: str
+    url: str
+    enabled: bool
+
+
+class ProbeProxyConfigResponse(BaseModel):
+    entries: list[ProbeProxyEntryView] = Field(default_factory=list)
+    enabled_count: int = 0
+    total: int = 0
+    active: bool = False
+
+
+class ProbeProxyEntryInput(BaseModel):
+    id: Optional[str] = None
+    url: Optional[str] = None
+    enabled: bool = True
+
+
+class ProbeProxyUpdateRequest(BaseModel):
+    entries: list[ProbeProxyEntryInput] = Field(default_factory=list)
+
+
+class ProbeProxyTestRequest(BaseModel):
+    entries: list[ProbeProxyEntryInput] = Field(default_factory=list)
+    doh_provider: DoHProvider = "cloudflare"
+
+
+class ProbeProxyTestResult(BaseModel):
+    index: int
+    id: str = ""
+    ok: bool
+    elapsed_ms: int = 0
+    error: str = ""
+
+
+class ProbeProxyTestResponse(BaseModel):
+    results: list[ProbeProxyTestResult] = Field(default_factory=list)
 
 
 class SiteProbeSettingsView(BaseModel):
@@ -236,9 +284,10 @@ class SiteProbeSettingsView(BaseModel):
     schedule_interval_minutes: int = 60
     egress_mode: EgressMode = "direct"
     doh_provider: DoHProvider = "cloudflare"
+    probe_mode: ProbeMode = "head"
     updated_at: str = ""
     next_run_at: str = ""
-    proxy: ProxyAvailability = Field(default_factory=ProxyAvailability)
+    proxy: ProbeProxyAvailability = Field(default_factory=ProbeProxyAvailability)
 
 
 class SiteListResponse(BaseModel):
@@ -315,3 +364,4 @@ class SiteProbeSettingsUpdate(BaseModel):
     schedule_interval_minutes: int
     egress_mode: EgressMode
     doh_provider: DoHProvider
+    probe_mode: ProbeMode

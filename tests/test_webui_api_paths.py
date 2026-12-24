@@ -75,6 +75,8 @@ class FrontendApiPathTest(unittest.TestCase):
         self.assertIn("/api/v1/site-probes/sites/bulk-delete", self.front)
         self.assertIn("/api/v1/site-probes/runs", self.front)
         self.assertIn("/api/v1/site-probes/settings", self.front)
+        self.assertIn("/api/v1/site-probes/proxy", self.front)
+        self.assertIn("/api/v1/site-probes/proxy/test", self.front)
 
     def test_every_frontend_path_has_backend_route(self):
         missing = sorted(self.front - self.back)

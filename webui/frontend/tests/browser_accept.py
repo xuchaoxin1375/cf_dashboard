@@ -1763,8 +1763,11 @@ def main() -> None:
             "schedule_interval_minutes": 60,
             "egress_mode": "direct",
             "doh_provider": "cloudflare",
+            "probe_mode": "head",
             "updated_at": "2026-12-24T00:00:00.000+00:00",
         },
+        "proxies": [],
+        "proxy_seq": 0,
         "runs": {},
         "active_run_id": None,
         "latest_run": None,
@@ -1776,22 +1779,53 @@ def main() -> None:
         "requests": [],
     }
 
+    def site_probe_sanitize_proxy(raw: str) -> str:
+        text = str(raw or "").strip()
+        try:
+            parsed = urlparse(text)
+            host = parsed.hostname or ""
+            if not host:
+                return "***"
+            if ":" in host and not host.startswith("["):
+                host = f"[{host}]"
+            port = f":{parsed.port}" if parsed.port else ""
+            return f"{parsed.scheme or 'http'}://{host}{port}"
+        except ValueError:
+            return "***"
+
     def site_probe_now(offset: float = 0.0) -> str:
         return (
             datetime.now(timezone.utc) + timedelta(seconds=offset)
         ).isoformat(timespec="milliseconds")
 
     def site_probe_proxy_view() -> dict:
-        total = len(proxy_state["proxies"])
+        entries = site_probe_state["proxies"]
         enabled_count = sum(
-            1 for item in proxy_state["proxies"] if item.get("enabled", True)
+            1 for item in entries if item.get("enabled", True)
         )
         return {
-            "enabled": bool(proxy_state["enabled"]),
-            "active": bool(proxy_state["enabled"] and enabled_count > 0),
+            "active": enabled_count > 0,
             "enabled_count": enabled_count,
-            "total": total,
-            "mode": proxy_state["mode"],
+            "total": len(entries),
+        }
+
+    def site_probe_proxy_config() -> dict:
+        entries = site_probe_state["proxies"]
+        enabled_count = sum(
+            1 for item in entries if item.get("enabled", True)
+        )
+        return {
+            "entries": [
+                {
+                    "id": item["id"],
+                    "url": site_probe_sanitize_proxy(item["url"]),
+                    "enabled": bool(item.get("enabled", True)),
+                }
+                for item in entries
+            ],
+            "enabled_count": enabled_count,
+            "total": len(entries),
+            "active": enabled_count > 0,
         }
 
     def site_probe_settings_view() -> dict:
@@ -1853,6 +1887,7 @@ def main() -> None:
             "scope": snapshot["scope"],
             "egress_mode": snapshot["egress_mode"],
             "doh_provider": snapshot["doh_provider"],
+            "probe_mode": snapshot["probe_mode"],
             "total": snapshot["total"],
             "counts": dict(snapshot["counts"]),
             "started_at": snapshot["started_at"],
@@ -1943,8 +1978,20 @@ def main() -> None:
         checked_at: str,
     ) -> dict:
         host = site["host"]
+        probe_mode = str(run.get("probe_mode") or "standard")
+        http_method = "GET" if probe_mode == "standard" else "HEAD"
+        minimal = probe_mode == "minimal"
         reason_map = {
-            "ok": [],
+            "ok": (
+                [
+                    {
+                        "code": "home_skipped",
+                        "message": "极简模式跳过首页探测",
+                    }
+                ]
+                if minimal
+                else []
+            ),
             "suspected_suspended": [
                 {
                     "code": "parking_signature",
@@ -2002,6 +2049,7 @@ def main() -> None:
             "skipped": not dns_ok,
             "reachable": dns_ok and verdict != "web_unreachable",
             "protocol": "https" if dns_ok and verdict != "web_unreachable" else "",
+            "method": "" if not dns_ok else http_method,
             "status_code": (
                 200 if dns_ok and verdict != "web_unreachable" else None
             ),
@@ -2017,11 +2065,12 @@ def main() -> None:
             "error": "连接失败" if verdict == "web_unreachable" else "",
             "signatures": robots_signatures,
         }
-        home_skipped = not dns_ok or verdict == "web_unreachable"
+        home_skipped = not dns_ok or verdict == "web_unreachable" or minimal
         home = {
             "skipped": home_skipped,
             "reachable": not home_skipped,
             "protocol": "https" if not home_skipped else "",
+            "method": "" if home_skipped else http_method,
             "status_code": 200 if not home_skipped else None,
             "final_url": f"https://{host}/" if not home_skipped else "",
             "elapsed_ms": 120 if not home_skipped else 0,
@@ -2049,6 +2098,7 @@ def main() -> None:
             "run_id": run["run_id"],
             "trigger": run["trigger"],
             "egress_mode": run["egress_mode"],
+            "probe_mode": probe_mode,
             "checked_at": checked_at,
             "verdict": verdict,
             "reasons": reason_map[verdict],
@@ -2252,6 +2302,105 @@ def main() -> None:
             for site_id in removed_ids:
                 site_probe_state["histories"].pop(site_id, None)
             return 200, {"deleted": before - len(site_probe_state["items"])}
+        if parts == ["proxy"] and method == "GET":
+            return 200, site_probe_proxy_config()
+        if parts == ["proxy"] and method == "PUT":
+            entries = payload.get("entries") or []
+            if len(entries) > 50:
+                return 400, {"detail": "代理数量最多 50 个"}
+            existing = {
+                item["id"]: item for item in site_probe_state["proxies"]
+            }
+            resolved: list[dict] = []
+            by_url: dict[str, dict] = {}
+            seen_ids: set[str] = set()
+            for item in entries:
+                item_id = str(item.get("id") or "").strip()
+                url_text = str(item.get("url") or "").strip()
+                enabled = bool(item.get("enabled", True))
+                if item_id:
+                    if item_id not in existing or item_id in seen_ids:
+                        return 400, {
+                            "detail": "代理条目不存在或重复，请刷新后重试"
+                        }
+                    seen_ids.add(item_id)
+                    current = existing[item_id]
+                    url = str(current["url"])
+                    if url_text:
+                        if not url_text.lower().startswith(("http://", "https://")):
+                            return 400, {
+                                "detail": "代理地址格式错误，需为 http(s)://[user:pass@]host:port"
+                            }
+                        url = url_text
+                    row = {
+                        "id": item_id,
+                        "url": url,
+                        "enabled": enabled,
+                    }
+                else:
+                    if not url_text:
+                        return 400, {"detail": "新增拨测代理必须提供地址"}
+                    if not url_text.lower().startswith(("http://", "https://")):
+                        return 400, {
+                            "detail": "代理地址格式错误，需为 http(s)://[user:pass@]host:port"
+                        }
+                    site_probe_state["proxy_seq"] += 1
+                    row = {
+                        "id": f"spp-{site_probe_state['proxy_seq']}",
+                        "url": url_text,
+                        "enabled": enabled,
+                    }
+                if row["url"] in by_url:
+                    if row["enabled"]:
+                        by_url[row["url"]]["enabled"] = True
+                    continue
+                by_url[row["url"]] = row
+                resolved.append(row)
+            if len(resolved) > 50:
+                return 400, {"detail": "代理数量最多 50 个"}
+            if site_probe_state["settings"]["egress_mode"] == "proxy" and not any(
+                row["enabled"] for row in resolved
+            ):
+                return 400, {
+                    "detail": "当前出口模式为走拨测代理，至少保留一个启用的拨测代理，或先切换为直连"
+                }
+            site_probe_state["proxies"] = resolved
+            return 200, site_probe_proxy_config()
+        if parts == ["proxy", "test"] and method == "POST":
+            entries = payload.get("entries") or []
+            if not entries or len(entries) > 50:
+                return 400, {"detail": "请提供 1 到 50 个要测试的代理"}
+            existing = {
+                item["id"]: item for item in site_probe_state["proxies"]
+            }
+            results: list[dict] = []
+            for index, item in enumerate(entries):
+                item_id = str(item.get("id") or "").strip()
+                url_text = str(item.get("url") or "").strip()
+                error = ""
+                if item_id:
+                    current = existing.get(item_id)
+                    if current is None:
+                        error = "代理条目不存在"
+                    else:
+                        url_text = url_text or str(current["url"])
+                if not error:
+                    if not url_text:
+                        error = "缺少代理地址"
+                    elif not url_text.lower().startswith(("http://", "https://")):
+                        error = "代理地址格式错误，需为 http(s)://[user:pass@]host:port"
+                    elif "9999" in url_text:
+                        error = "代理连接失败"
+                results.append(
+                    {
+                        "index": index,
+                        "id": item_id,
+                        "ok": not error,
+                        "elapsed_ms": 18 if not error else 30,
+                        "error": error,
+                    }
+                )
+            return 200, {"results": results}
         if parts == ["settings"] and method == "GET":
             return 200, site_probe_settings_view()
         if parts == ["settings"] and method == "PUT":
@@ -2261,8 +2410,11 @@ def main() -> None:
             egress_mode = str(payload.get("egress_mode") or "direct")
             if egress_mode == "proxy" and not site_probe_proxy_view()["active"]:
                 return 400, {
-                    "detail": "走代理拨测需要先启用出口代理，请先在代理设置中开启总开关"
+                    "detail": "走拨测代理需要至少一个启用的拨测代理，请先在拨测设置中添加并启用代理"
                 }
+            probe_mode = str(payload.get("probe_mode") or "head")
+            if probe_mode not in {"standard", "head", "minimal"}:
+                return 422, {"detail": "probe_mode 无效"}
             site_probe_state["settings"].update(
                 {
                     "schedule_enabled": bool(payload.get("schedule_enabled")),
@@ -2271,6 +2423,7 @@ def main() -> None:
                     "doh_provider": str(
                         payload.get("doh_provider") or "cloudflare"
                     ),
+                    "probe_mode": probe_mode,
                     "updated_at": site_probe_now(),
                 }
             )
@@ -2300,7 +2453,7 @@ def main() -> None:
             settings = site_probe_state["settings"]
             if settings["egress_mode"] == "proxy" and not site_probe_proxy_view()["active"]:
                 return 400, {
-                    "detail": "走代理拨测需要先启用出口代理，请先在代理设置中开启总开关"
+                    "detail": "走拨测代理需要至少一个启用的拨测代理，请先在拨测设置中添加并启用代理"
                 }
             site_probe_state["run_seq"] += 1
             run_id = f"sp-{site_probe_state['run_seq']:04d}"
@@ -2312,6 +2465,7 @@ def main() -> None:
                 "scope": scope,
                 "egress_mode": settings["egress_mode"],
                 "doh_provider": settings["doh_provider"],
+                "probe_mode": settings["probe_mode"],
                 "total": len(targets),
                 "processed": 0,
                 "counts": site_probe_empty_counts(),
@@ -2343,6 +2497,7 @@ def main() -> None:
                 "trigger": "manual",
                 "egress_mode": settings["egress_mode"],
                 "doh_provider": settings["doh_provider"],
+                "probe_mode": settings["probe_mode"],
             }
             site_probe_state["active_run_id"] = run_id
             return 200, snapshot
@@ -7558,8 +7713,12 @@ def main() -> None:
                 "schedule_interval_minutes": 60,
                 "egress_mode": "direct",
                 "doh_provider": "cloudflare",
+                "probe_mode": "head",
                 "updated_at": "2026-12-24T00:00:00.000+00:00",
             }
+            site_probe_state["proxies"] = []
+            site_probe_state["proxy_seq"] = 0
+            site_probe_state["requests"].clear()
             probe_page.goto(f"{base}/probes", wait_until="networkidle")
             probe_page.wait_for_selector("[data-site-probes-page]", timeout=10_000)
             if not probe_page.get_by_text("还没有拨测站点", exact=True).is_visible():
@@ -7705,7 +7864,7 @@ def main() -> None:
             if layout_issues:
                 raise AssertionError(f"拨测表格单元格越界: {layout_issues[:6]}")
 
-            # 设置弹窗：默认值、代理不可用提示、400 错误与保存。
+            # 设置弹窗：默认值、探测方式、拨测代理快捷填入/连接测试/保存前校验与保存。
             probe_page.locator("[data-site-probe-settings-trigger]").click()
             probe_page.wait_for_selector(".site-probe-settings-modal", timeout=10_000)
             settings_modal = probe_page.locator(".site-probe-settings-modal")
@@ -7715,19 +7874,57 @@ def main() -> None:
                 raise AssertionError("定时间隔默认应为 60")
             if settings_modal.get_by_label("出口模式").input_value() != "direct":
                 raise AssertionError("出口模式默认应为直连")
+            if settings_modal.get_by_label("探测方式").input_value() != "head":
+                raise AssertionError("探测方式默认应为轻量 HEAD")
+            if settings_modal.locator(".site-probe-proxy-item").count() != 0:
+                raise AssertionError("拨测代理默认应为空")
             settings_modal.get_by_label("出口模式").select_option("proxy")
             settings_modal.locator(".inline-warning").wait_for(timeout=5_000)
-            if "当前出口代理不可用" not in settings_modal.inner_text():
-                raise AssertionError("设置弹窗缺少代理不可用提示")
-            expected_resource_errors["remaining"] += 1
+            if "已选择“走拨测代理”" not in settings_modal.inner_text():
+                raise AssertionError("设置弹窗缺少拨测代理不可用提示")
             settings_modal.get_by_role("button", name="保存设置", exact=True).click()
             probe_page.wait_for_function(
-                "document.querySelector('.site-probe-settings-modal')?.textContent?.includes('走代理拨测需要先启用出口代理')",
+                "document.querySelector('.site-probe-settings-modal')?.textContent?.includes('至少需要一个启用的拨测代理')",
                 timeout=5_000,
             )
-            settings_modal.get_by_label("出口模式").select_option("direct")
+            # 快捷填入本地 mihomo/Clash 端口，并测试连通性。
+            settings_modal.get_by_role(
+                "button", name="mihomo / Clash Verge 7897", exact=True
+            ).click()
+            if settings_modal.locator(".site-probe-proxy-item").count() != 1:
+                raise AssertionError("快捷填入本地代理后列表未更新")
+            settings_modal.get_by_role(
+                "button", name="测试连通性", exact=True
+            ).click()
+            settings_modal.locator(".site-probe-proxy-test.is-ok").wait_for(
+                timeout=5_000
+            )
+            if "可用" not in settings_modal.locator(
+                ".site-probe-proxy-test"
+            ).first.inner_text():
+                raise AssertionError("拨测代理连通性测试结果未展示")
+            # 粘贴带凭据地址，界面只显示脱敏地址。
+            settings_modal.locator("#site-probe-proxy-add-url").fill(
+                "http://user:secret@127.0.0.1:7890"
+            )
+            settings_modal.locator(".site-probe-proxy-add-row").get_by_role(
+                "button", name="添加", exact=True
+            ).click()
+            if settings_modal.locator(".site-probe-proxy-item").count() != 2:
+                raise AssertionError("添加带凭据拨测代理后列表数量不符")
+            settings_text = settings_modal.inner_text()
+            if "secret" in settings_text or "http://127.0.0.1:7890" not in settings_text:
+                raise AssertionError("拨测代理地址未脱敏展示或缺少地址")
+            # 单项开关切换后保存。
+            settings_modal.locator(".site-probe-proxy-item .switch").nth(0).click()
+            if settings_modal.locator(
+                ".site-probe-proxy-item input[type=checkbox]"
+            ).nth(0).is_checked():
+                raise AssertionError("拨测代理单项开关未关闭")
+            settings_modal.locator(".site-probe-proxy-item .switch").nth(0).click()
+            settings_modal.get_by_label("探测方式").select_option("standard")
             settings_modal.get_by_label("DoH 主解析器").select_option("google")
-            settings_modal.locator(".switch").click()
+            settings_modal.locator(".switch-row .switch").click()
             if not settings_modal.get_by_label("启用定时自动拨测").is_checked():
                 raise AssertionError("点击开关后定时拨测未勾选")
             settings_modal.get_by_label("定时间隔（分钟）").fill("15")
@@ -7739,8 +7936,23 @@ def main() -> None:
                 "document.querySelector('.site-probe-status-lines')?.textContent?.includes('每 15 分钟')",
                 timeout=5_000,
             )
-            if not site_probe_state["settings"]["schedule_enabled"] or site_probe_state["settings"]["doh_provider"] != "google":
-                raise AssertionError(f"设置未保存: {site_probe_state['settings']}")
+            status_text = probe_page.locator(".site-probe-status-lines").inner_text()
+            if "标准（GET）" not in status_text or "走拨测代理（2/2 启用）" not in status_text:
+                raise AssertionError(f"拨测摘要未显示探测方式或代理状态: {status_text}")
+            settings_saved = site_probe_state["settings"]
+            if (
+                not settings_saved["schedule_enabled"]
+                or settings_saved["doh_provider"] != "google"
+                or settings_saved["probe_mode"] != "standard"
+                or settings_saved["egress_mode"] != "proxy"
+            ):
+                raise AssertionError(f"设置未保存: {settings_saved}")
+            if len(site_probe_state["proxies"]) != 2:
+                raise AssertionError(
+                    f"拨测代理未保存: {site_probe_state['proxies']}"
+                )
+            if "secret" in status_text:
+                raise AssertionError("拨测摘要泄露代理凭据")
 
             # 正常轮次：运行面板、终态、结论计数、筛选、排序与导出。
             site_probe_state["run_scenario"] = "normal"
@@ -7775,8 +7987,11 @@ def main() -> None:
                 '[data-site-row="shop.example.net"]'
             ).inner_text():
                 raise AssertionError("连续异常计数缺失")
-            if probe_page.locator(".site-probe-run-panel").inner_text().find("拨测完成") < 0:
+            run_panel_text = probe_page.locator(".site-probe-run-panel").inner_text()
+            if run_panel_text.find("拨测完成") < 0:
                 raise AssertionError("轮次完成态文案缺失")
+            if "方式：标准（GET）" not in run_panel_text:
+                raise AssertionError("运行面板未显示探测方式")
             probe_page.screenshot(
                 path=os.path.join(shots, "site_probes_run_done_1440.png")
             )
@@ -7840,6 +8055,8 @@ def main() -> None:
                 raise AssertionError(f"拨测导出结论异常: {exported_shop}")
             if "domain is parked" not in exported_shop["reasons"]:
                 raise AssertionError("拨测导出缺少原因摘要")
+            if exported_shop.get("probe_mode") != "standard":
+                raise AssertionError(f"拨测导出缺少探测方式: {exported_shop}")
 
             # 历史弹窗。
             probe_page.locator('[data-site-row="shop.example.net"]').get_by_role(
@@ -7851,7 +8068,11 @@ def main() -> None:
                 timeout=5_000
             )
             history_text = history_modal.inner_text()
-            if "疑似停止解析" not in history_text or "domain is parked" not in history_text:
+            if (
+                "疑似停止解析" not in history_text
+                or "domain is parked" not in history_text
+                or "标准（GET）" not in history_text
+            ):
                 raise AssertionError(f"历史弹窗内容异常: {history_text[:300]}")
             probe_page.screenshot(
                 path=os.path.join(shots, "site_probes_history_1440.png")

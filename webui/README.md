@@ -73,7 +73,7 @@ flowchart LR
     API --> SPA["SPA 回退防穿越"]
 ```
 
-批量建域任务由 `ZoneBatchManager` 在进程内管理，`zone_batches` 领域网关把并发、请求间隔与重试参数传给引擎模块并映射逐项状态；待迁移域名移除任务由 `MovedRemovalManager` 在进程内管理，`zone_removals` 领域网关负责 fresh zone 列表读取、复核删除与错误分类。两类任务与逐项结果都不落库，服务重启后失效并返回 `404`。跨账号域名目录由 `ZoneDirectoryManager` 与 `zone_directory` 领域包管理：按账号快照写穿 SQLite `zone_directory_accounts`，单账号读取与目录同步共用账号单飞锁；同一时间最多一个同步运行、账号并发上限 4，运行快照驻内存并在重启后回到 `idle`。网站拨测由 `SiteProbeManager`、`SiteProbeScheduler`、`SiteProbeStore` 与 `ProbeChecker` 组成独立 `site_probes` 领域包：站点、设置、终态轮次与逐站结果写入 SQLite `site_probe_*` 表，活动轮次与最近 20 个终态快照驻内存；DoH/HTTP 探测不导入 `cf_engine`，代理出口复用现有进程代理配置并在轮次开始时冻结。模块职责、依赖规则、状态归属与扩展步骤见 [BACKEND.md](BACKEND.md)，缓存与同步设计见 [CROSS_ACCOUNT_DESIGN.md](CROSS_ACCOUNT_DESIGN.md)，拨测设计见 [SITE_PROBE_DESIGN.md](SITE_PROBE_DESIGN.md)。
+批量建域任务由 `ZoneBatchManager` 在进程内管理，`zone_batches` 领域网关把并发、请求间隔与重试参数传给引擎模块并映射逐项状态；待迁移域名移除任务由 `MovedRemovalManager` 在进程内管理，`zone_removals` 领域网关负责 fresh zone 列表读取、复核删除与错误分类。两类任务与逐项结果都不落库，服务重启后失效并返回 `404`。跨账号域名目录由 `ZoneDirectoryManager` 与 `zone_directory` 领域包管理：按账号快照写穿 SQLite `zone_directory_accounts`，单账号读取与目录同步共用账号单飞锁；同一时间最多一个同步运行、账号并发上限 4，运行快照驻内存并在重启后回到 `idle`。网站拨测由 `SiteProbeManager`、`SiteProbeScheduler`、`SiteProbeStore` 与 `ProbeChecker` 组成独立 `site_probes` 领域包：站点、设置、拨测代理、终态轮次与逐站结果写入 SQLite `site_probe_*` 表，活动轮次与最近 20 个终态快照驻内存；DoH/HTTP 探测不导入 `cf_engine`，支持标准 GET、轻量 HEAD 与极简模式，拨测代理独立持久化并在轮次开始时冻结。模块职责、依赖规则、状态归属与扩展步骤见 [BACKEND.md](BACKEND.md)，缓存与同步设计见 [CROSS_ACCOUNT_DESIGN.md](CROSS_ACCOUNT_DESIGN.md)，拨测设计见 [SITE_PROBE_DESIGN.md](SITE_PROBE_DESIGN.md)。
 
 ```mermaid
 sequenceDiagram

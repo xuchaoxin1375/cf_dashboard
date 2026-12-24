@@ -153,7 +153,7 @@ Invoke-RestMethod http://127.0.0.1:8600/api/v1/meta
 - 配置路径默认取 `CF_CONFIG_PATH`，未设置时用 `~/Desktop/deploy_configs/cf_config.csv`；`-Config` 与 `--config` 可覆盖。
 - 数据库、快照与导出目录都跟随配置文件所在目录，迁移配置时这些运行数据不会自动跟随。
 - 备份或迁移运行数据时，先停止服务，并把 `cf_web.db` 与同目录中存在的 `cf_web.db-wal`、`cf_web.db-shm` 一起复制；只复制 `cf_web.db` 可能漏掉尚未合并的写入。
-- 页面内设置的出口代理只驻内存，重启后恢复启动参数或直连，不写入配置文件。
+- 全局“出口代理”弹窗只作用于 Cloudflare API，配置驻内存，重启后恢复启动参数或直连，不写入配置文件；拨测模块使用独立拨测代理，保存到配置同目录的 `cf_web.db`（含凭据），重启后保留，请限制数据库文件与配置目录访问权限。
 - 日志查看：`.\serve-webui.ps1 -Logs -Lines 100`。
 
 ## 端口与访问
@@ -268,7 +268,7 @@ sudo journalctl -u cf-dashboard -n 100 --no-pager
 - 防火墙只放行可信来源访问 8600，或让其仅监听回环并通过带 HTTPS 的反向代理/内网访问；不要绕过口令直接暴露公网。
 - 网站拨测的定时调度线程随 WebUI 进程运行，进程需持续运行；定时设置、站点与历史保存在 `/var/lib/cf-dashboard/cf_web.db`。升级时重新执行 `uv sync --locked`、`npm ci`、`npm run build` 后 `sudo systemctl restart cf-dashboard`。
 - 备份时先停服务，一并复制 `/var/lib/cf-dashboard/cf_web.db*`、`cf_config.json`、`auth.json` 与代理文件（如使用）；这些文件含凭据或运行数据，不得入库。
-- 若页面在“拨测设置”选择“走现有出口代理”，请在页面或启动参数中配置并启用代理；无可用代理时保存与启动会被拒绝，不会回退直连。
+- 若在“拨测设置”选择“走拨测代理”，请在拨测设置弹窗内添加并启用至少一个拨测代理（仅支持 HTTP/HTTPS，可先测试连通性）；无可用代理时保存与启动会被拒绝，不会回退直连。全局“出口代理”不影响拨测出口。
 
 ## 升级与回滚
 

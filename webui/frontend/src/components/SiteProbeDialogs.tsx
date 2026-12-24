@@ -1,25 +1,44 @@
 import {
+  Activity,
   AlertTriangle,
   CheckCircle2,
   Clock,
   FileText,
   History,
   Loader2,
+  Plus,
   Settings2,
+  ShieldCheck,
   Trash2,
   X,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import type {
   ApiSiteProbeBulkResponse,
+  ApiSiteProbeDohProvider,
+  ApiSiteProbeProbeMode,
+  ApiSiteProbeProxyConfig,
+  ApiSiteProbeProxyInput,
+  ApiSiteProbeProxyTestResult,
   ApiSiteProbeSettings,
   ApiSiteProbeSettingsUpdate,
   ApiSiteProbeSite,
 } from "../types";
-import { useSiteProbeHistory } from "../api/hooks";
+import {
+  useSiteProbeHistory,
+  useSiteProbeProxy,
+  useTestSiteProbeProxy,
+  useUpdateSiteProbeProxy,
+} from "../api/hooks";
 import { apiErrorText } from "../shared/errors";
 import {
+  MAX_PROXIES,
+  displayProxyUrl,
+  parseProxyLines,
+} from "../shared/proxy";
+import {
+  SITE_PROBE_MODES,
   formatSiteProbeTime,
   siteProbeDnsDetail,
   siteProbeDnsSummary,
@@ -27,6 +46,7 @@ import {
   siteProbeHomeTone,
   siteProbeHttpDetail,
   siteProbeHttpSummary,
+  siteProbeModeLabel,
   siteProbeResultReason,
   siteProbeTriggerLabel,
   siteProbeVerdictLabel,
@@ -498,6 +518,37 @@ export function SiteEditDialog({
 
 /* ---------- 拨测设置 ---------- */
 
+type DraftProxyEntry = {
+  key: string;
+  id?: string;
+  url?: string;
+  displayUrl: string;
+  enabled: boolean;
+};
+
+const LOCAL_PROXY_PRESETS = [
+  { label: "mihomo 7890", url: "http://127.0.0.1:7890" },
+  { label: "mihomo / Clash Verge 7897", url: "http://127.0.0.1:7897" },
+  { label: "v2rayN HTTP 10809", url: "http://127.0.0.1:10809" },
+] as const;
+
+function draftProxyEntries(
+  config?: ApiSiteProbeProxyConfig,
+): DraftProxyEntry[] {
+  return (config?.entries ?? []).map((entry) => ({
+    key: entry.id,
+    id: entry.id,
+    displayUrl: entry.url,
+    enabled: entry.enabled,
+  }));
+}
+
+function proxyInputFromDraft(entry: DraftProxyEntry): ApiSiteProbeProxyInput {
+  return entry.id
+    ? { id: entry.id, enabled: entry.enabled }
+    : { url: entry.url ?? "", enabled: entry.enabled };
+}
+
 export function SiteSettingsDialog({
   settings,
   onClose,
@@ -516,52 +567,206 @@ export function SiteSettingsDialog({
   const [egressMode, setEgressMode] = useState<"direct" | "proxy">(
     settings.egress_mode,
   );
-  const [dohProvider, setDohProvider] = useState<"cloudflare" | "google">(
+  const [dohProvider, setDohProvider] = useState<ApiSiteProbeDohProvider>(
     settings.doh_provider,
+  );
+  const [probeMode, setProbeMode] = useState<ApiSiteProbeProbeMode>(
+    settings.probe_mode,
   );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
-  busyRef.current = busy;
+
+  const proxyQuery = useSiteProbeProxy();
+  const updateProxy = useUpdateSiteProbeProxy();
+  const testProxy = useTestSiteProbeProxy();
+  const [proxyEntries, setProxyEntries] = useState<DraftProxyEntry[]>(() =>
+    draftProxyEntries(proxyQuery.data),
+  );
+  const hydratedProxy = useRef(false);
+  const proxyKeySeq = useRef(0);
+  const [proxyNewUrl, setProxyNewUrl] = useState("");
+  const [proxyError, setProxyError] = useState("");
+  const [proxyTesting, setProxyTesting] = useState(false);
+  const [proxyTestResults, setProxyTestResults] = useState<
+    Record<number, ApiSiteProbeProxyTestResult>
+  >({});
+  busyRef.current = busy || proxyTesting;
+
+  useEffect(() => {
+    if (!proxyQuery.data || hydratedProxy.current) return;
+    hydratedProxy.current = true;
+    setProxyEntries(draftProxyEntries(proxyQuery.data));
+  }, [proxyQuery.data]);
 
   function requestClose() {
     if (!busyRef.current) onClose();
   }
   const dialogRef = useDialogFocus(requestClose);
 
+  const proxyLoaded = Boolean(proxyQuery.data);
+  const enabledProxyCount = proxyEntries.filter(
+    (entry) => entry.enabled,
+  ).length;
+  const proxyDisabled = busy || proxyTesting || !proxyLoaded;
+  const proxyHint = !proxyLoaded
+    ? "正在读取拨测代理配置…"
+    : enabledProxyCount > 0
+      ? `当前将启用 ${enabledProxyCount}/${proxyEntries.length} 个拨测代理`
+      : proxyEntries.length > 0
+        ? "拨测代理均已关闭"
+        : "尚未配置拨测代理";
+  const proxyBlocked =
+    proxyLoaded && egressMode === "proxy" && enabledProxyCount === 0;
+  const probeModeHint =
+    SITE_PROBE_MODES.find((item) => item.value === probeMode)?.hint ?? "";
+
+  function appendProxyUrls(urls: string[]): boolean {
+    const known = new Set<string>();
+    for (const entry of proxyEntries) {
+      known.add(entry.displayUrl);
+      if (entry.url) known.add(entry.url);
+    }
+    const additions = urls.filter(
+      (url) => !known.has(url) && !known.has(displayProxyUrl(url)),
+    );
+    if (!additions.length) {
+      setProxyError("这些地址已在列表中");
+      return false;
+    }
+    if (proxyEntries.length + additions.length > MAX_PROXIES) {
+      setProxyError(`代理数量最多 ${MAX_PROXIES} 个`);
+      return false;
+    }
+    setProxyEntries((current) => [
+      ...current,
+      ...additions.map((url) => ({
+        key: `new-${++proxyKeySeq.current}`,
+        url,
+        displayUrl: displayProxyUrl(url),
+        enabled: true,
+      })),
+    ]);
+    setProxyError("");
+    setProxyTestResults({});
+    setError("");
+    return true;
+  }
+
+  function addProxies() {
+    if (proxyDisabled) return;
+    const parsed = parseProxyLines(proxyNewUrl, {
+      emptyError: "请输入要添加的拨测代理地址",
+    });
+    if (parsed.error) {
+      setProxyError(parsed.error);
+      document.getElementById("site-probe-proxy-add-url")?.focus();
+      return;
+    }
+    if (appendProxyUrls(parsed.urls)) {
+      setProxyNewUrl("");
+      document.getElementById("site-probe-proxy-add-url")?.focus();
+    }
+  }
+
+  function addPresetProxy(url: string) {
+    if (proxyDisabled) return;
+    appendProxyUrls([url]);
+  }
+
+  function toggleProxy(index: number) {
+    if (proxyDisabled) return;
+    setProxyEntries((current) =>
+      current.map((entry, position) =>
+        position === index ? { ...entry, enabled: !entry.enabled } : entry,
+      ),
+    );
+    setProxyError("");
+    setError("");
+  }
+
+  function removeProxy(index: number) {
+    if (proxyDisabled) return;
+    setProxyEntries((current) =>
+      current.filter((_, position) => position !== index),
+    );
+    setProxyTestResults({});
+    setProxyError("");
+    setError("");
+    document.getElementById("site-probe-proxy-add-url")?.focus();
+  }
+
+  async function testProxies() {
+    if (proxyDisabled || proxyEntries.length === 0) return;
+    if (proxyEntries.some((entry) => !entry.id && !entry.url)) {
+      setProxyError("代理地址不完整，请删除后重新添加");
+      return;
+    }
+    setProxyError("");
+    setError("");
+    setProxyTesting(true);
+    setProxyTestResults({});
+    try {
+      const response = await testProxy.mutateAsync({
+        entries: proxyEntries.map(proxyInputFromDraft),
+        doh_provider: dohProvider,
+      });
+      const next: Record<number, ApiSiteProbeProxyTestResult> = {};
+      for (const item of response.results) next[item.index] = item;
+      setProxyTestResults(next);
+    } catch (cause) {
+      setProxyError("测试拨测代理失败：" + apiErrorText(cause));
+    } finally {
+      setProxyTesting(false);
+    }
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || proxyTesting) return;
     const minutes = Number(interval);
     if (!Number.isInteger(minutes) || minutes < 5 || minutes > 1440) {
       setError("定时间隔需为 5 到 1440 之间的整数分钟");
       document.getElementById("site-probe-interval")?.focus();
       return;
     }
+    if (!proxyLoaded) {
+      setError("拨测代理配置尚未读取完成，请稍后重试");
+      return;
+    }
+    if (proxyEntries.some((entry) => !entry.id && !entry.url)) {
+      setError("拨测代理地址不完整，请删除后重新添加");
+      return;
+    }
+    if (egressMode === "proxy" && enabledProxyCount === 0) {
+      setError(
+        "走拨测代理至少需要一个启用的拨测代理，请先添加并启用代理，或改为直连",
+      );
+      document.getElementById("site-probe-proxy-add-url")?.focus();
+      return;
+    }
     setError("");
+    setProxyError("");
     setBusy(true);
     try {
+      const savedProxy = await updateProxy.mutateAsync({
+        entries: proxyEntries.map(proxyInputFromDraft),
+      });
+      setProxyEntries(draftProxyEntries(savedProxy));
+      setProxyTestResults({});
       await onSave({
         schedule_enabled: scheduleEnabled,
         schedule_interval_minutes: minutes,
         egress_mode: egressMode,
         doh_provider: dohProvider,
+        probe_mode: probeMode,
       });
     } catch (cause) {
       setError(apiErrorText(cause));
       setBusy(false);
+      busyRef.current = false;
     }
   }
-
-  const proxy = settings.proxy;
-  const proxyHint = proxy.active
-    ? `当前出口代理可用：启用 ${proxy.enabled_count}/${proxy.total} 个`
-    : proxy.enabled
-      ? "出口代理总开关已开，但没有启用的代理条目"
-      : proxy.total > 0
-        ? `出口代理已关闭（已保存 ${proxy.total} 个）`
-        : "出口代理未配置";
-  const proxyBlocked = egressMode === "proxy" && !proxy.active;
 
   return (
     <div className="modal-backdrop" role="presentation" onClick={requestClose}>
@@ -579,14 +784,14 @@ export function SiteSettingsDialog({
               <Settings2 size={16} aria-hidden="true" /> 拨测设置
             </h2>
             <p className="modal-subtitle">
-              定时调度、出口与 DNS 解析器 · 修改仅影响之后发起的轮次
+              定时调度、探测方式、出口与 DNS 解析器 · 修改仅影响之后发起的轮次
             </p>
           </div>
           <button
             type="button"
             className="icon-button"
             onClick={requestClose}
-            disabled={busy}
+            disabled={busy || proxyTesting}
             aria-label="关闭"
           >
             <X size={18} aria-hidden="true" />
@@ -611,7 +816,7 @@ export function SiteSettingsDialog({
                 <input
                   type="checkbox"
                   checked={scheduleEnabled}
-                  disabled={busy}
+                  disabled={busy || proxyTesting}
                   onChange={(event) =>
                     setScheduleEnabled(event.target.checked)
                   }
@@ -631,7 +836,7 @@ export function SiteSettingsDialog({
                 step={1}
                 value={interval}
                 onChange={(event) => setInterval(event.target.value)}
-                disabled={busy}
+                disabled={busy || proxyTesting}
                 aria-describedby="site-probe-interval-hint"
               />
               <span className="field-hint" id="site-probe-interval-hint">
@@ -639,6 +844,28 @@ export function SiteSettingsDialog({
                 {settings.next_run_at
                   ? ` 当前下次定时：${formatSiteProbeTime(settings.next_run_at)}`
                   : " 当前未启用定时。"}
+              </span>
+            </label>
+            <label className="field" htmlFor="site-probe-mode">
+              <span>探测方式</span>
+              <select
+                id="site-probe-mode"
+                value={probeMode}
+                onChange={(event) =>
+                  setProbeMode(event.target.value as ApiSiteProbeProbeMode)
+                }
+                disabled={busy || proxyTesting}
+                aria-describedby="site-probe-mode-hint"
+              >
+                {SITE_PROBE_MODES.map((item) => (
+                  <option key={item.value} value={item.value}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+              <span className="field-hint" id="site-probe-mode-hint">
+                {probeModeHint}。轻量 HEAD 不读取正文，只匹配最终 URL
+                停放域名；极简模式跳过首页。
               </span>
             </label>
             <div className="form-grid">
@@ -650,13 +877,15 @@ export function SiteSettingsDialog({
                   onChange={(event) =>
                     setEgressMode(event.target.value as "direct" | "proxy")
                   }
-                  disabled={busy}
+                  disabled={busy || proxyTesting}
                 >
                   <option value="direct">直连（从部署服务器出口）</option>
-                  <option value="proxy">走现有出口代理</option>
+                  <option value="proxy">
+                    走拨测代理（独立于 Cloudflare API）
+                  </option>
                 </select>
                 <span className="field-hint">
-                  {proxyHint}；代理配置在侧栏/顶栏的“代理”中维护，仅本次运行有效。
+                  {proxyHint}；拨测代理在下方维护，仅作用于拨测。
                 </span>
               </label>
               <label className="field" htmlFor="site-probe-doh">
@@ -666,10 +895,10 @@ export function SiteSettingsDialog({
                   value={dohProvider}
                   onChange={(event) =>
                     setDohProvider(
-                      event.target.value as "cloudflare" | "google",
+                      event.target.value as ApiSiteProbeDohProvider,
                     )
                   }
-                  disabled={busy}
+                  disabled={busy || proxyTesting}
                 >
                   <option value="cloudflare">Cloudflare DoH</option>
                   <option value="google">Google DoH</option>
@@ -683,12 +912,186 @@ export function SiteSettingsDialog({
               <div className="inline-warning" role="alert">
                 <AlertTriangle size={16} aria-hidden="true" />
                 <span>
-                  当前出口代理不可用；选择“走现有出口代理”会被拒绝，不会静默回退直连。请先启用出口代理并至少保留一个启用条目。
+                  已选择“走拨测代理”，但下方没有启用的拨测代理；保存会被拒绝，不会静默回退直连。请添加并启用至少一个代理，或改为直连。
                 </span>
               </div>
             )}
+
+            <div className="site-probe-proxy-section">
+              <div className="site-probe-section-head">
+                <div>
+                  <strong>拨测出口代理</strong>
+                  <span className="field-hint">
+                    独立保存于本机 SQLite，重启后保留；不影响 Cloudflare API 出口代理。
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="button ghost"
+                  onClick={() => void testProxies()}
+                  disabled={
+                    proxyDisabled || proxyEntries.length === 0 || proxyTesting
+                  }
+                  data-site-probe-proxy-test
+                >
+                  {proxyTesting ? (
+                    <Loader2 size={14} className="spin" aria-hidden="true" />
+                  ) : (
+                    <Activity size={14} aria-hidden="true" />
+                  )}
+                  {proxyTesting ? "测试中…" : "测试连通性"}
+                </button>
+              </div>
+
+              {!proxyLoaded && proxyQuery.isPending && (
+                <div className="site-probe-dialog-loading" role="status">
+                  <Loader2 size={16} className="spin" aria-hidden="true" />
+                  正在读取拨测代理配置…
+                </div>
+              )}
+              {!proxyLoaded && proxyQuery.isError && (
+                <div className="inline-warning" role="alert">
+                  <AlertTriangle size={16} aria-hidden="true" />
+                  <span>
+                    读取拨测代理失败：{apiErrorText(proxyQuery.error)}
+                    <button
+                      type="button"
+                      className="button ghost"
+                      onClick={() => void proxyQuery.refetch()}
+                      disabled={proxyQuery.isFetching}
+                    >
+                      {proxyQuery.isFetching ? "重试中…" : "重试"}
+                    </button>
+                  </span>
+                </div>
+              )}
+              {proxyError && (
+                <div className="inline-warning" role="alert">
+                  <AlertTriangle size={16} aria-hidden="true" />
+                  <span>{proxyError}</span>
+                </div>
+              )}
+
+              <div className="proxy-list-head">
+                <span>
+                  代理列表（{proxyEntries.length}/{MAX_PROXIES}）
+                </span>
+                <span>{enabledProxyCount} 启用</span>
+              </div>
+              {proxyEntries.length > 0 ? (
+                <ul className="proxy-edit-list">
+                  {proxyEntries.map((entry, index) => {
+                    const result = proxyTestResults[index];
+                    return (
+                      <li
+                        className="proxy-edit-item site-probe-proxy-item"
+                        key={entry.key}
+                      >
+                        <label className="switch" title="启用此代理">
+                          <input
+                            type="checkbox"
+                            checked={entry.enabled}
+                            disabled={proxyDisabled}
+                            onChange={() => toggleProxy(index)}
+                            aria-label={`启用拨测代理 ${entry.displayUrl}`}
+                          />
+                          <span aria-hidden="true" />
+                        </label>
+                        <code title={entry.displayUrl}>
+                          {entry.displayUrl}
+                        </code>
+                        {result && (
+                          <span
+                            className={`site-probe-proxy-test ${
+                              result.ok ? "is-ok" : "is-bad"
+                            }`}
+                            title={
+                              result.ok
+                                ? `DoH 测试成功，耗时 ${result.elapsed_ms}ms`
+                                : result.error || "连接失败"
+                            }
+                          >
+                            {result.ok
+                              ? `可用 · ${result.elapsed_ms}ms`
+                              : `失败：${result.error || "连接失败"}`}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="icon-button"
+                          onClick={() => removeProxy(index)}
+                          disabled={proxyDisabled}
+                          aria-label={`删除拨测代理 ${entry.displayUrl}`}
+                          title="删除此代理"
+                        >
+                          <Trash2 size={15} aria-hidden="true" />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="proxy-empty">
+                  还没有拨测代理。可粘贴添加，或点击下方本地端口快捷填入。
+                </p>
+              )}
+
+              <div className="proxy-add-row site-probe-proxy-add-row">
+                <textarea
+                  id="site-probe-proxy-add-url"
+                  rows={2}
+                  value={proxyNewUrl}
+                  onChange={(event) => {
+                    setProxyNewUrl(event.target.value);
+                    if (proxyError) setProxyError("");
+                  }}
+                  placeholder="http://127.0.0.1:7897"
+                  spellCheck={false}
+                  autoComplete="off"
+                  disabled={proxyDisabled}
+                  aria-label="新增拨测代理地址"
+                  aria-describedby="site-probe-proxy-add-hint"
+                />
+                <button
+                  type="button"
+                  className="button"
+                  onClick={addProxies}
+                  disabled={proxyDisabled || !proxyNewUrl.trim()}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  添加
+                </button>
+              </div>
+              <span className="field-hint" id="site-probe-proxy-add-hint">
+                每行一个，支持 http:// 或 https:// 与 user:pass@host:port；已有地址修改需删除后重新添加（凭据不回显）。
+              </span>
+              <div className="site-probe-proxy-presets">
+                <span className="field-hint">本地代理快捷添加：</span>
+                {LOCAL_PROXY_PRESETS.map((preset) => (
+                  <button
+                    type="button"
+                    className="button ghost site-probe-proxy-preset"
+                    key={preset.url}
+                    onClick={() => addPresetProxy(preset.url)}
+                    disabled={proxyDisabled}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              <p className="site-probe-dialog-note site-probe-proxy-note">
+                <ShieldCheck size={15} aria-hidden="true" />
+                <span>
+                  拨测代理保存到本机 SQLite，重启后保留；地址脱敏显示，凭据不进入日志、审计、导出与 API
+                  响应。仅支持 HTTP/HTTPS，SOCKS5 端口请改用客户端提供的 HTTP 端口；“测试连通性”经代理查询一次 DoH。
+                </span>
+              </p>
+            </div>
+
             <p className="site-probe-dialog-note">
-              每轮最多 4 个站点并发；robots.txt 任何 HTTP 响应即视为 Web 可达，首页慢、超时或 5xx 不判失败。历史默认保留 30 天。
+              每轮最多 4 个站点并发；轻量 HEAD 收到任一 HTTP 响应（含
+              405/501）即视为可达，无响应时连接或 TLS 错误同协议回退 GET
+              一次；首页慢、超时或 5xx 不判失败。历史默认保留 30 天。
             </p>
           </div>
           <footer className="modal-actions">
@@ -696,12 +1099,19 @@ export function SiteSettingsDialog({
               type="button"
               className="button ghost"
               onClick={requestClose}
-              disabled={busy}
+              disabled={busy || proxyTesting}
             >
               取消
             </button>
-            <button type="submit" className="button primary" disabled={busy}>
-              {busy ? (
+            <button
+              type="submit"
+              className="button primary"
+              disabled={busy || proxyTesting || !proxyLoaded}
+              title={
+                !proxyLoaded ? "拨测代理配置尚未读取完成" : undefined
+              }
+            >
+              {busy || proxyTesting ? (
                 <Loader2 size={14} className="spin" aria-hidden="true" />
               ) : null}
               {busy ? "保存中…" : "保存设置"}
@@ -797,7 +1207,7 @@ export function SiteHistoryDialog({
                 <thead>
                   <tr>
                     <th scope="col">检查时间</th>
-                    <th scope="col">触发 / 出口</th>
+                    <th scope="col">触发 / 出口 / 方式</th>
                     <th scope="col">DNS 解析</th>
                     <th scope="col">robots.txt</th>
                     <th scope="col">首页</th>
@@ -812,7 +1222,8 @@ export function SiteHistoryDialog({
                       </td>
                       <td>
                         {siteProbeTriggerLabel(item.trigger)} ·{" "}
-                        {siteProbeEgressLabel(item.egress_mode)}
+                        {siteProbeEgressLabel(item.egress_mode)} ·{" "}
+                        {siteProbeModeLabel(item.probe_mode)}
                       </td>
                       <td title={siteProbeDnsDetail(item.dns)}>
                         {siteProbeDnsSummary(item.dns)}
