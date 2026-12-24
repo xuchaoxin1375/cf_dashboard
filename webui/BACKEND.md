@@ -19,8 +19,9 @@
 | `webui/backend/services/` | 可复用业务能力：账号、记录缓存/校验与模型、zone 缓存、任务提交编排、跨账号查找、邮箱转发、代理配置；错误以领域异常或 `EngineError` 表达 | 直接依赖 FastAPI 类型或 `HTTPException` |
 | `webui/backend/jobs/` | 任务领域包：`contracts` 请求/响应模型与参数校验、`models` 任务状态与 CSV、`context` 线程日志上下文、`manager` 线程池与历史落盘、`runner` 模式分发与 provision 执行 | 让路由直接访问任务私有锁或引擎对象 |
 | `webui/backend/zone_batches/` | 批量建域完整领域切片：`contracts` 请求/响应模型与校验、`gateway` 引擎网关、`task` 状态机、`runner` 执行器、`manager` 注册表与线程池 | 被前端状态或页面布局反向渗透 |
+| `webui/backend/zone_removals/` | 跨账号待迁移域名移除完整领域切片：`contracts` 请求/快照模型与校验、`gateway` 引擎网关（fresh zone 列表与删除）、`task` 状态机（扫描/等待确认/删除/取消/重试）、`runner` 执行器、`manager` 注册表与线程池 | 被前端状态或页面布局反向渗透 |
 | `webui/backend/engine_adapter.py` | 导入 `cf_engine` 公开 API、`EngineError` 包装、账号读取与脱敏、元信息/速度档位/域名规范化/代理/CSV 字段等受控函数、updater 构造(含重试与显式域名)、任务结果/失败汇总/provision 辅助、记录与邮箱转发基础调用、显式日志监听器与受控传输入口(`api_request`)；唯一导入 `cf_engine` 的后端模块 | 承载具体领域任务状态机；让路由、服务与任务执行器直接拿到引擎对象或模块 |
-| `webui/backend/deps.py` | 进程级依赖单例：配置路径、口令/认证记录、代理池与配置、任务/扫描/批量管理器、账号读取入口；`configure` 可重复调用 | 存储业务结果或跨请求缓存业务数据 |
+| `webui/backend/deps.py` | 进程级依赖单例：配置路径、口令/认证记录、代理池与配置、任务/扫描/批量/待迁移移除管理器、账号读取入口；`configure` 可重复调用 | 存储业务结果或跨请求缓存业务数据 |
 | `webui/backend/db.py` | SQLite 初始化、增量补列与表结构迁移、任务历史与审计读写 | 领域状态机或 HTTP 错误映射 |
 | `webui/backend/auth.py`、`auth_store.py` | `X-Auth-Token` 校验依赖；PBKDF2 哈希口令文件读写与原子替换 | 多用户、角色或会话管理 |
 | `webui/backend/pagination.py` | 服务端分页辅助与泛型 `Page[T]` 响应模型 | 领域专属字段或业务校验 |
@@ -48,7 +49,7 @@
 | --- | --- | --- | --- |
 | 账号配置、口令 | `deps.py` 与 `auth_store.py` | 进程启动加载，口令可在页面修改并写哈希文件 | 重启后按启动参数/口令文件恢复 |
 | 代理列表、总开关与单项开关 | `deps.py` 内存配置与引擎 `ProxyPool` | 仅当前进程；进行中任务保留原代理池 | 重启恢复启动参数或直连 |
-| 批量任务、批量建域任务、查找扫描 | `jobs.manager.JobManager`、`zone_batches.manager.ZoneBatchManager`、`services.find.FindScanManager` | 内存保存；批量建域与查找保留最近若干终态任务 | 重启或淘汰后失效，前端提示重新提交/查找 |
+| 批量任务、批量建域任务、待迁移移除任务、查找扫描 | `jobs.manager.JobManager`、`zone_batches.manager.ZoneBatchManager`、`zone_removals.manager.MovedRemovalManager`、`services.find.FindScanManager` | 内存保存；批量建域、待迁移移除与查找保留最近若干终态任务 | 重启或淘汰后失效，前端提示重新提交/查找/重新扫描 |
 | zone/记录列表缓存 | `services/zones.py`、`services/records.py` | 内存 TTL 缓存；同账号并发回源合并为一次读取，zone 删除后移除已删除缓存项 | 写入、任务收敛、批量建域新建、显式刷新后失效 |
 | 任务历史与审计 | `db.py` SQLite | 跨重启保留 | 增量迁移；已有数据库缺列自动补齐 |
 | 导出、快照、日志、口令文件 | 配置文件同目录或用户配置目录 | 文件系统 | 不进入仓库；按部署/安全文档保护 |
@@ -75,7 +76,8 @@
 | `tools/verify.ps1` | 后端 unittest、compileall、Ruff、Pyright、前端构建与入口体积门禁、`web_smoke.ps1` API 冒烟、Playwright 浏览器验收、跟踪文件空白检查 |
 | `tests/test_cf_engine.py` | 引擎包领域规则、失败分类与最终结论、自适应限速器、代理池、配置读取错误与 429 重试/异常记录 |
 | `tests/test_zone_batch_tasks.py` | 批量建域契约、生命周期、取消/继续/重试、边界值、限流重试日志映射、管理器淘汰 |
-| `tests/test_zones_api.py` | zone 列表、nameservers、催激活与批量建域接口 |
+| `tests/test_zone_removal_tasks.py` | 待迁移域名跨账号移除契约：扫描、预览确认、删除前状态复核、跳过、取消/重试、审计/缓存与快照不变量 |
+| `tests/test_zones_api.py` | zone 列表、nameservers、催激活与单账号域名移除接口 |
 | `tests/test_records_api.py`、`tests/test_find_scan.py`、`tests/test_webui_email_routing.py`、`tests/test_webui_proxy.py` | 记录 CRUD/缓存与模型校验、跨账号查找、邮箱转发状态、代理配置 |
 | `tests/test_webui_auth.py`、`tests/test_db_migrate.py`、`tests/test_log_events.py` | 访问口令与持久化、SQLite 迁移、任务日志事件解析 |
 | `tests/test_webui_extra.py` | 增量端点回归、服务层领域异常类型、应用层 `400/404/409/502` 映射、日志监听 |

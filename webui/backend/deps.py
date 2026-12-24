@@ -57,6 +57,7 @@ _proxy_config: ProxyConfig = ProxyConfig()
 _manager: Optional[JobManager] = None
 _find_manager: Any = None
 _zone_batch_manager: Any = None
+_moved_removal_manager: Any = None
 
 
 def configure(
@@ -229,6 +230,27 @@ def reset_zone_batch_manager() -> None:
         except Exception:
             pass
         _zone_batch_manager = None
+
+
+def get_moved_removal_manager() -> Any:
+    """待迁移域名移除任务注册表单例；延迟导入避免与路由循环依赖。"""
+    global _moved_removal_manager
+    if _moved_removal_manager is None:
+        from .zone_removals.manager import MovedRemovalManager
+
+        _moved_removal_manager = MovedRemovalManager()
+    return _moved_removal_manager
+
+
+def reset_moved_removal_manager() -> None:
+    """测试或重新配置时释放待迁移域名移除线程池与任务。"""
+    global _moved_removal_manager
+    if _moved_removal_manager is not None:
+        try:
+            _moved_removal_manager.shutdown()
+        except Exception:
+            pass
+        _moved_removal_manager = None
 
 
 def get_accounts() -> list[dict]:

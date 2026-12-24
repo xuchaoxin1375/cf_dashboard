@@ -6,6 +6,7 @@
 
 - 多账号、多域名 DNS 记录的查询、预览、批量更新、删除、导入与导出
 - 域名管理：账号级批量创建 zone、默认跳过已存在、查看/复制/导出 nameservers；批量建域为后台异步任务，支持调整并发与重试参数、实时进度、逐项状态、限流退避、取消、继续未处理项与重试失败项
+- 跨账号待迁移域名移除：域名管理页顶部“移除待迁移”打开弹窗，先选择“当前账号”或“全部账号”范围，再创建后端异步任务扫描选中账号中状态为 `moved` 的域名，扫描过程中实时按账号列出发现的域名与 Zone ID，完成后勾选确认，后台删除前逐项复核状态；支持取消、失败项重试、更换范围、刷新恢复、缓存失效与审计
 - 批量操作任务、失败清单重跑、请求异常报告、任务进度与日志
 - 邮箱转发、跨账号查找、出口代理与速度档位
 - 服务端分页与前端本地筛选/排序，桌面与窄屏布局
@@ -68,7 +69,7 @@ powershell -File tools/verify.ps1               # 追加 Playwright 浏览器验
 uv run --locked python -X utf8 -m unittest tests.test_webui tests.test_webui_extra tests.test_webui_auth `
   tests.test_db_migrate tests.test_records_api tests.test_find_scan tests.test_log_events `
   tests.test_webui_api_paths tests.test_webui_email_routing tests.test_webui_proxy `
-  tests.test_zones_api tests.test_zone_batch_tasks tests.test_jobs_runner tests.test_cf_engine
+  tests.test_zones_api tests.test_zone_batch_tasks tests.test_zone_removal_tasks tests.test_jobs_runner tests.test_cf_engine
 ```
 
 浏览器验收需要安装 Chromium：
@@ -91,7 +92,7 @@ uv run --locked playwright install chromium
 | [webui/FEATURES.md](webui/FEATURES.md) | 产品定位、功能清单与边界 |
 | [webui/DEPLOY.md](webui/DEPLOY.md) | 依赖、首次部署、配置、升级、回滚与排障 |
 | [webui/USAGE.md](webui/USAGE.md) | 页面操作手册 |
-| [webui/API_CONTRACT.md](webui/API_CONTRACT.md) | 后端接口约定、错误模型与批量建域任务状态机 |
+| [webui/API_CONTRACT.md](webui/API_CONTRACT.md) | 后端接口约定、错误模型与批量建域/待迁移域名移除任务状态机 |
 | [webui/BACKEND.md](webui/BACKEND.md) | 后端模块职责、依赖方向、状态归属与扩展步骤 |
 | [webui/DECISIONS.md](webui/DECISIONS.md) | 架构与产品决策 |
 | [webui/frontend/README.md](webui/frontend/README.md) | 前端结构、加载策略、接口覆盖与验收 |

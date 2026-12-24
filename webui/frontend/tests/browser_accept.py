@@ -5,7 +5,7 @@
 覆盖：默认不选账号/不读取域名、顶栏账号与域名选择器分离并按需读取、加载态（域名选择器/管理页骨架、刷新保留旧数据、批量建域/设代理/预览执行忙态）、侧栏域名二级菜单默认折叠、从侧栏直接建 zone 不加载已有域名、
 记录按总量分档（小 zone 本地、大 zone 服务端分页）、两态排序与工具栏重置、列宽键盘调整/还原/刷新持久化、复选框单元格无省略号、
 搜索、预览真实结果、任务详情、单条编辑、批量内容/删除、侧栏高级工具分区与查找/历史/上传、查找命中详情弹窗（Zone 信息、DNS 记录加载/失败重试、390 无横滚）、
-邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、域名管理批量建 zone 与 NS 结果、域名表排序/列宽与粘性列/布局量测、域名列表勾选与批量复制 NS/导出所选/批量催激活/移除域名（刷新后恢复勾选、二次确认、多域名弹窗列表滚动、并发移除请求与并发槽位/状态展示、进度动画、部分失败重试与行淡出）、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
+邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、域名管理批量建 zone 与 NS 结果、域名表排序/列宽与粘性列/布局量测、域名列表勾选与批量复制 NS/导出所选/批量催激活/移除域名（刷新后恢复勾选、二次确认、多域名弹窗列表滚动、并发移除请求与并发槽位/状态展示、进度动画、部分失败重试与行淡出）、跨账号待迁移域名移除（范围选择当前账号/全部账号、扫描中实时发现列表、按账号分组预览与失败账号提示、勾选/全选、更换范围、390 预览、删除进行中并发槽位、状态变化跳过与部分失败重试、取消、刷新恢复与服务重启失效提示）、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
 390 窄屏无横滚与零 pageerror。
 """
 
@@ -434,6 +434,15 @@ def main() -> None:
         "scenario": "normal",
         "missing": set(),
         "actions": [],
+    }
+    moved_state = {
+        "seq": 0,
+        "tasks": {},
+        "missing": set(),
+        "actions": [],
+        "confirm_payloads": [],
+        "cancels": [],
+        "scenario": "normal",
     }
 
     def zb_iso(offset: float = 0.0) -> str:
@@ -1004,6 +1013,420 @@ def main() -> None:
             return 200, zb_snapshot(task)
         return 404, {"detail": f"not mocked: {method} {path}"}
 
+    def moved_item(
+        index: int, account: str, zone_name: str, zone_id: str, **patch
+    ) -> dict:
+        item = {
+            "index": index,
+            "account": account,
+            "zone": zone_name,
+            "zone_id": zone_id,
+            "zone_status": "moved",
+            "status": "available",
+            "message": "",
+            "retryable": False,
+            "error_kind": "",
+            "attempts": 0,
+            "retry_delay": 0.0,
+            "retry_until": "",
+            "retry_kind": "",
+            "started_at": "",
+            "finished_at": "",
+            "elapsed_ms": 0,
+        }
+        item.update(patch)
+        return item
+
+    def moved_event(
+        task: dict, level: str, message: str, account: str = "", zone_name: str = ""
+    ) -> None:
+        task["events"].append(
+            {
+                "ts": zb_iso(),
+                "level": level,
+                "account": account,
+                "zone": zone_name,
+                "message": message,
+            }
+        )
+
+    def moved_counts(items: list[dict]) -> dict:
+        in_flight = [
+            f"{it['account']}/{it['zone']}"
+            for it in items
+            if it["status"] in {"in_flight", "retrying"}
+        ]
+        return {
+            "available": sum(1 for it in items if it["status"] == "available"),
+            "queued": sum(1 for it in items if it["status"] == "queued"),
+            "removed": sum(1 for it in items if it["status"] == "removed"),
+            "skipped": sum(1 for it in items if it["status"] == "skipped"),
+            "failed": sum(1 for it in items if it["status"] == "error"),
+            "cancelled": sum(1 for it in items if it["status"] == "cancelled"),
+            "retryable_failed": sum(
+                1 for it in items if it["status"] == "error" and it["retryable"]
+            ),
+            "retrying": sum(1 for it in items if it["status"] == "retrying"),
+            "in_flight": in_flight,
+            "processed": sum(
+                1
+                for it in items
+                if it["status"] in {"removed", "skipped", "error", "cancelled"}
+            ),
+        }
+
+    def moved_snapshot(task: dict) -> dict:
+        items = [dict(it) for it in task["items"]]
+        counts = moved_counts(items)
+        terminal = task["status"] in {"done", "partial", "failed", "cancelled"}
+        return {
+            "task_id": task["task_id"],
+            "status": task["status"],
+            "scope": task["scope"],
+            "account": task["account"],
+            "params": dict(task["params"]),
+            "accounts_total": task["accounts_total"],
+            "accounts_scanned": task["accounts_scanned"],
+            "current_account": task["current_account"],
+            "total": len(items),
+            **counts,
+            "can_confirm": task["status"] == "awaiting_confirm"
+            and counts["available"] > 0,
+            "can_cancel": task["status"]
+            in {"pending", "scanning", "awaiting_confirm", "deleting"},
+            "can_retry": terminal
+            and any(it["status"] == "error" and it["retryable"] for it in items),
+            "items": items,
+            "account_errors": [dict(row) for row in task["account_errors"]],
+            "events": [dict(row) for row in task["events"]],
+            "error": task["error"],
+            "started_at": task["started_at"],
+            "finished_at": task["finished_at"],
+            "elapsed_ms": task["elapsed_ms"],
+            "run_seq": task["run_seq"],
+        }
+
+    def moved_preview(task: dict) -> None:
+        if task.get("_scenario") == "stress":
+            task["items"] = [
+                moved_item(
+                    index,
+                    f"t{index % 3 + 1}",
+                    f"stress-{index + 1:02d}.example.com",
+                    f"zs{index + 1:02d}",
+                )
+                for index in range(30)
+            ]
+            task["status"] = "awaiting_confirm"
+            task["accounts_scanned"] = task["accounts_total"]
+            task["current_account"] = ""
+            task["account_errors"] = []
+            task["elapsed_ms"] = 1200
+            moved_event(task, "success", "扫描完成：发现 30 个待迁移域名，等待确认")
+            return
+        if task.get("scope") == "account":
+            task["items"] = [
+                moved_item(0, "t1", "moved-a.example.com", "za1"),
+                moved_item(1, "t1", "flip-a.example.com", "za2"),
+            ]
+            task["status"] = "awaiting_confirm"
+            task["accounts_scanned"] = 1
+            task["current_account"] = ""
+            task["account_errors"] = []
+            task["elapsed_ms"] = 900
+            moved_event(task, "success", "扫描完成：发现 2 个待迁移域名，等待确认")
+            return
+        task["items"] = [
+            moved_item(0, "t1", "moved-a.example.com", "za1"),
+            moved_item(1, "t1", "flip-a.example.com", "za2"),
+            moved_item(2, "t2", "moved-b.example.net", "zb1"),
+        ]
+        task["status"] = "awaiting_confirm"
+        task["accounts_scanned"] = 3
+        task["current_account"] = ""
+        task["account_errors"] = [{"account": "t3", "error": "token invalid"}]
+        task["elapsed_ms"] = 1200
+        moved_event(
+            task,
+            "warning",
+            "扫描完成：发现 3 个待迁移域名，等待确认，另有 1 个账号读取失败",
+        )
+
+    def moved_finish_first(task: dict) -> None:
+        for item in task["items"]:
+            if item["status"] not in {"queued", "in_flight", "retrying"}:
+                continue
+            if item["zone_id"] == "za1":
+                item.update(
+                    status="removed",
+                    message="已移除",
+                    finished_at=zb_iso(),
+                    elapsed_ms=120,
+                )
+            elif item["zone_id"] == "za2":
+                item.update(
+                    status="skipped",
+                    message="状态已变为 active，未执行删除",
+                    zone_status="active",
+                    finished_at=zb_iso(),
+                    elapsed_ms=80,
+                )
+            else:
+                item.update(
+                    status="error",
+                    message="HTTP 429: rate limit exceeded",
+                    error_kind="rate_limit",
+                    retryable=True,
+                    attempts=1,
+                    finished_at=zb_iso(),
+                    elapsed_ms=200,
+                )
+        task["status"] = "partial"
+        task["finished_at"] = zb_iso()
+        task["elapsed_ms"] = 2400
+        task["current_account"] = ""
+        moved_event(
+            task,
+            "warning",
+            "移除部分完成：已移除 1，跳过 1，失败 1（其中 1 项可重试），另有 1 个账号扫描失败",
+        )
+
+    def moved_finish_retry(task: dict) -> None:
+        for item in task["items"]:
+            if item["status"] not in {"queued", "in_flight", "retrying"}:
+                continue
+            item.update(
+                status="removed",
+                message="已移除（重试 1 次后成功）",
+                attempts=1,
+                retryable=False,
+                error_kind="",
+                finished_at=zb_iso(),
+                elapsed_ms=120,
+            )
+        task["status"] = "partial"
+        task["finished_at"] = zb_iso()
+        task["elapsed_ms"] = 3000
+        task["current_account"] = ""
+        moved_event(
+            task,
+            "warning",
+            "移除部分完成：已移除 2，跳过 1，失败 0（其中 0 项可重试），另有 1 个账号扫描失败",
+        )
+
+    def moved_api(method: str, path: str, request) -> tuple[int, dict]:
+        prefix = "/api/v1/zones/moved-removal-tasks"
+        rest = path[len(prefix) :].strip("/")
+        parts = [part for part in rest.split("/") if part]
+        if not parts and method == "POST":
+            payload = json.loads(request.post_data or "{}")
+            scope = str(payload.get("scope") or "all")
+            account = str(payload.get("account") or "").strip()
+            if scope not in {"account", "all"}:
+                return 422, {"detail": "请求参数格式错误：scope"}
+            if scope == "account" and not account:
+                return 400, {"detail": "请选择目标账号"}
+            moved_state["seq"] += 1
+            task_id = f"zr-{moved_state['seq']:04d}"
+            scenario = moved_state["scenario"]
+            moved_state["scenario"] = "normal"
+            accounts_total = 1 if scope == "account" else 3
+            task = {
+                "task_id": task_id,
+                "status": "scanning",
+                "scope": scope,
+                "account": account if scope == "account" else "",
+                "params": {"workers": 4, "interval": 0.5, "max_retries": 5},
+                "accounts_total": accounts_total,
+                "accounts_scanned": 0,
+                "current_account": "t1",
+                "items": [],
+                "account_errors": [],
+                "events": [],
+                "error": "",
+                "started_at": zb_iso(),
+                "finished_at": "",
+                "elapsed_ms": 300,
+                "run_seq": 1,
+                "_release_scan": False,
+                "_release_delete": False,
+                "_release_retry": False,
+                "_scan_live": False,
+                "_scenario": scenario,
+            }
+            if scope == "account":
+                moved_event(task, "info", f"任务已创建，准备扫描账号 {account}")
+            else:
+                moved_event(task, "info", "任务已创建，准备扫描 3 个账号")
+            moved_state["tasks"][task_id] = task
+            moved_state["latest_id"] = task_id
+            return 200, moved_snapshot(task)
+
+        task_id = parts[0] if parts else ""
+        action = parts[1] if len(parts) > 1 else ""
+        if not task_id or task_id in moved_state["missing"]:
+            return 404, {"detail": f"待迁移域名移除任务不存在: {task_id}"}
+        task = moved_state["tasks"].get(task_id)
+        if task is None:
+            return 404, {"detail": f"待迁移域名移除任务不存在: {task_id}"}
+        if method == "GET" and not action:
+            if task["status"] == "scanning":
+                if task["_release_scan"]:
+                    moved_preview(task)
+                elif not task["_scan_live"]:
+                    task["_scan_live"] = True
+                    if task["scope"] == "account":
+                        task["accounts_scanned"] = 1
+                        task["current_account"] = "t1"
+                        task["items"] = [
+                            moved_item(
+                                0, "t1", "moved-a.example.com", "za1"
+                            ),
+                            moved_item(
+                                1, "t1", "flip-a.example.com", "za2"
+                            ),
+                        ]
+                    else:
+                        task["accounts_scanned"] = 1
+                        task["current_account"] = "t2"
+                        task["items"] = [
+                            moved_item(
+                                0, "t1", "moved-a.example.com", "za1"
+                            )
+                        ]
+                    task["elapsed_ms"] = 800
+                    moved_event(
+                        task,
+                        "success",
+                        f"扫描完成：发现 {len(task['items'])} 个待迁移域名",
+                        account="t1",
+                    )
+                return 200, moved_snapshot(task)
+            if task["status"] == "deleting":
+                if task["run_seq"] == 2 and task["_release_delete"]:
+                    moved_finish_first(task)
+                elif task["run_seq"] >= 3 and task["_release_retry"]:
+                    moved_finish_retry(task)
+                return 200, moved_snapshot(task)
+            return 200, moved_snapshot(task)
+        if method == "POST" and action == "confirm":
+            if task["status"] != "awaiting_confirm":
+                return 409, {"detail": "任务当前状态不能确认删除"}
+            payload = json.loads(request.post_data or "{}")
+            targets = payload.get("targets") or []
+            moved_state["confirm_payloads"].append(targets)
+            moved_state["actions"].append(("confirm", task_id))
+            if not targets:
+                return 400, {"detail": "请选择要移除的域名"}
+            keys = set()
+            for target in targets:
+                account = str((target or {}).get("account") or "").strip()
+                zone_id = str((target or {}).get("zone_id") or "").strip()
+                if not account and not zone_id:
+                    continue
+                keys.add((account, zone_id))
+            if not keys:
+                return 400, {"detail": "请选择要移除的域名"}
+            available = {
+                (item["account"], item["zone_id"])
+                for item in task["items"]
+                if item["status"] == "available"
+            }
+            for account, zone_id in keys:
+                if (account, zone_id) not in available:
+                    return 400, {
+                        "detail": f"目标不在本次移除列表中: {account}/{zone_id}"
+                    }
+            for item in task["items"]:
+                if item["status"] != "available":
+                    continue
+                key = (item["account"], item["zone_id"])
+                if key in keys:
+                    item.update(status="queued", message="", started_at=zb_iso())
+                else:
+                    item.update(
+                        status="skipped",
+                        message="未选择，不删除",
+                        finished_at=zb_iso(),
+                    )
+            first = next(
+                (item for item in task["items"] if item["status"] == "queued"), None
+            )
+            if first is not None:
+                first.update(status="in_flight", started_at=zb_iso())
+            task["status"] = "deleting"
+            task["run_seq"] = 2
+            task["current_account"] = first["account"] if first else ""
+            task["finished_at"] = ""
+            task["_release_delete"] = False
+            moved_event(
+                task,
+                "info",
+                f"已确认移除 {len(keys)} 个域名，开始删除前复核状态",
+            )
+            return 200, moved_snapshot(task)
+        if method == "POST" and action == "cancel":
+            moved_state["cancels"].append(task_id)
+            if task["status"] in {"done", "partial", "failed", "cancelled"}:
+                return 409, {"detail": "任务已结束，不能取消"}
+            now = zb_iso()
+            for item in task["items"]:
+                if item["status"] in {"available", "queued"}:
+                    item.update(
+                        status="cancelled",
+                        message="任务已取消，未执行",
+                        finished_at=now,
+                    )
+                elif item["status"] in {"in_flight", "retrying"}:
+                    item.update(
+                        status="cancelled",
+                        message="已取消：请求未完成",
+                        finished_at=now,
+                    )
+            task["status"] = "cancelled"
+            task["finished_at"] = now
+            task["current_account"] = ""
+            moved_event(task, "warning", "任务已取消：未执行任何删除")
+            return 200, moved_snapshot(task)
+        if method == "POST" and action == "retry":
+            moved_state["actions"].append(("retry", task_id))
+            if task["status"] not in {"done", "partial", "failed", "cancelled"}:
+                return 409, {"detail": "任务当前状态不能重试"}
+            targets = [
+                item
+                for item in task["items"]
+                if item["status"] == "error" and item["retryable"]
+            ]
+            if not targets:
+                return 409, {"detail": "没有可重试的失败项"}
+            for item in targets:
+                item.update(
+                    status="queued",
+                    message="",
+                    retryable=False,
+                    error_kind="",
+                    attempts=0,
+                    retry_delay=0.0,
+                    retry_until="",
+                    retry_kind="",
+                    started_at=zb_iso(),
+                    finished_at="",
+                    elapsed_ms=0,
+                )
+            targets[0]["status"] = "in_flight"
+            task["run_seq"] += 1
+            task["status"] = "deleting"
+            task["finished_at"] = ""
+            task["current_account"] = targets[0]["account"]
+            task["_release_retry"] = False
+            moved_event(
+                task,
+                "info",
+                f"重试 {len(targets)} 个可重试失败项，开始删除前复核状态",
+            )
+            return 200, moved_snapshot(task)
+        return 404, {"detail": f"not mocked: {method} {path}"}
+
     def api(route) -> None:
         request = route.request
         parsed = urlparse(request.url)
@@ -1077,6 +1500,15 @@ def main() -> None:
             body = meta_state
         elif path.endswith("/api/v1/accounts"):
             body = ACCOUNTS
+        elif path.startswith("/api/v1/zones/moved-removal-tasks"):
+            status_code, body = moved_api(method, path, request)
+            if status_code != 200:
+                route.fulfill(
+                    status=status_code,
+                    content_type="application/json",
+                    body=json.dumps(body),
+                )
+                return
         elif path.startswith("/api/v1/zones/batch-tasks"):
             status_code, body = zb_api(method, path, request)
             if status_code != 200:
@@ -3054,6 +3486,464 @@ def main() -> None:
             stress_page.close()
             ZONES["items"] = zones_snapshot["items"]
             ZONES["total"] = zones_snapshot["total"]
+
+            moved_page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            moved_page.on(
+                "pageerror",
+                lambda exc: errors.append(f"moved removal pageerror: {exc}"),
+            )
+            moved_page.route("**/api/v1/**", api)
+            moved_page.goto(f"{base}/zones", wait_until="networkidle")
+            moved_page.wait_for_selector("[data-zones-page]", timeout=10_000)
+            moved_page.locator("[data-moved-removal-trigger]").click()
+            moved_modal = moved_page.locator(".moved-removal-modal")
+            moved_modal.wait_for(timeout=10_000)
+            moved_page.wait_for_selector(".moved-removal-scope", timeout=10_000)
+            setup_text = moved_modal.inner_text()
+            if (
+                "扫描范围" not in setup_text
+                or "当前账号" not in setup_text
+                or "全部账号" not in setup_text
+                or "请先在域名管理页选择账号" not in setup_text
+            ):
+                raise AssertionError(f"待迁移范围选择页异常: {setup_text[:400]}")
+            moved_page.wait_for_timeout(220)
+            account_scope_radio = moved_modal.locator(
+                'input[name="moved-removal-scope"][value="account"]'
+            )
+            all_scope_radio = moved_modal.locator(
+                'input[name="moved-removal-scope"][value="all"]'
+            )
+            if not account_scope_radio.is_disabled():
+                raise AssertionError("未选择账号时当前账号范围应禁用")
+            if not all_scope_radio.is_checked():
+                raise AssertionError("未选择账号时默认范围应为全部账号")
+            moved_page.screenshot(
+                path=os.path.join(shots, "zones_moved_setup_1440.png")
+            )
+            moved_modal.get_by_role(
+                "button", name="扫描待迁移域名", exact=True
+            ).click()
+            moved_page.wait_for_selector("[data-moved-scan]", timeout=10_000)
+            moved_page.wait_for_selector(
+                '[data-moved-found-item="za1"]', timeout=10_000
+            )
+            scan_text = moved_modal.inner_text()
+            if (
+                "正在扫描全部账号中的待迁移域名" not in scan_text
+                or "已扫描 1/3" not in scan_text
+                or "已发现 1 个待迁移域名" not in scan_text
+                or "moved-a.example.com" not in scan_text
+                or "按账号实时列出" not in scan_text
+            ):
+                raise AssertionError(f"待迁移扫描态展示异常: {scan_text[:400]}")
+            if moved_state["tasks"]["zr-0001"]["scope"] != "all":
+                raise AssertionError("全部账号扫描未以 scope=all 创建任务")
+            if not moved_modal.get_by_role("button", name="关闭").is_disabled():
+                raise AssertionError("扫描进行中不应允许关闭待迁移弹窗")
+            moved_page.screenshot(
+                path=os.path.join(shots, "zones_moved_scanning_1440.png")
+            )
+            moved_state["tasks"]["zr-0001"]["_release_scan"] = True
+            moved_page.wait_for_selector(
+                '[data-moved-account="t1"]', timeout=10_000
+            )
+            preview_text = moved_modal.inner_text()
+            if (
+                "发现 3 个待迁移域名，分布在 2 个账号" not in preview_text
+                or "moved-a.example.com" not in preview_text
+                or "moved-b.example.net" not in preview_text
+                or "待迁移" not in preview_text
+                or "t3" not in preview_text
+            ):
+                raise AssertionError(f"待迁移预览内容异常: {preview_text[:500]}")
+            focused = moved_page.evaluate(
+                "document.activeElement?.textContent?.trim() ?? ''"
+            )
+            if focused != "取消":
+                raise AssertionError(f"待迁移预览默认焦点应在取消按钮，实际: {focused}")
+            moved_modal.get_by_text("查看失败账号", exact=True).click()
+            if "token invalid" not in moved_modal.inner_text():
+                raise AssertionError("待迁移失败账号明细未展示错误原因")
+            if moved_modal.locator('[data-moved-account="t2"]').count() != 1:
+                raise AssertionError("待迁移预览未按账号分组")
+            if (
+                moved_page.evaluate(
+                    "getComputedStyle(document.querySelector('.moved-removal-modal')).animationName"
+                )
+                == "none"
+            ):
+                raise AssertionError("待迁移弹窗缺少入场动画")
+            confirm_btn = moved_modal.get_by_role(
+                "button", name="移除所选 3 个域名", exact=True
+            )
+            if confirm_btn.is_disabled():
+                raise AssertionError("待迁移预览默认应可确认全部目标")
+            moved_modal.locator('[data-moved-item="za2"] input').uncheck()
+            moved_page.wait_for_function(
+                "document.querySelector('.moved-removal-modal')?.innerText.includes('移除所选 2 个域名')",
+                timeout=5_000,
+            )
+            t1_group_checkbox = moved_modal.locator(
+                '[data-moved-account="t1"] .moved-removal-group-head input'
+            )
+            if not t1_group_checkbox.evaluate("el => el.indeterminate"):
+                raise AssertionError("账号分组勾选未显示半选状态")
+            t1_group_checkbox.check()
+            moved_page.wait_for_function(
+                "document.querySelector('.moved-removal-modal')?.innerText.includes('移除所选 3 个域名')",
+                timeout=5_000,
+            )
+            moved_modal.get_by_role("button", name="清除选择", exact=True).click()
+            if not moved_modal.get_by_role(
+                "button", name="移除所选 0 个域名", exact=True
+            ).is_disabled():
+                raise AssertionError("清空选择后移除按钮仍可点击")
+            moved_modal.get_by_role("button", name="全选", exact=True).click()
+            moved_page.wait_for_function(
+                "document.querySelector('.moved-removal-modal')?.innerText.includes('已选 3 / 3 个域名')",
+                timeout=5_000,
+            )
+            moved_page.screenshot(
+                path=os.path.join(shots, "zones_moved_preview_1440.png")
+            )
+            moved_page.set_viewport_size({"width": 390, "height": 900})
+            moved_page.wait_for_timeout(160)
+            moved_preview_mobile = moved_page.evaluate(
+                """() => {
+                  const modal = document.querySelector('.moved-removal-modal').getBoundingClientRect();
+                  const groups = document.querySelector('.moved-removal-groups');
+                  return {
+                    overflow: document.documentElement.scrollWidth - window.innerWidth,
+                    modalWithin: modal.left >= -1 && modal.right <= window.innerWidth + 1,
+                    groupsOverflow: groups.scrollWidth - groups.clientWidth,
+                  };
+                }"""
+            )
+            if (
+                moved_preview_mobile["overflow"] > 1
+                or not moved_preview_mobile["modalWithin"]
+                or moved_preview_mobile["groupsOverflow"] > 1
+            ):
+                raise AssertionError(
+                    f"390 待迁移预览弹窗异常: {moved_preview_mobile}"
+                )
+            moved_page.screenshot(
+                path=os.path.join(shots, "zones_moved_preview_390.png")
+            )
+            moved_page.set_viewport_size({"width": 1440, "height": 1000})
+            moved_page.wait_for_timeout(120)
+            moved_modal.get_by_role(
+                "button", name="移除所选 3 个域名", exact=True
+            ).click()
+            moved_page.wait_for_selector("[data-moved-live]", timeout=10_000)
+            live = moved_modal.locator("[data-moved-live]")
+            live_text = live.inner_text()
+            if (
+                "正在移除待迁移域名" not in live_text
+                or "并发 4" not in live_text
+                or "进行中 1/4" not in live_text
+                or "已移除 0" not in live_text
+                or "%" in live_text
+            ):
+                raise AssertionError(f"待迁移删除进行中展示异常: {live_text}")
+            if (
+                moved_modal.locator('[data-moved-row="za1"]').get_attribute(
+                    "data-moved-status"
+                )
+                != "in_flight"
+                or moved_modal.locator('[data-moved-row="zb1"]').get_attribute(
+                    "data-moved-status"
+                )
+                != "queued"
+            ):
+                raise AssertionError("待迁移删除逐项状态未体现进行中与等待")
+            if moved_state["confirm_payloads"][-1] != [
+                {"account": "t1", "zone_id": "za1"},
+                {"account": "t1", "zone_id": "za2"},
+                {"account": "t2", "zone_id": "zb1"},
+            ]:
+                raise AssertionError(
+                    f"确认目标载荷异常: {moved_state['confirm_payloads'][-1]}"
+                )
+            moved_page.screenshot(
+                path=os.path.join(shots, "zones_moved_running_1440.png")
+            )
+            moved_state["tasks"]["zr-0001"]["_release_delete"] = True
+            moved_page.wait_for_selector(
+                ".remove-zones-result.is-warning", timeout=10_000
+            )
+            partial_text = moved_modal.inner_text()
+            if (
+                "已移除 1 个，跳过 1 个，失败 1 个" not in partial_text
+                or "状态已变为 active，未执行删除" not in partial_text
+                or "HTTP 429: rate limit exceeded" not in partial_text
+                or "重试失败项（1）" not in partial_text
+            ):
+                raise AssertionError(f"待迁移部分失败结果异常: {partial_text[:600]}")
+            if (
+                moved_modal.locator('[data-moved-row="za1"]').get_attribute(
+                    "data-moved-status"
+                )
+                != "removed"
+                or moved_modal.locator('[data-moved-row="za2"]').get_attribute(
+                    "data-moved-status"
+                )
+                != "skipped"
+                or moved_modal.locator('[data-moved-row="zb1"]').get_attribute(
+                    "data-moved-status"
+                )
+                != "error"
+            ):
+                raise AssertionError("待迁移部分失败逐项状态异常")
+            moved_page.screenshot(
+                path=os.path.join(shots, "zones_moved_partial_1440.png")
+            )
+            moved_modal.get_by_role(
+                "button", name="重试失败项（1）", exact=True
+            ).click()
+            moved_page.wait_for_selector("[data-moved-live]", timeout=10_000)
+            moved_state["tasks"]["zr-0001"]["_release_retry"] = True
+            moved_page.wait_for_function(
+                "document.querySelector('.moved-removal-modal')?.innerText.includes('重试 1 次后成功')",
+                timeout=10_000,
+            )
+            retry_text = moved_modal.inner_text()
+            if (
+                "已移除 2 个，跳过 1 个" not in retry_text
+                or "账号扫描失败" not in retry_text
+                or "执行记录" not in retry_text
+            ):
+                raise AssertionError(f"待迁移重试完成结果异常: {retry_text[:600]}")
+            if (
+                moved_modal.locator('[data-moved-row="zb1"]').get_attribute(
+                    "data-moved-status"
+                )
+                != "removed"
+            ):
+                raise AssertionError("重试失败项后未移除成功")
+            moved_page.wait_for_timeout(260)
+            moved_page.screenshot(
+                path=os.path.join(shots, "zones_moved_done_1440.png")
+            )
+            moved_modal.get_by_role("button", name="完成", exact=True).click()
+            moved_page.wait_for_selector(
+                ".moved-removal-modal", state="detached", timeout=5_000
+            )
+
+            # 服务重启后任务失效恢复与刷新恢复任务：无效 ID -> 重新选择范围 -> 刷新恢复 -> 取消任务。
+            moved_page.evaluate(
+                "sessionStorage.setItem('cf-moved-removal-task', 'zr-missing')"
+            )
+            moved_page.reload(wait_until="networkidle")
+            moved_page.wait_for_selector(".moved-removal-modal", timeout=10_000)
+            moved_page.wait_for_selector("text=上次任务已失效", timeout=10_000)
+            moved_modal = moved_page.locator(".moved-removal-modal")
+            moved_modal.get_by_role(
+                "button", name="重新选择范围", exact=True
+            ).click()
+            moved_page.wait_for_selector(".moved-removal-scope", timeout=10_000)
+            moved_modal.get_by_role(
+                "button", name="扫描待迁移域名", exact=True
+            ).click()
+            moved_page.wait_for_selector("[data-moved-scan]", timeout=10_000)
+            moved_page.wait_for_function(
+                "sessionStorage.getItem('cf-moved-removal-task') === 'zr-0002'",
+                timeout=10_000,
+            )
+            moved_page.reload(wait_until="networkidle")
+            moved_page.wait_for_selector(".moved-removal-modal", timeout=10_000)
+            moved_page.wait_for_selector("[data-moved-scan]", timeout=10_000)
+            if "正在扫描全部账号中的待迁移域名" not in moved_modal.inner_text():
+                raise AssertionError("刷新后未恢复待迁移扫描任务")
+            moved_modal.get_by_role("button", name="取消任务", exact=True).click()
+            moved_page.wait_for_selector(
+                ".remove-zones-result.is-warning", timeout=10_000
+            )
+            if "任务已取消" not in moved_modal.inner_text():
+                raise AssertionError("取消待迁移任务后未显示取消结果")
+            moved_modal.get_by_role("button", name="完成", exact=True).click()
+            moved_page.wait_for_selector(
+                ".moved-removal-modal", state="detached", timeout=5_000
+            )
+            if moved_page.evaluate(
+                "sessionStorage.getItem('cf-moved-removal-task')"
+            ):
+                raise AssertionError("关闭待迁移弹窗后未清理会话任务标识")
+            if "zr-0002" not in moved_state["cancels"]:
+                raise AssertionError("取消任务未调用取消接口")
+
+            # 代表性规模：30 个域名分组列表在弹窗内限高滚动，390 不横滚；关闭等待确认的弹窗会取消任务。
+            moved_state["scenario"] = "stress"
+            moved_page.locator("[data-moved-removal-trigger]").click()
+            moved_page.wait_for_selector(".moved-removal-modal", timeout=10_000)
+            moved_page.wait_for_selector(".moved-removal-scope", timeout=10_000)
+            moved_modal = moved_page.locator(".moved-removal-modal")
+            moved_modal.get_by_role(
+                "button", name="扫描待迁移域名", exact=True
+            ).click()
+            moved_page.wait_for_selector("[data-moved-scan]", timeout=10_000)
+            moved_page.wait_for_function(
+                "sessionStorage.getItem('cf-moved-removal-task') === 'zr-0003'",
+                timeout=10_000,
+            )
+            moved_state["tasks"]["zr-0003"]["_release_scan"] = True
+            moved_page.wait_for_selector(
+                '[data-moved-account="t3"]', timeout=10_000
+            )
+            moved_modal = moved_page.locator(".moved-removal-modal")
+            many_preview = moved_page.evaluate(
+                """() => {
+                  const groups = document.querySelector('.moved-removal-groups');
+                  const rows = [...groups.querySelectorAll('.moved-removal-item')];
+                  const heights = rows.map((row) => row.getBoundingClientRect().height);
+                  const modal = document.querySelector('.moved-removal-modal').getBoundingClientRect();
+                  return {
+                    count: rows.length,
+                    minHeight: Math.min(...heights),
+                    scrollHeight: groups.scrollHeight,
+                    clientHeight: groups.clientHeight,
+                    scrollWidth: groups.scrollWidth,
+                    clientWidth: groups.clientWidth,
+                    modalWithin: modal.left >= -1 && modal.right <= window.innerWidth + 1,
+                  };
+                }"""
+            )
+            if (
+                many_preview["count"] != 30
+                or many_preview["minHeight"] < 16
+                or many_preview["scrollHeight"] <= many_preview["clientHeight"]
+                or many_preview["scrollWidth"] > many_preview["clientWidth"] + 1
+                or not many_preview["modalWithin"]
+            ):
+                raise AssertionError(f"30 个待迁移域名预览列表异常: {many_preview}")
+            if "已选 30 / 30 个域名" not in moved_modal.inner_text():
+                raise AssertionError("多域名预览默认全选计数异常")
+            moved_page.screenshot(
+                path=os.path.join(shots, "zones_moved_many_1440.png")
+            )
+            moved_page.set_viewport_size({"width": 390, "height": 900})
+            moved_page.wait_for_timeout(160)
+            many_mobile = moved_page.evaluate(
+                """() => {
+                  const groups = document.querySelector('.moved-removal-groups');
+                  const rows = [...groups.querySelectorAll('.moved-removal-item')];
+                  const heights = rows.map((row) => row.getBoundingClientRect().height);
+                  const modal = document.querySelector('.moved-removal-modal').getBoundingClientRect();
+                  return {
+                    count: rows.length,
+                    minHeight: Math.min(...heights),
+                    scrollHeight: groups.scrollHeight,
+                    clientHeight: groups.clientHeight,
+                    overflow: document.documentElement.scrollWidth - window.innerWidth,
+                    groupsOverflow: groups.scrollWidth - groups.clientWidth,
+                    modalWithin: modal.left >= -1 && modal.right <= window.innerWidth + 1,
+                  };
+                }"""
+            )
+            if (
+                many_mobile["count"] != 30
+                or many_mobile["minHeight"] < 16
+                or many_mobile["scrollHeight"] <= many_mobile["clientHeight"]
+                or many_mobile["overflow"] > 1
+                or many_mobile["groupsOverflow"] > 1
+                or not many_mobile["modalWithin"]
+            ):
+                raise AssertionError(f"390 多域名待迁移预览异常: {many_mobile}")
+            moved_page.screenshot(
+                path=os.path.join(shots, "zones_moved_many_390.png")
+            )
+            moved_modal.get_by_role("button", name="取消", exact=True).click()
+            moved_page.wait_for_selector(
+                ".moved-removal-modal", state="detached", timeout=5_000
+            )
+            deadline = time.time() + 5
+            while "zr-0003" not in moved_state["cancels"] and time.time() < deadline:
+                time.sleep(0.05)
+            if "zr-0003" not in moved_state["cancels"]:
+                raise AssertionError("关闭等待确认的弹窗未取消待迁移任务")
+            moved_page.close()
+
+            # 当前账号范围：默认选中当前账号，仅扫描该账号，预览后可通过“更换范围”返回范围选择。
+            scope_page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            scope_page.on(
+                "pageerror",
+                lambda exc: errors.append(f"moved scope pageerror: {exc}"),
+            )
+            scope_page.route("**/api/v1/**", api)
+            scope_page.goto(f"{base}/zones", wait_until="networkidle")
+            scope_page.wait_for_selector("[data-zones-page]", timeout=10_000)
+            scope_page.locator(".zones-account select").select_option("t1")
+            scope_page.wait_for_function(
+                "document.querySelector('.zones-account select')?.value === 't1'",
+                timeout=5_000,
+            )
+            scope_page.locator("[data-moved-removal-trigger]").click()
+            scope_page.wait_for_selector(".moved-removal-modal", timeout=10_000)
+            scope_page.wait_for_selector(".moved-removal-scope", timeout=10_000)
+            scope_modal = scope_page.locator(".moved-removal-modal")
+            if not scope_modal.locator(
+                'input[name="moved-removal-scope"][value="account"]'
+            ).is_checked():
+                raise AssertionError("已选账号时默认范围应为当前账号")
+            if "当前账号：t1" not in scope_modal.inner_text():
+                raise AssertionError("当前账号范围未展示账号名")
+            scope_modal.get_by_role(
+                "button", name="扫描待迁移域名", exact=True
+            ).click()
+            scope_page.wait_for_selector("[data-moved-scan]", timeout=10_000)
+            scope_page.wait_for_function(
+                "sessionStorage.getItem('cf-moved-removal-task') === 'zr-0004'",
+                timeout=10_000,
+            )
+            if (
+                moved_state["tasks"]["zr-0004"]["scope"] != "account"
+                or moved_state["tasks"]["zr-0004"]["account"] != "t1"
+                or moved_state["tasks"]["zr-0004"]["accounts_total"] != 1
+            ):
+                raise AssertionError(
+                    f"当前账号扫描任务参数异常: {moved_state['tasks']['zr-0004']}"
+                )
+            scope_page.wait_for_selector(
+                '[data-moved-found-account="t1"]', timeout=10_000
+            )
+            if "正在扫描当前账号 t1 中的待迁移域名" not in scope_modal.inner_text():
+                raise AssertionError("当前账号扫描进度未展示账号名")
+            moved_state["tasks"]["zr-0004"]["_release_scan"] = True
+            scope_page.wait_for_selector(
+                '[data-moved-item="za1"]', timeout=10_000
+            )
+            scope_preview_text = scope_modal.inner_text()
+            if (
+                "当前账号 t1 · " not in scope_preview_text
+                or "发现 2 个待迁移域名" not in scope_preview_text
+                or scope_modal.locator('[data-moved-item="za2"]').count() != 1
+                or scope_modal.locator('[data-moved-item="zb1"]').count() != 0
+                or "账号扫描失败" in scope_preview_text
+            ):
+                raise AssertionError(
+                    f"当前账号预览内容异常: {scope_preview_text[:500]}"
+                )
+            scope_page.screenshot(
+                path=os.path.join(shots, "zones_moved_account_scope_1440.png")
+            )
+            scope_modal.locator("[data-moved-change-scope]").click()
+            scope_page.wait_for_selector(".moved-removal-scope", timeout=10_000)
+            if not scope_modal.locator(
+                'input[name="moved-removal-scope"][value="account"]'
+            ).is_checked():
+                raise AssertionError("更换范围后未保留当前账号选择")
+            scope_modal.get_by_role("button", name="取消", exact=True).click()
+            scope_page.wait_for_selector(
+                ".moved-removal-modal", state="detached", timeout=5_000
+            )
+            deadline = time.time() + 5
+            while "zr-0004" not in moved_state["cancels"] and time.time() < deadline:
+                time.sleep(0.05)
+            if "zr-0004" not in moved_state["cancels"]:
+                raise AssertionError("更换范围未取消等待确认的待迁移任务")
+            scope_page.close()
+
             page.get_by_role("link", name="DNS 记录", exact=True).click()
             page.wait_for_function(
                 "window.location.pathname === '/'", timeout=10_000

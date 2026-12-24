@@ -127,6 +127,124 @@ export type ApiZoneBatchCreatePayload = {
   max_retries: number;
 };
 
+export type ApiMovedRemovalStatus =
+  | "pending"
+  | "scanning"
+  | "awaiting_confirm"
+  | "deleting"
+  | "cancelling"
+  | "done"
+  | "partial"
+  | "failed"
+  | "cancelled";
+
+export type ApiMovedRemovalItemStatus =
+  | "available"
+  | "queued"
+  | "in_flight"
+  | "retrying"
+  | "removed"
+  | "skipped"
+  | "error"
+  | "cancelled";
+
+export type ApiMovedRemovalErrorKind =
+  | ""
+  | "rate_limit"
+  | "server_error"
+  | "network_error"
+  | "cancelled"
+  | "manual";
+
+export type ApiMovedRemovalRetryKind =
+  | ""
+  | "rate_limit"
+  | "server_error"
+  | "network_error";
+
+export type ApiMovedRemovalParams = {
+  workers: number;
+  interval: number;
+  max_retries: number;
+};
+
+export type ApiMovedRemovalScope = "account" | "all";
+
+export type ApiMovedRemovalCreatePayload = {
+  scope: ApiMovedRemovalScope;
+  account?: string;
+};
+
+export type ApiMovedRemovalItem = {
+  index: number;
+  account: string;
+  zone: string;
+  zone_id: string;
+  zone_status: string;
+  status: ApiMovedRemovalItemStatus;
+  message: string;
+  retryable: boolean;
+  error_kind: ApiMovedRemovalErrorKind;
+  attempts: number;
+  retry_delay: number;
+  retry_until: string;
+  retry_kind: ApiMovedRemovalRetryKind;
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+};
+
+export type ApiMovedRemovalEvent = {
+  ts: string;
+  level: "info" | "success" | "warning" | "error" | string;
+  account: string;
+  zone: string;
+  message: string;
+};
+
+export type ApiMovedRemovalAccountError = {
+  account: string;
+  error: string;
+};
+
+export type ApiMovedRemovalSnapshot = {
+  task_id: string;
+  status: ApiMovedRemovalStatus;
+  scope: ApiMovedRemovalScope;
+  account: string;
+  params: ApiMovedRemovalParams;
+  accounts_total: number;
+  accounts_scanned: number;
+  current_account: string;
+  total: number;
+  processed: number;
+  available: number;
+  queued: number;
+  retrying: number;
+  in_flight: string[];
+  removed: number;
+  skipped: number;
+  failed: number;
+  cancelled: number;
+  retryable_failed: number;
+  can_confirm: boolean;
+  can_cancel: boolean;
+  can_retry: boolean;
+  items: ApiMovedRemovalItem[];
+  account_errors: ApiMovedRemovalAccountError[];
+  events: ApiMovedRemovalEvent[];
+  error: string;
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+  run_seq: number;
+};
+
+export type ApiMovedRemovalTarget = {
+  account: string;
+  zone_id: string;
+};
+
 export type ApiRecord = {
   id: string;
   type: string;

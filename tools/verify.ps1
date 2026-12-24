@@ -76,6 +76,7 @@ try {
       tests.test_webui_proxy `
       tests.test_zones_api `
       tests.test_zone_batch_tasks `
+      tests.test_zone_removal_tasks `
       tests.test_jobs_runner `
       tests.test_cf_engine
   }

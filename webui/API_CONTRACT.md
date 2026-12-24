@@ -1,6 +1,6 @@
 ## WebUI 后端 API 契约
 
-本文件定义 WebUI 后端的通用接口约定，以及批量建域(zone batch)任务的完整契约。既有接口的字段以当前实现、领域 Pydantic 模型与契约测试为准；所有 JSON 响应均在 FastAPI 路由上声明 `response_model`，完整结构可从 OpenAPI 查看。
+本文件定义 WebUI 后端的通用接口约定，以及批量建域(zone batch)与待迁移域名跨账号移除任务的完整契约。既有接口的字段以当前实现、领域 Pydantic 模型与契约测试为准；所有 JSON 响应均在 FastAPI 路由上声明 `response_model`，完整结构可从 OpenAPI 查看。
 
 ### 适用范围与原则
 
@@ -407,6 +407,236 @@ flowchart LR
 | `502` | `移除域名失败: {原因}` | Cloudflare 删除失败或账号配置/引擎初始化失败 |
 | `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
 
+### 待迁移域名跨账号移除任务
+
+扫描当前账号或全部已配置账号中状态为 `moved`（界面显示“待迁移”）的 zone，经用户确认后由后端异步任务逐账号复核并永久删除。删除不可恢复，会同时删除 zone 的 DNS 记录与 Cloudflare 配置；任务不写本地快照，需要备份请先导出。任务驻进程内存，重启或淘汰后返回 `404`。
+
+任务流程分为选择范围、扫描、等待确认、删除四个阶段：创建任务时通过 `scope` 选择只扫描当前账号或全部已配置账号；扫描绕过 30 秒 zone 缓存，发现的目标实时进入快照 `items` 供界面列出；扫描完成后进入 `awaiting_confirm`，客户端提交勾选目标后才开始删除。删除阶段按账号重新读取最新 zone 列表，只有 `zone_id` 仍存在且状态仍为 `moved` 才调用删除；状态已变化或已不存在的项记为 `skipped`。
+
+```mermaid
+flowchart LR
+    P["pending<br>排队"] --> S["scanning<br>扫描账号"]
+    S --> A["awaiting_confirm<br>等待确认"]
+    S --> D["done / partial / failed"]
+    A --> X["cancelled<br>取消"]
+    A --> R["deleting<br>复核并删除"]
+    R --> C["cancelling<br>取消中"]
+    C --> X
+    R --> T["done / partial / failed"]
+    T -->|"retry 可重试失败项"| R
+```
+
+- **活跃状态**：`pending`、`scanning`、`deleting`、`cancelling`；`awaiting_confirm` 不是终态，但前端无需持续轮询，确认后恢复轮询；终态为 `done`、`partial`、`failed`、`cancelled`。
+- **终态判定**：
+  - `cancelled`：用户取消；已移除的 zone 不回滚，未开始的项转为 `cancelled`。
+  - `done`：未取消，没有删除失败且所有账号扫描成功，包括没有发现目标或全部目标为 `removed`/`skipped`。
+  - `partial`：未取消，存在删除失败或账号扫描失败，且至少有 `removed` 或 `skipped` 项；或扫描完成但未发现目标且部分账号读取失败。
+  - `failed`：未取消且存在失败项，但没有任何 `removed`/`skipped` 项；或全部账号扫描失败。
+- **逐项状态**：
+
+| 状态 | 含义 | 是否终态 |
+| --- | --- | --- |
+| `available` | 扫描发现，等待确认 | 否 |
+| `queued` | 已确认或重试入队，等待删除 | 否 |
+| `in_flight` | 已占用工作槽位，正在请求 Cloudflare | 否 |
+| `retrying` | 请求遇到限流或临时错误，正在等待退避重试；仍占用工作槽位 | 否 |
+| `removed` | 删除成功 | 是 |
+| `skipped` | 未选择、状态已变化或 zone 已不存在而跳过 | 是 |
+| `error` | 删除或删除前复核失败，见 `message`、`error_kind`、`retryable` | 是 |
+| `cancelled` | 任务取消导致未完成或未开始 | 是 |
+
+#### 快照字段
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `task_id` | string | 任务标识，例如 `zr-0001` |
+| `status` | enum | `pending` / `scanning` / `awaiting_confirm` / `deleting` / `cancelling` / `done` / `partial` / `failed` / `cancelled` |
+| `scope` | enum | `account`（仅当前账号）或 `all`（全部已配置账号） |
+| `account` | string | `scope=account` 时为目标账号名；`scope=all` 时为空字符串 |
+| `params` | object | 本轮实际生效的 `workers`(固定 4)、`interval`(固定 0.5)、`max_retries`(固定 5) |
+| `accounts_total` | integer | 任务创建时配置的账号总数 |
+| `accounts_scanned` | integer | 已完成扫描尝试的账号数，包含读取失败账号 |
+| `current_account` | string | 当前正在扫描或删除的账号，空闲时为空字符串 |
+| `total` | integer | 扫描发现的待迁移域名总数，等于 `items` 长度 |
+| `processed` | integer | 已到终态的项数，等于 `removed + skipped + failed + cancelled` |
+| `available` | integer | 已发现、等待确认的项数 |
+| `queued` | integer | 已确认、等待开始的项数 |
+| `in_flight` | string[] | 当前占用工作槽位的项，格式为 `account/zone`，包含 `retrying` 项 |
+| `retrying` | integer | 正在限流或临时错误退避重试的数量，是 `in_flight` 的子集 |
+| `removed` | integer | 已删除数量 |
+| `skipped` | integer | 跳过数量 |
+| `failed` | integer | 失败数量，包含可重试与不可重试失败 |
+| `cancelled` | integer | 已取消数量 |
+| `retryable_failed` | integer | 失败项中 `retryable=true` 的数量 |
+| `can_confirm` | boolean | 仅 `awaiting_confirm` 且存在 `available` 项时为 `true` |
+| `can_cancel` | boolean | 仅 `pending`、`scanning`、`awaiting_confirm`、`deleting` 时为 `true` |
+| `can_retry` | boolean | 终态且存在 `status=error` 且 `retryable=true` 的项时为 `true` |
+| `items` | object[] | 逐项状态，按扫描发现顺序排列，见下文 |
+| `account_errors` | object[] | 账号扫描失败列表，每项含 `account`、`error` |
+| `events` | object[] | 结构化事件，按时间顺序排列，最多保留最近 400 条 |
+| `error` | string | 任务级错误，无错误为空字符串 |
+| `started_at` | string | 首次开始执行时间，未开始为空字符串 |
+| `finished_at` | string | 最近一次进入终态的时间，活跃或等待确认时为空字符串 |
+| `elapsed_ms` | integer | 各轮执行累计活跃耗时，不含等待确认时间 |
+| `run_seq` | integer | 执行轮次；首次扫描为 `1`，确认删除与每次重试递增 |
+
+快照满足以下不变量：
+
+- `total == len(items)`
+- `processed == removed + skipped + failed + cancelled`
+- `processed + queued + len(in_flight) + available == total`
+- `retrying <= len(in_flight)`
+- `retryable_failed <= failed`
+- `items` 的 `index` 从 `0` 连续递增，顺序不随并发完成变化
+- `in_flight` 等于状态为 `in_flight` 或 `retrying` 的项按 `account/zone` 组成的列表
+- `can_confirm == (status == "awaiting_confirm" and available > 0)`
+
+逐项字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `index` | integer | 扫描发现顺序下标，从 `0` 开始 |
+| `account` | string | 所属账号名 |
+| `zone` | string | zone 名（域名） |
+| `zone_id` | string | Cloudflare Zone ID；删除与复核都按它匹配 |
+| `zone_status` | string | 最近一次观测到的 Zone 状态；扫描发现时为 `moved` |
+| `status` | enum | 见逐项状态 |
+| `message` | string | 面向用户的说明或错误原文 |
+| `retryable` | boolean | 仅 `status=error` 时可能为 `true`，表示限流、服务端临时错误或网络错误 |
+| `error_kind` | enum | `rate_limit` / `server_error` / `network_error` / `cancelled` / `manual`，非失败项为空字符串 |
+| `attempts` | integer | 本轮观测到的自动重试次数，重试入队后从 `0` 开始 |
+| `retry_delay` | number | 当前退避等待秒数，`status=retrying` 时有效，否则为 `0` |
+| `retry_until` | string | 当前退避预计结束时间，`status=retrying` 时有效，否则为空字符串 |
+| `retry_kind` | enum | `rate_limit` / `server_error` / `network_error`，非重试状态为空字符串 |
+| `started_at` | string | 本轮开始处理时间，排队中为空字符串 |
+| `finished_at` | string | 进入终态的时间，未终态为空字符串 |
+| `elapsed_ms` | integer | 本轮处理耗时；进行中或重试中为快照时刻的已用时间，未开始为 `0` |
+
+事件字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `ts` | string | 事件时间 |
+| `level` | enum | `info` / `success` / `warning` / `error` |
+| `account` | string | 关联账号；任务级事件为空字符串 |
+| `zone` | string | 关联域名；任务级或账号级事件为空字符串 |
+| `message` | string | 可读事件说明 |
+
+典型事件包括：创建任务、开始扫描账号、账号发现目标或读取失败、扫描完成等待确认、确认目标、单项删除成功/跳过/失败、限流退避、取消请求与终态汇总。
+
+#### 创建待迁移移除任务
+
+`POST /api/v1/zones/moved-removal-tasks`
+
+请求体可选；省略时等价于 `{"scope":"all","account":""}`。
+
+| 字段 | 类型 | 必填 | 默认 | 约束与说明 |
+| --- | --- | --- | --- | --- |
+| `scope` | enum | 否 | `all` | `account` 只扫描当前指定账号；`all` 扫描全部已配置账号 |
+| `account` | string | 否 | `""` | `scope=account` 时必填，去除首尾空白后必须存在于当前配置；`scope=all` 时忽略 |
+
+立即返回初始快照（通常 `status=pending` 或 `scanning`），后台扫描选中账号中状态为 `moved` 的 zone；扫描发现的目标实时写入快照 `items`。接口不执行删除。
+
+错误：
+
+| 状态码 | `detail` | 触发条件 |
+| --- | --- | --- |
+| `400` | `当前没有可用账号` | `scope=all` 且账号配置为空 |
+| `400` | `请选择目标账号` | `scope=account` 且 `account` 去除空白后为空 |
+| `400` | `未知账号: <name>` | `scope=account` 且账号不在当前配置中 |
+| `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
+| `422` | `请求参数格式错误：...` | `scope` 非法、字段类型错误或结构非法 |
+| `502` | 账号配置或引擎初始化错误说明 | 读取账号配置失败或引擎无法加载 |
+
+#### 查询待迁移移除任务
+
+`GET /api/v1/zones/moved-removal-tasks/{task_id}`
+
+响应：`200`，返回 `MovedRemovalSnapshot`。`pending`、`scanning`、`deleting`、`cancelling` 状态建议每 `1000ms` 轮询一次；进入 `awaiting_confirm` 后停止自动轮询，等待用户确认或取消；进入终态后停止自动轮询。页面重新获得焦点时可立即刷新一次。
+
+错误：
+
+| 状态码 | `detail` | 触发条件 |
+| --- | --- | --- |
+| `404` | `待迁移域名移除任务不存在: {task_id}` | 任务不存在、已被淘汰或服务已重启 |
+| `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
+
+#### 确认要移除的目标
+
+`POST /api/v1/zones/moved-removal-tasks/{task_id}/confirm`
+
+请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `targets` | object[] | 是 | 要移除的目标，不能为空；每项含 `account` 与 `zone_id` |
+| `targets[].account` | string | 是 | 扫描结果中的账号名，去除首尾空白后匹配 |
+| `targets[].zone_id` | string | 是 | 扫描结果中的 Zone ID，去除首尾空白后匹配 |
+
+同一请求内重复的目标会被去重；只接受本任务扫描结果中 `status=available` 的项。确认后所有未选择的 `available` 项转为 `skipped`（`未选择，不删除`），选中项转为 `queued`，任务进入 `deleting` 并开始后台删除。
+
+响应：`200`，返回任务快照；通常 `status=deleting`，worker 可能已开始或完成，响应会如实返回当前快照。
+
+错误：
+
+| 状态码 | `detail` | 触发条件 |
+| --- | --- | --- |
+| `404` | `待迁移域名移除任务不存在: {task_id}` | 任务不存在或已失效 |
+| `400` | `请选择要移除的域名` | `targets` 为空或各项均为空白 |
+| `400` | `目标不在本次移除列表中: {account}/{zone_id}` | 目标不属于本任务的 `available` 项 |
+| `409` | `任务当前状态不能确认删除` | 任务不处于 `awaiting_confirm` |
+| `422` | `请求参数格式错误：...` | 请求体结构或字段类型错误 |
+| `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
+
+#### 取消待迁移移除任务
+
+`POST /api/v1/zones/moved-removal-tasks/{task_id}/cancel`
+
+无请求体。响应：`200`，返回取消生效后的任务快照。
+
+取消语义：
+
+- `awaiting_confirm` 状态直接转为 `cancelled`，所有 `available` 项转为 `cancelled`（`任务已取消，未执行`）。
+- `pending`、`scanning`、`deleting` 状态转入 `cancelling` 并传递停止信号；等待可中断点后收敛为 `cancelled`，排队项转为 `cancelled`（`任务已取消，未执行`），进行中的请求尽力中断，已成功删除的项仍记为 `removed`。
+- 已删除的 zone 不会回滚；取消后的未执行项不提供一键续删，需要重新扫描并确认。
+- `cancelling` 状态重复调用保持幂等并返回当前快照；已到终态时返回 `409`。
+
+错误：
+
+| 状态码 | `detail` | 触发条件 |
+| --- | --- | --- |
+| `404` | `待迁移域名移除任务不存在: {task_id}` | 任务不存在或已失效 |
+| `409` | `任务已结束，不能取消` | 任务已进入终态 |
+| `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
+
+#### 重试可重试失败项
+
+`POST /api/v1/zones/moved-removal-tasks/{task_id}/retry`
+
+无请求体。只选中 `status=error` 且 `retryable=true` 的项重置为 `queued`，任务回到 `deleting`，`run_seq` 递增；取消项、`skipped` 项与不可重试失败项保持不变。删除前按账号重新读取最新 zone 列表并再次复核 `zone_id` 与 `moved` 状态。
+
+响应：`200`，返回任务快照；通常 `status=deleting`，worker 可能已开始或完成，响应会如实返回当前快照。
+
+错误：
+
+| 状态码 | `detail` | 触发条件 |
+| --- | --- | --- |
+| `404` | `待迁移域名移除任务不存在: {task_id}` | 任务不存在或已失效 |
+| `409` | `任务当前状态不能重试` | 任务仍处于扫描、等待确认、删除、取消中状态 |
+| `409` | `没有可重试的失败项` | 任务处于终态但没有 `status=error` 且 `retryable=true` 的项 |
+| `502` | 账号配置或引擎初始化错误说明 | 读取账号配置失败或引擎无法加载 |
+| `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
+
+#### 执行语义
+
+- **扫描**：按任务 `scope` 逐账号调用引擎 fresh `get_all_zones()`，绕过 `services.zones` 的 30 秒缓存；只收集 `status == "moved"` 且 `id`、`name` 非空的 zone，发现一个就追加到 `items`（`available`），供前端在扫描过程中实时展示。单账号读取失败写入 `account_errors` 并继续其他账号；全部账号失败时终态为 `failed`。账号之间串行，扫描阶段不使用确认目标。
+- **并发与限速**：删除阶段按账号串行，账号内最多 4 个并发删除；引擎客户端使用 `workers=4`、`interval=0.5`、`max_retries=5`、`always_rate_limit=True`，共享账号级限速器与退避重试；代理池在任务创建时使用当前进程配置，任务进行中修改代理只影响之后新建的任务。
+- **删除前复核**：每个有选中目标的账号重新创建账号客户端并读取最新 zone 列表，按 `zone_id` 匹配。列表读取失败时该账号所有 `queued` 项记为 `error`（`读取账号域名失败: ...`，按原因分类可重试性），不执行删除。zone 已不存在时记为 `skipped`（`zone 已不在账号中，未执行删除`）；状态不是 `moved` 时记为 `skipped`（`状态已变为 {status}，未执行删除`）；只有仍为 `moved` 才调用 `delete_zone(zone_id)`。
+- **失败分类**：引擎自动重试通过 `[RETRY]` 日志映射为逐项 `retrying` 状态、`attempts`、`retry_delay`、`retry_until`、`retry_kind` 与 `warning` 事件；最终失败按限流、服务端临时错误、网络错误标记 `retryable=true`，其余为 `manual` 且不可重试。
+- **缓存失效**：账号内存在 `removed` 项时，在账号处理完成后失效该账号后端 zone 缓存；前端在任务终态后刷新所有受影响账号的域名列表缓存。
+- **审计**：任务进入删除阶段后的终态时，对每个有选中或重试目标的账号写一条 `audit_log`：`kind=batch_delete`、`account=目标账号`、`detail` 含 `moved_removals`、`task={task_id}`、`run={run_seq}` 及 `removed/skipped/failed/cancelled` 计数；审计失败不影响任务结果。
+- **内存与淘汰**：进程内同时最多执行 1 个待迁移移除任务，保留最近 20 个任务；超过上限时优先淘汰最早进入终态的任务，活跃与 `awaiting_confirm` 任务不淘汰。服务重启后任务返回 `404`。
+
 ### 执行语义
 
 - **域名规范化**：每轮创建前，后端先对输入去空白、提取根域名并转小写；同一批内规范化后重复的项记为 `skipped`，格式无效项记为 `error` 且 `error_kind=invalid_domain`。`domains` 的 1 到 50 上限按调用方传入的非空原始项计算。
@@ -428,3 +658,4 @@ flowchart LR
 - 限流回传覆盖：模拟引擎 `[RETRY]` 日志时，对应线程的域名进入 `retrying`，事件含等待秒数与重试序号，最终成功或失败后字段清理正确。
 - 前端 API 路径检查覆盖新增接口；浏览器验收用路由拦截覆盖执行中、限流退避、失败重试、取消继续与结果态，不访问真实 Cloudflare。
 - 域名删除接口覆盖：空账号/空域名返回 `400`、zone 不存在返回 `404`、删除成功调用引擎并写审计且只从缓存移除已删除项、并发删除共享一次账号 zone 列表读取、上游异常返回 `502`；前端覆盖二次确认弹窗、最多 4 并发请求与并发槽位/进行中/等待/已移除/失败展示（不显示百分比数值）、部分失败重试、成功行移除与一项完成后并发槽位减少。
+- 待迁移域名移除任务覆盖：无账号返回 `400`、账号配置读取失败返回 `502`、`scope=account` 只扫描指定账号及空账号/未知账号/非法范围校验、扫描只收集 `moved` 且绕过 30 秒缓存、扫描中 `items` 实时追加、账号扫描失败不阻塞其他账号、全部账号失败为 `failed`；确认目标空/非法/重复/状态冲突校验；删除前复核状态变化与 zone 不存在记 `skipped`、账号最新列表读取失败不删除；失败分类、可重试失败仅重试一次并再次复核、不可重试失败不被重试；扫描/等待确认/删除中取消与重复取消；缓存失效与 `batch_delete` 审计；任务保留淘汰与重启 `404`；快照不变量；前端路径检查与浏览器验收拦截接口覆盖范围选择（当前账号/全部账号）、扫描中实时发现列表、按账号勾选确认、删除进行中、跳过/部分失败重试、刷新恢复、更换范围与 390 无横滚。

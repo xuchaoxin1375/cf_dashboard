@@ -15,7 +15,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   downloadZoneCsv,
@@ -25,6 +25,7 @@ import {
   useZones,
 } from "../api/hooks";
 import type { Zone } from "../types";
+import MovedRemovalDialog from "../components/MovedRemovalDialog";
 import RemoveZonesDialog from "../components/RemoveZonesDialog";
 import {
   ResizeHandle,
@@ -35,6 +36,7 @@ import {
 import { copyText } from "../shared/clipboard";
 import { downloadCsv } from "../shared/csv";
 import { timestamp } from "../shared/format";
+import { readStoredMovedRemovalId } from "../shared/movedRemoval";
 import { zoneListStatusLabel } from "../shared/zoneStatus";
 
 const ZONE_EXIT_MS = 220;
@@ -319,6 +321,9 @@ export default function ZonesPage({
     total: number;
   } | null>(null);
   const [removeTargets, setRemoveTargets] = useState<Zone[] | null>(null);
+  const [movedDialogOpen, setMovedDialogOpen] = useState(() =>
+    Boolean(readStoredMovedRemovalId()),
+  );
   const [exiting, setExiting] = useState<Set<string>>(() => new Set());
   const activationAbortRef = useRef<AbortController | null>(null);
   const removalTimersRef = useRef<Map<string, number>>(new Map());
@@ -489,6 +494,15 @@ export default function ZonesPage({
     setRemoveTargets(null);
     if (changed) void zonesQuery.refetch();
   }
+
+  const handleMovedZonesChanged = useCallback(
+    (affected: string[]) => {
+      for (const name of affected) {
+        void queryClient.invalidateQueries({ queryKey: ["zones", name] });
+      }
+    },
+    [queryClient],
+  );
 
   function markZoneRemoved(zoneName: string) {
     commitSelection((current) => {
@@ -679,6 +693,16 @@ export default function ZonesPage({
           </p>
         </div>
         <div className="page-actions">
+          <button
+            type="button"
+            className="button"
+            onClick={() => setMovedDialogOpen(true)}
+            data-moved-removal-trigger
+            title="扫描全部账号中待迁移的域名并确认移除"
+          >
+            <Trash2 size={15} aria-hidden="true" />
+            移除待迁移
+          </button>
           <button
             type="button"
             className="button"
@@ -1124,6 +1148,16 @@ export default function ZonesPage({
           zones={removeTargets}
           onClose={closeRemoveDialog}
           onRemoved={markZoneRemoved}
+          onNotify={onNotify}
+        />
+      )}
+
+      {movedDialogOpen && (
+        <MovedRemovalDialog
+          account={account}
+          accounts={accounts.map((item) => item.name)}
+          onClose={() => setMovedDialogOpen(false)}
+          onZonesChanged={handleMovedZonesChanged}
           onNotify={onNotify}
         />
       )}
