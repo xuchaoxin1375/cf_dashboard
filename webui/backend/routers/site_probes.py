@@ -18,6 +18,7 @@ from ..site_probes.contracts import (
     BulkStatusRequest,
     BulkStatusResponse,
     ProbeProxyConfigResponse,
+    ProbeProxyDiscoverResponse,
     ProbeProxyTestRequest,
     ProbeProxyTestResponse,
     ProbeProxyUpdateRequest,
@@ -157,6 +158,16 @@ def update_site_probe_proxy_config(
     return deps.get_site_probe_manager().update_proxies(
         [item.model_dump() for item in payload.entries]
     )
+
+
+@router.get(
+    "/api/v1/site-probes/proxy/discover",
+    response_model=ProbeProxyDiscoverResponse,
+)
+def discover_site_probe_proxies(
+    doh_provider: str = "cloudflare",
+) -> dict[str, Any]:
+    return deps.get_site_probe_manager().discover_proxies(doh_provider)
 
 
 @router.post(

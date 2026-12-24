@@ -7,6 +7,7 @@ import type {
   ApiSiteProbeHistoryResponse,
   ApiSiteProbeOverview,
   ApiSiteProbeProxyConfig,
+  ApiSiteProbeProxyDiscoverResponse,
   ApiSiteProbeProxyTestRequest,
   ApiSiteProbeProxyTestResponse,
   ApiSiteProbeProxyUpdate,
@@ -278,6 +279,18 @@ export function useTestSiteProbeProxy() {
       apiPost<ApiSiteProbeProxyTestResponse>(
         "/api/v1/site-probes/proxy/test",
         payload,
+        { timeoutMs: 120_000 },
+      ),
+  });
+}
+
+export function useDiscoverSiteProbeProxy() {
+  return useMutation({
+    mutationFn: async (
+      dohProvider: ApiSiteProbeProxyTestRequest["doh_provider"],
+    ): Promise<ApiSiteProbeProxyDiscoverResponse> =>
+      apiGet<ApiSiteProbeProxyDiscoverResponse>(
+        `/api/v1/site-probes/proxy/discover?doh_provider=${encodeURIComponent(dohProvider)}`,
         { timeoutMs: 120_000 },
       ),
   });

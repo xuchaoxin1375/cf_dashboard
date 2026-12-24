@@ -2304,6 +2304,29 @@ def main() -> None:
             return 200, {"deleted": before - len(site_probe_state["items"])}
         if parts == ["proxy"] and method == "GET":
             return 200, site_probe_proxy_config()
+        if parts == ["proxy", "discover"] and method == "GET":
+            provider = str((query.get("doh_provider") or ["cloudflare"])[0])
+            if provider not in {"cloudflare", "google"}:
+                return 400, {"detail": f"不支持的 DoH 解析器: {provider}"}
+            return 200, {
+                "candidates": [
+                    {
+                        "url": "http://127.0.0.1:7897",
+                        "source": "mihomo_api",
+                        "label": "Clash Verge 运行时 API · mixed-port",
+                        "elapsed_ms": 18,
+                    },
+                    {
+                        "url": "http://127.0.0.1:10808",
+                        "source": "process",
+                        "label": "xray.exe · 本机监听端口",
+                        "elapsed_ms": 24,
+                    },
+                ],
+                "discovered": 4,
+                "skipped": 2,
+                "elapsed_ms": 42,
+            }
         if parts == ["proxy"] and method == "PUT":
             entries = payload.get("entries") or []
             if len(entries) > 50:
@@ -7887,34 +7910,65 @@ def main() -> None:
                 "document.querySelector('.site-probe-settings-modal')?.textContent?.includes('至少需要一个启用的拨测代理')",
                 timeout=5_000,
             )
-            # 快捷填入本地 mihomo/Clash 端口，并测试连通性。
-            settings_modal.get_by_role(
-                "button", name="mihomo / Clash Verge 7897", exact=True
-            ).click()
-            if settings_modal.locator(".site-probe-proxy-item").count() != 1:
-                raise AssertionError("快捷填入本地代理后列表未更新")
-            settings_modal.get_by_role(
-                "button", name="测试连通性", exact=True
-            ).click()
-            settings_modal.locator(".site-probe-proxy-test.is-ok").wait_for(
+            # 发现本机代理：只读候选、来源说明、逐个添加与已添加状态。
+            settings_modal.locator("[data-site-probe-proxy-discover]").click()
+            settings_modal.locator("[data-site-probe-discovered]").wait_for(
                 timeout=5_000
             )
-            if "可用" not in settings_modal.locator(
-                ".site-probe-proxy-test"
-            ).first.inner_text():
-                raise AssertionError("拨测代理连通性测试结果未展示")
-            # 粘贴带凭据地址，界面只显示脱敏地址。
+            discovered_text = settings_modal.locator(
+                "[data-site-probe-discovered]"
+            ).inner_text()
+            if (
+                "发现的本机代理" not in discovered_text
+                or "已检查 4 个候选端口" not in discovered_text
+                or "跳过 2 个" not in discovered_text
+                or "运行时 API" not in discovered_text
+                or "xray.exe" not in discovered_text
+            ):
+                raise AssertionError(f"本机代理发现结果展示异常: {discovered_text}")
+            if settings_modal.locator(".site-probe-discovered-item").count() != 2:
+                raise AssertionError("本机代理发现候选数量异常")
+            if not any(
+                method == "GET" and path == "/api/v1/site-probes/proxy/discover"
+                for method, path, _payload in site_probe_state["requests"]
+            ):
+                raise AssertionError("未调用本机代理发现接口")
+            settings_modal.locator(
+                '[data-discovered-proxy="http://127.0.0.1:7897"] button'
+            ).click()
+            if settings_modal.locator(".site-probe-proxy-item").count() != 1:
+                raise AssertionError("添加发现的本机代理后列表未更新")
+            if not settings_modal.locator(
+                '[data-discovered-proxy="http://127.0.0.1:7897"] button'
+            ).is_disabled():
+                raise AssertionError("已添加的发现候选未显示为已添加")
+            # 快捷填入与粘贴带凭据地址，界面只显示脱敏地址。
+            settings_modal.get_by_role(
+                "button", name="v2rayN HTTP 10809", exact=True
+            ).click()
+            if settings_modal.locator(".site-probe-proxy-item").count() != 2:
+                raise AssertionError("快捷填入本地代理后列表未更新")
             settings_modal.locator("#site-probe-proxy-add-url").fill(
                 "http://user:secret@127.0.0.1:7890"
             )
             settings_modal.locator(".site-probe-proxy-add-row").get_by_role(
                 "button", name="添加", exact=True
             ).click()
-            if settings_modal.locator(".site-probe-proxy-item").count() != 2:
+            if settings_modal.locator(".site-probe-proxy-item").count() != 3:
                 raise AssertionError("添加带凭据拨测代理后列表数量不符")
             settings_text = settings_modal.inner_text()
             if "secret" in settings_text or "http://127.0.0.1:7890" not in settings_text:
                 raise AssertionError("拨测代理地址未脱敏展示或缺少地址")
+            settings_modal.get_by_role(
+                "button", name="测试连通性", exact=True
+            ).click()
+            settings_modal.locator(".site-probe-proxy-test.is-ok").first.wait_for(
+                timeout=5_000
+            )
+            if "可用" not in settings_modal.locator(
+                ".site-probe-proxy-test"
+            ).first.inner_text():
+                raise AssertionError("拨测代理连通性测试结果未展示")
             # 单项开关切换后保存。
             settings_modal.locator(".site-probe-proxy-item .switch").nth(0).click()
             if settings_modal.locator(
@@ -7937,7 +7991,7 @@ def main() -> None:
                 timeout=5_000,
             )
             status_text = probe_page.locator(".site-probe-status-lines").inner_text()
-            if "标准（GET）" not in status_text or "走拨测代理（2/2 启用）" not in status_text:
+            if "标准（GET）" not in status_text or "走拨测代理（3/3 启用）" not in status_text:
                 raise AssertionError(f"拨测摘要未显示探测方式或代理状态: {status_text}")
             settings_saved = site_probe_state["settings"]
             if (
@@ -7947,7 +8001,7 @@ def main() -> None:
                 or settings_saved["egress_mode"] != "proxy"
             ):
                 raise AssertionError(f"设置未保存: {settings_saved}")
-            if len(site_probe_state["proxies"]) != 2:
+            if len(site_probe_state["proxies"]) != 3:
                 raise AssertionError(
                     f"拨测代理未保存: {site_probe_state['proxies']}"
                 )

@@ -32,6 +32,7 @@ from .contracts import (
     Trigger,
 )
 from .checker import test_proxy_connectivity
+from .discovery import discover_proxy_entries
 from .egress import (
     EgressSnapshot,
     freeze_egress,
@@ -461,6 +462,12 @@ class SiteProbeManager:
             except Exception:  # noqa: BLE001 - 审计失败不影响代理保存
                 pass
             return self._proxy_config_view(saved_rows)
+
+    def discover_proxies(self, doh_provider: str = "cloudflare") -> dict[str, Any]:
+        if doh_provider not in {"cloudflare", "google"}:
+            raise InvalidInputError(f"不支持的 DoH 解析器: {doh_provider}")
+        provider = cast(DoHProvider, doh_provider)
+        return discover_proxy_entries(provider)
 
     def test_proxies(
         self,

@@ -25,6 +25,15 @@ from webui.backend.site_probes.checker import (  # noqa: E402
     find_signatures,
     test_proxy_connectivity,
 )
+from webui.backend.site_probes.discovery import (  # noqa: E402
+    ListeningPort,
+    LocalProxyProcess,
+    RawProxyCandidate,
+    discover_local_candidates,
+    discover_proxy_entries,
+    parse_mihomo_process_paths,
+    parse_mihomo_runtime_config,
+)
 from webui.backend.site_probes.contracts import (  # noqa: E402
     DnsView,
     HttpStageView,
@@ -376,6 +385,168 @@ class EgressTest(unittest.TestCase):
             with self.subTest(raw=raw):
                 with self.assertRaises(ValueError):
                     validate_probe_proxy_url(raw)
+
+
+class ProxyDiscoveryTest(unittest.TestCase):
+    def test_parse_mihomo_config_and_cmdline(self):
+        text = """\
+mode: rule
+mixed-port: 7897
+port: 7898
+socks-port: 7899
+external-controller: 127.0.0.1:9097
+secret: 'config-secret'
+listeners:
+- name: crawler-all
+  type: mixed
+  port: 17200
+  proxy: PROXY
+- name: socks-only
+  type: socks
+  port: 17201
+  proxy: PROXY
+proxies:
+- name: example
+  type: ss
+  port: 9999
+"""
+        parsed = parse_mihomo_runtime_config(text)
+        self.assertEqual(parsed["mixed_port"], 7897)
+        self.assertEqual(parsed["http_port"], 7898)
+        self.assertEqual(parsed["socks_port"], 7899)
+        self.assertEqual(parsed["controller"], "127.0.0.1:9097")
+        self.assertEqual(parsed["secret"], "config-secret")
+        self.assertEqual(
+            [(item.get("name"), item.get("type"), item.get("port")) for item in parsed["listeners"]],
+            [("crawler-all", "mixed", 17200), ("socks-only", "socks", 17201)],
+        )
+        paths = parse_mihomo_process_paths(
+            '"C:/Program Files/Clash/verge-mihomo.exe" '
+            '-d "C:/Users/demo/verge" -f "C:/Users/demo/verge/clash-verge.yaml" '
+            "-ext-ctl 127.0.0.1:19097 -secret cmd-secret -ext-ctl-pipe \\\\.\\pipe\\demo"
+        )
+        self.assertEqual(paths["dirs"], ["C:/Users/demo/verge"])
+        self.assertEqual(paths["files"], ["C:/Users/demo/verge/clash-verge.yaml"])
+        self.assertEqual(paths["controller"], "127.0.0.1:19097")
+        self.assertEqual(paths["secret"], "cmd-secret")
+
+    def test_discover_candidates_combines_config_api_and_process(self):
+        config_text = """\
+mixed-port: 7897
+port: 7898
+socks-port: 7899
+external-controller: 127.0.0.1:9097
+secret: 'config-secret'
+listeners:
+- name: crawler-all
+  type: mixed
+  port: 17200
+  proxy: PROXY
+- name: socks-only
+  type: socks
+  port: 17201
+  proxy: PROXY
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = os.path.join(tmp, "clash-verge.yaml")
+            with open(config_path, "w", encoding="utf-8") as handle:
+                handle.write(config_text)
+            mihomo = LocalProxyProcess(
+                pid=37976,
+                name="verge-mihomo.exe",
+                cmdline=(
+                    f'-d "{tmp}" -f "{config_path}" '
+                    "-ext-ctl 127.0.0.1:19097 -secret cmd-secret"
+                ),
+            )
+            xray = LocalProxyProcess(
+                pid=18592,
+                name="xray.exe",
+                cmdline='"xray.exe" run -c config.json',
+            )
+            ports = {
+                37976: [
+                    ListeningPort("127.0.0.1", 7897),
+                    ListeningPort("127.0.0.1", 9097),
+                    ListeningPort("127.0.0.1", 19097),
+                    ListeningPort("127.0.0.1", 62153),
+                ],
+                18592: [
+                    ListeningPort("127.0.0.1", 10808),
+                    ListeningPort("::1", 10812),
+                ],
+            }
+            calls: list[tuple[str, str]] = []
+
+            def fetcher(controller: str, secret: str) -> dict[str, Any]:
+                calls.append((controller, secret))
+                return {"mixed-port": 7897, "port": 7898, "socks-port": 7899}
+
+            candidates = discover_local_candidates(
+                process_provider=lambda: ([mihomo, xray], ports),
+                controller_fetcher=fetcher,
+            )
+        urls = [item.url for item in candidates]
+        self.assertEqual(
+            urls,
+            [
+                "http://127.0.0.1:7897",
+                "http://127.0.0.1:7898",
+                "http://127.0.0.1:17200",
+                "http://127.0.0.1:62153",
+                "http://127.0.0.1:10808",
+                "http://[::1]:10812",
+            ],
+        )
+        by_url = {item.url: item for item in candidates}
+        self.assertEqual(by_url["http://127.0.0.1:7897"].source, "mihomo_api")
+        self.assertIn("运行时 API", by_url["http://127.0.0.1:7897"].label)
+        self.assertEqual(by_url["http://127.0.0.1:17200"].source, "mihomo_config")
+        self.assertEqual(by_url["http://127.0.0.1:10808"].source, "process")
+        self.assertEqual(by_url["http://127.0.0.1:10808"].pid, 18592)
+        self.assertEqual(calls, [("127.0.0.1:19097", "cmd-secret")])
+        serialized = json.dumps([item.__dict__ for item in candidates], ensure_ascii=False)
+        self.assertNotIn("secret", serialized)
+        self.assertNotIn("9097", serialized)
+        self.assertNotIn("19097", serialized)
+        self.assertNotIn("7899", serialized)
+        self.assertNotIn("17201", serialized)
+
+    def test_discover_proxy_entries_filters_and_caps_candidates(self):
+        raw = [
+            RawProxyCandidate(
+                url=f"http://127.0.0.1:{port}",
+                source="process",
+                label=f"candidate-{port}",
+                port=port,
+            )
+            for port in range(1, 21)
+        ]
+        seen_providers: set[str] = set()
+
+        def tester(url: str, provider: Any) -> tuple[bool, int, str]:
+            seen_providers.add(str(provider))
+            if url.endswith(":1") or url.endswith(":2"):
+                return True, 12, ""
+            if url.endswith(":3"):
+                raise RuntimeError("boom")
+            return False, 20, "代理连接失败"
+
+        result = discover_proxy_entries(
+            "google",
+            candidate_provider=lambda: raw,
+            tester=tester,
+            concurrency=4,
+        )
+        self.assertEqual(seen_providers, {"google"})
+        self.assertEqual(result["discovered"], 16)
+        self.assertEqual(result["skipped"], 14)
+        self.assertEqual(
+            [item["url"] for item in result["candidates"]],
+            ["http://127.0.0.1:1", "http://127.0.0.1:2"],
+        )
+        self.assertTrue(all(item["elapsed_ms"] == 12 for item in result["candidates"]))
+        self.assertTrue(all(item["source"] == "process" for item in result["candidates"]))
 
 
 class ProbeCheckerTest(unittest.TestCase):
@@ -1730,6 +1901,40 @@ class SiteProbeApiTest(unittest.TestCase):
         refused_run = self.client.post("/api/v1/site-probes/runs", json={})
         self.assertEqual(refused_run.status_code, 400)
         self.assertIn("代理", refused_run.json()["detail"])
+
+    def test_discover_proxy_endpoint_contract(self):
+        fake = {
+            "candidates": [
+                {
+                    "url": "http://127.0.0.1:7897",
+                    "source": "mihomo_api",
+                    "label": "Clash Verge 运行时 API · mixed-port",
+                    "elapsed_ms": 18,
+                }
+            ],
+            "discovered": 3,
+            "skipped": 2,
+            "elapsed_ms": 45,
+        }
+        with mock.patch(
+            "webui.backend.site_probes.manager.discover_proxy_entries",
+            return_value=fake,
+        ) as discover:
+            response = self.client.get(
+                "/api/v1/site-probes/proxy/discover?doh_provider=google"
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        discover.assert_called_once_with("google")
+        self.assertEqual(response.json(), fake)
+        self.assertNotIn("secret", response.text)
+        self.assertEqual(
+            self.client.get("/api/v1/site-probes/proxy").json()["total"], 0
+        )
+        bad = self.client.get(
+            "/api/v1/site-probes/proxy/discover?doh_provider=bad"
+        )
+        self.assertEqual(bad.status_code, 400)
+        self.assertIsInstance(bad.json()["detail"], str)
 
     def test_probe_proxy_crud_validation_test_and_persistence(self):
         # 添加、去重、脱敏与排序。

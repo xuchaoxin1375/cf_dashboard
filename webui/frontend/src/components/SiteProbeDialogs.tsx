@@ -7,6 +7,7 @@ import {
   History,
   Loader2,
   Plus,
+  Radar,
   Settings2,
   ShieldCheck,
   Trash2,
@@ -19,6 +20,7 @@ import type {
   ApiSiteProbeDohProvider,
   ApiSiteProbeProbeMode,
   ApiSiteProbeProxyConfig,
+  ApiSiteProbeProxyDiscoverCandidate,
   ApiSiteProbeProxyInput,
   ApiSiteProbeProxyTestResult,
   ApiSiteProbeSettings,
@@ -26,6 +28,7 @@ import type {
   ApiSiteProbeSite,
 } from "../types";
 import {
+  useDiscoverSiteProbeProxy,
   useSiteProbeHistory,
   useSiteProbeProxy,
   useTestSiteProbeProxy,
@@ -580,24 +583,41 @@ export function SiteSettingsDialog({
   const proxyQuery = useSiteProbeProxy();
   const updateProxy = useUpdateSiteProbeProxy();
   const testProxy = useTestSiteProbeProxy();
+  const discoverProxy = useDiscoverSiteProbeProxy();
   const [proxyEntries, setProxyEntries] = useState<DraftProxyEntry[]>(() =>
     draftProxyEntries(proxyQuery.data),
   );
   const hydratedProxy = useRef(false);
   const proxyKeySeq = useRef(0);
+  const discoveredRef = useRef<HTMLDivElement | null>(null);
   const [proxyNewUrl, setProxyNewUrl] = useState("");
   const [proxyError, setProxyError] = useState("");
   const [proxyTesting, setProxyTesting] = useState(false);
+  const [proxyDiscovering, setProxyDiscovering] = useState(false);
+  const [discoveredProxies, setDiscoveredProxies] = useState<
+    ApiSiteProbeProxyDiscoverCandidate[]
+  >([]);
+  const [discoverySummary, setDiscoverySummary] = useState<{
+    discovered: number;
+    skipped: number;
+  } | null>(null);
   const [proxyTestResults, setProxyTestResults] = useState<
     Record<number, ApiSiteProbeProxyTestResult>
   >({});
-  busyRef.current = busy || proxyTesting;
+  const modalBusy = busy || proxyTesting || proxyDiscovering;
+  busyRef.current = modalBusy;
 
   useEffect(() => {
     if (!proxyQuery.data || hydratedProxy.current) return;
     hydratedProxy.current = true;
     setProxyEntries(draftProxyEntries(proxyQuery.data));
   }, [proxyQuery.data]);
+
+  useEffect(() => {
+    if (discoverySummary) {
+      discoveredRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [discoverySummary]);
 
   function requestClose() {
     if (!busyRef.current) onClose();
@@ -608,7 +628,7 @@ export function SiteSettingsDialog({
   const enabledProxyCount = proxyEntries.filter(
     (entry) => entry.enabled,
   ).length;
-  const proxyDisabled = busy || proxyTesting || !proxyLoaded;
+  const proxyDisabled = modalBusy || !proxyLoaded;
   const proxyHint = !proxyLoaded
     ? "正在读取拨测代理配置…"
     : enabledProxyCount > 0
@@ -674,6 +694,33 @@ export function SiteSettingsDialog({
     appendProxyUrls([url]);
   }
 
+  function discoveredAlreadyAdded(url: string): boolean {
+    return proxyEntries.some(
+      (entry) => entry.displayUrl === url || entry.url === url,
+    );
+  }
+
+  async function discoverLocalProxies() {
+    if (proxyDisabled) return;
+    setProxyDiscovering(true);
+    setProxyError("");
+    setError("");
+    setDiscoveredProxies([]);
+    setDiscoverySummary(null);
+    try {
+      const response = await discoverProxy.mutateAsync(dohProvider);
+      setDiscoveredProxies(response.candidates);
+      setDiscoverySummary({
+        discovered: response.discovered,
+        skipped: response.skipped,
+      });
+    } catch (cause) {
+      setProxyError("发现本机代理失败：" + apiErrorText(cause));
+    } finally {
+      setProxyDiscovering(false);
+    }
+  }
+
   function toggleProxy(index: number) {
     if (proxyDisabled) return;
     setProxyEntries((current) =>
@@ -723,7 +770,7 @@ export function SiteSettingsDialog({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || proxyTesting) return;
+    if (modalBusy) return;
     const minutes = Number(interval);
     if (!Number.isInteger(minutes) || minutes < 5 || minutes > 1440) {
       setError("定时间隔需为 5 到 1440 之间的整数分钟");
@@ -791,7 +838,7 @@ export function SiteSettingsDialog({
             type="button"
             className="icon-button"
             onClick={requestClose}
-            disabled={busy || proxyTesting}
+            disabled={modalBusy}
             aria-label="关闭"
           >
             <X size={18} aria-hidden="true" />
@@ -816,7 +863,7 @@ export function SiteSettingsDialog({
                 <input
                   type="checkbox"
                   checked={scheduleEnabled}
-                  disabled={busy || proxyTesting}
+                  disabled={modalBusy}
                   onChange={(event) =>
                     setScheduleEnabled(event.target.checked)
                   }
@@ -836,7 +883,7 @@ export function SiteSettingsDialog({
                 step={1}
                 value={interval}
                 onChange={(event) => setInterval(event.target.value)}
-                disabled={busy || proxyTesting}
+                disabled={modalBusy}
                 aria-describedby="site-probe-interval-hint"
               />
               <span className="field-hint" id="site-probe-interval-hint">
@@ -854,7 +901,7 @@ export function SiteSettingsDialog({
                 onChange={(event) =>
                   setProbeMode(event.target.value as ApiSiteProbeProbeMode)
                 }
-                disabled={busy || proxyTesting}
+                disabled={modalBusy}
                 aria-describedby="site-probe-mode-hint"
               >
                 {SITE_PROBE_MODES.map((item) => (
@@ -877,7 +924,7 @@ export function SiteSettingsDialog({
                   onChange={(event) =>
                     setEgressMode(event.target.value as "direct" | "proxy")
                   }
-                  disabled={busy || proxyTesting}
+                  disabled={modalBusy}
                 >
                   <option value="direct">直连（从部署服务器出口）</option>
                   <option value="proxy">
@@ -898,7 +945,7 @@ export function SiteSettingsDialog({
                       event.target.value as ApiSiteProbeDohProvider,
                     )
                   }
-                  disabled={busy || proxyTesting}
+                  disabled={modalBusy}
                 >
                   <option value="cloudflare">Cloudflare DoH</option>
                   <option value="google">Google DoH</option>
@@ -925,22 +972,40 @@ export function SiteSettingsDialog({
                     独立保存于本机 SQLite，重启后保留；不影响 Cloudflare API 出口代理。
                   </span>
                 </div>
-                <button
-                  type="button"
-                  className="button ghost"
-                  onClick={() => void testProxies()}
-                  disabled={
-                    proxyDisabled || proxyEntries.length === 0 || proxyTesting
-                  }
-                  data-site-probe-proxy-test
-                >
-                  {proxyTesting ? (
-                    <Loader2 size={14} className="spin" aria-hidden="true" />
-                  ) : (
-                    <Activity size={14} aria-hidden="true" />
-                  )}
-                  {proxyTesting ? "测试中…" : "测试连通性"}
-                </button>
+                <div className="site-probe-proxy-actions">
+                  <button
+                    type="button"
+                    className="button ghost"
+                    onClick={() => void discoverLocalProxies()}
+                    disabled={proxyDisabled || proxyDiscovering}
+                    data-site-probe-proxy-discover
+                  >
+                    {proxyDiscovering ? (
+                      <Loader2 size={14} className="spin" aria-hidden="true" />
+                    ) : (
+                      <Radar size={14} aria-hidden="true" />
+                    )}
+                    {proxyDiscovering ? "发现中…" : "发现本机代理"}
+                  </button>
+                  <button
+                    type="button"
+                    className="button ghost"
+                    onClick={() => void testProxies()}
+                    disabled={
+                      proxyDisabled ||
+                      proxyEntries.length === 0 ||
+                      proxyTesting
+                    }
+                    data-site-probe-proxy-test
+                  >
+                    {proxyTesting ? (
+                      <Loader2 size={14} className="spin" aria-hidden="true" />
+                    ) : (
+                      <Activity size={14} aria-hidden="true" />
+                    )}
+                    {proxyTesting ? "测试中…" : "测试连通性"}
+                  </button>
+                </div>
               </div>
 
               {!proxyLoaded && proxyQuery.isPending && (
@@ -1079,11 +1144,65 @@ export function SiteSettingsDialog({
                   </button>
                 ))}
               </div>
+              {discoverySummary && (
+                <div
+                  className="site-probe-discovered"
+                  data-site-probe-discovered
+                  ref={discoveredRef}
+                >
+                  <div className="site-probe-discovered-head">
+                    <strong>发现的本机代理</strong>
+                    <span className="field-hint">
+                      已检查 {discoverySummary.discovered} 个候选端口
+                      {discoverySummary.skipped > 0
+                        ? `，跳过 ${discoverySummary.skipped} 个不可用或非 HTTP 端口`
+                        : ""}
+                    </span>
+                  </div>
+                  {discoveredProxies.length > 0 ? (
+                    <ul className="site-probe-discovered-list">
+                      {discoveredProxies.map((candidate) => {
+                        const added = discoveredAlreadyAdded(candidate.url);
+                        return (
+                          <li
+                            className="site-probe-discovered-item"
+                            key={candidate.url}
+                            data-discovered-proxy={candidate.url}
+                          >
+                            <div className="site-probe-discovered-copy">
+                              <code>{candidate.url}</code>
+                              <span className="field-hint">
+                                {candidate.label} · 可用 {candidate.elapsed_ms}ms
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              className="button ghost site-probe-proxy-preset"
+                              onClick={() => addPresetProxy(candidate.url)}
+                              disabled={proxyDisabled || added}
+                              aria-label={`添加发现的本机代理 ${candidate.url}`}
+                            >
+                              {added ? "已添加" : "添加"}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="proxy-empty">
+                      {discoverySummary.discovered === 0
+                        ? "未发现本机代理进程或 mihomo 端口；请确认代理已在本机运行，或手动填写。"
+                        : "未发现可用的本机 HTTP 代理；请确认代理已启动并监听 HTTP 端口，或手动填写。"}
+                    </p>
+                  )}
+                </div>
+              )}
               <p className="site-probe-dialog-note site-probe-proxy-note">
                 <ShieldCheck size={15} aria-hidden="true" />
                 <span>
                   拨测代理保存到本机 SQLite，重启后保留；地址脱敏显示，凭据不进入日志、审计、导出与 API
-                  响应。仅支持 HTTP/HTTPS，SOCKS5 端口请改用客户端提供的 HTTP 端口；“测试连通性”经代理查询一次 DoH。
+                  响应。仅支持 HTTP/HTTPS，SOCKS5 端口请改用客户端提供的 HTTP 端口；“发现本机代理”只读扫描本机进程与 mihomo
+                  配置/控制 API，不保存结果；“测试连通性”经代理查询一次 DoH。
                 </span>
               </p>
             </div>
@@ -1099,7 +1218,7 @@ export function SiteSettingsDialog({
               type="button"
               className="button ghost"
               onClick={requestClose}
-              disabled={busy || proxyTesting}
+              disabled={modalBusy}
             >
               取消
             </button>
@@ -1111,7 +1230,7 @@ export function SiteSettingsDialog({
                 !proxyLoaded ? "拨测代理配置尚未读取完成" : undefined
               }
             >
-              {busy || proxyTesting ? (
+              {modalBusy ? (
                 <Loader2 size={14} className="spin" aria-hidden="true" />
               ) : null}
               {busy ? "保存中…" : "保存设置"}

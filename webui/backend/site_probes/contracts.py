@@ -38,6 +38,7 @@ ProbeMode = Literal["standard", "head", "minimal"]
 HttpMethod = Literal["", "GET", "HEAD"]
 RunItemStatus = Literal["pending", "running", "done", "cancelled"]
 SignatureSource = Literal["url", "body"]
+ProxyDiscoverySource = Literal["mihomo_api", "mihomo_config", "process"]
 
 VERDICTS: tuple[Verdict, ...] = (
     "ok",
@@ -65,6 +66,9 @@ DEFAULT_PROBE_MODE: ProbeMode = "head"
 PROBE_MODES: tuple[ProbeMode, ...] = ("standard", "head", "minimal")
 MAX_PROBE_PROXIES = 50
 PROBE_PROXY_TEST_CONCURRENCY = 4
+MAX_PROXY_DISCOVERY_CANDIDATES = 16
+PROBE_PROXY_DISCOVERY_CONCURRENCY = 4
+PROBE_PROXY_DISCOVERY_TIMEOUT = (3.0, 5.0)
 DEFAULT_HISTORY_LIMIT = 50
 MAX_HISTORY_LIMIT = 200
 
@@ -277,6 +281,20 @@ class ProbeProxyTestResult(BaseModel):
 
 class ProbeProxyTestResponse(BaseModel):
     results: list[ProbeProxyTestResult] = Field(default_factory=list)
+
+
+class ProbeProxyDiscoverCandidate(BaseModel):
+    url: str
+    source: ProxyDiscoverySource
+    label: str
+    elapsed_ms: int = 0
+
+
+class ProbeProxyDiscoverResponse(BaseModel):
+    candidates: list[ProbeProxyDiscoverCandidate] = Field(default_factory=list)
+    discovered: int = 0
+    skipped: int = 0
+    elapsed_ms: int = 0
 
 
 class SiteProbeSettingsView(BaseModel):

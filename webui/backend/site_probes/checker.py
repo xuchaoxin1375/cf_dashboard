@@ -175,6 +175,7 @@ def test_proxy_connectivity(
     proxy_url: str,
     doh_provider: DoHProvider,
     client: Optional[ProbeClient] = None,
+    timeout: tuple[float, float] = DOH_TIMEOUT,
 ) -> tuple[bool, int, str]:
     """经指定代理查询一次 DoH example.com A 记录，返回 (ok, elapsed_ms, error)。"""
     started = time.monotonic()
@@ -189,7 +190,7 @@ def test_proxy_connectivity(
             "User-Agent": HTTP_USER_AGENT,
         },
         proxies=proxies,
-        timeout=DOH_TIMEOUT,
+        timeout=timeout,
     )
     elapsed = max(0, int((time.monotonic() - started) * 1000))
     if result.error_kind:

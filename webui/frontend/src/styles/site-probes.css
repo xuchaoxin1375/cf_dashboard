@@ -607,15 +607,23 @@
 
 .site-probe-section-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
 }
 
-.site-probe-section-head > div {
+.site-probe-section-head > div:first-child {
   display: grid;
   gap: 3px;
   min-width: 0;
+}
+
+.site-probe-proxy-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 .site-probe-section-head strong {
@@ -670,6 +678,77 @@
   padding: 4px 8px;
   font-size: 10px;
   min-height: 28px;
+}
+
+.site-probe-discovered {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  min-width: 0;
+}
+
+.site-probe-discovered-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+
+.site-probe-discovered-head strong {
+  font-size: 11px;
+}
+
+.site-probe-discovered-head .field-hint {
+  margin: 0;
+}
+
+.site-probe-discovered-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.site-probe-discovered-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  min-width: 0;
+}
+
+.site-probe-discovered-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.site-probe-discovered-copy code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.site-probe-discovered-copy .field-hint {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.site-probe-discovered-item .button {
+  flex: none;
+}
+
+.site-probe-discovered .proxy-empty {
+  margin: 0;
 }
 
 .site-probe-proxy-note {

@@ -956,6 +956,25 @@ export type ApiSiteProbeProxyTestRequest = {
   doh_provider: ApiSiteProbeDohProvider;
 };
 
+export type ApiSiteProbeProxyDiscoverSource =
+  | "mihomo_api"
+  | "mihomo_config"
+  | "process";
+
+export type ApiSiteProbeProxyDiscoverCandidate = {
+  url: string;
+  source: ApiSiteProbeProxyDiscoverSource;
+  label: string;
+  elapsed_ms: number;
+};
+
+export type ApiSiteProbeProxyDiscoverResponse = {
+  candidates: ApiSiteProbeProxyDiscoverCandidate[];
+  discovered: number;
+  skipped: number;
+  elapsed_ms: number;
+};
+
 export type ApiSiteProbeSettings = {
   schedule_enabled: boolean;
   schedule_interval_minutes: number;
