@@ -15,6 +15,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type {
   ApiMovedRemovalAccountError,
+  ApiMovedRemovalAccountScan,
+  ApiMovedRemovalEvent,
   ApiMovedRemovalItem,
   ApiMovedRemovalSnapshot,
 } from "../types";
@@ -68,6 +70,229 @@ function EventIcon({ level }: { level: string }) {
   if (level === "warning") return <AlertTriangle size={13} />;
   if (level === "error") return <XCircle size={13} />;
   return <Info size={13} />;
+}
+
+function EventRows({ events }: { events: ApiMovedRemovalEvent[] }) {
+  return (
+    <>
+      {events.map((event, index) => (
+        <li
+          className={`scan-event ${event.level}`}
+          key={`${event.ts}-${index}`}
+        >
+          <span className="scan-event-icon">
+            <EventIcon level={event.level} />
+          </span>
+          <time>{formatEventTime(event.ts)}</time>
+          {event.account && (
+            <span className="step-chip">{event.account}</span>
+          )}
+          <span>{event.message}</span>
+        </li>
+      ))}
+    </>
+  );
+}
+
+function ProgressLog({
+  title,
+  kind,
+  events,
+  live = false,
+}: {
+  title: string;
+  kind: "scan" | "delete";
+  events: ApiMovedRemovalEvent[];
+  live?: boolean;
+}) {
+  const listRef = useRef<HTMLOListElement>(null);
+  const followRef = useRef(true);
+  const lastCountRef = useRef(0);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    if (events.length < lastCountRef.current) followRef.current = true;
+    if (followRef.current) list.scrollTop = list.scrollHeight;
+    lastCountRef.current = events.length;
+  }, [events]);
+
+  return (
+    <section
+      className="moved-removal-log-panel"
+      data-moved-log={kind}
+      data-moved-log-count={events.length}
+      aria-label={title}
+    >
+      <div className="moved-removal-log-head">
+        <span className="moved-removal-log-title">
+          {live ? (
+            <Loader2 size={12} className="spin" aria-hidden="true" />
+          ) : (
+            <Info size={12} aria-hidden="true" />
+          )}
+          {title}
+        </span>
+        <span className="moved-removal-log-count">{events.length} 条</span>
+      </div>
+      {events.length > 0 ? (
+        <ol
+          className="scan-events moved-removal-log"
+          ref={listRef}
+          tabIndex={0}
+          aria-label={`${title}内容`}
+          onScroll={(event) => {
+            const list = event.currentTarget;
+            followRef.current =
+              list.scrollHeight - list.scrollTop - list.clientHeight < 32;
+          }}
+        >
+          <EventRows events={events} />
+        </ol>
+      ) : (
+        <p className="moved-removal-log-empty">暂无进度日志</p>
+      )}
+    </section>
+  );
+}
+
+function accountScanStatusText(
+  status: ApiMovedRemovalAccountScan["status"],
+): string {
+  if (status === "scanning") return "扫描中…";
+  if (status === "done") return "已完成";
+  if (status === "error") return "读取失败";
+  if (status === "cancelled") return "已取消";
+  return "等待扫描";
+}
+
+function accountScanTone(status: ApiMovedRemovalAccountScan["status"]): string {
+  if (status === "scanning") return "running";
+  if (status === "done") return "done";
+  if (status === "error") return "failed";
+  return "muted";
+}
+
+function accountScanRowClass(
+  status: ApiMovedRemovalAccountScan["status"],
+): string {
+  if (status === "scanning") return "is-active";
+  if (status === "done") return "is-removed";
+  if (status === "error") return "is-error";
+  if (status === "cancelled") return "is-muted";
+  return "";
+}
+
+function AccountScanIcon({
+  status,
+}: {
+  status: ApiMovedRemovalAccountScan["status"];
+}) {
+  if (status === "scanning") {
+    return <Loader2 size={11} className="spin" aria-hidden="true" />;
+  }
+  if (status === "done") return <CheckCircle2 size={11} aria-hidden="true" />;
+  if (status === "error") return <XCircle size={11} aria-hidden="true" />;
+  if (status === "cancelled") return <XCircle size={11} aria-hidden="true" />;
+  return <Clock size={11} aria-hidden="true" />;
+}
+
+function accountScanMessage(row: ApiMovedRemovalAccountScan): string {
+  if (row.status === "pending") return "等待扫描";
+  if (row.status === "scanning") {
+    return row.moved_total > 0
+      ? `已发现 ${row.moved_total} 个待迁移域名`
+      : "正在读取账号 zone 列表…";
+  }
+  if (row.status === "done") {
+    return row.moved_total > 0
+      ? `发现 ${row.moved_total} 个待迁移域名`
+      : "未发现待迁移域名";
+  }
+  if (row.status === "error") return row.error || "读取账号域名失败";
+  return "扫描已取消，未继续读取";
+}
+
+function MovedAccountScanTable({
+  accounts,
+}: {
+  accounts: ApiMovedRemovalAccountScan[];
+}) {
+  return (
+    <div
+      className="zone-result-scroll moved-removal-table-wrap moved-removal-table-wrap-account"
+      role="region"
+      aria-label="账号扫描明细"
+      tabIndex={0}
+    >
+      <table className="zone-result-table moved-removal-table moved-removal-account-table">
+        <thead>
+          <tr>
+            <th scope="col" className="moved-removal-col-seq">
+              序号
+            </th>
+            <th scope="col" className="moved-removal-col-scan-account">
+              账号
+            </th>
+            <th scope="col" className="moved-removal-col-status">
+              状态
+            </th>
+            <th scope="col" className="moved-removal-col-total">
+              Zone 总数
+            </th>
+            <th scope="col" className="moved-removal-col-moved">
+              待迁移
+            </th>
+            <th scope="col" className="moved-removal-col-message">
+              说明
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {accounts.map((row, index) => (
+            <tr
+              key={row.account}
+              className={accountScanRowClass(row.status)}
+              data-moved-account-scan={row.account}
+              data-moved-account-state={row.status}
+              data-moved-account-moved={row.moved_total}
+            >
+              <td className="moved-removal-seq">{index + 1}</td>
+              <td className="moved-removal-account" title={row.account}>
+                {row.account}
+              </td>
+              <td className="moved-removal-status">
+                <span className={`status-pill ${accountScanTone(row.status)}`}>
+                  <AccountScanIcon status={row.status} />
+                  {accountScanStatusText(row.status)}
+                </span>
+              </td>
+              <td className="moved-removal-count">
+                {row.status === "done" || row.zones_total > 0
+                  ? row.zones_total
+                  : "—"}
+              </td>
+              <td
+                className={`moved-removal-moved${
+                  row.moved_total > 0 ? " has-moved" : ""
+                }`}
+              >
+                {row.status === "pending" ? "—" : row.moved_total}
+              </td>
+              <td
+                className={`moved-removal-message${
+                  row.status === "error" ? " is-error" : ""
+                }`}
+                title={accountScanMessage(row)}
+              >
+                {accountScanMessage(row)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 function AccountErrors({
@@ -799,11 +1024,19 @@ export default function MovedRemovalDialog({
     const scanned = Math.min(totalAccounts, current.accounts_scanned);
     const barWidth =
       totalAccounts > 0 ? Math.round((scanned / totalAccounts) * 100) : 0;
+    const concurrency = Math.max(1, current.params.scan_workers || 4);
+    const scanningAccounts = current.account_scans
+      .filter((row) => row.status === "scanning")
+      .map((row) => row.account);
+    const activeCount = Math.min(scanningAccounts.length, concurrency);
+    const accountRows = current.account_scans;
     return (
       <>
         <div
           className="remove-zones-live moved-removal-scan"
           data-moved-scan
+          data-moved-scan-concurrency={concurrency}
+          data-moved-scan-active={activeCount}
           role="status"
           aria-live="polite"
         >
@@ -815,7 +1048,24 @@ export default function MovedRemovalDialog({
                 : "正在扫描全部账号中的待迁移域名"}
             </span>
             <span className="remove-zones-concurrency-badge">
-              已扫描 {scanned}/{totalAccounts}
+              并发 {concurrency}
+            </span>
+          </div>
+          <div
+            className="remove-zones-slots"
+            aria-label={`扫描并发槽位 ${activeCount}/${concurrency}`}
+            data-moved-scan-slots
+          >
+            {Array.from({ length: concurrency }).map((_, index) => (
+              <span
+                key={index}
+                className={`remove-zones-slot${index < activeCount ? " is-active" : ""}`}
+                data-moved-scan-slot={index < activeCount ? "active" : "idle"}
+                aria-hidden="true"
+              />
+            ))}
+            <span className="remove-zones-live-count">
+              正在扫描 {activeCount}/{concurrency}
             </span>
           </div>
           <div
@@ -839,17 +1089,33 @@ export default function MovedRemovalDialog({
             <span>
               发现待迁移 <strong>{current.total}</strong>
             </span>
-            {current.current_account && (
-              <span>
-                当前账号 <strong>{current.current_account}</strong>
-              </span>
-            )}
+            <span>
+              扫描中 <strong>{scanningAccounts.length}</strong> 个账号
+            </span>
             <span className="remove-zones-live-step">
               {formatElapsed(current.elapsed_ms)}
             </span>
           </div>
         </div>
         <AccountErrors errors={current.account_errors} />
+        <section
+          className="moved-removal-section moved-removal-account-scan-section"
+          aria-label="账号扫描明细"
+          data-moved-account-scans
+        >
+          <div className="moved-removal-section-head">
+            <strong>账号扫描明细</strong>
+            <span>
+              已扫描 {scanned}/{totalAccounts} 个账号 · 待迁移{" "}
+              {current.total} 个
+            </span>
+          </div>
+          {accountRows.length > 0 ? (
+            <MovedAccountScanTable accounts={accountRows} />
+          ) : (
+            <p className="moved-removal-log-empty">暂无账号扫描信息</p>
+          )}
+        </section>
         {current.items.length > 0 ? (
           <div className="moved-removal-live-found" data-moved-found>
             <div className="moved-removal-live-found-head">
@@ -870,8 +1136,14 @@ export default function MovedRemovalDialog({
             <span>正在读取账号域名列表，发现待迁移域名后会实时列在这里…</span>
           </div>
         )}
+        <ProgressLog
+          title="扫描进度日志"
+          kind="scan"
+          events={current.events}
+          live
+        />
         <p className="form-hint moved-removal-hint">
-          扫描只读取账号 zone 列表，不会删除任何内容；完成后会列出全部待迁移域名等待确认。
+          扫描只读取账号 zone 列表与并发状态，不会删除任何内容；完成后会列出全部待迁移域名等待确认。
         </p>
       </>
     );
@@ -1066,6 +1338,12 @@ export default function MovedRemovalDialog({
           mode="progress"
           label="移除进度明细"
         />
+        <ProgressLog
+          title="删除进度日志"
+          kind="delete"
+          events={current.events}
+          live
+        />
       </>
     );
   }
@@ -1104,21 +1382,7 @@ export default function MovedRemovalDialog({
           <details className="moved-removal-events">
             <summary>执行记录（{current.events.length}）</summary>
             <ol className="scan-events">
-              {current.events.map((event, index) => (
-                <li
-                  className={`scan-event ${event.level}`}
-                  key={`${event.ts}-${index}`}
-                >
-                  <span className="scan-event-icon">
-                    <EventIcon level={event.level} />
-                  </span>
-                  <time>{formatEventTime(event.ts)}</time>
-                  {event.account && (
-                    <span className="step-chip">{event.account}</span>
-                  )}
-                  <span>{event.message}</span>
-                </li>
-              ))}
+              <EventRows events={current.events} />
             </ol>
           </details>
         )}

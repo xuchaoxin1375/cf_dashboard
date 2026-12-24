@@ -670,6 +670,81 @@
   font-size: 10px;
 }
 
+.moved-removal-section {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.moved-removal-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.moved-removal-section-head strong {
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.moved-removal-log-panel {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.moved-removal-log-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+
+.moved-removal-log-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.moved-removal-log-count {
+  color: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.moved-removal-log-panel .moved-removal-log {
+  max-height: 150px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+}
+
+.moved-removal-log-panel .scan-event {
+  gap: 5px;
+  padding: 4px 2px;
+  overflow-wrap: anywhere;
+}
+
+.moved-removal-log-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 .remove-zones-result.is-failed {
   border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
   background: var(--danger-soft);
@@ -1031,6 +1106,10 @@
   max-height: min(34vh, 280px);
 }
 
+.moved-removal-table-wrap-account {
+  max-height: min(28vh, 190px);
+}
+
 .moved-removal-table {
   min-width: 500px;
   table-layout: fixed;
@@ -1044,6 +1123,10 @@
 .moved-removal-table-wrap-progress .moved-removal-table,
 .moved-removal-table-wrap-result .moved-removal-table {
   min-width: 630px;
+}
+
+.moved-removal-account-table {
+  min-width: 580px;
 }
 
 .moved-removal-table th,
@@ -1088,6 +1171,24 @@
 
 .moved-removal-table .moved-removal-col-message {
   width: 160px;
+}
+
+.moved-removal-account-table .moved-removal-col-scan-account {
+  width: 140px;
+}
+
+.moved-removal-account-table .moved-removal-col-total {
+  width: 84px;
+  text-align: right;
+}
+
+.moved-removal-account-table .moved-removal-col-moved {
+  width: 74px;
+  text-align: right;
+}
+
+.moved-removal-account-table .moved-removal-col-message {
+  width: 186px;
 }
 
 .moved-removal-table td.moved-removal-seq {
@@ -1145,6 +1246,22 @@
 
 .moved-removal-table td.moved-removal-message.is-error {
   color: var(--danger);
+}
+
+.moved-removal-account-table td.moved-removal-count,
+.moved-removal-account-table td.moved-removal-moved {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.moved-removal-account-table td.moved-removal-moved {
+  font-weight: 700;
+}
+
+.moved-removal-account-table td.moved-removal-moved.has-moved {
+  color: var(--success);
 }
 
 .moved-removal-table tbody tr.is-active {

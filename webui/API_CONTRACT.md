@@ -411,7 +411,7 @@ flowchart LR
 
 扫描当前账号或全部已配置账号中状态为 `moved`（界面显示“待迁移”）的 zone，经用户确认后由后端异步任务逐账号复核并永久删除。删除不可恢复，会同时删除 zone 的 DNS 记录与 Cloudflare 配置；任务不写本地快照，需要备份请先导出。任务驻进程内存，重启或淘汰后返回 `404`。
 
-任务流程分为选择范围、扫描、等待确认、删除四个阶段：创建任务时通过 `scope` 选择只扫描当前账号或全部已配置账号；扫描绕过 30 秒 zone 缓存，发现的目标实时进入快照 `items` 供界面列出；扫描完成后进入 `awaiting_confirm`，客户端提交勾选目标后才开始删除。删除阶段按账号重新读取最新 zone 列表，只有 `zone_id` 仍存在且状态仍为 `moved` 才调用删除；状态已变化或已不存在的项记为 `skipped`。
+任务流程分为选择范围、扫描、等待确认、删除四个阶段：创建任务时通过 `scope` 选择只扫描当前账号或全部已配置账号；扫描绕过 30 秒 zone 缓存，最多同时扫描 4 个账号，每个账号的扫描状态、Zone 总数与待迁移数量实时写入快照 `account_scans`，发现的目标实时进入快照 `items` 供界面列出；扫描完成后进入 `awaiting_confirm`，客户端提交勾选目标后才开始删除。删除阶段按账号重新读取最新 zone 列表，只有 `zone_id` 仍存在且状态仍为 `moved` 才调用删除；状态已变化或已不存在的项记为 `skipped`。
 
 ```mermaid
 flowchart LR
@@ -453,10 +453,10 @@ flowchart LR
 | `status` | enum | `pending` / `scanning` / `awaiting_confirm` / `deleting` / `cancelling` / `done` / `partial` / `failed` / `cancelled` |
 | `scope` | enum | `account`（仅当前账号）或 `all`（全部已配置账号） |
 | `account` | string | `scope=account` 时为目标账号名；`scope=all` 时为空字符串 |
-| `params` | object | 本轮实际生效的 `workers`(固定 4)、`interval`(固定 0.5)、`max_retries`(固定 5) |
-| `accounts_total` | integer | 任务创建时配置的账号总数 |
-| `accounts_scanned` | integer | 已完成扫描尝试的账号数，包含读取失败账号 |
-| `current_account` | string | 当前正在扫描或删除的账号，空闲时为空字符串 |
+| `params` | object | 本轮实际生效的 `scan_workers`(固定 4，账号间扫描并发)、`workers`(固定 4，账号内删除并发)、`interval`(固定 0.5)、`max_retries`(固定 5) |
+| `accounts_total` | integer | 任务创建时纳入本次扫描的账号总数（`scope=account` 时为 1） |
+| `accounts_scanned` | integer | 已完成扫描尝试的账号数，包含读取失败账号，等于 `account_scans` 中 `status=done` 或 `error` 的数量 |
+| `current_account` | string | 最近开始扫描或当前正在删除的账号；并行扫描时以 `account_scans` 为准，空闲时为空字符串 |
 | `total` | integer | 扫描发现的待迁移域名总数，等于 `items` 长度 |
 | `processed` | integer | 已到终态的项数，等于 `removed + skipped + failed + cancelled` |
 | `available` | integer | 已发现、等待确认的项数 |
@@ -472,6 +472,7 @@ flowchart LR
 | `can_cancel` | boolean | 仅 `pending`、`scanning`、`awaiting_confirm`、`deleting` 时为 `true` |
 | `can_retry` | boolean | 终态且存在 `status=error` 且 `retryable=true` 的项时为 `true` |
 | `items` | object[] | 逐项状态，按扫描发现顺序排列，见下文 |
+| `account_scans` | object[] | 各账号扫描状态与数量，按任务创建时纳入的账号顺序排列，见下文 |
 | `account_errors` | object[] | 账号扫描失败列表，每项含 `account`、`error` |
 | `events` | object[] | 结构化事件，按时间顺序排列，最多保留最近 400 条 |
 | `error` | string | 任务级错误，无错误为空字符串 |
@@ -490,6 +491,23 @@ flowchart LR
 - `items` 的 `index` 从 `0` 连续递增，顺序不随并发完成变化
 - `in_flight` 等于状态为 `in_flight` 或 `retrying` 的项按 `account/zone` 组成的列表
 - `can_confirm == (status == "awaiting_confirm" and available > 0)`
+- `len(account_scans) == accounts_total`，账号顺序与任务创建时一致
+- `accounts_scanned == count(account_scans.status in {done, error})`
+- `sum(account_scans.moved_total) == total`
+- `account_scans` 中 `status=scanning` 的数量不超过 `params.scan_workers`
+
+账号扫描字段（`account_scans[]`）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `account` | string | 账号名 |
+| `status` | enum | `pending` 等待扫描 / `scanning` 扫描中 / `done` 扫描完成 / `error` 读取失败 / `cancelled` 已取消或任务级异常中断 |
+| `zones_total` | integer | 账号 zone 列表中的 zone 总数；未读取完成或读取失败为 `0` |
+| `moved_total` | integer | 该账号已发现的待迁移域名数量，扫描中随发现递增，完成后等于该账号发现总数 |
+| `error` | string | 账号读取失败原因；仅 `status=error` 时非空 |
+| `started_at` | string | 本轮扫描开始时间，未开始为空字符串 |
+| `finished_at` | string | 扫描完成、失败或取消时间，未结束为空字符串 |
+| `elapsed_ms` | integer | 账号扫描耗时；扫描中为快照时刻的已用时间，未开始为 `0` |
 
 逐项字段：
 
@@ -522,7 +540,7 @@ flowchart LR
 | `zone` | string | 关联域名；任务级或账号级事件为空字符串 |
 | `message` | string | 可读事件说明 |
 
-典型事件包括：创建任务、开始扫描账号、账号发现目标或读取失败、扫描完成等待确认、确认目标、单项删除成功/跳过/失败、限流退避、取消请求与终态汇总。
+典型事件包括：创建任务、开始并行扫描、开始扫描账号、发现待迁移域名、账号发现目标或无目标、读取失败、扫描完成等待确认、确认目标、单项删除成功/跳过/失败、限流退避、取消请求与终态汇总。
 
 #### 创建待迁移移除任务
 
@@ -629,8 +647,8 @@ flowchart LR
 
 #### 执行语义
 
-- **扫描**：按任务 `scope` 逐账号调用引擎 fresh `get_all_zones()`，绕过 `services.zones` 的 30 秒缓存；只收集 `status == "moved"` 且 `id`、`name` 非空的 zone，发现一个就追加到 `items`（`available`），供前端在扫描过程中实时展示。单账号读取失败写入 `account_errors` 并继续其他账号；全部账号失败时终态为 `failed`。账号之间串行，扫描阶段不使用确认目标。
-- **并发与限速**：删除阶段按账号串行，账号内最多 4 个并发删除；引擎客户端使用 `workers=4`、`interval=0.5`、`max_retries=5`、`always_rate_limit=True`，共享账号级限速器与退避重试；代理池在任务创建时使用当前进程配置，任务进行中修改代理只影响之后新建的任务。
+- **扫描**：按任务 `scope` 并行扫描纳入的账号，最多同时扫描 `scan_workers=4` 个账号，每个账号独立调用引擎 fresh `get_all_zones()` 并绕过 `services.zones` 的 30 秒缓存；各账号使用独立客户端与账号级限速器。只收集 `status == "moved"` 且 `id`、`name` 非空的 zone，发现一个就追加到 `items`（`available`）并递增对应 `account_scans[].moved_total`，供前端在扫描过程中实时展示；`items` 的 `index` 按并发发现完成的先后顺序连续分配。账号开始时更新 `account_scans[].status=scanning` 并写入事件，完成时更新 `done`、`zones_total` 与 `moved_total`，读取失败写入 `error`、`account_errors` 并继续其他账号；全部账号失败时终态为 `failed`。扫描阶段不使用确认目标。
+- **并发与限速**：扫描阶段最多 4 个账号并发读取；删除阶段按账号串行，账号内最多 4 个并发删除；引擎客户端使用 `workers=4`、`interval=0.5`、`max_retries=5`、`always_rate_limit=True`，共享账号级限速器与退避重试；代理池在任务创建时使用当前进程配置，任务进行中修改代理只影响之后新建的任务。
 - **删除前复核**：每个有选中目标的账号重新创建账号客户端并读取最新 zone 列表，按 `zone_id` 匹配。列表读取失败时该账号所有 `queued` 项记为 `error`（`读取账号域名失败: ...`，按原因分类可重试性），不执行删除。zone 已不存在时记为 `skipped`（`zone 已不在账号中，未执行删除`）；状态不是 `moved` 时记为 `skipped`（`状态已变为 {status}，未执行删除`）；只有仍为 `moved` 才调用 `delete_zone(zone_id)`。
 - **失败分类**：引擎自动重试通过 `[RETRY]` 日志映射为逐项 `retrying` 状态、`attempts`、`retry_delay`、`retry_until`、`retry_kind` 与 `warning` 事件；最终失败按限流、服务端临时错误、网络错误标记 `retryable=true`，其余为 `manual` 且不可重试。
 - **缓存失效**：账号内存在 `removed` 项时，在账号处理完成后失效该账号后端 zone 缓存；前端在任务终态后刷新所有受影响账号的域名列表缓存。
@@ -658,4 +676,4 @@ flowchart LR
 - 限流回传覆盖：模拟引擎 `[RETRY]` 日志时，对应线程的域名进入 `retrying`，事件含等待秒数与重试序号，最终成功或失败后字段清理正确。
 - 前端 API 路径检查覆盖新增接口；浏览器验收用路由拦截覆盖执行中、限流退避、失败重试、取消继续与结果态，不访问真实 Cloudflare。
 - 域名删除接口覆盖：空账号/空域名返回 `400`、zone 不存在返回 `404`、删除成功调用引擎并写审计且只从缓存移除已删除项、并发删除共享一次账号 zone 列表读取、上游异常返回 `502`；前端覆盖二次确认弹窗、最多 4 并发请求与并发槽位/进行中/等待/已移除/失败展示（不显示百分比数值）、部分失败重试、成功行移除与一项完成后并发槽位减少。
-- 待迁移域名移除任务覆盖：无账号返回 `400`、账号配置读取失败返回 `502`、`scope=account` 只扫描指定账号及空账号/未知账号/非法范围校验、扫描只收集 `moved` 且绕过 30 秒缓存、扫描中 `items` 实时追加、账号扫描失败不阻塞其他账号、全部账号失败为 `failed`；确认目标空/非法/重复/状态冲突校验；删除前复核状态变化与 zone 不存在记 `skipped`、账号最新列表读取失败不删除；失败分类、可重试失败仅重试一次并再次复核、不可重试失败不被重试；扫描/等待确认/删除中取消与重复取消；缓存失效与 `batch_delete` 审计；任务保留淘汰与重启 `404`；快照不变量；前端路径检查与浏览器验收拦截接口覆盖范围选择（当前账号/全部账号）、扫描中实时发现列表、按账号勾选确认、删除进行中、跳过/部分失败重试、刷新恢复、更换范围与 390 无横滚。
+- 待迁移域名移除任务覆盖：无账号返回 `400`、账号配置读取失败返回 `502`、`scope=account` 只扫描指定账号及空账号/未知账号/非法范围校验、扫描只收集 `moved` 且绕过 30 秒缓存、扫描中 `items` 实时追加与 `account_scans` 账号状态/`zones_total`/`moved_total` 实时更新、账号间扫描并发上限与并行完成顺序、扫描中事件日志包含开始/发现/完成/失败、账号扫描失败不阻塞其他账号、全部账号失败为 `failed`；确认目标空/非法/重复/状态冲突校验；删除前复核状态变化与 zone 不存在记 `skipped`、账号最新列表读取失败不删除；失败分类、可重试失败仅重试一次并再次复核、不可重试失败不被重试；扫描/等待确认/删除中取消与重复取消；缓存失效与 `batch_delete` 审计；任务保留淘汰与重启 `404`；快照不变量；前端路径检查与浏览器验收拦截接口覆盖范围选择（当前账号/全部账号）、扫描中并行槽位/账号扫描明细表/进度日志与实时发现列表、按账号勾选确认、删除进行中、跳过/部分失败重试、刷新恢复、更换范围与 390 无横滚。

@@ -11,6 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+SCAN_WORKERS = 4
 WORKERS = 4
 INTERVAL = 0.5
 MAX_RETRIES = 5
@@ -36,6 +37,7 @@ ItemStatus = Literal[
     "error",
     "cancelled",
 ]
+AccountScanStatus = Literal["pending", "scanning", "done", "error", "cancelled"]
 EventLevel = Literal["info", "success", "warning", "error"]
 ErrorKind = Literal[
     "",
@@ -72,9 +74,23 @@ class MovedRemovalConfirmRequest(BaseModel):
 class MovedRemovalParams(BaseModel):
     """任务实际生效的并发与限流参数。"""
 
+    scan_workers: int = SCAN_WORKERS
     workers: int
     interval: float
     max_retries: int
+
+
+class MovedRemovalAccountScan(BaseModel):
+    """单个账号的扫描状态与目标数量。"""
+
+    account: str
+    status: AccountScanStatus
+    zones_total: int = 0
+    moved_total: int = 0
+    error: str = ""
+    started_at: str = ""
+    finished_at: str = ""
+    elapsed_ms: int = 0
 
 
 class MovedRemovalAccountError(BaseModel):
@@ -141,6 +157,7 @@ class MovedRemovalSnapshot(BaseModel):
     can_cancel: bool
     can_retry: bool
     items: list[MovedRemovalItem] = Field(default_factory=list)
+    account_scans: list[MovedRemovalAccountScan] = Field(default_factory=list)
     account_errors: list[MovedRemovalAccountError] = Field(default_factory=list)
     events: list[MovedRemovalEvent] = Field(default_factory=list)
     error: str = ""

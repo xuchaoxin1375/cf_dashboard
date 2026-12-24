@@ -16,7 +16,7 @@ from threading import Event, RLock
 from typing import Any
 
 from ..errors import InvalidInputError, StateConflictError
-from .contracts import INTERVAL, MAX_RETRIES, WORKERS
+from .contracts import INTERVAL, MAX_RETRIES, SCAN_WORKERS, WORKERS
 
 MAX_EVENTS = 400
 MAX_ERROR_CHARS = 500
@@ -47,6 +47,20 @@ def iso_after(seconds: float) -> str:
     """当前时间之后若干秒的 UTC ISO 时间。"""
     due = datetime.now(timezone.utc) + timedelta(seconds=max(0.0, float(seconds)))
     return due.isoformat(timespec="milliseconds")
+
+
+def _new_account_scan(account: str) -> dict[str, Any]:
+    return {
+        "account": account,
+        "status": "pending",
+        "zones_total": 0,
+        "moved_total": 0,
+        "error": "",
+        "started_at": "",
+        "finished_at": "",
+        "elapsed_ms": 0,
+        "_started_mono": 0.0,
+    }
 
 
 def _new_item(
@@ -86,9 +100,12 @@ class MovedRemovalTask:
     accounts_total: int
     scope: str = "all"
     account: str = ""
+    scan_workers: int = SCAN_WORKERS
     workers: int = WORKERS
     interval: float = INTERVAL
     max_retries: int = MAX_RETRIES
+    account_names: list[str] = field(default_factory=list)
+    account_scans: list[dict[str, Any]] = field(default_factory=list)
     items: list[dict[str, Any]] = field(default_factory=list)
     account_errors: list[dict[str, Any]] = field(default_factory=list)
     events: list[dict[str, Any]] = field(default_factory=list)
@@ -107,6 +124,12 @@ class MovedRemovalTask:
     _audit_accounts: list[str] = field(default_factory=list)
     _audit_indices: set[int] = field(default_factory=set)
 
+    def __post_init__(self) -> None:
+        if not self.account_scans and self.account_names:
+            self.account_scans = [
+                _new_account_scan(name) for name in self.account_names
+            ]
+
     # ---- 只读状态 ----
 
     @property
@@ -116,6 +139,7 @@ class MovedRemovalTask:
     @property
     def params(self) -> dict[str, Any]:
         return {
+            "scan_workers": int(self.scan_workers),
             "workers": int(self.workers),
             "interval": float(self.interval),
             "max_retries": int(self.max_retries),
@@ -174,6 +198,47 @@ class MovedRemovalTask:
 
     # ---- 扫描阶段 ----
 
+    def _account_scan_unlocked(self, account: str) -> dict[str, Any] | None:
+        for row in self.account_scans:
+            if row["account"] == account:
+                return row
+        return None
+
+    @staticmethod
+    def _finish_account_scan_unlocked(
+        row: dict[str, Any],
+        *,
+        status: str,
+        error: str = "",
+    ) -> None:
+        started = float(row.get("_started_mono") or 0.0)
+        if started > 0:
+            row["elapsed_ms"] = max(0, int((time.monotonic() - started) * 1000))
+        row["_started_mono"] = 0.0
+        row["status"] = status
+        row["error"] = error
+        row["finished_at"] = utc_now()
+
+    def begin_account_scan(self, account: str) -> bool:
+        """标记账号开始扫描并记录事件；已取消、已完成或不在范围内返回 False。"""
+        with self._lock:
+            if self._stop_event.is_set() or self.status != "scanning":
+                return False
+            row = self._account_scan_unlocked(account)
+            if row is None or row["status"] != "pending":
+                return False
+            row["status"] = "scanning"
+            row["started_at"] = utc_now()
+            row["finished_at"] = ""
+            row["error"] = ""
+            row["elapsed_ms"] = 0
+            row["_started_mono"] = time.monotonic()
+            self.current_account = account
+            self._append_event_unlocked(
+                "info", f"开始扫描账号 {account}", account=account
+            )
+            return True
+
     def start_scan(self) -> None:
         """进入扫描阶段；pending -> scanning。"""
         with self._lock:
@@ -196,9 +261,12 @@ class MovedRemovalTask:
                     if self.scope == "account"
                     else f"{self.accounts_total} 个账号"
                 )
+                concurrency = max(
+                    1, min(int(self.scan_workers), max(1, self.accounts_total))
+                )
                 self._append_event_unlocked(
                     "info",
-                    f"开始扫描{scope_text}中的待迁移域名",
+                    f"开始并行扫描{scope_text}中的待迁移域名（并发 {concurrency}）",
                 )
 
     def add_found_zone(self, account: str, zone: dict[str, Any]) -> bool:
@@ -222,6 +290,15 @@ class MovedRemovalTask:
                 zone_status=str(zone.get("status") or "moved"),
             )
             self.items.append(item)
+            row = self._account_scan_unlocked(account)
+            if row is not None:
+                row["moved_total"] = int(row["moved_total"]) + 1
+            self._append_event_unlocked(
+                "success",
+                f"发现待迁移域名：{zone_name}",
+                account=account,
+                zone=zone_name,
+            )
             return True
 
     def record_account_error(self, account: str, error: str) -> None:
@@ -230,24 +307,57 @@ class MovedRemovalTask:
         with self._lock:
             self.account_errors.append({"account": account, "error": raw})
             self.accounts_scanned += 1
+            row = self._account_scan_unlocked(account)
+            if row is not None:
+                self._finish_account_scan_unlocked(row, status="error", error=raw)
             self._append_event_unlocked(
                 "error", f"读取账号 {account} 失败：{raw}", account=account
             )
 
-    def mark_account_scanned(self, account: str, found_count: int) -> None:
+    def mark_account_scanned(
+        self, account: str, found_count: int, zones_total: int = 0
+    ) -> None:
         """记录账号扫描成功并推进已扫描计数。"""
         with self._lock:
             self.accounts_scanned += 1
+            row = self._account_scan_unlocked(account)
+            if row is not None:
+                self._finish_account_scan_unlocked(row, status="done")
+                row["moved_total"] = int(found_count)
+                row["zones_total"] = max(0, int(zones_total))
             if found_count > 0:
                 self._append_event_unlocked(
                     "success",
-                    f"扫描完成：发现 {found_count} 个待迁移域名",
+                    f"扫描完成：发现 {found_count} 个待迁移域名（共 {zones_total} 个 zone）",
                     account=account,
                 )
             else:
                 self._append_event_unlocked(
-                    "info", "扫描完成：未发现待迁移域名", account=account
+                    "info",
+                    f"扫描完成：未发现待迁移域名（共 {zones_total} 个 zone）",
+                    account=account,
                 )
+
+    def mark_account_cancelled(
+        self, account: str, zones_total: int | None = None
+    ) -> None:
+        """记录账号扫描因取消或中断未完成。"""
+        with self._lock:
+            row = self._account_scan_unlocked(account)
+            if row is None or row["status"] not in {"pending", "scanning"}:
+                return
+            self._finish_account_scan_unlocked(row, status="cancelled")
+            if zones_total is not None:
+                row["zones_total"] = max(0, int(zones_total))
+            if row["started_at"]:
+                self._append_event_unlocked(
+                    "warning", f"账号 {account} 扫描已取消", account=account
+                )
+
+    def _cancel_unfinished_account_scans_unlocked(self) -> None:
+        for row in self.account_scans:
+            if row["status"] in {"pending", "scanning"}:
+                self._finish_account_scan_unlocked(row, status="cancelled")
 
     def finish_scan(self, fatal_error: str = "") -> None:
         """扫描阶段收敛：进入等待确认或终态。"""
@@ -258,6 +368,8 @@ class MovedRemovalTask:
             self.current_account = ""
             now_iso = utc_now()
             stopped = self._stop_event.is_set() or self.status == "cancelling"
+            if stopped or fatal_error:
+                self._cancel_unfinished_account_scans_unlocked()
 
             if stopped:
                 for item in self.items:
@@ -505,6 +617,7 @@ class MovedRemovalTask:
         delay: float,
         attempt: int,
         max_attempts: int,
+        account: str = "",
     ) -> None:
         """记录一次引擎自动重试；index 为空表示账号级请求。"""
         kind = kind if kind in RETRY_LABELS else "server_error"
@@ -535,7 +648,7 @@ class MovedRemovalTask:
             self._append_event_unlocked(
                 "warning",
                 f"{prefix}{label}，{wait:g} 秒后重试（第 {attempt}/{max_attempts} 次）",
-                account=self.current_account,
+                account=account or self.current_account,
             )
 
     def mark_removed(self, index: int) -> None:
@@ -895,6 +1008,18 @@ class MovedRemovalTask:
                     data["elapsed_ms"] = self._elapsed_since_started_unlocked(item)
                 items.append(data)
 
+            account_scans: list[dict[str, Any]] = []
+            for row in self.account_scans:
+                data = {}
+                for key, value in row.items():
+                    if key.startswith("_"):
+                        continue
+                    data[key] = value
+                if row["status"] == "scanning" and row["_started_mono"]:
+                    started = float(row["_started_mono"])
+                    data["elapsed_ms"] = max(0, int((now_mono - started) * 1000))
+                account_scans.append(data)
+
             terminal = self.status in TERMINAL_STATUSES
             return {
                 "task_id": self.id,
@@ -917,6 +1042,7 @@ class MovedRemovalTask:
                     for item in self.items
                 ),
                 "items": items,
+                "account_scans": account_scans,
                 "account_errors": [dict(row) for row in self.account_errors],
                 "events": [dict(event) for event in self.events],
                 "error": self.error,

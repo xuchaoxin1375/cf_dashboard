@@ -83,6 +83,31 @@ def assert_snapshot_invariants(test: unittest.TestCase, snap: dict[str, Any]) ->
         snap["can_confirm"],
         snap["status"] == "awaiting_confirm" and snap["available"] > 0,
     )
+    account_scans = snap["account_scans"]
+    test.assertEqual(len(account_scans), snap["accounts_total"])
+    test.assertEqual(
+        len({row["account"] for row in account_scans}), len(account_scans)
+    )
+    test.assertEqual(
+        snap["accounts_scanned"],
+        sum(1 for row in account_scans if row["status"] in {"done", "error"}),
+    )
+    test.assertEqual(
+        snap["total"],
+        sum(int(row["moved_total"]) for row in account_scans),
+    )
+    test.assertLessEqual(
+        sum(1 for row in account_scans if row["status"] == "scanning"),
+        max(1, snap["params"]["scan_workers"]),
+    )
+    test.assertEqual(
+        {
+            row["account"]: row["error"]
+            for row in account_scans
+            if row["status"] == "error"
+        },
+        {row["account"]: row["error"] for row in snap["account_errors"]},
+    )
 
 
 def wait_task(
@@ -141,6 +166,8 @@ class FakeRemovalState:
         self.max_active = 0
         self._lock = threading.Lock()
         self._active = 0
+        self.scan_active = 0
+        self.scan_max_active = 0
 
     def default_delete(
         self, client: "FakeRemovalClient", zone_id: str, _attempt: int
@@ -181,16 +208,26 @@ class FakeRemovalClient:
             self.state.list_calls[self.account_name] = (
                 self.state.list_calls.get(self.account_name, 0) + 1
             )
-        hook = self.state.list_hooks.get(self.account_name)
-        if hook is not None:
-            hook(self)
-        error = self.state.list_errors.get(self.account_name)
-        if error:
-            raise RuntimeError(error)
-        if self.state.delay:
-            time.sleep(self.state.delay)
-        with self.state._lock:
-            return [dict(item) for item in self.state.zones.get(self.account_name, [])]
+            self.state.scan_active += 1
+            self.state.scan_max_active = max(
+                self.state.scan_max_active, self.state.scan_active
+            )
+        try:
+            hook = self.state.list_hooks.get(self.account_name)
+            if hook is not None:
+                hook(self)
+            error = self.state.list_errors.get(self.account_name)
+            if error:
+                raise RuntimeError(error)
+            if self.state.delay:
+                time.sleep(self.state.delay)
+            with self.state._lock:
+                return [
+                    dict(item) for item in self.state.zones.get(self.account_name, [])
+                ]
+        finally:
+            with self.state._lock:
+                self.state.scan_active -= 1
 
     def delete_zone(self, zone_id: str) -> dict[str, Any]:
         with self.state._lock:
@@ -315,17 +352,31 @@ class MovedRemovalApiTest(unittest.TestCase):
             self.assertTrue(all(row["kwargs"].get("proxy_pool") is proxy_pool for row in captured))
             self.assertTrue(all(row["account"].get("name") in {"t1", "t2"} for row in captured))
             self.assertEqual(
-                [(item["account"], item["zone"], item["zone_id"]) for item in scanned["items"]],
-                [
-                    ("t1", "one.example.com", "z1"),
-                    ("t1", "flip.example.com", "z4"),
-                    ("t1", "gone.example.com", "z5"),
-                    ("t1", "rate.example.com", "z6"),
-                    ("t1", "perm.example.com", "z7"),
-                    ("t2", "two.example.net", "z3"),
-                    ("t2", "unselected.example.org", "z9"),
-                ],
+                sorted(
+                    (item["account"], item["zone"], item["zone_id"])
+                    for item in scanned["items"]
+                ),
+                sorted(
+                    [
+                        ("t1", "one.example.com", "z1"),
+                        ("t1", "flip.example.com", "z4"),
+                        ("t1", "gone.example.com", "z5"),
+                        ("t1", "rate.example.com", "z6"),
+                        ("t1", "perm.example.com", "z7"),
+                        ("t2", "two.example.net", "z3"),
+                        ("t2", "unselected.example.org", "z9"),
+                    ]
+                ),
             )
+            scan_rows = {row["account"]: row for row in scanned["account_scans"]}
+            self.assertEqual(list(scan_rows), ["t1", "t2"])
+            self.assertEqual(scan_rows["t1"]["status"], "done")
+            self.assertEqual(scan_rows["t1"]["zones_total"], 6)
+            self.assertEqual(scan_rows["t1"]["moved_total"], 5)
+            self.assertEqual(scan_rows["t2"]["status"], "done")
+            self.assertEqual(scan_rows["t2"]["zones_total"], 3)
+            self.assertEqual(scan_rows["t2"]["moved_total"], 2)
+            self.assertEqual(scanned["params"]["scan_workers"], 4)
             self.assertTrue(all(item["status"] == "available" for item in scanned["items"]))
             self.assertTrue(all(item["zone_status"] == "moved" for item in scanned["items"]))
             self.assertNotIn("active.example.com", str(scanned["items"]))
@@ -608,6 +659,188 @@ class MovedRemovalApiTest(unittest.TestCase):
             self.assertEqual(failed["accounts_scanned"], 2)
             self.assertFalse(failed["can_retry"])
             self.assertFalse(failed["can_confirm"])
+
+    def test_scan_runs_accounts_in_parallel_and_reports_account_progress(self) -> None:
+        accounts = [{"name": f"t{i}"} for i in range(1, 5)]
+        state = FakeRemovalState()
+        state.zones = {
+            "t1": [
+                zone("z1", "one.example.com", "moved"),
+                zone("z2", "active.example.com", "active"),
+                zone("z3", "three.example.com", "moved"),
+            ],
+            "t2": [
+                zone("z4", "four.example.net", "moved"),
+                zone("z5", "pending.example.net", "pending"),
+            ],
+            "t3": [zone("z6", "six.example.org", "active")],
+            "t4": [zone("z7", "seven.example.org", "moved")],
+        }
+        state.list_errors = {"t4": "token invalid"}
+        gate = threading.Event()
+        everyone_scanning = threading.Event()
+
+        def hold(client: FakeRemovalClient) -> None:
+            with state._lock:
+                active = state.scan_active
+            if active >= len(accounts):
+                everyone_scanning.set()
+            if not gate.wait(3.0):
+                raise RuntimeError("scan gate timeout")
+
+        state.list_hooks = {str(account["name"]): hold for account in accounts}
+
+        def factory(account: dict[str, Any], **kwargs: Any) -> FakeRemovalClient:
+            name = str(account.get("name") or account.get("email") or "unknown")
+            return FakeRemovalClient(
+                name, state, stop_event=kwargs.get("stop_event")
+            )
+
+        with (
+            mock.patch(
+                "webui.backend.deps.get_accounts",
+                return_value=accounts,
+            ),
+            mock.patch(
+                "webui.backend.zone_removals.runner.gateway.create_removal_client",
+                side_effect=factory,
+            ),
+        ):
+            initial = self._start()
+            task_id = initial["task_id"]
+            self.assertEqual(initial["accounts_total"], 4)
+            self.assertEqual(
+                [row["status"] for row in initial["account_scans"]],
+                ["pending", "pending", "pending", "pending"],
+            )
+            self.assertTrue(everyone_scanning.wait(3.0))
+            scanning = wait_task(
+                self.client,
+                task_id,
+                lambda snap: snap["status"] == "scanning"
+                and sum(
+                    1
+                    for row in snap["account_scans"]
+                    if row["status"] == "scanning"
+                )
+                == 4,
+            )
+            assert_snapshot_invariants(self, scanning)
+            self.assertEqual(scanning["accounts_scanned"], 0)
+            self.assertEqual(scanning["params"]["scan_workers"], 4)
+            self.assertEqual(scanning["total"], 0)
+            self.assertEqual(state.scan_max_active, 4)
+            for row in scanning["account_scans"]:
+                self.assertEqual(row["status"], "scanning")
+                self.assertEqual(row["zones_total"], 0)
+                self.assertEqual(row["moved_total"], 0)
+                self.assertTrue(row["started_at"])
+                self.assertTrue(any(
+                    event["account"] == row["account"]
+                    and event["message"] == f"开始扫描账号 {row['account']}"
+                    for event in scanning["events"]
+                ))
+            self.assertTrue(any(
+                "开始并行扫描4 个账号中的待迁移域名（并发 4）" in event["message"]
+                for event in scanning["events"]
+            ))
+
+            gate.set()
+            scanned = wait_task(self.client, task_id)
+            assert_snapshot_invariants(self, scanned)
+            self.assertEqual(scanned["status"], "awaiting_confirm", scanned)
+            self.assertEqual(scanned["accounts_scanned"], 4)
+            rows = {row["account"]: row for row in scanned["account_scans"]}
+            self.assertEqual(
+                [row["account"] for row in scanned["account_scans"]],
+                ["t1", "t2", "t3", "t4"],
+            )
+            self.assertEqual(rows["t1"]["status"], "done")
+            self.assertEqual(rows["t1"]["zones_total"], 3)
+            self.assertEqual(rows["t1"]["moved_total"], 2)
+            self.assertEqual(rows["t2"]["status"], "done")
+            self.assertEqual(rows["t2"]["zones_total"], 2)
+            self.assertEqual(rows["t2"]["moved_total"], 1)
+            self.assertEqual(rows["t3"]["status"], "done")
+            self.assertEqual(rows["t3"]["zones_total"], 1)
+            self.assertEqual(rows["t3"]["moved_total"], 0)
+            self.assertEqual(rows["t4"]["status"], "error")
+            self.assertEqual(rows["t4"]["error"], "token invalid")
+            self.assertEqual(
+                scanned["account_errors"],
+                [{"account": "t4", "error": "token invalid"}],
+            )
+            self.assertEqual(scanned["total"], 3)
+            discovery_events = [
+                event
+                for event in scanned["events"]
+                if event["message"].startswith("发现待迁移域名：")
+            ]
+            self.assertEqual(len(discovery_events), 3)
+            self.assertTrue(any(
+                event["account"] == "t3"
+                and "未发现待迁移域名（共 1 个 zone）" in event["message"]
+                for event in scanned["events"]
+            ))
+            self.assertTrue(any(
+                event["account"] == "t4"
+                and event["level"] == "error"
+                and "token invalid" in event["message"]
+                for event in scanned["events"]
+            ))
+
+    def test_cancel_during_parallel_scan_cancels_unfinished_accounts(self) -> None:
+        accounts = [{"name": "t1"}, {"name": "t2"}]
+        state = FakeRemovalState()
+        state.zones = {"t1": [zone("z1", "one.example.com", "moved")], "t2": []}
+        gate = threading.Event()
+        started = threading.Event()
+
+        def hold(client: FakeRemovalClient) -> None:
+            with state._lock:
+                active = state.scan_active
+            if active >= 2:
+                started.set()
+            gate.wait(3.0)
+
+        state.list_hooks = {"t1": hold, "t2": hold}
+
+        def factory(account: dict[str, Any], **kwargs: Any) -> FakeRemovalClient:
+            name = str(account.get("name") or account.get("email") or "unknown")
+            return FakeRemovalClient(
+                name, state, stop_event=kwargs.get("stop_event")
+            )
+
+        with (
+            mock.patch(
+                "webui.backend.deps.get_accounts",
+                return_value=accounts,
+            ),
+            mock.patch(
+                "webui.backend.zone_removals.runner.gateway.create_removal_client",
+                side_effect=factory,
+            ),
+            mock.patch("webui.backend.zone_removals.runner.db.audit") as audit,
+        ):
+            initial = self._start()
+            task_id = initial["task_id"]
+            self.assertTrue(started.wait(3.0))
+            cancelled = self.client.post(
+                f"/api/v1/zones/moved-removal-tasks/{task_id}/cancel"
+            )
+            self.assertEqual(cancelled.status_code, 200, cancelled.text)
+            self.assertIn(cancelled.json()["status"], {"cancelling", "cancelled"})
+            gate.set()
+            final = wait_terminal(self.client, task_id)
+            assert_snapshot_invariants(self, final)
+            self.assertEqual(final["status"], "cancelled", final)
+            self.assertEqual(final["total"], 0)
+            self.assertEqual(final["accounts_scanned"], 0)
+            self.assertEqual(
+                [row["status"] for row in final["account_scans"]],
+                ["cancelled", "cancelled"],
+            )
+            self.assertFalse(audit.called)
 
     def test_cancel_during_deletion_and_confirm_retry_state_conflicts(self) -> None:
         state = FakeRemovalState()

@@ -42,7 +42,9 @@ def parse_retry_log(text: str) -> Optional[dict[str, Any]]:
     }
 
 
-def _handle_engine_log(task: MovedRemovalTask, text: str) -> None:
+def _handle_engine_log(
+    task: MovedRemovalTask, text: str, account: str = ""
+) -> None:
     parsed = parse_retry_log(text)
     if not parsed:
         return
@@ -52,6 +54,7 @@ def _handle_engine_log(task: MovedRemovalTask, text: str) -> None:
         delay=float(parsed["delay"]),
         attempt=int(parsed["attempt"]),
         max_attempts=int(parsed["max_attempts"]),
+        account=account,
     )
 
 
@@ -126,6 +129,58 @@ def _write_audit(task: MovedRemovalTask) -> None:
             continue
 
 
+def _scan_account(
+    task: MovedRemovalTask,
+    account: dict[str, Any],
+    proxy_pool: Any = None,
+) -> None:
+    """在工作线程中读取单个账号并登记待迁移域名；异常收敛为账号状态。"""
+    name = account_name(account)
+    if task.stop_requested():
+        return
+    if not task.begin_account_scan(name):
+        return
+    try:
+        client = gateway.create_removal_client(
+            account,
+            workers=task.workers,
+            interval=task.interval,
+            max_retries=task.max_retries,
+            proxy_pool=proxy_pool,
+            stop_event=task.stop_event,
+        )
+        try:
+            client.set_log_listener(
+                lambda text: _handle_engine_log(task, text, account=name)
+            )
+        except Exception:  # noqa: BLE001 - 监听失败不影响扫描
+            pass
+        zones = client.list_zones()
+    except KeyboardInterrupt:
+        task.request_cancel()
+        task.mark_account_cancelled(name)
+        return
+    except Exception as exc:  # noqa: BLE001 - 单账号失败继续其他账号
+        if task.stop_requested():
+            task.mark_account_cancelled(name)
+        else:
+            task.record_account_error(name, str(exc))
+        return
+    if task.stop_requested():
+        task.mark_account_cancelled(name, zones_total=len(zones))
+        return
+    found = 0
+    for zone in gateway.moved_zones(zones):
+        if task.stop_requested():
+            break
+        if task.add_found_zone(name, zone):
+            found += 1
+    if task.stop_requested():
+        task.mark_account_cancelled(name, zones_total=len(zones))
+        return
+    task.mark_account_scanned(name, found, zones_total=len(zones))
+
+
 def _run_scan(
     task: MovedRemovalTask,
     accounts: list[dict[str, Any]],
@@ -136,43 +191,16 @@ def _run_scan(
         task.finish_scan()
         return
     try:
-        for account in accounts:
-            if task.stop_requested():
-                break
-            name = account_name(account)
-            task.set_current_account(name)
-            try:
-                client = gateway.create_removal_client(
-                    account,
-                    workers=task.workers,
-                    interval=task.interval,
-                    max_retries=task.max_retries,
-                    proxy_pool=proxy_pool,
-                    stop_event=task.stop_event,
-                )
-                try:
-                    client.set_log_listener(lambda text: _handle_engine_log(task, text))
-                except Exception:  # noqa: BLE001 - 监听失败不影响扫描
-                    pass
-                zones = client.list_zones()
-            except KeyboardInterrupt:
-                task.request_cancel()
-                task.finish_scan()
-                return
-            except Exception as exc:  # noqa: BLE001 - 单账号失败继续其他账号
-                if task.stop_requested():
-                    break
-                task.record_account_error(name, str(exc))
-                continue
-            found = 0
-            for zone in gateway.moved_zones(zones):
-                if task.stop_requested():
-                    break
-                if task.add_found_zone(name, zone):
-                    found += 1
-            if task.stop_requested():
-                break
-            task.mark_account_scanned(name, found)
+        scan_workers = max(1, min(task.scan_workers, len(accounts)))
+        with ThreadPoolExecutor(
+            max_workers=scan_workers, thread_name_prefix="zone-removal-scan"
+        ) as executor:
+            futures = [
+                executor.submit(_scan_account, task, account, proxy_pool)
+                for account in accounts
+            ]
+            for future in as_completed(futures):
+                future.result()
     except Exception as exc:  # noqa: BLE001 - 编排异常转为任务级错误
         task.finish_scan(fatal_error=f"扫描账号域名异常: {exc}")
         return
@@ -211,7 +239,11 @@ def _run_deletion(
                     stop_event=task.stop_event,
                 )
                 try:
-                    client.set_log_listener(lambda text: _handle_engine_log(task, text))
+                    client.set_log_listener(
+                        lambda text, acc=name: _handle_engine_log(
+                            task, text, account=acc
+                        )
+                    )
                 except Exception:  # noqa: BLE001 - 监听失败不影响删除
                     pass
             except Exception as exc:  # noqa: BLE001 - 客户端失败阻断该账号删除

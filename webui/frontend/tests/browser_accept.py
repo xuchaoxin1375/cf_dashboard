@@ -5,7 +5,7 @@
 覆盖：默认不选账号/不读取域名、顶栏账号与域名选择器分离并按需读取、加载态（域名选择器/管理页骨架、刷新保留旧数据、批量建域/设代理/预览执行忙态）、侧栏域名二级菜单默认折叠、从侧栏直接建 zone 不加载已有域名、
 记录按总量分档（小 zone 本地、大 zone 服务端分页）、两态排序与工具栏重置、列宽键盘调整/还原/刷新持久化、复选框单元格无省略号、
 搜索、预览真实结果、任务详情、单条编辑、批量内容/删除、侧栏高级工具分区与查找/历史/上传、查找命中详情弹窗（Zone 信息、DNS 记录加载/失败重试、390 无横滚）、
-邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、域名管理批量建 zone 与 NS 结果、域名表排序/列宽与粘性列/布局量测、域名列表勾选与批量复制 NS/导出所选/批量催激活/移除域名（刷新后恢复勾选、二次确认、多域名弹窗列表滚动、并发移除请求与并发槽位/状态展示、进度动画、部分失败重试与行淡出）、跨账号待迁移域名移除（范围选择当前账号/全部账号、扫描中实时发现表格与序号、账号勾选与失败账号提示、勾选/全选、更换范围、390 预览、删除进行中并发槽位与紧凑明细表、状态变化跳过与部分失败重试、取消、刷新恢复与服务重启失效提示）、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
+邮箱转发目标验证/完成 catch-all、Provision/Inspector 仅选已验证目标、域名管理批量建 zone 与 NS 结果、域名表排序/列宽与粘性列/布局量测、域名列表勾选与批量复制 NS/导出所选/批量催激活/移除域名（刷新后恢复勾选、二次确认、多域名弹窗列表滚动、并发移除请求与并发槽位/状态展示、进度动画、部分失败重试与行淡出）、跨账号待迁移域名移除（范围选择当前账号/全部账号、最多 4 个账号并行扫描与并发槽位、账号扫描明细表与待迁移数量、扫描中实时发现表格与序号、扫描/删除进度日志、账号勾选与失败账号提示、勾选/全选、更换范围、390 预览、删除进行中并发槽位与紧凑明细表、状态变化跳过与部分失败重试、取消、刷新恢复与服务重启失效提示）、侧栏默认展开/页脚收起/Rail 悬停与键盘临时展开/Esc/快捷键、
 390 窄屏无横滚与零 pageerror。
 """
 
@@ -1050,6 +1050,20 @@ def main() -> None:
             }
         )
 
+    def moved_account_scan(account: str, status: str = "pending", **patch) -> dict:
+        row = {
+            "account": account,
+            "status": status,
+            "zones_total": 0,
+            "moved_total": 0,
+            "error": "",
+            "started_at": "",
+            "finished_at": "",
+            "elapsed_ms": 0,
+        }
+        row.update(patch)
+        return row
+
     def moved_counts(items: list[dict]) -> dict:
         in_flight = [
             f"{it['account']}/{it['zone']}"
@@ -1097,6 +1111,7 @@ def main() -> None:
             "can_retry": terminal
             and any(it["status"] == "error" and it["retryable"] for it in items),
             "items": items,
+            "account_scans": [dict(row) for row in task["account_scans"]],
             "account_errors": [dict(row) for row in task["account_errors"]],
             "events": [dict(row) for row in task["events"]],
             "error": task["error"],
@@ -1120,6 +1135,18 @@ def main() -> None:
             task["status"] = "awaiting_confirm"
             task["accounts_scanned"] = task["accounts_total"]
             task["current_account"] = ""
+            task["account_scans"] = [
+                moved_account_scan(
+                    f"t{index + 1}",
+                    "done",
+                    zones_total=12,
+                    moved_total=10,
+                    started_at=zb_iso(-1),
+                    finished_at=zb_iso(),
+                    elapsed_ms=400,
+                )
+                for index in range(3)
+            ]
             task["account_errors"] = []
             task["elapsed_ms"] = 1200
             moved_event(task, "success", "扫描完成：发现 30 个待迁移域名，等待确认")
@@ -1132,6 +1159,17 @@ def main() -> None:
             task["status"] = "awaiting_confirm"
             task["accounts_scanned"] = 1
             task["current_account"] = ""
+            task["account_scans"] = [
+                moved_account_scan(
+                    "t1",
+                    "done",
+                    zones_total=5,
+                    moved_total=2,
+                    started_at=zb_iso(-1),
+                    finished_at=zb_iso(),
+                    elapsed_ms=500,
+                )
+            ]
             task["account_errors"] = []
             task["elapsed_ms"] = 900
             moved_event(task, "success", "扫描完成：发现 2 个待迁移域名，等待确认")
@@ -1144,6 +1182,36 @@ def main() -> None:
         task["status"] = "awaiting_confirm"
         task["accounts_scanned"] = 3
         task["current_account"] = ""
+        task["account_scans"] = [
+            moved_account_scan(
+                "t1",
+                "done",
+                zones_total=4,
+                moved_total=2,
+                started_at=zb_iso(-1),
+                finished_at=zb_iso(),
+                elapsed_ms=420,
+            ),
+            moved_account_scan(
+                "t2",
+                "done",
+                zones_total=2,
+                moved_total=1,
+                started_at=zb_iso(-1),
+                finished_at=zb_iso(),
+                elapsed_ms=380,
+            ),
+            moved_account_scan(
+                "t3",
+                "error",
+                zones_total=0,
+                moved_total=0,
+                error="token invalid",
+                started_at=zb_iso(-1),
+                finished_at=zb_iso(),
+                elapsed_ms=160,
+            ),
+        ]
         task["account_errors"] = [{"account": "t3", "error": "token invalid"}]
         task["elapsed_ms"] = 1200
         moved_event(
@@ -1231,16 +1299,25 @@ def main() -> None:
             scenario = moved_state["scenario"]
             moved_state["scenario"] = "normal"
             accounts_total = 1 if scope == "account" else 3
+            account_names = [account] if scope == "account" else ["t1", "t2", "t3"]
             task = {
                 "task_id": task_id,
                 "status": "scanning",
                 "scope": scope,
                 "account": account if scope == "account" else "",
-                "params": {"workers": 4, "interval": 0.5, "max_retries": 5},
+                "params": {
+                    "scan_workers": 4,
+                    "workers": 4,
+                    "interval": 0.5,
+                    "max_retries": 5,
+                },
                 "accounts_total": accounts_total,
                 "accounts_scanned": 0,
                 "current_account": "t1",
                 "items": [],
+                "account_scans": [
+                    moved_account_scan(name) for name in account_names
+                ],
                 "account_errors": [],
                 "events": [],
                 "error": "",
@@ -1276,8 +1353,17 @@ def main() -> None:
                 elif not task["_scan_live"]:
                     task["_scan_live"] = True
                     if task["scope"] == "account":
-                        task["accounts_scanned"] = 1
+                        task["accounts_scanned"] = 0
                         task["current_account"] = "t1"
+                        task["account_scans"] = [
+                            moved_account_scan(
+                                "t1",
+                                "scanning",
+                                moved_total=2,
+                                started_at=zb_iso(),
+                                elapsed_ms=400,
+                            )
+                        ]
                         task["items"] = [
                             moved_item(
                                 0, "t1", "moved-a.example.com", "za1"
@@ -1286,14 +1372,63 @@ def main() -> None:
                                 1, "t1", "flip-a.example.com", "za2"
                             ),
                         ]
+                        moved_event(task, "info", "开始扫描账号 t1", account="t1")
+                        moved_event(
+                            task,
+                            "success",
+                            "发现待迁移域名：moved-a.example.com",
+                            account="t1",
+                            zone_name="moved-a.example.com",
+                        )
                     else:
                         task["accounts_scanned"] = 1
-                        task["current_account"] = "t2"
+                        task["current_account"] = "t3"
+                        task["account_scans"] = [
+                            moved_account_scan(
+                                "t1",
+                                "done",
+                                zones_total=3,
+                                moved_total=1,
+                                started_at=zb_iso(-1),
+                                finished_at=zb_iso(),
+                                elapsed_ms=420,
+                            ),
+                            moved_account_scan(
+                                "t2",
+                                "scanning",
+                                zones_total=0,
+                                moved_total=0,
+                                started_at=zb_iso(),
+                                elapsed_ms=380,
+                            ),
+                            moved_account_scan(
+                                "t3",
+                                "scanning",
+                                zones_total=0,
+                                moved_total=0,
+                                started_at=zb_iso(),
+                                elapsed_ms=200,
+                            ),
+                        ]
                         task["items"] = [
                             moved_item(
                                 0, "t1", "moved-a.example.com", "za1"
                             )
                         ]
+                        for name in ("t1", "t2", "t3"):
+                            moved_event(
+                                task,
+                                "info",
+                                f"开始扫描账号 {name}",
+                                account=name,
+                            )
+                        moved_event(
+                            task,
+                            "success",
+                            "发现待迁移域名：moved-a.example.com",
+                            account="t1",
+                            zone_name="moved-a.example.com",
+                        )
                     task["elapsed_ms"] = 800
                     moved_event(
                         task,
@@ -1383,6 +1518,9 @@ def main() -> None:
                         message="已取消：请求未完成",
                         finished_at=now,
                     )
+            for row in task["account_scans"]:
+                if row["status"] in {"pending", "scanning"}:
+                    row.update(status="cancelled", finished_at=now)
             task["status"] = "cancelled"
             task["finished_at"] = now
             task["current_account"] = ""
@@ -3535,8 +3673,86 @@ def main() -> None:
                 or "已发现 1 个待迁移域名" not in scan_text
                 or "moved-a.example.com" not in scan_text
                 or "按账号实时列出" not in scan_text
+                or "并发 4" not in scan_text
+                or "正在扫描 2/4" not in scan_text
+                or "账号扫描明细" not in scan_text
+                or "扫描进度日志" not in scan_text
             ):
-                raise AssertionError(f"待迁移扫描态展示异常: {scan_text[:400]}")
+                raise AssertionError(f"待迁移扫描态展示异常: {scan_text[:500]}")
+            scan_progress = moved_page.evaluate(
+                """() => {
+                  const table = document.querySelector('.moved-removal-account-table');
+                  const rows = [...(table?.querySelectorAll('tbody tr') ?? [])];
+                  const accounts = Object.fromEntries(
+                    rows.map((row) => [
+                      row.dataset.movedAccountScan,
+                      {
+                        state: row.dataset.movedAccountState,
+                        moved: row.dataset.movedAccountMoved,
+                        text: row.innerText,
+                      },
+                    ])
+                  );
+                  const log = document.querySelector('[data-moved-log="scan"]');
+                  const logRows = [...(log?.querySelectorAll('.scan-event') ?? [])];
+                  const heights = rows.map((row) => row.getBoundingClientRect().height);
+                  const cellOverflow = rows
+                    .flatMap((row) => [...row.querySelectorAll('td')])
+                    .filter((td) => {
+                      const box = td.getBoundingClientRect();
+                      return [...td.querySelectorAll('*')].some((el) => {
+                        const rect = el.getBoundingClientRect();
+                        return (
+                          rect.left < box.left - 1 ||
+                          rect.right > box.right + 1 ||
+                          rect.top < box.top - 1 ||
+                          rect.bottom > box.bottom + 1
+                        );
+                      });
+                    }).length;
+                  const titled = rows.every(
+                    (row) =>
+                      row.querySelector('.moved-removal-account')?.getAttribute('title') &&
+                      row.querySelector('.moved-removal-message')?.getAttribute('title')
+                  );
+                  return {
+                    header: [...(table?.querySelectorAll('thead th') ?? [])].map((th) => th.textContent?.trim()),
+                    serials: rows.map((row) => row.querySelector('.moved-removal-seq')?.textContent?.trim()),
+                    accounts,
+                    slots: [...document.querySelectorAll('[data-moved-scan-slot]')].map((el) => el.dataset.movedScanSlot),
+                    logCount: Number(log?.dataset.movedLogCount ?? 0),
+                    logRows: logRows.length,
+                    logText: log?.innerText ?? '',
+                    logScrollable: log ? log.scrollHeight > log.clientHeight : false,
+                    minHeight: Math.min(...heights),
+                    maxHeight: Math.max(...heights),
+                    cellOverflow,
+                    titled,
+                  };
+                }"""
+            )
+            if (
+                scan_progress["header"]
+                != ["序号", "账号", "状态", "Zone 总数", "待迁移", "说明"]
+                or scan_progress["serials"] != ["1", "2", "3"]
+                or scan_progress["slots"] != ["active", "active", "idle", "idle"]
+                or scan_progress["accounts"]["t1"]["state"] != "done"
+                or scan_progress["accounts"]["t1"]["moved"] != "1"
+                or "已完成" not in scan_progress["accounts"]["t1"]["text"]
+                or scan_progress["accounts"]["t2"]["state"] != "scanning"
+                or scan_progress["accounts"]["t2"]["moved"] != "0"
+                or "正在读取账号 zone 列表" not in scan_progress["accounts"]["t2"]["text"]
+                or scan_progress["accounts"]["t3"]["state"] != "scanning"
+                or scan_progress["logCount"] <= 0
+                or scan_progress["logRows"] != scan_progress["logCount"]
+                or "发现待迁移域名：moved-a.example.com" not in scan_progress["logText"]
+                or "开始扫描账号 t2" not in scan_progress["logText"]
+                or scan_progress["minHeight"] < 16
+                or scan_progress["maxHeight"] > 46
+                or scan_progress["cellOverflow"] != 0
+                or not scan_progress["titled"]
+            ):
+                raise AssertionError(f"扫描并行与账号进度展示异常: {scan_progress}")
             if moved_state["tasks"]["zr-0001"]["scope"] != "all":
                 raise AssertionError("全部账号扫描未以 scope=all 创建任务")
             scan_table = moved_page.evaluate(
@@ -3566,6 +3782,36 @@ def main() -> None:
             moved_page.screenshot(
                 path=os.path.join(shots, "zones_moved_scanning_1440.png")
             )
+            moved_page.set_viewport_size({"width": 390, "height": 900})
+            moved_page.wait_for_timeout(160)
+            scan_mobile = moved_page.evaluate(
+                """() => {
+                  const modal = document.querySelector('.moved-removal-modal').getBoundingClientRect();
+                  const wrap = document.querySelector('.moved-removal-table-wrap-account');
+                  const wrapRect = wrap.getBoundingClientRect();
+                  const log = document.querySelector('[data-moved-log="scan"]');
+                  return {
+                    overflow: document.documentElement.scrollWidth - window.innerWidth,
+                    modalWithin: modal.left >= -1 && modal.right <= window.innerWidth + 1,
+                    wrapWithin: wrapRect.left >= modal.left - 1 && wrapRect.right <= modal.right + 1,
+                    accountTableScrollable: wrap.scrollWidth > wrap.clientWidth,
+                    logWithin: log ? log.getBoundingClientRect().right <= modal.right + 1 : false,
+                  };
+                }"""
+            )
+            if (
+                scan_mobile["overflow"] > 1
+                or not scan_mobile["modalWithin"]
+                or not scan_mobile["wrapWithin"]
+                or not scan_mobile["accountTableScrollable"]
+                or not scan_mobile["logWithin"]
+            ):
+                raise AssertionError(f"390 待迁移扫描态异常: {scan_mobile}")
+            moved_page.screenshot(
+                path=os.path.join(shots, "zones_moved_scanning_390.png")
+            )
+            moved_page.set_viewport_size({"width": 1440, "height": 1000})
+            moved_page.wait_for_timeout(120)
             moved_state["tasks"]["zr-0001"]["_release_scan"] = True
             moved_page.wait_for_selector(
                 '[data-moved-account="t1"]', timeout=10_000
@@ -3690,6 +3936,16 @@ def main() -> None:
                 or "%" in live_text
             ):
                 raise AssertionError(f"待迁移删除进行中展示异常: {live_text}")
+            delete_log = moved_modal.locator('[data-moved-log="delete"]')
+            if delete_log.count() != 1:
+                raise AssertionError("待迁移删除进行中缺少进度日志面板")
+            delete_log_text = delete_log.inner_text()
+            if (
+                "删除进度日志" not in delete_log_text
+                or "已确认移除 3 个域名" not in delete_log_text
+                or int(delete_log.get_attribute("data-moved-log-count") or "0") <= 0
+            ):
+                raise AssertionError(f"待迁移删除进度日志异常: {delete_log_text[:300]}")
             running_table = moved_page.evaluate(
                 """() => {
                   const table = document.querySelector('.moved-removal-table-wrap-progress .moved-removal-table');

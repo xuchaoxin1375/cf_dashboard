@@ -163,6 +163,7 @@ export type ApiMovedRemovalRetryKind =
   | "network_error";
 
 export type ApiMovedRemovalParams = {
+  scan_workers: number;
   workers: number;
   interval: number;
   max_retries: number;
@@ -202,6 +203,24 @@ export type ApiMovedRemovalEvent = {
   message: string;
 };
 
+export type ApiMovedRemovalAccountScanStatus =
+  | "pending"
+  | "scanning"
+  | "done"
+  | "error"
+  | "cancelled";
+
+export type ApiMovedRemovalAccountScan = {
+  account: string;
+  status: ApiMovedRemovalAccountScanStatus;
+  zones_total: number;
+  moved_total: number;
+  error: string;
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+};
+
 export type ApiMovedRemovalAccountError = {
   account: string;
   error: string;
@@ -231,6 +250,7 @@ export type ApiMovedRemovalSnapshot = {
   can_cancel: boolean;
   can_retry: boolean;
   items: ApiMovedRemovalItem[];
+  account_scans: ApiMovedRemovalAccountScan[];
   account_errors: ApiMovedRemovalAccountError[];
   events: ApiMovedRemovalEvent[];
   error: string;

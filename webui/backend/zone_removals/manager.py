@@ -45,11 +45,16 @@ class MovedRemovalManager:
         """创建任务并提交扫描执行；调用方需保证账号列表非空。"""
         with self._lock:
             task_id = f"zr-{next(self._counter):04d}"
+            account_names = [
+                str(account.get("name") or account.get("email") or "unknown")
+                for account in accounts
+            ]
             task = MovedRemovalTask(
                 id=task_id,
                 accounts_total=len(accounts),
                 scope=scope,
                 account=account,
+                account_names=account_names,
             )
             if scope == "account":
                 task.append_event(
