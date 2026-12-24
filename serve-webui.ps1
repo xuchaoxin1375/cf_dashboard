@@ -10,6 +10,9 @@
   安全沿用 start_web_ui.py：默认仅 127.0.0.1；绑 0.0.0.0（-Lan）无口令拒绝启动。
 .PARAMETER Status
   快查：端口空闲还是被谁占（进程 PID + 端口探活 + meta 标注）；后端代码比进程新时提示 -Restart。
+.PARAMETER RequireFresh
+  仅与 -Status 一起使用，供交付/CI 门禁调用：运行中的 WebUI 后端代码晚于进程启动（可能缺少新接口）或 HTTP 未就绪时返回 1；
+  端口空闲或没有 WebUI 服务时返回 3（可跳过）；运行实例正常且为最新代码返回 0。只做只读检查，不重启服务。
 .PARAMETER Restart
   先停本端口服务再起（换 start_web_ui.py / webui/backend 代码后用它生效）。
   外部访问/配置默认保持现状：之前是 -Lan 就继续 0.0.0.0，仅本机就继续 127.0.0.1；
@@ -66,6 +69,9 @@
   .\serve-webui.ps1 -Status
   快查 8600：进程在不在、端口通不通、meta 通不通。
 .EXAMPLE
+  .\serve-webui.ps1 -Status -RequireFresh -Port 8600
+  门禁只读检查：运行实例是否为最新后端；0 最新，1 过期或未就绪，3 未发现 WebUI。
+.EXAMPLE
   .\serve-webui.ps1 -Restart
   重启 8600（配置/绑定/代理保持现状，口令复用旧值或环境变量）。
 .EXAMPLE
@@ -98,7 +104,7 @@
 .INPUTS
   无（交互式端口询问从控制台读取；管道输入按“回车=自动选端口”处理）。
 .OUTPUTS
-  中文状态文本。退出码：0 正常；1 启动失败（5 秒未就绪）；2 参数无效、依赖缺失或前端未构建。
+  中文状态文本。退出码：0 正常；1 启动失败（5 秒未就绪）或 -Status -RequireFresh 发现实例过期/未就绪；2 参数无效、依赖缺失或前端未构建；3 -Status -RequireFresh 未发现 WebUI 服务。
 .NOTES
   要求 PowerShell 5.1+；先在仓库根目录执行 uv sync --locked 准备 .venv 环境。
   约定：参数用单横线；Hidden 进程不保证跨会话存活，每次先 -Status 确认。
@@ -109,7 +115,7 @@
 #>
 
 #Requires -Version 5.1
-param([switch]$Status, [switch]$Restart, [switch]$RestartAll, [switch]$Stop, [switch]$Ports, [switch]$Lan, [switch]$NoLan, [switch]$Logs, [int]$Lines = 50, [int]$Port = 8600, [string]$Config = '', [string]$Bind = '', [string]$Password = '', [switch]$NoPassword, [string]$AuthFile = '', [string[]]$Proxy = @(), [string]$ProxyFile = '', [string]$ProxyMode = '')
+param([switch]$Status, [switch]$Restart, [switch]$RestartAll, [switch]$Stop, [switch]$Ports, [switch]$Lan, [switch]$NoLan, [switch]$Logs, [switch]$RequireFresh, [int]$Lines = 50, [int]$Port = 8600, [string]$Config = '', [string]$Bind = '', [string]$Password = '', [switch]$NoPassword, [string]$AuthFile = '', [string[]]$Proxy = @(), [string]$ProxyFile = '', [string]$ProxyMode = '')
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $scriptBound = $PSBoundParameters
@@ -444,7 +450,13 @@ function Resolve-Conflict([int]$Port) {
 }
 
 function Show-Status([int]$Port) {
-  if (-not (Test-PortBusy $Port)) { echo "端口 $Port：空闲（服务没起）。看全机：.\serve-webui.ps1 -Ports"; return }
+  # 退出码约定（供 -RequireFresh 门禁使用）：0 最新且正常；1 过期或未就绪；3 未发现 WebUI 服务。
+  $script:StatusExit = 0
+  if (-not (Test-PortBusy $Port)) {
+    echo "端口 $Port：空闲（服务没起）。看全机：.\serve-webui.ps1 -Ports"
+    $script:StatusExit = 3
+    return
+  }
   $http = Test-Http200 $Port
   $procs = @(Find-WebUI $Port)
   if ($procs.Count) { $procs | ForEach-Object { echo "进程：PID $($_.ProcessId) [$(Hide-SecretArgs $_.CommandLine)]" } }
@@ -457,7 +469,7 @@ function Show-Status([int]$Port) {
     if ($d.AuthFile -and $d.Password) { echo "口令：运行时参数优先 + 口令文件 $($d.AuthFile)" }
     elseif ($d.AuthFile) { echo "口令：口令文件（哈希）$($d.AuthFile)" }
     elseif ($d.Password) { echo "口令：运行时参数（进程命令行已脱敏）" }
-    if ($stale) { echo $stale }
+    if ($stale) { echo $stale; $script:StatusExit = 1 }
     $m = Get-Meta $Port $tok
     if ($m) {
       $auth = if ($m.requires_auth) { '需口令' } else { '未设口令' }
@@ -473,8 +485,18 @@ function Show-Status([int]$Port) {
       echo "外部访问：仅本机（加 -Lan 重启后分享：.\serve-webui.ps1 -Restart -Lan -Port $Port）"
     }
   }
-  elseif ($http) { echo "端口 $Port：通（200）但不是本 WebUI 服务（可能是别的程序）" }
-  else { echo "端口 $Port：被占用但 HTTP 不通（非 WebUI 服务或刚启动）" }
+  elseif ($procs.Count) {
+    echo "端口 $Port：WebUI 进程存在但 HTTP 未就绪（可能仍在启动或已僵死）。"
+    $script:StatusExit = 1
+  }
+  elseif ($http) {
+    echo "端口 $Port：通（200）但不是本 WebUI 服务（可能是别的程序）"
+    $script:StatusExit = 3
+  }
+  else {
+    echo "端口 $Port：被占用但 HTTP 不通（非 WebUI 服务或刚启动）"
+    $script:StatusExit = 3
+  }
 }
 
 function Get-ServerList {
@@ -542,10 +564,17 @@ if ($Lan -and $NoLan) { echo '-Lan 与 -NoLan 互斥：二选一。'; exit 2 }
 if ($NoPassword -and $Password) { echo '-NoPassword 与 -Password 互斥：二选一。'; exit 2 }
 if ($NoPassword -and $Lan) { echo '-Lan 必须设置口令，不能与 -NoPassword 同时使用。'; exit 2 }
 if ($Bind -and ($Lan -or $NoLan)) { echo '-Bind 与 -Lan/-NoLan 互斥：指定其一即可。'; exit 2 }
+if ($RequireFresh -and -not $Status) { echo '-RequireFresh 仅与 -Status 一起使用。'; exit 2 }
+if ($Status -and ($Port -lt 1 -or $Port -gt 65535)) { echo "端口无效：$Port"; exit 2 }
 if ($Logs) { Show-Logs $Lines; exit 0 }
 if ($Ports) { Show-Servers; exit 0 }
 if ($RestartAll) { Restart-AllServers; exit 0 }
-if ($Status) { Show-Status $Port; exit 0 }
+if ($Status) {
+  $script:StatusExit = 0
+  Show-Status $Port
+  if ($RequireFresh) { exit $script:StatusExit }
+  exit 0
+}
 if ($Stop) { Stop-WebUI $Port; exit 0 }
 if ($Restart) {
   $cur = Get-ServerDetail $Port

@@ -81,9 +81,11 @@ $env:CF_WEB_PASSWORD = '<初始口令>'
 ## 验证
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/verify.ps1 -SkipVisual   # 单测、编译、lint、构建、API 冒烟
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/verify.ps1 -SkipVisual   # 单测（自动发现）、编译、lint、构建、API 冒烟、常驻实例门禁
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/verify.ps1               # 追加 Playwright 浏览器验收
 ```
+
+`tools/verify.ps1` 的 `live-service` 步骤只读检查本机运行中的 WebUI（默认 8600）：后端过期、未就绪或运行实例 OpenAPI 与当前代码不一致会直接失败；没有运行实例时跳过。后端或接口改动后交付前还必须确保实际服务已重启并验证用户入口，详见 [webui/DEPLOY.md](webui/DEPLOY.md#验证与测试)。
 
 单独跑后端契约测试：
 

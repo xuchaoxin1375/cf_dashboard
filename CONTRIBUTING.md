@@ -32,6 +32,8 @@ powershell -File tools/verify.ps1
 
 无法运行 Playwright 浏览器验收时，至少运行 `powershell -File tools/verify.ps1 -SkipVisual`，并在说明中注明未执行的项。项目代理协作入口与改动约束见 [AGENTS.md](AGENTS.md)。
 
+`tools/verify.ps1` 会自动收集 `tests/test_*.py`，并在 `api-smoke` 后执行 `live-service`：只读检查本机常驻 WebUI 的后端是否晚于源码、OpenAPI 路由是否与当前代码一致、SPA 首页是否正常。发现运行中的旧实例时该步骤失败，未发现运行实例时记为 `SKIP`。默认检查 8600，可用 `-LivePort` 指定端口；接口或构建变更后不要只看隔离测试通过，详见 [webui/DEPLOY.md](webui/DEPLOY.md#验证与测试) 与 [webui/DEPLOY.md](webui/DEPLOY.md#常见问题)。
+
 ## 提交约定
 
 - 提交信息使用 `type: 摘要`，常用类型：`fix`、`feat`、`refactor`、`docs`、`test`、`chore`。
