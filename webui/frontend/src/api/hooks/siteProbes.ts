@@ -1,0 +1,236 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type {
+  ApiSiteProbeBulkDeleteResponse,
+  ApiSiteProbeBulkResponse,
+  ApiSiteProbeBulkStatusResponse,
+  ApiSiteProbeDeleteResponse,
+  ApiSiteProbeHistoryResponse,
+  ApiSiteProbeOverview,
+  ApiSiteProbeRun,
+  ApiSiteProbeRunCreate,
+  ApiSiteProbeSettings,
+  ApiSiteProbeSettingsUpdate,
+  ApiSiteProbeSite,
+} from "../../types";
+import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut } from "../client";
+
+export const SITE_PROBES_KEY = ["site-probes"] as const;
+
+export function siteProbeRunKey(runId: string) {
+  return ["site-probe-run", runId] as const;
+}
+
+export function siteProbeHistoryKey(siteId: number) {
+  return ["site-probe-history", siteId] as const;
+}
+
+export function isSiteProbeRunActive(status: string | undefined): boolean {
+  return status === "running" || status === "cancelling";
+}
+
+export function isSiteProbeRunTerminal(status: string | undefined): boolean {
+  return status === "done" || status === "cancelled" || status === "failed";
+}
+
+export function useSiteProbes() {
+  return useQuery({
+    queryKey: SITE_PROBES_KEY,
+    queryFn: async ({ signal }): Promise<ApiSiteProbeOverview> =>
+      apiGet<ApiSiteProbeOverview>("/api/v1/site-probes/sites", { signal }),
+    refetchInterval: (query) =>
+      query.state.data?.active_run ? 2_000 : false,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    staleTime: 500,
+  });
+}
+
+export function useSiteProbeRun(runId: string | null) {
+  return useQuery({
+    queryKey: runId ? siteProbeRunKey(runId) : ["site-probe-run", "idle"],
+    queryFn: async ({ signal }): Promise<ApiSiteProbeRun> => {
+      if (!runId) throw new Error("缺少轮次标识");
+      return apiGet<ApiSiteProbeRun>(
+        `/api/v1/site-probes/runs/${encodeURIComponent(runId)}`,
+        { signal },
+      );
+    },
+    enabled: Boolean(runId),
+    retry: (failureCount, error) => {
+      if (error instanceof ApiError && error.status === 404) return false;
+      return failureCount < 1;
+    },
+    refetchInterval: (query) => {
+      const error = query.state.error;
+      if (error instanceof ApiError && error.status === 404) return false;
+      return isSiteProbeRunActive(query.state.data?.status) ? 1_000 : false;
+    },
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    staleTime: 300,
+  });
+}
+
+export function useSiteProbeHistory(siteId: number | null) {
+  return useQuery({
+    queryKey: siteId !== null ? siteProbeHistoryKey(siteId) : ["site-probe-history", "none"],
+    queryFn: async ({ signal }): Promise<ApiSiteProbeHistoryResponse> => {
+      if (siteId === null) throw new Error("缺少站点标识");
+      return apiGet<ApiSiteProbeHistoryResponse>(
+        `/api/v1/site-probes/sites/${encodeURIComponent(String(siteId))}/history?limit=50`,
+        { signal },
+      );
+    },
+    enabled: siteId !== null,
+    retry: (failureCount, error) => {
+      if (error instanceof ApiError && error.status === 404) return false;
+      return failureCount < 1;
+    },
+    staleTime: 2_000,
+  });
+}
+
+export function useAddSiteProbe() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: {
+      host: string;
+      note: string;
+    }): Promise<ApiSiteProbeSite> =>
+      apiPost<ApiSiteProbeSite>("/api/v1/site-probes/sites", payload),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+    },
+  });
+}
+
+export function useBulkAddSiteProbes() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (content: string): Promise<ApiSiteProbeBulkResponse> =>
+      apiPost<ApiSiteProbeBulkResponse>(
+        "/api/v1/site-probes/sites/bulk",
+        { content },
+        { timeoutMs: 30_000 },
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+    },
+  });
+}
+
+export function useUpdateSiteProbe() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: {
+      siteId: number;
+      note?: string;
+      enabled?: boolean;
+    }): Promise<ApiSiteProbeSite> => {
+      const { siteId, ...patch } = payload;
+      return apiPatch<ApiSiteProbeSite>(
+        `/api/v1/site-probes/sites/${encodeURIComponent(String(siteId))}`,
+        patch,
+      );
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+    },
+  });
+}
+
+export function useBulkSiteProbeStatus() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: {
+      site_ids: number[];
+      enabled: boolean;
+    }): Promise<ApiSiteProbeBulkStatusResponse> =>
+      apiPost<ApiSiteProbeBulkStatusResponse>(
+        "/api/v1/site-probes/sites/bulk-status",
+        payload,
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+    },
+  });
+}
+
+export function useBulkDeleteSiteProbes() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (
+      siteIds: number[],
+    ): Promise<ApiSiteProbeBulkDeleteResponse> =>
+      apiPost<ApiSiteProbeBulkDeleteResponse>(
+        "/api/v1/site-probes/sites/bulk-delete",
+        { site_ids: siteIds },
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+      void queryClient.invalidateQueries({
+        queryKey: ["site-probe-history"],
+      });
+    },
+  });
+}
+
+export function useDeleteSiteProbe() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (siteId: number): Promise<ApiSiteProbeDeleteResponse> =>
+      apiDelete<ApiSiteProbeDeleteResponse>(
+        `/api/v1/site-probes/sites/${encodeURIComponent(String(siteId))}`,
+      ),
+    onSuccess: (_data, siteId) => {
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+      queryClient.removeQueries({ queryKey: siteProbeHistoryKey(siteId) });
+    },
+  });
+}
+
+export function useStartSiteProbeRun() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (
+      payload: ApiSiteProbeRunCreate = {},
+    ): Promise<ApiSiteProbeRun> =>
+      apiPost<ApiSiteProbeRun>("/api/v1/site-probes/runs", payload, {
+        timeoutMs: 30_000,
+      }),
+    onSuccess: (data) => {
+      queryClient.setQueryData(siteProbeRunKey(data.run_id), data);
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+    },
+  });
+}
+
+export function useCancelSiteProbeRun() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (runId: string): Promise<ApiSiteProbeRun> =>
+      apiPost<ApiSiteProbeRun>(
+        `/api/v1/site-probes/runs/${encodeURIComponent(runId)}/cancel`,
+      ),
+    onSuccess: (data) => {
+      queryClient.setQueryData(siteProbeRunKey(data.run_id), data);
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+    },
+  });
+}
+
+export function useUpdateSiteProbeSettings() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (
+      payload: ApiSiteProbeSettingsUpdate,
+    ): Promise<ApiSiteProbeSettings> =>
+      apiPut<ApiSiteProbeSettings>(
+        "/api/v1/site-probes/settings",
+        payload,
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+    },
+  });
+}

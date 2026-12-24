@@ -1,0 +1,136 @@
+# -*- coding: utf-8 -*-
+"""网站拨测路由：鉴权、请求模型、response_model 与响应映射。
+
+领域逻辑在 webui/backend/site_probes/，契约见 webui/API_CONTRACT.md。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends
+
+from .. import deps
+from ..auth import require_auth
+from ..site_probes.contracts import (
+    BulkDeleteRequest,
+    BulkDeleteResponse,
+    BulkStatusRequest,
+    BulkStatusResponse,
+    RunCreateRequest,
+    RunSnapshot,
+    SiteBulkRequest,
+    SiteBulkResponse,
+    SiteCreateRequest,
+    SiteDeleteResponse,
+    SiteHistoryResponse,
+    SiteListResponse,
+    SiteProbeSettingsUpdate,
+    SiteProbeSettingsView,
+    SiteUpdateRequest,
+    SiteView,
+)
+
+router = APIRouter(dependencies=[Depends(require_auth)])
+
+
+@router.get("/api/v1/site-probes/sites", response_model=SiteListResponse)
+def list_site_probe_sites() -> dict[str, Any]:
+    return deps.get_site_probe_manager().list_overview()
+
+
+@router.post("/api/v1/site-probes/sites", response_model=SiteView)
+def add_site_probe_site(payload: SiteCreateRequest) -> dict[str, Any]:
+    return deps.get_site_probe_manager().add_site(payload.host, payload.note)
+
+
+@router.post("/api/v1/site-probes/sites/bulk", response_model=SiteBulkResponse)
+def bulk_add_site_probe_sites(payload: SiteBulkRequest) -> dict[str, Any]:
+    return deps.get_site_probe_manager().bulk_add(payload.content)
+
+
+@router.post(
+    "/api/v1/site-probes/sites/bulk-status", response_model=BulkStatusResponse
+)
+def bulk_update_site_probe_status(
+    payload: BulkStatusRequest,
+) -> dict[str, Any]:
+    return deps.get_site_probe_manager().bulk_set_status(
+        payload.site_ids, payload.enabled
+    )
+
+
+@router.post(
+    "/api/v1/site-probes/sites/bulk-delete", response_model=BulkDeleteResponse
+)
+def bulk_delete_site_probe_sites(payload: BulkDeleteRequest) -> dict[str, Any]:
+    return deps.get_site_probe_manager().bulk_delete(payload.site_ids)
+
+
+@router.patch("/api/v1/site-probes/sites/{site_id}", response_model=SiteView)
+def update_site_probe_site(
+    site_id: int, payload: SiteUpdateRequest
+) -> dict[str, Any]:
+    return deps.get_site_probe_manager().update_site(
+        site_id, note=payload.note, enabled=payload.enabled
+    )
+
+
+@router.delete(
+    "/api/v1/site-probes/sites/{site_id}", response_model=SiteDeleteResponse
+)
+def delete_site_probe_site(site_id: int) -> dict[str, Any]:
+    return deps.get_site_probe_manager().delete_site(site_id)
+
+
+@router.get(
+    "/api/v1/site-probes/sites/{site_id}/history",
+    response_model=SiteHistoryResponse,
+)
+def get_site_probe_history(
+    site_id: int, limit: int = 50
+) -> dict[str, Any]:
+    return deps.get_site_probe_manager().history(site_id, limit)
+
+
+@router.post("/api/v1/site-probes/runs", response_model=RunSnapshot)
+def start_site_probe_run(
+    payload: RunCreateRequest | None = None,
+) -> dict[str, Any]:
+    request = payload or RunCreateRequest()
+    return deps.get_site_probe_manager().start_run(
+        scope=request.scope, site_ids=request.site_ids, trigger="manual"
+    )
+
+
+@router.get("/api/v1/site-probes/runs/{run_id}", response_model=RunSnapshot)
+def get_site_probe_run(run_id: str) -> dict[str, Any]:
+    return deps.get_site_probe_manager().get_run(run_id)
+
+
+@router.post(
+    "/api/v1/site-probes/runs/{run_id}/cancel", response_model=RunSnapshot
+)
+def cancel_site_probe_run(run_id: str) -> dict[str, Any]:
+    return deps.get_site_probe_manager().cancel_run(run_id)
+
+
+@router.get(
+    "/api/v1/site-probes/settings", response_model=SiteProbeSettingsView
+)
+def get_site_probe_settings() -> dict[str, Any]:
+    return deps.get_site_probe_manager().get_settings_view()
+
+
+@router.put(
+    "/api/v1/site-probes/settings", response_model=SiteProbeSettingsView
+)
+def update_site_probe_settings(
+    payload: SiteProbeSettingsUpdate,
+) -> dict[str, Any]:
+    return deps.get_site_probe_manager().update_settings(
+        schedule_enabled=payload.schedule_enabled,
+        schedule_interval_minutes=payload.schedule_interval_minutes,
+        egress_mode=payload.egress_mode,
+        doh_provider=payload.doh_provider,
+    )

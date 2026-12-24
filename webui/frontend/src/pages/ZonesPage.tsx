@@ -10,6 +10,7 @@ import {
   Globe2,
   Loader2,
   Plus,
+  Radar,
   RefreshCw,
   RotateCcw,
   Search,
@@ -18,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ZONE_DIRECTORY_KEY,
@@ -35,6 +37,7 @@ import type {
   DirectoryZone,
   Zone,
 } from "../types";
+import AddToProbesDialog from "../components/AddToProbesDialog";
 import MovedRemovalDialog from "../components/MovedRemovalDialog";
 import RemoveZonesDialog from "../components/RemoveZonesDialog";
 import type { RemoveZoneTarget } from "../components/RemoveZonesDialog";
@@ -374,6 +377,7 @@ export default function ZonesPage({
   onNotify: (message: string) => void;
 }) {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const accountsQuery = useAccounts();
   const directoryQuery = useZoneDirectory();
   const syncQuery = useZoneDirectorySync();
@@ -400,6 +404,9 @@ export default function ZonesPage({
   );
   const [movedDialogOpen, setMovedDialogOpen] = useState(() =>
     Boolean(readStoredMovedRemovalId()),
+  );
+  const [probeDialogHosts, setProbeDialogHosts] = useState<string[] | null>(
+    null,
   );
   const [exiting, setExiting] = useState<Set<string>>(() => new Set());
   const activationAbortRef = useRef<AbortController | null>(null);
@@ -1642,6 +1649,21 @@ export default function ZonesPage({
           <button
             type="button"
             className="button ghost"
+            onClick={() =>
+              setProbeDialogHosts(
+                Array.from(new Set(selectedZones.map((zone) => zone.name))),
+              )
+            }
+            disabled={batchBusy}
+            data-add-to-probes
+            title="将所选域名加入独立网站拨测清单（不立即拨测）"
+          >
+            <Radar size={15} aria-hidden="true" />
+            加入拨测
+          </button>
+          <button
+            type="button"
+            className="button ghost"
             onClick={() => void runBatchActivation()}
             disabled={batchBusy || activationTargets.length === 0}
             aria-busy={batchBusy || undefined}
@@ -1706,6 +1728,18 @@ export default function ZonesPage({
           accounts={accounts.map((item) => item.name)}
           onClose={() => setMovedDialogOpen(false)}
           onZonesChanged={handleMovedZonesChanged}
+          onNotify={onNotify}
+        />
+      )}
+
+      {probeDialogHosts && (
+        <AddToProbesDialog
+          hosts={probeDialogHosts}
+          onClose={() => setProbeDialogHosts(null)}
+          onOpenProbes={() => {
+            setProbeDialogHosts(null);
+            navigate("/probes");
+          }}
           onNotify={onNotify}
         />
       )}

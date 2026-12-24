@@ -1,0 +1,230 @@
+# -*- coding: utf-8 -*-
+"""拨测轮次内存状态机：逐项进度、计数、取消与终态快照。
+
+线程安全地维护待测、执行中、完成与取消项；执行器只通过本类的方法更新状态。
+轮次快照严格按 webui/API_CONTRACT.md 输出，不包含代理地址或响应正文。
+"""
+
+from __future__ import annotations
+
+import time
+from datetime import datetime, timezone
+from threading import Event, RLock
+from typing import Any
+
+from .contracts import (
+    ACTIVE_RUN_STATUSES,
+    TERMINAL_RUN_STATUSES,
+    VERDICTS,
+    ProbeResultView,
+    RunScope,
+    RunStatus,
+    Trigger,
+)
+from .egress import EgressSnapshot
+
+MAX_RUN_ERROR_CHARS = 500
+
+
+def utc_now_ms() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+class ProbeRun:
+    """一次拨测轮次的可轮询状态。"""
+
+    def __init__(
+        self,
+        *,
+        run_id: str,
+        targets: list[dict[str, Any]],
+        trigger: Trigger,
+        scope: RunScope,
+        egress: EgressSnapshot,
+        doh_provider: str,
+        started_at: str = "",
+    ) -> None:
+        self.run_id = run_id
+        self.trigger: Trigger = trigger
+        self.scope: RunScope = scope
+        self.egress = egress
+        self.doh_provider = doh_provider
+        self.status: RunStatus = "running"
+        self.started_at = started_at or utc_now_ms()
+        self.finished_at = ""
+        self.error = ""
+        self.items: list[dict[str, Any]] = [
+            {
+                "site_id": int(target["id"]),
+                "host": str(target["host"]),
+                "status": "pending",
+                "verdict": "",
+                "result": None,
+            }
+            for target in targets
+        ]
+        self._stop_event = Event()
+        self._lock = RLock()
+        self._started_mono = time.monotonic()
+        self._elapsed_ms = 0
+
+    @property
+    def stop_event(self) -> Event:
+        return self._stop_event
+
+    @property
+    def total(self) -> int:
+        return len(self.items)
+
+    def is_active(self) -> bool:
+        with self._lock:
+            return self.status in ACTIVE_RUN_STATUSES
+
+    def is_terminal(self) -> bool:
+        with self._lock:
+            return self.status in TERMINAL_RUN_STATUSES
+
+    def stop_requested(self) -> bool:
+        return self._stop_event.is_set()
+
+    def targets(self) -> list[tuple[int, int, str]]:
+        """返回 (索引, site_id, host) 列表，供执行器调度。"""
+        return [
+            (index, int(item["site_id"]), str(item["host"]))
+            for index, item in enumerate(self.items)
+        ]
+
+    def mark_running(self, index: int) -> bool:
+        with self._lock:
+            if self._stop_event.is_set() or self.status != "running":
+                return False
+            if index < 0 or index >= len(self.items):
+                return False
+            item = self.items[index]
+            if item["status"] != "pending":
+                return False
+            item["status"] = "running"
+            return True
+
+    def mark_done(self, index: int, result: ProbeResultView) -> bool:
+        """记录完成结果；已请求取消或状态变化时丢弃结果并返回 False。"""
+        with self._lock:
+            if self._stop_event.is_set() or self.status != "running":
+                return False
+            if index < 0 or index >= len(self.items):
+                return False
+            item = self.items[index]
+            if item["status"] != "running":
+                return False
+            item["status"] = "done"
+            item["verdict"] = result.verdict
+            item["result"] = result.model_dump()
+            return True
+
+    def request_cancel(self) -> bool:
+        """请求取消；终态返回 False，取消中重复调用保持幂等返回 True。"""
+        with self._lock:
+            if self.status in TERMINAL_RUN_STATUSES:
+                return False
+            if self.status == "cancelling":
+                return True
+            if self.status == "running":
+                self.status = "cancelling"
+                self._stop_event.set()
+                return True
+            return False
+
+    def _elapsed_unlocked(self) -> int:
+        if self.finished_at:
+            return max(0, int(self._elapsed_ms))
+        return max(0, int((time.monotonic() - self._started_mono) * 1000))
+
+    def finish(self, fatal_error: str = "") -> dict[str, Any]:
+        """收敛终态并返回快照；重复调用保持幂等。"""
+        with self._lock:
+            if self.status in TERMINAL_RUN_STATUSES:
+                return self.snapshot()
+            self._elapsed_ms = self._elapsed_unlocked()
+            self.finished_at = utc_now_ms()
+            if fatal_error:
+                self.status = "failed"
+                self.error = str(fatal_error).strip()[:MAX_RUN_ERROR_CHARS]
+            elif self._stop_event.is_set() or self.status == "cancelling":
+                self.status = "cancelled"
+                self.error = ""
+            else:
+                self.status = "done"
+                self.error = ""
+            for item in self.items:
+                if item["status"] in {"pending", "running"}:
+                    item["status"] = "cancelled"
+                    item["verdict"] = ""
+                    item["result"] = None
+            return self.snapshot()
+
+    def mark_storage_failed(self, error: str) -> dict[str, Any]:
+        """写库失败时把轮次记为 failed 并保留错误，不伪造历史。"""
+        with self._lock:
+            if not self.finished_at:
+                self._elapsed_ms = self._elapsed_unlocked()
+                self.finished_at = utc_now_ms()
+            self.status = "failed"
+            self.error = (
+                str(error).strip() or "写入轮次历史失败"
+            )[:MAX_RUN_ERROR_CHARS]
+            return self.snapshot()
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            counts = {verdict: 0 for verdict in VERDICTS}
+            processed = 0
+            current_hosts: list[str] = []
+            items: list[dict[str, Any]] = []
+            for item in self.items:
+                status = str(item["status"])
+                result = item.get("result")
+                verdict = str(item.get("verdict") or "")
+                if status == "done" and isinstance(result, dict):
+                    processed += 1
+                    result_verdict = str(result.get("verdict") or verdict)
+                    if result_verdict in counts:
+                        counts[result_verdict] += 1
+                    verdict = result_verdict
+                elif status == "running":
+                    current_hosts.append(str(item["host"]))
+                items.append(
+                    {
+                        "site_id": int(item["site_id"]),
+                        "host": str(item["host"]),
+                        "status": status,
+                        "verdict": verdict if status == "done" else "",
+                        "result": result if status == "done" else None,
+                    }
+                )
+            elapsed_ms = self._elapsed_unlocked()
+            return {
+                "run_id": self.run_id,
+                "trigger": self.trigger,
+                "status": self.status,
+                "scope": self.scope,
+                "egress_mode": self.egress.mode,
+                "doh_provider": self.doh_provider,
+                "total": len(self.items),
+                "processed": processed,
+                "counts": counts,
+                "current_hosts": current_hosts,
+                "items": items,
+                "started_at": self.started_at,
+                "finished_at": self.finished_at,
+                "elapsed_ms": elapsed_ms,
+                "error": self.error,
+                "can_cancel": self.status == "running",
+            }
+
+    def done_results(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [
+                item["result"]
+                for item in self.items
+                if item["status"] == "done" and isinstance(item.get("result"), dict)
+            ]

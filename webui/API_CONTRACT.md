@@ -1,10 +1,10 @@
 ## WebUI 后端 API 契约
 
-本文件定义 WebUI 后端的通用接口约定，以及跨账号域名目录与同步、批量建域(zone batch)与待迁移域名跨账号移除任务的完整契约。既有接口的字段以当前实现、领域 Pydantic 模型与契约测试为准；所有 JSON 响应均在 FastAPI 路由上声明 `response_model`，完整结构可从 OpenAPI 查看。
+本文件定义 WebUI 后端的通用接口约定，以及跨账号域名目录与同步、批量建域(zone batch)、待迁移域名跨账号移除任务与网站拨测的完整契约。既有接口的字段以当前实现、领域 Pydantic 模型与契约测试为准；所有 JSON 响应均在 FastAPI 路由上声明 `response_model`，完整结构可从 OpenAPI 查看。
 
 ### 适用范围与原则
 
-- **契约先行**：新增或修改接口先更新本文档与契约测试，再改实现；请求与响应使用靠近领域的 Pydantic 模型，FastAPI 路由声明 `response_model`，让 OpenAPI 与本文档一致。领域模型放在 `services/records.py`、`services/proxy.py`、`services/find.py`、`services/email_routing.py`、`zone_directory/contracts.py`、`jobs/contracts.py`、`zone_batches/contracts.py` 或对应路由模块中。
+- **契约先行**：新增或修改接口先更新本文档与契约测试，再改实现；请求与响应使用靠近领域的 Pydantic 模型，FastAPI 路由声明 `response_model`，让 OpenAPI 与本文档一致。领域模型放在 `services/records.py`、`services/proxy.py`、`services/find.py`、`services/email_routing.py`、`zone_directory/contracts.py`、`jobs/contracts.py`、`zone_batches/contracts.py`、`site_probes/contracts.py` 或对应路由模块中。
 - **领域与适配边界**：引擎能力在 `cf_engine/` 包内按领域实现并导出；后端只经 `engine_adapter` 或领域网关访问，路由只做鉴权、校验与响应映射，不直接导入 `cf_engine`、拼装引擎对象或访问私有方法。
 - **统一接口前缀**：所有接口统一挂在 `/api/v1`。破坏性变更直接更新契约、契约测试与前端调用。
 - **变更同步**：行为变更先更新契约、契约测试与前端路径检查，再改实现。
@@ -942,6 +942,150 @@ flowchart LR
 | `502` | 账号配置或引擎初始化错误说明 | 读取账号配置失败或引擎无法加载 |
 | `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
 
+### 网站拨测接口
+
+统一前缀 `/api/v1/site-probes`，设计背景与判定模型见 [SITE_PROBE_DESIGN.md](SITE_PROBE_DESIGN.md)。除特殊说明外，成功统一返回 `200`；时间字段为 UTC ISO 字符串（毫秒精度带 `+00:00` 偏移）；未发生的时间点为空字符串 `""`。所有响应不包含代理地址、代理凭据与目标站点响应正文。
+
+#### 枚举与公共结构
+
+- `verdict`：`ok`、`suspected_suspended`、`dns_error`、`web_unreachable`、`probe_error`。
+- `trigger`：`manual`、`scheduled`。
+- `run status`：`running`、`cancelling`、`done`、`cancelled`、`failed`。
+- `scope`：`all`、`selected`。
+- `egress_mode`：`direct`、`proxy`。
+- `doh_provider`：`cloudflare`、`google`。
+- `dns.status`：`ok`、`no_records`、`nxdomain`、`servfail`、`refused`、`error`、`unavailable`。
+- `http.error_kind`：`""`、`timeout`、`tls`、`connection`、`proxy`、`redirect`、`request`。
+
+`ReasonView`：`code: string`、`message: string`，用于中文原因与提示，`code` 稳定供前端判断。
+
+`SignatureHit`：`code`（`parking_host` 或 `parking_keyword`）、`label`（命中的停放域名或关键词）、`source`（`url` 或 `body`）。
+
+`DnsView`：`status`、`rcode`、`a: string[]`、`aaaa: string[]`、`cname: string[]`、`provider`（实际使用的 DoH 主/备解析器）、`fallback_used: boolean`、`elapsed_ms: integer`、`error: string`。
+
+`HttpStageView`：`skipped: boolean`、`reachable: boolean`、`protocol: "" | "http" | "https"`、`status_code: integer | null`、`final_url: string`、`elapsed_ms: integer`、`error_kind`、`error: string`、`signatures: SignatureHit[]`。
+
+`ProbeResultView`：`site_id`、`host`、`run_id`、`trigger`、`egress_mode`、`checked_at`、`verdict`、`reasons: ReasonView[]`、`dns: DnsView`、`robots: HttpStageView`、`home: HttpStageView`、`signatures: SignatureHit[]`（各阶段特征去重汇总）。
+
+`SiteView`：`id: integer`、`host: string`、`note: string`、`enabled: boolean`、`created_at`、`updated_at`、`latest_result: ProbeResultView | null`、`consecutive_failures: integer`（最近一次结果向前连续非 `ok` 次数）、`first_failure_at: string`（连续非 `ok` 的起点时间，无异常为空字符串）。
+
+`VerdictCounts`：`ok`、`suspected_suspended`、`dns_error`、`web_unreachable`、`probe_error` 五个非负整数。
+
+`SiteOverviewCounts`：`total`、`enabled`、`disabled`、`untested`（无结果站点数）、`verdicts: VerdictCounts`（按各站点最新结果计数）。
+
+`RunItemView`：`site_id`、`host`、`status`（`pending`、`running`、`done`、`cancelled`）、`verdict`（无结果为 `""`）、`result: ProbeResultView | null`。
+
+`RunSnapshot`：`run_id`、`trigger`、`status`、`scope`、`egress_mode`、`doh_provider`、`total`、`processed`（`done` 项数量）、`counts: VerdictCounts`、`current_hosts: string[]`（当前 `running` 项主机名）、`items: RunItemView[]`、`started_at`、`finished_at`、`elapsed_ms`、`error`、`can_cancel: boolean`。
+
+`RunSummary`：与 `RunSnapshot` 同名但不含 `items`、`current_hosts`、`processed`、`can_cancel`。
+
+`ProxyAvailability`：`enabled: boolean`（出口代理总开关）、`active: boolean`（总开关开启且存在启用条目）、`enabled_count: integer`、`total: integer`、`mode: string`；不包含代理地址与凭据。
+
+`SiteProbeSettingsView`：`schedule_enabled: boolean`、`schedule_interval_minutes: integer`、`egress_mode`、`doh_provider`、`updated_at`、`next_run_at`（关闭时为空字符串）、`proxy: ProxyAvailability`。
+
+#### 站点清单与最新结果
+
+`GET /api/v1/site-probes/sites`
+
+响应 `200` 为 `SiteListResponse`：`items: SiteView[]`（按站点 `id` 升序）、`counts: SiteOverviewCounts`、`active_run: RunSnapshot | null`（有活动轮次时返回实时快照）、`latest_run: RunSummary | null`（SQLite 中最近一次终态轮次）、`settings: SiteProbeSettingsView`。站点清单一次返回全部站点，前端本地筛选、排序与分页。
+
+错误：`401` 鉴权错误；读取存储失败返回 `502`。
+
+#### 添加单个站点
+
+`POST /api/v1/site-probes/sites`
+
+请求体 `SiteCreateRequest`：
+
+| 字段 | 类型 | 必填 | 默认 | 约束与说明 |
+| --- | --- | --- | --- | --- |
+| `host` | string | 是 | — | 域名、主机名或 `http(s)://` URL；提取主机名并规范化为小写、去末尾点、IDN 转 punycode，拒绝路径以外无法表示的显式非 80/443 端口、凭据与非 HTTP(S) 协议 |
+| `note` | string | 否 | `""` | 备注，去首尾空白后最多 200 字符 |
+
+响应 `200` 为新增的 `SiteView`（`latest_result=null`、`consecutive_failures=0`）。已存在主机名返回 `409`；规范化失败返回 `400`。
+
+#### 批量导入站点
+
+`POST /api/v1/site-probes/sites/bulk`
+
+请求体 `SiteBulkRequest`：`content: string`，支持每行一个主机的纯文本、粘贴内容或带可选表头的逗号分隔 CSV（表头可含 `host`/`domain`/`site`/`url`/`域名`/`主机名`）。`content` 的 UTF-8 字节数不得超过 2 MB，非空条目最多 2000 条；空内容返回 `400`。同批次重复主机与清单中已存在主机都计入 `existing`，不覆盖已有备注与启用状态；无效条目计入 `invalid` 并在 `invalid_items` 返回 `index`（1 起数据序号）、`raw`（截断展示）与 `reason`。
+
+响应 `200` 为 `SiteBulkResponse`：`added: integer`、`existing: integer`、`invalid: integer`、`invalid_items: InvalidSiteItem[]`。
+
+错误：`400` 内容为空、超过 2 MB 或超过 2000 条；`401`；`422` 请求体结构非法；`502` 存储失败。
+
+#### 修改站点
+
+`PATCH /api/v1/site-probes/sites/{site_id}`
+
+请求体 `SiteUpdateRequest`：`note?: string`（最多 200 字符）、`enabled?: boolean`；至少提供一个字段，否则 `400`。响应 `200` 为更新后的 `SiteView`。站点不存在返回 `404`。
+
+#### 批量启用或暂停
+
+`POST /api/v1/site-probes/sites/bulk-status`
+
+请求体：`site_ids: integer[]`、`enabled: boolean`。`site_ids` 去重后须为 1 至 2000 个正整数；不存在的 id 忽略。响应 `200` 为 `{"updated": integer, "enabled": boolean}`。
+
+#### 移除站点
+
+`DELETE /api/v1/site-probes/sites/{site_id}`
+
+删除站点及其全部历史结果（运行记录保留）。响应 `200` 为 `{"deleted": true}`；站点不存在返回 `404`。
+
+`POST /api/v1/site-probes/sites/bulk-delete`
+
+请求体：`site_ids: integer[]`，约束同批量状态；删除所选站点及其全部历史结果。响应 `200` 为 `{"deleted": integer}`。
+
+#### 启动拨测轮次
+
+`POST /api/v1/site-probes/runs`
+
+请求体 `RunCreateRequest`：
+
+| 字段 | 类型 | 必填 | 默认 | 约束与说明 |
+| --- | --- | --- | --- | --- |
+| `scope` | string | 否 | `all` | `all` 拨测全部启用站点；`selected` 只拨测 `site_ids` 中启用的站点 |
+| `site_ids` | integer[] | 否 | `[]` | `scope=selected` 时必填；包含不存在 id 返回 `400`，禁用站点被跳过 |
+
+语义：同一时间仅允许一个活动轮次（`running`/`cancelling`），已有活动轮次返回 `409`。创建时冻结出口模式、已启用代理 URL 列表与 DoH 主解析器；`egress_mode=proxy` 时要求当前出口代理总开关开启且存在启用条目，否则返回 `400` 并提示先启用出口代理，不回退直连。没有可拨测站点返回 `400`。响应 `200` 为 `RunSnapshot`，通常为 `running`。轮次执行期间每轮最多 4 个站点并发；终态时一次性把运行记录与逐站结果写入 SQLite、清理 30 天前历史并写 `kind=site_probe_run` 的审计；内存保留最近 20 个终态快照。写库失败时轮次记为 `failed` 并保留错误，不写入历史。
+
+错误：`400` 没有可拨测站点、所选站点非法或无可用代理；`401`；`409` 已有活动轮次；`422` 结构非法。
+
+#### 查询与取消轮次
+
+`GET /api/v1/site-probes/runs/{run_id}`
+
+返回内存中的轮次快照 `RunSnapshot`（活动轮次可轮询，建议间隔 `1000ms`，终态停止）；不存在的 `run_id` 或服务重启后的旧轮次返回 `404`。
+
+`POST /api/v1/site-probes/runs/{run_id}/cancel`
+
+请求取消活动轮次。`running` 转为 `cancelling` 并返回快照；`cancelling` 重复调用保持幂等并返回当前快照；已完成、已取消、失败或不存在于内存的轮次返回 `409`；不存在的 `run_id` 返回 `404`。已完成站点的结果保留，未完成站点记为 `cancelled` 且不写结果；终态为 `cancelled` 时同样写库、清理历史与审计。
+
+#### 站点历史
+
+`GET /api/v1/site-probes/sites/{site_id}/history?limit=50`
+
+`limit` 默认 50、最大 200（超出范围按边界收敛）。响应 `200` 为 `SiteHistoryResponse`：`site_id`、`host`、`limit`、`items: ProbeResultView[]`（按 `checked_at` 倒序，最新在前），数据来自 SQLite，含关联轮次的 `trigger` 与 `egress_mode`。站点不存在返回 `404`。
+
+#### 读取与保存设置
+
+`GET /api/v1/site-probes/settings`
+
+响应 `200` 为 `SiteProbeSettingsView`。默认值：`schedule_enabled=false`、`schedule_interval_minutes=60`、`egress_mode=direct`、`doh_provider=cloudflare`。`next_run_at`：定时关闭为空字符串；开启后若从未有定时轮次或已超过间隔，为当前时间（立即到期）；否则为上次定时轮次开始时间加间隔。
+
+`PUT /api/v1/site-probes/settings`
+
+请求体 `SiteProbeSettingsUpdate`（全部必填）：
+
+| 字段 | 类型 | 约束与说明 |
+| --- | --- | --- |
+| `schedule_enabled` | boolean | 定时拨测开关，默认关闭 |
+| `schedule_interval_minutes` | integer | 范围 5 至 1440 分钟，默认 60 |
+| `egress_mode` | string | `direct` 或 `proxy`；`proxy` 需要当前出口代理可用，否则返回 `400` |
+| `doh_provider` | string | DoH 主解析器 `cloudflare` 或 `google`；另一个作为备用 |
+
+响应 `200` 为保存后的 `SiteProbeSettingsView`，并重算下一次定时时间。间隔越界返回 `400`；代理不可用返回 `400`；枚举或结构非法返回 `422`；`401` 鉴权错误。
+
 ### 契约测试要求
 
 - 请求校验覆盖空账号、空域名、超过 50 个、未知账号、参数边界(含 `workers=1/20`、`interval=0/60`、`max_retries=0/10`)与越界值、类型错误 `422` 字符串 `detail`。
@@ -952,3 +1096,4 @@ flowchart LR
 - 域名删除接口覆盖：空账号/空域名返回 `400`、zone 不存在返回 `404`、删除成功调用引擎并写审计且只从目录快照移除已删除项、并发删除共享一次账号 zone 列表读取、上游异常返回 `502`、请求携带 `zone_id` 与解析结果不一致返回 `409`；前端覆盖二次确认弹窗、最多 4 并发请求与并发槽位/进行中/等待/已移除/失败展示（不显示百分比数值）、部分失败重试、成功行移除与一项完成后并发槽位减少。
 - 待迁移域名移除任务覆盖：无账号返回 `400`、账号配置读取失败返回 `502`、`scope=account` 只扫描指定账号及空账号/未知账号/非法范围校验、扫描只收集 `moved` 且绕过目录快照缓存、扫描中 `items` 实时追加与 `account_scans` 账号状态/`zones_total`/`moved_total` 实时更新、账号间扫描并发上限与并行完成顺序、扫描中事件日志包含开始/发现/完成/失败、账号扫描失败不阻塞其他账号、全部账号失败为 `failed`；确认目标空/非法/重复/状态冲突校验；删除前复核状态变化与 zone 不存在记 `skipped`、账号最新列表读取失败不删除；失败分类、可重试失败仅重试一次并再次复核、不可重试失败不被重试；扫描/等待确认/删除中取消与重复取消；缓存失效与 `batch_delete` 审计；任务保留淘汰与重启 `404`；快照不变量；前端路径检查与浏览器验收拦截接口覆盖范围选择（当前账号/全部账号）、扫描中并行槽位/账号扫描明细表/进度日志与实时发现列表、按账号勾选确认、删除进行中、跳过/部分失败重试、刷新恢复、更换范围与 390 无横滚。
 - 跨账号域名目录覆盖：无快照与 `needs_sync`、新鲜/过期判定、账号与条目排序、计数与 `revision`、配置对账与指纹变化丢弃快照、SQLite 持久化与重启恢复、写库失败不推翻内存成功；同步触发 `stale_only` 跳过新鲜账号且无候选不创建运行、手动强制刷新、未知账号与空账号 `400`、配置失败 `502`、活动运行幂等单飞、`idle` 快照形状；并发上限 4、稳定排队顺序、账号内串行分页、引擎重试日志映射、取消与重复取消、终态 `done`/`partial`/`failed`/`cancelled` 与全部快照不变量；失败保留旧快照、写入 `last_error`/`last_attempt_at`、按失败账号列表重试；单账号读取与目录同步共享单飞锁、删除精确移除、批量建域/待迁移移除/任务收敛失效、记录写入不影响目录；目录 CSV 列与 BOM、过滤、覆盖/缺失/过期响应头、无快照 `409`、文件名时间戳与单账号 CSV `zone_id` 列正确；前端路径检查与浏览器拦截验收覆盖同步面板、缓存展示、增量刷新、分页选择、CSV 导出、跨账号选择器与跨账号删除并发槽位与失败重试。
+- 网站拨测覆盖：主机名/URL 规范化与拒绝非法输入、文本与 CSV 批量解析及 2000 条/2MB 上限、DoH 主备切换与 RCODE/A/AAAA/CNAME 解析、完整判定矩阵（NXDOMAIN/无记录/解析错误、robots.txt 任一 HTTP 响应可达与 HTTPS→HTTP 回退、首页超时与 5xx 不判失败、停放域名/关键词仅标疑似且不存正文）、直连与代理出口（无可用代理拒绝保存与启动、代理错误归探测失败、冻结代理快照、响应/历史/审计不泄露代理凭据）、单活动轮次互斥与取消、终态一次性落库与 30 天清理、写库失败转 failed 不伪造历史、内存保留最近 20 个终态快照与重启后 `404`、连续非 ok 计数与首次异常时间、删除站点连带删除历史、定时调度（默认关闭、间隔 5–1440、无历史立即到期、活动轮次跳过顺延、无启用站点不创建空轮次、代理不可用时跳过而非直连）、设置与历史持久化、前端路径检查与浏览器拦截验收（空态/添加/批量导入/筛选排序/列宽与卡片/运行中取消/刷新恢复/轮次失效提示/历史/设置代理不可用提示/域名页加入拨测联动）。

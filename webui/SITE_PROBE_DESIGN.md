@@ -1,0 +1,213 @@
+## 网站拨测与健康检查设计
+
+本文定义网站拨测板块的设计正本：独立站点清单、DNS 与 HTTP 探测、健康判定、定时调度、出口代理与数据存储。接口字段与错误模型在实现时同步到 [API_CONTRACT.md](API_CONTRACT.md)；后端模块职责与依赖方向见 [BACKEND.md](BACKEND.md)；架构与产品取舍记录在 [DECISIONS.md](DECISIONS.md)。
+
+**状态**：已实现。后端领域包 `webui/backend/site_probes/`、路由、SQLite 表、应用生命周期内的定时线程、前端 `/probes` 页面与域名管理页“加入拨测”联动均已落地；契约测试、后端单测与浏览器拦截验收覆盖本文规则。Linux 启动与 systemd 守护示例见 [DEPLOY.md](DEPLOY.md)，未在 Linux 实机验证。
+
+### 目标与边界
+
+网站拨测板块用于对一批独立维护的网站域名做手动或定时拨测，重点回答三个问题：
+
+- 域名解析是否正常，是否出现疑似停止解析的特征；
+- Web 服务是否可达，以响应更快的 `robots.txt` 作为主要探活入口；
+- 首页的实际状态与耗时；WordPress 与 PHP 站首页可能较慢，首页只作参考，不因慢判失败。
+
+**已确认的设计选择**：
+
+- **拨测对象**：独立站点清单，与 Cloudflare 账号和域名目录解耦；支持单个添加、批量粘贴与 **CSV**(Comma-Separated Values, 逗号分隔值) 导入；域名管理页勾选域名后可一次性加入拨测清单，不建立持续同步。
+- **检查项**：**DNS**(Domain Name System, 域名系统) 解析、`robots.txt` 与首页。DNS 解析是判断“解析正常/疑似停止解析”的主判据；`robots.txt` 有任何 **HTTP**(Hypertext Transfer Protocol, 超文本传输协议) 响应即视为 Web 可达；首页只记录状态码、耗时与错误，不参与失败判定。
+- **触发与存储**：手动批量拨测与定时自动拨测；站点清单、设置、轮次与结果历史保存到 SQLite；运行中的轮次快照驻内存。
+- **部署形态**：整个 WebUI 部署到能正常访问目标网站的服务器，拨测从该服务实例的网络出口发起。
+- **出口代理**：拨测设置可选 `direct`（直连）或 `proxy`（复用现有出口代理配置），与 Cloudflare **API**(Application Programming Interface, 应用程序接口) 共用同一套进程内代理配置，不另建代理列表。
+- **DNS 查询视角**：通过 **DoH**(DNS over HTTPS, 基于 HTTPS 的 DNS 查询) JSON 接口查询 A/AAAA 记录，并跟随拨测出口（直连或代理），不受本机系统 DNS 影响。
+- **停止解析判定**：以 DNS 解析结果为主，结合基础停放或投诉特征给出疑似标记；命中特征只作为疑似原因，不作为确定结论。
+
+**非目标**：
+
+- 不提供独立远程拨测节点、多地域探针或节点管理；将整个 WebUI 部署到目标服务器即可。
+- 不做邮件、Webhook 或即时消息告警通知；首期在页面查看结果与历史。
+- 不做页面内容篡改监控、搜索引擎优化或性能评分、趋势图表。
+- 不修改 Cloudflare zone 或 DNS 记录，不自动同步 Cloudflare 域名目录。
+- 不新增运行时第三方依赖，不修改 `cf_engine/` 与 Cloudflare API 调用链。
+- 不持久化运行中的轮次快照；服务重启后当前轮次失效，已收敛并落库的历史与设置保留。
+
+### 术语与对象模型
+
+- **站点**：拨测清单中的一项，以规范化的主机名为主标识（小写、去除末尾点、保留子域，`www.example.com` 与 `example.com` 视为两个站点）；从 **URL**(Uniform Resource Locator, 统一资源定位符) 粘贴时提取主机名，不支持非标准端口与路径。
+- **拨测轮次**：一次手动或定时的批量拨测，有唯一 `run_id`；同一时间最多一个活动轮次。轮次创建时冻结范围、出口模式、代理列表与 DoH 解析器。
+- **单站结果**：轮次内对一个站点的探测记录，包含 DNS 阶段、`robots.txt` 阶段、首页阶段、结论与原因。
+- **结论**：`ok`（正常）、`suspected_suspended`（疑似停止解析）、`dns_error`（解析异常）、`web_unreachable`（无法访问）、`probe_error`（探测失败，探测端或出口问题）。
+- **出口模式**：`direct` 直连或 `proxy` 走现有出口代理；同一站点内的 DoH、`robots.txt` 与首页请求使用同一个出口与代理。
+- **停放与投诉特征**：用于识别停放页或投诉页的最终 URL 与响应正文特征，统一维护在领域常量中。
+
+### 总体架构
+
+下图展示拨测板块的模块关系与请求方向：
+
+```mermaid
+flowchart LR
+    UI["网站拨测页<br>手动触发与轮询"] --> MGR["SiteProbeManager<br>单活动轮次"]
+    SCHED["定时调度线程<br>到期触发"] --> MGR
+    MGR --> RUNNER["拨测执行器<br>4 并发 + 单站检查"]
+    RUNNER --> EGR["出口网关<br>直连或冻结代理"]
+    EGR --> NET["DoH 服务与<br>目标站点"]
+    MGR --> STORE["SiteProbeStore<br>站点 / 设置 / 历史"]
+    STORE --> DB[("SQLite cf_web.db<br>site_probe_* 表")]
+```
+
+页面的手动拨测经 FastAPI 路由进入 `SiteProbeManager`，定时调度由调度线程直接触发管理器；管理器保证同一时间只有一个活动轮次。`runner` 按并发逐个站点调用检查器，轮次收敛后由 `store` 统一写入 SQLite。域名管理页的“加入拨测清单”直接调用站点批量添加接口，不进入轮次执行链。
+
+### 拨测流程与判定模型
+
+单个站点的探测顺序与判定如下：
+
+- 使用 DoH 主解析器查询 A 与 AAAA 记录；主解析器请求失败（网络错误、超时、非 200 响应或 JSON 无法解析）时切换备用解析器一次；两者均失败记为探测端错误，不再请求站点。
+- DoH 拿到有效 DNS 响应后判断解析结果：`NOERROR` 且有 A 或 AAAA 为解析正常；`NXDOMAIN` 或 `NOERROR` 但无有效 A/AAAA 为疑似停止解析；`SERVFAIL`、`REFUSED` 与其他错误响应为解析异常。解析失败时跳过 `robots.txt` 与首页探测。
+- 解析正常时请求 `https://<host>/robots.txt`；若连接失败或 **TLS**(Transport Layer Security, 传输层安全) 握手失败（未收到任何 HTTP 响应），再用 `http://<host>/robots.txt` 尝试一次。任何 HTTP 响应（含 3xx、4xx、5xx）都视为 Web 可达，记录实际协议、状态码、最终 URL 与耗时。
+- `robots.txt` 判定 Web 可达后请求首页 `https://<host>/`，连接或 TLS 失败时回退 `http://<host>/` 一次；记录状态码、最终 URL、耗时与错误。`robots.txt` 不可达时跳过首页，首页记为未探测。
+- 对 `robots.txt` 与首页的最终 URL 主机与响应正文前 64KB 做停放或投诉特征匹配；只保存命中特征代码与来源，不保存响应正文。
+- 按判定表得出站点结论与原因列表；连续失败计数与首次异常时间由结果历史计算。
+
+判定规则按下表自上而下匹配，先命中先定：
+
+| 结论 | 命中条件 | 说明 |
+| --- | --- | --- |
+| `probe_error` | 主备 DoH 均不可达；或走代理时代理连接失败；或探测端网络错误 | 不计入网站异常，原因注明探测端或出口失败 |
+| `suspected_suspended` | DNS 返回 `NXDOMAIN`，或 `NOERROR` 但无有效 A/AAAA；或 DNS 正常但 `robots.txt` 或首页命中停放或投诉特征 | 后一种情况单独在原因中注明特征来源 |
+| `dns_error` | DNS 返回 `SERVFAIL`、`REFUSED` 或其他错误响应 | 解析异常，不直接等同于被投诉 |
+| `web_unreachable` | DNS 正常且未命中停放特征，但 `robots.txt` 在 HTTPS 与 HTTP 回退后均无 HTTP 响应 | 连接失败、超时或 TLS 错误 |
+| `ok` | 其余情况：DNS 正常、`robots.txt` 有 HTTP 响应、未命中停放或投诉特征 | 首页慢、超时、5xx 或 `robots.txt` 5xx 只作附加提示，不改变结论 |
+
+探测端错误（`probe_error`）优先于站点结论：走代理时代理不可用不能被误读为网站失效；DoH 服务本身不可达也不能被误读为域名停止解析。
+
+**停放与投诉特征**（基础清单，集中维护、可按需增补）：
+
+- 最终 URL 主机命中常见停放或出售服务域名，例如 `sedoparking.com`、`parkingcrew.net`、`bodis.com`、`above.com`、`dan.com` 等。
+- 响应正文前 64KB 命中不区分大小写的短语：`domain is parked`、`domain parking`、`domain is for sale`、`domain has expired`、`domain suspended`、`account suspended`、`clientHold`、`serverHold`、`域名已过期`、`域名已停用`、`域名已停止解析` 等。
+- 关键词命中存在误报可能，因此只给出“疑似”提示并记录命中来源；DNS 解析结果仍是主判据。
+
+**HTTP 请求约束**：
+
+- 禁用系统环境变量代理（`trust_env = False`）；直连模式不经过任何代理，代理模式显式使用冻结的代理列表。
+- 开启 HTTPS 证书校验；证书或 TLS 错误记录为 TLS 错误，并允许 HTTP 回退继续判断 Web 是否可达。
+- 跟随重定向最多 5 跳并记录最终 URL；固定使用非浏览器 **UA**(User-Agent, 用户代理)；单次请求不重试（DoH 主备切换除外）。
+- 超时：`robots.txt` 连接 5 秒、读取 8 秒；首页连接 10 秒、读取 15 秒。每轮最多 4 个站点并发，单站内按 DNS、`robots.txt`、首页顺序执行。
+- DoH 查询 A 与 AAAA 记录，记录实际使用的解析器、RCODE、地址列表与 CNAME 链；默认主解析器为 Cloudflare，备用为 Google，可通过设置切换主解析器。
+
+**结果摘要字段**：
+
+- DNS 阶段：状态（正常、无记录、`NXDOMAIN`、`SERVFAIL`、`REFUSED`、不可用）、A/AAAA 地址、CNAME 链、**RCODE**(Response Code, DNS 响应码)、实际解析器、耗时。
+- `robots.txt` 阶段：是否可达、协议、状态码、最终 URL、耗时、错误分类、特征命中。
+- 首页阶段：状态码、协议、最终 URL、耗时、错误或超时标记、特征命中、是否跳过。
+- 结论与原因：`verdict`、原因代码与中文说明、特征命中列表、连续失败次数与首次异常时间。
+
+### 轮次、定时调度与取消失败边界
+
+- **单活动轮次**：手动触发遇到活动轮次返回 `409`；定时到期遇到活动轮次跳过本次并把下一次触发时间顺延一个间隔。
+- **定时设置**：默认关闭，间隔默认 60 分钟（可设 5 至 1440 分钟）；开启后若从未有定时轮次或距上次定时轮次已超过间隔，立即触发一轮，之后按间隔执行；没有启用站点时不创建空轮次。
+- **轮次状态**：`running` 执行中；`cancelling` 已请求取消；终态为 `done`（全部站点处理完成）、`cancelled`（已取消）或 `failed`（轮次级致命错误，例如写库失败）。站点级异常不会中断轮次，均写入该站点的 `probe_error` 结论。
+- **轮次快照**：活动轮次驻内存并对外发布进度计数、当前处理站点与逐项状态；内存保留最近 20 个终态快照，服务重启后终态快照返回 `404`，页面改为读取 SQLite 中的最新结果与历史。
+- **取消**：取消事件在执行阶段之间检查；已完成站点的结果保留，未完成站点不写结果；已开始的单次 HTTP 请求尽力中断，不强杀线程。
+- **落库时机**：终态时把运行记录与逐站结果一次性写入 SQLite，同时清理过期历史并写入审计记录（触发方式、站点数、结论计数、出口模式，不含响应内容与代理地址）；写库失败时轮次记为 `failed` 并保留错误，不伪造历史。
+- **运行参数冻结**：每轮创建时冻结出口模式、已启用代理 URL 列表与 DoH 主解析器；拨测设置或代理配置在运行中变化只影响下一轮。
+- **失败分类**：DoH 请求失败与域名解析失败分开；代理连接失败与目标站点不可达分开；存储失败只影响轮次历史落库，不影响 Web 服务与已有历史。
+
+### 出口代理与 DoH
+
+- 拨测设置 `egress_mode` 取 `direct` 或 `proxy`，DoH 请求与 HTTP 探测共用该出口。
+- 选择 `proxy` 时使用现有出口代理配置（[services/proxy.py](backend/services/proxy.py) 与 `deps.get_proxy_config()`）：仅在总开关开启且存在启用的代理条目时可用；保存设置时校验，启动轮次时再次校验，不满足时返回业务错误并提示先启用出口代理，不静默回退直连。
+- 轮次开始时复制已启用代理 URL 列表，按站点轮询分配；同一站点的 DoH 与 HTTP 请求共用同一代理。代理连接错误归为 `probe_error` 并记录“代理连接失败”，不归因站点。
+- 代理 URL 与凭据不进入拨测结果、导出、日志或审计；结果只记录出口模式。
+- DoH 查询地址可配置主解析器：Cloudflare（`https://cloudflare-dns.com/dns-query`，`Accept: application/dns-json`）或 Google（`https://dns.google/resolve`）；另一个作为备用。DoH 返回有效 JSON（含 `NXDOMAIN`、`SERVFAIL`）时不切换备用；只有请求层失败才切换。
+
+### 数据模型与保留策略
+
+`cf_web.db` 新增以下表，由 `db.init_db` 以 `CREATE TABLE IF NOT EXISTS` 增量创建，不破坏现有表与数据：
+
+| 表 | 列与用途 |
+| --- | --- |
+| `site_probe_sites` | `id` 自增主键、`host` 唯一规范化主机名、`note` 备注、`enabled` 启用标记、`created_at`、`updated_at` |
+| `site_probe_runs` | `id` 不透明轮次标识、`trigger`（`manual` / `scheduled`）、`status`（终态）、`scope`、`egress_mode`、`doh_provider`、`total`、`counts_json`、`started_at`、`finished_at`、`elapsed_ms`、`error` |
+| `site_probe_results` | `id` 自增主键、`run_id`、`site_id`、`host`（拨测时主机名）、`checked_at`、`verdict`、`reasons_json`、`dns_json`、`robots_json`、`home_json`；索引 `(site_id, checked_at DESC)` 与 `(run_id)` |
+| `site_probe_settings` | 单行设置：`schedule_enabled`、`schedule_interval_minutes`、`egress_mode`、`doh_provider`、`updated_at` |
+
+- **历史保留**：结果与运行记录保留最近 30 天，轮次收敛后清理过期行；时间取 UTC ISO 字符串。
+- **站点删除**：删除站点时同时删除该站点的历史结果，界面二次确认；运行记录保留当时的结论计数快照。
+- **最新结果**：站点列表从结果表按 `(site_id, checked_at DESC)` 取最近一条，并向前累计连续非 `ok` 次数与首次异常时间。
+- **设置默认值**：`schedule_enabled=false`、`schedule_interval_minutes=60`、`egress_mode=direct`、`doh_provider=cloudflare`。
+- **规模边界**：站点列表接口一次返回全部站点与最新结果，前端本地筛选、排序与分页（默认每页 50 条）；站点规模若超过 500 再评估切换后端分页。批量导入单次最多 2000 条、请求内容最多 2 MB。
+
+### 接口契约
+
+统一前缀 `/api/v1/site-probes`，沿用鉴权、统一错误结构与 `response_model` 约定；完整字段、枚举与错误码以 [API_CONTRACT.md](API_CONTRACT.md) 的“网站拨测接口”为准：
+
+- `GET /api/v1/site-probes/sites`：站点清单与最新结果摘要、结论汇总计数、连续失败信息、活动轮次快照（如有）、最近轮次摘要、设置与出口代理可用状态。
+- `POST /api/v1/site-probes/sites`：添加单个站点（`host`、可选 `note`）；无效返回 `400`，重复返回 `409`。
+- `POST /api/v1/site-probes/sites/bulk`：批量添加，请求体为文本或 CSV 内容；返回 `added`、`existing`、`invalid` 计数与无效条目明细，已存在条目不覆盖备注与启用状态。
+- `PATCH /api/v1/site-probes/sites/{site_id}`：修改备注或启用状态。
+- `POST /api/v1/site-probes/sites/bulk-status`：批量启用或暂停所选站点（`site_ids`、`enabled`）。
+- `POST /api/v1/site-probes/sites/bulk-delete`：批量移除所选站点及其历史结果（`site_ids`）；单条移除走 `DELETE /api/v1/site-probes/sites/{site_id}`。
+- `POST /api/v1/site-probes/runs`：手动启动轮次（`scope` 为 `all` 或 `selected`，`selected` 需带 `site_ids`）；全部与所选均只包含启用站点，没有可拨测站点返回 `400`，已有活动轮次返回 `409`；返回运行快照。
+- `GET /api/v1/site-probes/runs/{run_id}`：轮次快照（进度计数、当前站点、逐项状态与结果）；活动轮次按固定间隔轮询，终态后停止。
+- `POST /api/v1/site-probes/runs/{run_id}/cancel`：取消活动轮次；非活动轮次返回 `409`。
+- `GET /api/v1/site-probes/sites/{site_id}/history`：站点历史结果（`limit` 默认 50、上限 200，最新在前），数据来自 SQLite。
+- `GET /api/v1/site-probes/settings`：读取定时开关、间隔、出口模式、DoH 主解析器、当前出口代理是否可用与下一次定时时间。
+- `PUT /api/v1/site-probes/settings`：保存设置；间隔范围校验、`proxy` 模式代理可用性校验；保存后重算下一次定时时间。
+
+导出最新结果 CSV 由前端基于当前筛选后的站点列表生成，文件名包含来源与时间戳（`site_probe_results_<timestamp>.csv`），不新增导出接口。契约测试与前端路径检查已同步更新。
+
+### 前端页面与联动
+
+- **入口与路由**：独立页面路由 `/probes`，侧栏主导航在域名入口之后新增“网站拨测”；页面按路由懒加载，接口类型与 hooks 沿用 `webui/frontend/src/types/api.ts`、`webui/frontend/src/api/hooks/` 现有组织。
+- **参考实现与复用**：动手实现前读取项目设计规范与 `admin-console-design`、`frontend-design` 对应 skill，以 [ZonesPage.tsx](frontend/src/pages/ZonesPage.tsx) 的工具栏、批量操作栏、表格协议与列宽持久化，以及 [MovedRemovalDialog.tsx](frontend/src/components/MovedRemovalDialog.tsx) 的进度与阶段展示作为参考模板；复用 `records-table` 表格协议、`ColumnResize`、共享按钮与弹窗焦点管理，不另写近似表格或一次性单元格样式。
+- **摘要与设置区**：展示站点总数、启用数、未拨测数、各结论计数、最近轮次摘要、当前出口模式与代理可用提示、定时拨测状态与间隔；提供“立即拨测”与“拨测设置”弹窗。
+- **运行中进度**：遵循 [TASK_PROGRESS_DESIGN.md](TASK_PROGRESS_DESIGN.md) 的真实进度与紧凑展示规则，展示已完成计数、各结论计数、当前处理站点与取消按钮；不显示虚构百分比；页面刷新后通过站点列表接口返回的活动轮次快照恢复；活动轮次失效（`404`）时保留最后快照并提示重新拨测。
+- **站点表格**：列包含勾选、站点（主机名与备注）、结论与原因摘要、DNS 解析结果、`robots.txt` 状态与耗时、首页状态与耗时、连续异常与最近拨测时间、操作；支持搜索、结论筛选、仅看异常、排序、列宽持久化与 1023px 以下卡片视图；勾选在本地分页间保留，批量操作提供立即拨测所选、启用或暂停、移出清单。
+- **站点管理弹窗**：添加单个站点；批量导入支持粘贴文本与 `.txt`/`.csv` 文件，展示新增、已存在与无效条目统计；编辑备注；移除站点二次确认并说明同时删除该站点历史。
+- **历史弹窗**：按站点展示最近结果表格（检查时间、触发方式、出口、DNS、`robots.txt`、首页、结论与原因），包含加载、空态与错误重试。
+- **页面对比**：首页慢不显示为失败色或失败结论；首页超时或 5xx 作为附加提示；“疑似停止解析”与“解析异常”“探测失败”使用不同状态表达，避免把探测端问题显示为网站故障。
+- **域名管理页联动**：在现有域名批量操作栏增加“加入拨测”操作，点击后弹窗确认所选域名数量，确认后调用批量添加接口并反馈新增、已存在与无效统计，提供“打开网站拨测”入口；不改变现有域名表格的删除、催激活与导出行为。跨账号与当前账号范围均可用，取所选 zone 的域名作为主机名。窄屏下按既有工具栏收纳规则处理，不挤压主要操作。
+
+### 后端模块落点
+
+新增独立领域包 `webui/backend/site_probes/`，不依赖 FastAPI 类型，也不导入 `cf_engine`：
+
+- `contracts.py`：请求与响应 Pydantic 模型、结论与状态枚举、设置边界与默认值、特征常量。
+- `normalize.py`：主机名规范化、URL 提取主机名、文本与 CSV 批量解析、去重与无效条目分类。
+- `checker.py`：单站探测流程（DoH 查询、`robots.txt`、首页、特征匹配与判定）；注入 HTTP 会话、时钟与解析器配置，便于单元测试覆盖判定矩阵。
+- `egress.py`：出口参数构造与轮次快照冻结（直连或从现有代理配置读取已启用 URL），不保存代理凭据到结果。
+- `store.py`：调用 `db.py` 读写函数，组装站点列表、最新结果、连续失败、历史、设置与轮次落库清理。
+- `task.py`、`runner.py`、`manager.py`：轮次状态、并发执行与取消、单活动轮次互斥、终态快照保留与调度协作；沿用现有任务领域包的分层方式。
+- `scheduler.py`：后台定时线程，按间隔检查到期条件，可注入时钟并在测试中禁用真实线程。
+
+配套改动：
+
+- `routers/site_probes.py`：薄路由，鉴权、请求模型、`response_model` 与领域异常映射。
+- `db.py`：新增 `site_probe_*` 表定义、增量建表与读写、清理函数。
+- `deps.py`：增加拨测管理器与存储单例及重置入口，配置路径切换时重置。
+- `app.py`：注册路由，并通过应用生命周期启停定时调度线程。
+- 前端：新增 `SiteProbesPage`、拨测相关 hooks、类型、样式与弹窗；`AppRoutes.tsx`、`Sidebar.tsx` 接线；`ZonesPage.tsx` 增加联动操作。
+- 不新增 Python 或前端运行时依赖：HTTP 使用现有 `requests`，CSV 解析使用标准库，存储使用现有 `sqlite3`。
+
+### 失败、回滚与部署边界
+
+- **回滚**：所有改动集中在新增领域包、新增路由、新增 SQLite 表、新页面与域名页一个新增操作；不修改现有 API 字段与现有表结构。出现问题时移除路由注册、侧栏入口与联动按钮即可恢复原功能，SQLite 新表保留不影响旧版本。
+- **并发与状态一致性**：轮次执行与 DB 写入只经管理器；共享快照更新持锁；设置保存与调度器读取通过管理器同步下一次触发时间。
+- **定时线程异常**：捕获单次 tick 异常并记录日志，线程继续存活，不影响 Web 服务；进程关闭时正常停止线程。
+- **安全与隐私**：站点清单、结果与设置保存在配置同目录的 `cf_web.db`，不进入仓库；代理凭据只在进程内存中保存，不落入结果、日志、导出或审计；响应正文不落库。
+- **部署**：WebUI 整体部署到可访问目标网站的服务器；目标服务器为 Linux，`start_web_ui.py` 可直接运行，实现时在部署文档补充 Linux 启动与守护说明；Windows 继续使用既有服务脚本。对外监听必须口令的既有约束不变，建议配合内网访问、SSH 隧道或反向代理，不在本设计扩展公网暴露。
+- **已知边界**：不判断具体注册商投诉状态，也不做 WHOIS 或 ASN/IP 归属分析；停放关键词命中仅为疑似提示；非标准端口与路径站点不支持；定时拨测依赖进程持续运行。
+
+### 验证计划
+
+- 后端单元测试：主机名与 URL 规范化、批量导入解析与去重、DoH 响应解析与主备切换、完整判定矩阵（含停放特征、首页超时不判失败、`robots.txt` 5xx 仍可达、DNS 失败跳过 HTTP、HTTPS 回退 HTTP）、直连与代理出口（无可用代理拒绝、代理错误归探测失败、不泄露代理地址）、轮次互斥、取消、终态落库与过期清理、重启后设置与历史恢复、定时调度到期与跳过规则、API 契约错误码与响应模型。
+- 契约与路径检查：更新前端源码路径与后端 OpenAPI 路由一致性检查；既有数据库迁移回归。
+- 前端浏览器验收：Playwright 拦截 `/api/v1` 提供固定响应，覆盖空态、添加与批量导入、筛选排序、运行中进度与取消、历史弹窗、设置弹窗（含代理不可用提示）、窄屏卡片、域名管理页“加入拨测”联动、刷新恢复与轮次失效提示。
+- 真实实例验证：运行 `tools/verify.ps1`；后端或前端改动后重启本机常驻 WebUI 并只读检查新页面、接口与健康状态；自动化测试不访问真实站点与真实 Cloudflare 写入，外网拨测仅在明确授权后用少量测试站点验证。
+
+### 已确认的补充决策
+
+- 域名管理页“加入拨测”联动首期只做“加入清单”，不提供“加入并立即拨测”选项。
+- 目标部署服务器为 Linux，部署文档补充对应的启动与守护说明。
+- 首期不做邮件或 Webhook 告警通知。
+- 默认值保持：定时拨测默认关闭、间隔 60 分钟、历史保留 30 天、每轮 4 个站点并发。

@@ -1747,6 +1747,661 @@ def main() -> None:
             body="\ufeff" + buf.getvalue(),
         )
 
+    # ---- 网站拨测 mock：内存状态覆盖 CRUD、轮次、取消、失效与定时设置 ----
+    site_probe_verdicts = (
+        "ok",
+        "suspected_suspended",
+        "dns_error",
+        "web_unreachable",
+        "probe_error",
+    )
+    site_probe_state = {
+        "seq": 0,
+        "items": [],
+        "settings": {
+            "schedule_enabled": False,
+            "schedule_interval_minutes": 60,
+            "egress_mode": "direct",
+            "doh_provider": "cloudflare",
+            "updated_at": "2026-12-24T00:00:00.000+00:00",
+        },
+        "runs": {},
+        "active_run_id": None,
+        "latest_run": None,
+        "run_seq": 0,
+        "run_scenario": "normal",
+        "run_polls": 0,
+        "stale_runs": set(),
+        "histories": {},
+        "requests": [],
+    }
+
+    def site_probe_now(offset: float = 0.0) -> str:
+        return (
+            datetime.now(timezone.utc) + timedelta(seconds=offset)
+        ).isoformat(timespec="milliseconds")
+
+    def site_probe_proxy_view() -> dict:
+        total = len(proxy_state["proxies"])
+        enabled_count = sum(
+            1 for item in proxy_state["proxies"] if item.get("enabled", True)
+        )
+        return {
+            "enabled": bool(proxy_state["enabled"]),
+            "active": bool(proxy_state["enabled"] and enabled_count > 0),
+            "enabled_count": enabled_count,
+            "total": total,
+            "mode": proxy_state["mode"],
+        }
+
+    def site_probe_settings_view() -> dict:
+        settings = site_probe_state["settings"]
+        return {
+            **settings,
+            "next_run_at": (
+                "2026-12-24T01:00:00.000+00:00"
+                if settings["schedule_enabled"]
+                else ""
+            ),
+            "proxy": site_probe_proxy_view(),
+        }
+
+    def site_probe_empty_counts() -> dict:
+        return {key: 0 for key in site_probe_verdicts}
+
+    def site_probe_counts(items: list[dict]) -> dict:
+        counts = site_probe_empty_counts()
+        for item in items:
+            if item["status"] == "done" and item.get("result"):
+                verdict = item["result"]["verdict"]
+                if verdict in counts:
+                    counts[verdict] += 1
+        return counts
+
+    def site_probe_overview() -> dict:
+        items = site_probe_state["items"]
+        counts = {
+            "total": len(items),
+            "enabled": sum(1 for item in items if item["enabled"]),
+            "disabled": sum(1 for item in items if not item["enabled"]),
+            "untested": sum(
+                1 for item in items if item["latest_result"] is None
+            ),
+            "verdicts": site_probe_empty_counts(),
+        }
+        for item in items:
+            latest = item.get("latest_result")
+            if latest and latest["verdict"] in counts["verdicts"]:
+                counts["verdicts"][latest["verdict"]] += 1
+        active_snapshot = None
+        active_id = site_probe_state["active_run_id"]
+        if active_id and active_id in site_probe_state["runs"]:
+            active_snapshot = site_probe_state["runs"][active_id]["snapshot"]
+        return {
+            "items": items,
+            "counts": counts,
+            "active_run": active_snapshot,
+            "latest_run": site_probe_state["latest_run"],
+            "settings": site_probe_settings_view(),
+        }
+
+    def site_probe_summary(snapshot: dict) -> dict:
+        return {
+            "run_id": snapshot["run_id"],
+            "trigger": snapshot["trigger"],
+            "status": snapshot["status"],
+            "scope": snapshot["scope"],
+            "egress_mode": snapshot["egress_mode"],
+            "doh_provider": snapshot["doh_provider"],
+            "total": snapshot["total"],
+            "counts": dict(snapshot["counts"]),
+            "started_at": snapshot["started_at"],
+            "finished_at": snapshot["finished_at"],
+            "elapsed_ms": snapshot["elapsed_ms"],
+            "error": snapshot["error"],
+        }
+
+    def site_probe_normalize(raw: str) -> tuple[str, str]:
+        text = str(raw or "").strip().strip("\"'")
+        if "://" in text:
+            scheme, rest = text.split("://", 1)
+            if scheme.lower() not in {"http", "https"}:
+                return "", "仅支持 http 或 https 链接"
+            text = rest
+        text = text.split("/", 1)[0].strip().lower().rstrip(".")
+        if not text or any(ch.isspace() for ch in text) or "." not in text:
+            return "", "主机名格式错误"
+        if text.startswith("-") or text.endswith("-") or ".." in text:
+            return "", "主机名格式错误"
+        return text, ""
+
+    def site_probe_add_host(raw: str, note: str = "") -> tuple[dict | None, str]:
+        host, reason = site_probe_normalize(raw)
+        if not host:
+            return None, reason
+        if any(
+            item["host"] == host for item in site_probe_state["items"]
+        ):
+            return None, f"站点已存在: {host}"
+        site_probe_state["seq"] += 1
+        now = site_probe_now()
+        item = {
+            "id": site_probe_state["seq"],
+            "host": host,
+            "note": note.strip(),
+            "enabled": True,
+            "created_at": now,
+            "updated_at": now,
+            "latest_result": None,
+            "consecutive_failures": 0,
+            "first_failure_at": "",
+        }
+        site_probe_state["items"].append(item)
+        return item, ""
+
+    def site_probe_parse_bulk(content: str) -> tuple[list[str], list[dict]]:
+        hosts: list[str] = []
+        invalid: list[dict] = []
+        index = 0
+        header_checked = False
+        for line in content.splitlines():
+            if not line.strip():
+                continue
+            cells = [part.strip() for part in line.split(",")]
+            if not header_checked:
+                header_checked = True
+                if cells and cells[0].lower() in {
+                    "host",
+                    "domain",
+                    "site",
+                    "url",
+                    "域名",
+                }:
+                    continue
+            index += 1
+            raw = cells[0]
+            host, reason = site_probe_normalize(raw)
+            if not host:
+                invalid.append(
+                    {"index": index, "raw": raw[:120], "reason": reason}
+                )
+            else:
+                hosts.append(host)
+        return hosts, invalid
+
+    def site_probe_find(site_id: int) -> dict | None:
+        return next(
+            (item for item in site_probe_state["items"] if item["id"] == site_id),
+            None,
+        )
+
+    def site_probe_result(
+        site: dict,
+        *,
+        run: dict,
+        verdict: str,
+        checked_at: str,
+    ) -> dict:
+        host = site["host"]
+        reason_map = {
+            "ok": [],
+            "suspected_suspended": [
+                {
+                    "code": "parking_signature",
+                    "message": "DNS 正常，但检测到停放或投诉特征：首页 正文命中 domain is parked",
+                }
+            ],
+            "dns_error": [
+                {"code": "dns_servfail", "message": "DNS 返回 SERVFAIL"}
+            ],
+            "web_unreachable": [
+                {
+                    "code": "web_unreachable",
+                    "message": "robots.txt 在 HTTPS 与 HTTP 尝试后均无 HTTP 响应（连接失败）",
+                }
+            ],
+            "probe_error": [
+                {
+                    "code": "doh_unavailable",
+                    "message": "DoH 主备解析器均不可达：请求超时",
+                }
+            ],
+        }
+        dns_ok = verdict in {"ok", "suspected_suspended", "web_unreachable"}
+        dns = {
+            "status": (
+                "ok"
+                if dns_ok
+                else ("servfail" if verdict == "dns_error" else "unavailable")
+            ),
+            "rcode": (
+                "NOERROR"
+                if dns_ok
+                else ("SERVFAIL" if verdict == "dns_error" else "")
+            ),
+            "a": ["203.0.113.10"] if dns_ok else [],
+            "aaaa": ["2001:db8::10"] if dns_ok else [],
+            "cname": [],
+            "provider": run["doh_provider"],
+            "fallback_used": False,
+            "elapsed_ms": 42,
+            "error": "" if dns_ok else "请求超时",
+        }
+        robots_signatures = (
+            [
+                {
+                    "code": "parking_keyword",
+                    "label": "domain is parked",
+                    "source": "body",
+                }
+            ]
+            if verdict == "suspected_suspended"
+            else []
+        )
+        robots = {
+            "skipped": not dns_ok,
+            "reachable": dns_ok and verdict != "web_unreachable",
+            "protocol": "https" if dns_ok and verdict != "web_unreachable" else "",
+            "status_code": (
+                200 if dns_ok and verdict != "web_unreachable" else None
+            ),
+            "final_url": (
+                f"https://{host}/robots.txt"
+                if dns_ok and verdict != "web_unreachable"
+                else ""
+            ),
+            "elapsed_ms": 18 if dns_ok else 0,
+            "error_kind": (
+                "connection" if verdict == "web_unreachable" else ""
+            ),
+            "error": "连接失败" if verdict == "web_unreachable" else "",
+            "signatures": robots_signatures,
+        }
+        home_skipped = not dns_ok or verdict == "web_unreachable"
+        home = {
+            "skipped": home_skipped,
+            "reachable": not home_skipped,
+            "protocol": "https" if not home_skipped else "",
+            "status_code": 200 if not home_skipped else None,
+            "final_url": f"https://{host}/" if not home_skipped else "",
+            "elapsed_ms": 120 if not home_skipped else 0,
+            "error_kind": "",
+            "error": "",
+            "signatures": (
+                [
+                    {
+                        "code": "parking_keyword",
+                        "label": "domain is parked",
+                        "source": "body",
+                    }
+                ]
+                if verdict == "suspected_suspended"
+                else []
+            ),
+        }
+        signatures = []
+        for hit in [*robots["signatures"], *home["signatures"]]:
+            if hit not in signatures:
+                signatures.append(hit)
+        return {
+            "site_id": site["id"],
+            "host": host,
+            "run_id": run["run_id"],
+            "trigger": run["trigger"],
+            "egress_mode": run["egress_mode"],
+            "checked_at": checked_at,
+            "verdict": verdict,
+            "reasons": reason_map[verdict],
+            "dns": dns,
+            "robots": robots,
+            "home": home,
+            "signatures": signatures,
+        }
+
+    def site_probe_verdict_for_host(host: str) -> str:
+        if "probe" in host:
+            return "probe_error"
+        if "dns" in host or "servfail" in host:
+            return "dns_error"
+        if "down" in host or "offline" in host:
+            return "web_unreachable"
+        if "shop" in host or "parked" in host:
+            return "suspected_suspended"
+        return "ok"
+
+    def site_probe_finalize_run(run: dict) -> None:
+        if run.get("finalized"):
+            return
+        run["finalized"] = True
+        snapshot = run["snapshot"]
+        now = site_probe_now()
+        for item in snapshot["items"]:
+            if item["status"] != "done" or not item.get("result"):
+                continue
+            result = item["result"]
+            site = site_probe_find(item["site_id"])
+            if site is not None:
+                previous = site.get("latest_result")
+                if result["verdict"] == "ok":
+                    site["consecutive_failures"] = 0
+                    site["first_failure_at"] = ""
+                elif previous and previous["verdict"] != "ok":
+                    site["consecutive_failures"] = (
+                        int(site["consecutive_failures"]) + 1
+                    )
+                else:
+                    site["consecutive_failures"] = 1
+                    site["first_failure_at"] = result["checked_at"]
+                site["latest_result"] = result
+                site["updated_at"] = result["checked_at"]
+                history = site_probe_state["histories"].setdefault(
+                    site["id"], []
+                )
+                history.insert(0, result)
+                del history[50:]
+        site_probe_state["latest_run"] = site_probe_summary(snapshot)
+        if site_probe_state["active_run_id"] == snapshot["run_id"]:
+            site_probe_state["active_run_id"] = None
+        run["finished_at_marker"] = now
+
+    def site_probe_progress(run_id: str) -> tuple[int, dict]:
+        if run_id in site_probe_state["stale_runs"]:
+            return 404, {"detail": f"拨测轮次不存在: {run_id}"}
+        run = site_probe_state["runs"].get(run_id)
+        if run is None:
+            return 404, {"detail": f"拨测轮次不存在: {run_id}"}
+        snapshot = run["snapshot"]
+        if snapshot["status"] in {"done", "cancelled", "failed"}:
+            return 200, snapshot
+        if snapshot["status"] == "cancelling":
+            snapshot["status"] = "cancelled"
+            snapshot["can_cancel"] = False
+            snapshot["finished_at"] = site_probe_now()
+            snapshot["elapsed_ms"] = 1200
+            for item in snapshot["items"]:
+                if item["status"] in {"pending", "running"}:
+                    item["status"] = "cancelled"
+                    item["verdict"] = ""
+                    item["result"] = None
+            snapshot["counts"] = site_probe_counts(snapshot["items"])
+            snapshot["processed"] = sum(
+                1 for item in snapshot["items"] if item["status"] == "done"
+            )
+            snapshot["current_hosts"] = []
+            site_probe_finalize_run(run)
+            return 200, snapshot
+        scenario = run["scenario"]
+        run["polls"] = int(run.get("polls", 0)) + 1
+        if scenario == "hold":
+            first = snapshot["items"][0] if snapshot["items"] else None
+            if first is not None and first["status"] == "pending":
+                checked = site_probe_now()
+                result = site_probe_result(
+                    site_probe_find(first["site_id"]) or {"id": first["site_id"], "host": first["host"]},
+                    run=run,
+                    verdict="ok",
+                    checked_at=checked,
+                )
+                first.update(status="done", verdict="ok", result=result)
+            for item in snapshot["items"][1:]:
+                if item["status"] == "pending":
+                    item["status"] = "running"
+            snapshot["status"] = "running"
+            snapshot["counts"] = site_probe_counts(snapshot["items"])
+            snapshot["processed"] = sum(
+                1 for item in snapshot["items"] if item["status"] == "done"
+            )
+            snapshot["current_hosts"] = [
+                item["host"]
+                for item in snapshot["items"]
+                if item["status"] == "running"
+            ]
+            snapshot["elapsed_ms"] = 900
+            return 200, snapshot
+        # normal：首次轮询直接收敛，便于稳定断言终态结果与页面刷新后的历史。
+        checked = site_probe_now()
+        for item in snapshot["items"]:
+            site = site_probe_find(item["site_id"]) or {
+                "id": item["site_id"],
+                "host": item["host"],
+            }
+            verdict = site_probe_verdict_for_host(item["host"])
+            result = site_probe_result(
+                site, run=run, verdict=verdict, checked_at=checked
+            )
+            item.update(status="done", verdict=verdict, result=result)
+        snapshot["status"] = "done"
+        snapshot["can_cancel"] = False
+        snapshot["finished_at"] = checked
+        snapshot["elapsed_ms"] = 2100
+        snapshot["counts"] = site_probe_counts(snapshot["items"])
+        snapshot["processed"] = snapshot["total"]
+        snapshot["current_hosts"] = []
+        site_probe_finalize_run(run)
+        return 200, snapshot
+
+    def site_probe_api(
+        method: str, path: str, request, query: dict
+    ) -> tuple[int, dict]:
+        prefix = "/api/v1/site-probes"
+        rest = path[len(prefix) :].strip("/")
+        parts = [part for part in rest.split("/") if part]
+        payload: dict = {}
+        if request.post_data:
+            try:
+                payload = json.loads(request.post_data)
+            except Exception:
+                payload = {}
+        site_probe_state["requests"].append((method, path, payload))
+        if parts == ["sites"] and method == "GET":
+            return 200, site_probe_overview()
+        if parts == ["sites"] and method == "POST":
+            item, reason = site_probe_add_host(
+                str(payload.get("host") or ""),
+                str(payload.get("note") or ""),
+            )
+            if item is None:
+                return (409 if reason.startswith("站点已存在") else 400), {
+                    "detail": reason
+                }
+            return 200, item
+        if parts == ["sites", "bulk"] and method == "POST":
+            hosts, invalid = site_probe_parse_bulk(
+                str(payload.get("content") or "")
+            )
+            added = 0
+            existing = 0
+            for host in hosts:
+                if any(item["host"] == host for item in site_probe_state["items"]):
+                    existing += 1
+                    continue
+                item, reason = site_probe_add_host(host, "")
+                if item is None:
+                    existing += 1
+                else:
+                    added += 1
+            return 200, {
+                "added": added,
+                "existing": existing,
+                "invalid": len(invalid),
+                "invalid_items": invalid,
+            }
+        if parts == ["sites", "bulk-status"] and method == "POST":
+            ids = [int(value) for value in payload.get("site_ids") or []]
+            enabled = bool(payload.get("enabled"))
+            updated = 0
+            for item in site_probe_state["items"]:
+                if item["id"] in ids:
+                    item["enabled"] = enabled
+                    item["updated_at"] = site_probe_now()
+                    updated += 1
+            return 200, {"updated": updated, "enabled": enabled}
+        if parts == ["sites", "bulk-delete"] and method == "POST":
+            ids = {int(value) for value in payload.get("site_ids") or []}
+            before = len(site_probe_state["items"])
+            removed_ids = [
+                item["id"]
+                for item in site_probe_state["items"]
+                if item["id"] in ids
+            ]
+            site_probe_state["items"] = [
+                item
+                for item in site_probe_state["items"]
+                if item["id"] not in ids
+            ]
+            for site_id in removed_ids:
+                site_probe_state["histories"].pop(site_id, None)
+            return 200, {"deleted": before - len(site_probe_state["items"])}
+        if parts == ["settings"] and method == "GET":
+            return 200, site_probe_settings_view()
+        if parts == ["settings"] and method == "PUT":
+            interval = int(payload.get("schedule_interval_minutes", 0))
+            if interval < 5 or interval > 1440:
+                return 400, {"detail": "定时间隔需在 5 到 1440 分钟之间"}
+            egress_mode = str(payload.get("egress_mode") or "direct")
+            if egress_mode == "proxy" and not site_probe_proxy_view()["active"]:
+                return 400, {
+                    "detail": "走代理拨测需要先启用出口代理，请先在代理设置中开启总开关"
+                }
+            site_probe_state["settings"].update(
+                {
+                    "schedule_enabled": bool(payload.get("schedule_enabled")),
+                    "schedule_interval_minutes": interval,
+                    "egress_mode": egress_mode,
+                    "doh_provider": str(
+                        payload.get("doh_provider") or "cloudflare"
+                    ),
+                    "updated_at": site_probe_now(),
+                }
+            )
+            return 200, site_probe_settings_view()
+        if parts == ["runs"] and method == "POST":
+            active_id = site_probe_state["active_run_id"]
+            if active_id and active_id in site_probe_state["runs"]:
+                active_status = site_probe_state["runs"][active_id]["snapshot"][
+                    "status"
+                ]
+                if active_status in {"running", "cancelling"}:
+                    return 409, {"detail": "已有拨测轮次正在运行，请等待完成或先取消"}
+            scope = str(payload.get("scope") or "all")
+            requested = [int(value) for value in payload.get("site_ids") or []]
+            if scope == "selected":
+                targets = [
+                    item
+                    for item in site_probe_state["items"]
+                    if item["id"] in requested and item["enabled"]
+                ]
+            else:
+                targets = [
+                    item for item in site_probe_state["items"] if item["enabled"]
+                ]
+            if not targets:
+                return 400, {"detail": "没有启用的拨测站点"}
+            settings = site_probe_state["settings"]
+            if settings["egress_mode"] == "proxy" and not site_probe_proxy_view()["active"]:
+                return 400, {
+                    "detail": "走代理拨测需要先启用出口代理，请先在代理设置中开启总开关"
+                }
+            site_probe_state["run_seq"] += 1
+            run_id = f"sp-{site_probe_state['run_seq']:04d}"
+            now = site_probe_now()
+            snapshot = {
+                "run_id": run_id,
+                "trigger": "manual",
+                "status": "running",
+                "scope": scope,
+                "egress_mode": settings["egress_mode"],
+                "doh_provider": settings["doh_provider"],
+                "total": len(targets),
+                "processed": 0,
+                "counts": site_probe_empty_counts(),
+                "current_hosts": [],
+                "items": [
+                    {
+                        "site_id": item["id"],
+                        "host": item["host"],
+                        "status": "pending",
+                        "verdict": "",
+                        "result": None,
+                    }
+                    for item in targets
+                ],
+                "started_at": now,
+                "finished_at": "",
+                "elapsed_ms": 0,
+                "error": "",
+                "can_cancel": True,
+            }
+            scenario = site_probe_state["run_scenario"]
+            site_probe_state["run_scenario"] = "normal"
+            site_probe_state["runs"][run_id] = {
+                "snapshot": snapshot,
+                "polls": 0,
+                "scenario": scenario,
+                "finalized": False,
+                "run_id": run_id,
+                "trigger": "manual",
+                "egress_mode": settings["egress_mode"],
+                "doh_provider": settings["doh_provider"],
+            }
+            site_probe_state["active_run_id"] = run_id
+            return 200, snapshot
+        if parts and parts[0] == "runs" and len(parts) >= 2:
+            run_id = parts[1]
+            if len(parts) == 2 and method == "GET":
+                return site_probe_progress(run_id)
+            if len(parts) == 3 and parts[2] == "cancel" and method == "POST":
+                if run_id in site_probe_state["stale_runs"]:
+                    return 404, {"detail": f"拨测轮次不存在: {run_id}"}
+                run = site_probe_state["runs"].get(run_id)
+                if run is None:
+                    return 404, {"detail": f"拨测轮次不存在: {run_id}"}
+                snapshot = run["snapshot"]
+                if snapshot["status"] in {"done", "cancelled", "failed"}:
+                    return 409, {"detail": "拨测轮次已结束，不能取消"}
+                if snapshot["status"] != "cancelling":
+                    snapshot["status"] = "cancelling"
+                    snapshot["can_cancel"] = False
+                return 200, snapshot
+        if len(parts) == 3 and parts[0] == "sites" and parts[2] == "history" and method == "GET":
+            try:
+                site_id = int(parts[1])
+            except ValueError:
+                return 404, {"detail": "站点不存在"}
+            site = site_probe_find(site_id)
+            if site is None:
+                return 404, {"detail": f"站点不存在: {site_id}"}
+            return 200, {
+                "site_id": site_id,
+                "host": site["host"],
+                "limit": 50,
+                "items": list(site_probe_state["histories"].get(site_id, [])),
+            }
+        if len(parts) == 2 and parts[0] == "sites":
+            try:
+                site_id = int(parts[1])
+            except ValueError:
+                return 404, {"detail": "站点不存在"}
+            site = site_probe_find(site_id)
+            if site is None:
+                return 404, {"detail": f"站点不存在: {site_id}"}
+            if method == "PATCH":
+                if "note" in payload and payload["note"] is not None:
+                    site["note"] = str(payload["note"]).strip()
+                if "enabled" in payload and payload["enabled"] is not None:
+                    site["enabled"] = bool(payload["enabled"])
+                site["updated_at"] = site_probe_now()
+                return 200, site
+            if method == "DELETE":
+                site_probe_state["items"] = [
+                    item
+                    for item in site_probe_state["items"]
+                    if item["id"] != site_id
+                ]
+                site_probe_state["histories"].pop(site_id, None)
+                return 200, {"deleted": True}
+        return 404, {"detail": f"not mocked: {method} {path}"}
+
     def api(route) -> None:
         request = route.request
         parsed = urlparse(request.url)
@@ -1820,6 +2475,15 @@ def main() -> None:
             body = meta_state
         elif path.endswith("/api/v1/accounts"):
             body = ACCOUNTS
+        elif path.startswith("/api/v1/site-probes/"):
+            status_code, body = site_probe_api(method, path, request, query)
+            if status_code != 200:
+                route.fulfill(
+                    status=status_code,
+                    content_type="application/json",
+                    body=json.dumps(body),
+                )
+                return
         elif path.endswith("/api/v1/zones/directory.csv") and method == "GET":
             directory_requests.append(("GET", path, {"query": query}))
             directory_csv_response(route, query)
@@ -6861,6 +7525,563 @@ def main() -> None:
             cross_page.close()
             if cross_errors:
                 errors.extend(cross_errors[:3])
+
+            # 网站拨测：空态、添加与批量导入、设置、运行/历史/筛选/导出、取消、刷新恢复与 404 失效、窄屏卡片。
+            probe_errors: list[str] = []
+            probe_page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            probe_page.on(
+                "pageerror",
+                lambda exc: probe_errors.append(f"site probe pageerror: {exc}"),
+            )
+
+            def probe_console(msg) -> None:
+                if msg.type != "error":
+                    return
+                if (
+                    expected_resource_errors["remaining"] > 0
+                    and "Failed to load resource" in msg.text
+                ):
+                    expected_resource_errors["remaining"] -= 1
+                    return
+                probe_errors.append(f"site probe console-{msg.type}: {msg.text}")
+
+            probe_page.on("console", probe_console)
+            probe_page.route("**/api/v1/**", api)
+            site_probe_state["items"].clear()
+            site_probe_state["histories"].clear()
+            site_probe_state["runs"].clear()
+            site_probe_state["active_run_id"] = None
+            site_probe_state["latest_run"] = None
+            site_probe_state["seq"] = 0
+            site_probe_state["settings"] = {
+                "schedule_enabled": False,
+                "schedule_interval_minutes": 60,
+                "egress_mode": "direct",
+                "doh_provider": "cloudflare",
+                "updated_at": "2026-12-24T00:00:00.000+00:00",
+            }
+            probe_page.goto(f"{base}/probes", wait_until="networkidle")
+            probe_page.wait_for_selector("[data-site-probes-page]", timeout=10_000)
+            if not probe_page.get_by_text("还没有拨测站点", exact=True).is_visible():
+                raise AssertionError("网站拨测空态文案缺失")
+            if not probe_page.locator(
+                '.sidebar .nav-link[aria-current="page"]', has_text="网站拨测"
+            ).count():
+                raise AssertionError("侧栏网站拨测未高亮")
+            probe_page.screenshot(
+                path=os.path.join(shots, "site_probes_empty_1440.png")
+            )
+
+            # 添加单个站点。
+            probe_page.locator("[data-site-probe-add-trigger]").click()
+            probe_page.wait_for_selector(".site-probe-add-modal", timeout=10_000)
+            add_modal = probe_page.locator(".site-probe-add-modal")
+            add_modal.locator("#site-probe-host").fill("Example.COM")
+            add_modal.locator("#site-probe-note").fill("主站")
+            add_modal.get_by_role("button", name="添加站点", exact=True).click()
+            probe_page.wait_for_selector(
+                ".site-probe-add-modal", state="detached", timeout=5_000
+            )
+            probe_page.wait_for_selector('[data-site-row="example.com"]', timeout=5_000)
+            example_row = probe_page.locator('[data-site-row="example.com"]')
+            if "主站" not in example_row.inner_text() or "未拨测" not in example_row.inner_text():
+                raise AssertionError("新增站点行内容异常")
+
+            # 打开新增弹窗测试单站 400 错误提示。
+            probe_page.locator("[data-site-probe-add-trigger]").click()
+            probe_page.wait_for_selector(".site-probe-add-modal", timeout=10_000)
+            add_modal = probe_page.locator(".site-probe-add-modal")
+            add_modal.locator("#site-probe-host").fill("bad host")
+            expected_resource_errors["remaining"] += 1
+            add_modal.get_by_role("button", name="添加站点", exact=True).click()
+            add_modal.locator(".inline-warning").wait_for(timeout=5_000)
+            if "主机名格式错误" not in add_modal.locator(".inline-warning").inner_text():
+                raise AssertionError("新增站点错误提示未展示服务端 detail")
+            add_modal.get_by_role("button", name="取消", exact=True).click()
+            probe_page.wait_for_selector(
+                ".site-probe-add-modal", state="detached", timeout=5_000
+            )
+
+            # 批量导入：粘贴 + 结果统计 + 无效条目明细。
+            probe_page.locator("[data-site-probe-add-trigger]").click()
+            probe_page.wait_for_selector(".site-probe-add-modal", timeout=10_000)
+            add_modal = probe_page.locator(".site-probe-add-modal")
+            add_modal.get_by_role("tab", name="批量导入").click()
+            add_modal.locator("#site-probe-bulk-content").fill(
+                "example.com\nshop.example.net\ndown.example.org\ndns.example.org\n"
+                "probe.example.org\nbad host\n"
+            )
+            add_modal.get_by_role("button", name="开始导入", exact=True).click()
+            add_modal.locator("[data-site-probe-import-result]").wait_for(
+                timeout=5_000
+            )
+            import_text = add_modal.locator("[data-site-probe-import-result]").inner_text()
+            if "新增 4" not in import_text or "已存在 1" not in import_text or "无效 1" not in import_text:
+                raise AssertionError(f"批量导入统计异常: {import_text}")
+            if "bad host" not in import_text:
+                raise AssertionError("批量导入未展示无效条目")
+            # 文件导入：隐藏文件输入设置 .csv 文件并导入。
+            add_modal.locator('input[type="file"]').set_input_files(
+                {
+                    "name": "probe_sites.csv",
+                    "mimeType": "text/csv",
+                    "buffer": b"file.example.com\nbad csv host\n",
+                }
+            )
+            probe_page.wait_for_function(
+                "document.querySelector('#site-probe-bulk-content')?.value.includes('file.example.com')",
+                timeout=5_000,
+            )
+            add_modal.get_by_role("button", name="开始导入", exact=True).click()
+            probe_page.wait_for_function(
+                "document.querySelector('[data-site-probe-import-result]')?.textContent?.includes('新增 1')",
+                timeout=5_000,
+            )
+            add_modal.get_by_role("button", name="完成", exact=True).click()
+            probe_page.wait_for_selector(
+                ".site-probe-add-modal", state="detached", timeout=5_000
+            )
+            probe_page.wait_for_function(
+                "document.querySelectorAll('[data-site-row]').length === 6",
+                timeout=10_000,
+            )
+            if probe_page.locator(".site-probe-metric.is-ok strong").inner_text() != "0":
+                raise AssertionError("初始正常计数应为 0")
+            probe_page.screenshot(
+                path=os.path.join(shots, "site_probes_table_1440.png")
+            )
+
+            # 搜索、清空、结论筛选与列宽持久化。
+            probe_page.get_by_label("搜索站点").fill("shop")
+            probe_page.wait_for_function(
+                "document.querySelectorAll('[data-site-row]').length === 1"
+                " && !!document.querySelector('[data-site-row=\"shop.example.net\"]')",
+                timeout=5_000,
+            )
+            probe_page.get_by_role("button", name="清空搜索", exact=True).click()
+            probe_page.wait_for_function(
+                "document.querySelectorAll('[data-site-row]').length === 6",
+                timeout=5_000,
+            )
+            probe_page.get_by_label("结论筛选").select_option("untested")
+            probe_page.wait_for_function(
+                "document.querySelectorAll('[data-site-row]').length === 6",
+                timeout=5_000,
+            )
+            probe_page.get_by_label("结论筛选").select_option("all")
+            probe_page.locator('.col-resizer[data-column="host"]').focus()
+            probe_page.keyboard.press("ArrowRight")
+            probe_page.wait_for_timeout(80)
+            stored_widths = probe_page.evaluate(
+                "JSON.parse(localStorage.getItem('cf-site-probes-cols') || '{}')"
+            )
+            if stored_widths.get("host", 0) < 178:
+                raise AssertionError(f"列宽未写入 localStorage: {stored_widths}")
+            probe_page.locator('.col-resizer[data-column="host"]').focus()
+            probe_page.keyboard.press("Enter")
+            probe_page.wait_for_timeout(60)
+            layout_issues = probe_page.evaluate(
+                """() => {
+                  const bad = [];
+                  document.querySelectorAll('.site-probe-table thead th').forEach((th, index) => {
+                    const res = th.querySelector('.col-resizer');
+                    if (!res) return;
+                    const r = res.getBoundingClientRect();
+                    const b = th.getBoundingClientRect();
+                    if (r.right > b.right + 1 || r.bottom > b.bottom + 1) {
+                      bad.push(`resizer:${index}`);
+                    }
+                  });
+                  document.querySelectorAll('.site-probe-table tbody td').forEach((td, index) => {
+                    const box = td.getBoundingClientRect();
+                    const child = td.querySelector('.site-probe-host-cell, .site-probe-verdict-cell, .site-probe-failure-cell, .site-probe-value');
+                    if (!child) return;
+                    const r = child.getBoundingClientRect();
+                    if (r.right > box.right + 1) bad.push(`cell:${index}`);
+                  });
+                  return bad;
+                }"""
+            )
+            if layout_issues:
+                raise AssertionError(f"拨测表格单元格越界: {layout_issues[:6]}")
+
+            # 设置弹窗：默认值、代理不可用提示、400 错误与保存。
+            probe_page.locator("[data-site-probe-settings-trigger]").click()
+            probe_page.wait_for_selector(".site-probe-settings-modal", timeout=10_000)
+            settings_modal = probe_page.locator(".site-probe-settings-modal")
+            if settings_modal.get_by_label("启用定时自动拨测").is_checked():
+                raise AssertionError("定时拨测默认应关闭")
+            if settings_modal.get_by_label("定时间隔（分钟）").input_value() != "60":
+                raise AssertionError("定时间隔默认应为 60")
+            if settings_modal.get_by_label("出口模式").input_value() != "direct":
+                raise AssertionError("出口模式默认应为直连")
+            settings_modal.get_by_label("出口模式").select_option("proxy")
+            settings_modal.locator(".inline-warning").wait_for(timeout=5_000)
+            if "当前出口代理不可用" not in settings_modal.inner_text():
+                raise AssertionError("设置弹窗缺少代理不可用提示")
+            expected_resource_errors["remaining"] += 1
+            settings_modal.get_by_role("button", name="保存设置", exact=True).click()
+            probe_page.wait_for_function(
+                "document.querySelector('.site-probe-settings-modal')?.textContent?.includes('走代理拨测需要先启用出口代理')",
+                timeout=5_000,
+            )
+            settings_modal.get_by_label("出口模式").select_option("direct")
+            settings_modal.get_by_label("DoH 主解析器").select_option("google")
+            settings_modal.locator(".switch").click()
+            if not settings_modal.get_by_label("启用定时自动拨测").is_checked():
+                raise AssertionError("点击开关后定时拨测未勾选")
+            settings_modal.get_by_label("定时间隔（分钟）").fill("15")
+            settings_modal.get_by_role("button", name="保存设置", exact=True).click()
+            probe_page.wait_for_selector(
+                ".site-probe-settings-modal", state="detached", timeout=5_000
+            )
+            probe_page.wait_for_function(
+                "document.querySelector('.site-probe-status-lines')?.textContent?.includes('每 15 分钟')",
+                timeout=5_000,
+            )
+            if not site_probe_state["settings"]["schedule_enabled"] or site_probe_state["settings"]["doh_provider"] != "google":
+                raise AssertionError(f"设置未保存: {site_probe_state['settings']}")
+
+            # 正常轮次：运行面板、终态、结论计数、筛选、排序与导出。
+            site_probe_state["run_scenario"] = "normal"
+            probe_page.locator("[data-site-probe-run-all]").click()
+            probe_page.wait_for_selector("[data-site-probe-run]", timeout=10_000)
+            probe_page.wait_for_selector(
+                '[data-site-probe-run][data-run-status="done"]', timeout=10_000
+            )
+            probe_page.wait_for_function(
+                "document.querySelector('[data-site-row=\"shop.example.net\"]')?.getAttribute('data-site-verdict') === 'suspected_suspended'",
+                timeout=10_000,
+            )
+            expected_verdicts = {
+                "example.com": "ok",
+                "shop.example.net": "suspected_suspended",
+                "down.example.org": "web_unreachable",
+                "dns.example.org": "dns_error",
+                "probe.example.org": "probe_error",
+                "file.example.com": "ok",
+            }
+            for host, verdict in expected_verdicts.items():
+                attr = probe_page.locator(f'[data-site-row="{host}"]').get_attribute(
+                    "data-site-verdict"
+                )
+                if attr != verdict:
+                    raise AssertionError(f"{host} 结论异常: {attr} != {verdict}")
+            if probe_page.locator(".site-probe-metric.is-ok strong").inner_text() != "2":
+                raise AssertionError("正常计数应为 2")
+            if probe_page.locator(".site-probe-metric.is-suspected strong").inner_text() != "1":
+                raise AssertionError("疑似停止解析计数应为 1")
+            if "连续异常 1 次" not in probe_page.locator(
+                '[data-site-row="shop.example.net"]'
+            ).inner_text():
+                raise AssertionError("连续异常计数缺失")
+            if probe_page.locator(".site-probe-run-panel").inner_text().find("拨测完成") < 0:
+                raise AssertionError("轮次完成态文案缺失")
+            probe_page.screenshot(
+                path=os.path.join(shots, "site_probes_run_done_1440.png")
+            )
+
+            probe_page.get_by_label("结论筛选").select_option("suspected_suspended")
+            probe_page.wait_for_function(
+                "document.querySelectorAll('[data-site-row]').length === 1"
+                " && !!document.querySelector('[data-site-row=\"shop.example.net\"]')",
+                timeout=5_000,
+            )
+            probe_page.get_by_label("结论筛选").select_option("all")
+            probe_page.get_by_label("仅看异常").check()
+            probe_page.wait_for_function(
+                "document.querySelectorAll('[data-site-row]').length === 4",
+                timeout=5_000,
+            )
+            probe_page.get_by_label("仅看异常").uncheck()
+            probe_page.wait_for_function(
+                "document.querySelectorAll('[data-site-row]').length === 6",
+                timeout=5_000,
+            )
+
+            site_header_button = probe_page.locator(
+                ".site-probe-table thead th button", has_text="站点"
+            ).first
+            site_header_button.click()
+            probe_page.wait_for_timeout(80)
+            first_row = probe_page.locator("[data-site-row]").first.get_attribute(
+                "data-site-row"
+            )
+            if first_row != "dns.example.org":
+                raise AssertionError(f"站点升序排序异常: {first_row}")
+            site_header_button.click()
+            probe_page.wait_for_timeout(80)
+            first_row = probe_page.locator("[data-site-row]").first.get_attribute(
+                "data-site-row"
+            )
+            if first_row != "shop.example.net":
+                raise AssertionError(f"站点降序排序异常: {first_row}")
+            probe_page.get_by_role("button", name="重置排序", exact=True).click()
+            probe_page.wait_for_timeout(80)
+
+            with probe_page.expect_download() as probe_download_info:
+                probe_page.locator("[data-site-probe-export]").click()
+            probe_download = probe_download_info.value
+            if not probe_download.suggested_filename.startswith(
+                "site_probe_results_"
+            ) or not probe_download.suggested_filename.endswith(".csv"):
+                raise AssertionError(
+                    f"拨测导出文件名异常: {probe_download.suggested_filename}"
+                )
+            probe_csv_path = probe_download.path()
+            with open(probe_csv_path, encoding="utf-8-sig", newline="") as csv_handle:
+                exported_rows = list(csv.DictReader(csv_handle))
+            if len(exported_rows) != 6:
+                raise AssertionError(f"拨测导出条数异常: {len(exported_rows)}")
+            exported_shop = next(
+                row for row in exported_rows if row["host"] == "shop.example.net"
+            )
+            if exported_shop["verdict"] != "疑似停止解析":
+                raise AssertionError(f"拨测导出结论异常: {exported_shop}")
+            if "domain is parked" not in exported_shop["reasons"]:
+                raise AssertionError("拨测导出缺少原因摘要")
+
+            # 历史弹窗。
+            probe_page.locator('[data-site-row="shop.example.net"]').get_by_role(
+                "button", name="历史", exact=True
+            ).click()
+            probe_page.wait_for_selector(".site-probe-history-modal", timeout=10_000)
+            history_modal = probe_page.locator(".site-probe-history-modal")
+            history_modal.locator(".site-probe-history-table tbody tr").first.wait_for(
+                timeout=5_000
+            )
+            history_text = history_modal.inner_text()
+            if "疑似停止解析" not in history_text or "domain is parked" not in history_text:
+                raise AssertionError(f"历史弹窗内容异常: {history_text[:300]}")
+            probe_page.screenshot(
+                path=os.path.join(shots, "site_probes_history_1440.png")
+            )
+            history_modal.locator('header button[aria-label="关闭"]').click()
+            probe_page.wait_for_selector(
+                ".site-probe-history-modal", state="detached", timeout=5_000
+            )
+
+            # 编辑备注与启用状态、批量启用、单条移除确认。
+            probe_page.locator('[data-site-row="file.example.com"]').get_by_role(
+                "button", name="编辑", exact=True
+            ).click()
+            probe_page.wait_for_selector(".site-probe-edit-modal", timeout=10_000)
+            edit_modal = probe_page.locator(".site-probe-edit-modal")
+            edit_modal.locator("#site-probe-edit-note").fill("文件导入")
+            edit_modal.locator(".switch").click()
+            if edit_modal.get_by_label("启用拨测").is_checked():
+                raise AssertionError("点击编辑弹窗开关后应取消启用")
+            edit_modal.get_by_role("button", name="保存修改", exact=True).click()
+            probe_page.wait_for_selector(
+                ".site-probe-edit-modal", state="detached", timeout=5_000
+            )
+            file_site = next(
+                item
+                for item in site_probe_state["items"]
+                if item["host"] == "file.example.com"
+            )
+            if file_site["enabled"] or file_site["note"] != "文件导入":
+                raise AssertionError(f"编辑站点未保存: {file_site}")
+            probe_page.locator('[data-site-row="file.example.com"] input[type="checkbox"]').check()
+            probe_page.locator(".site-probe-bulk-bar").wait_for(timeout=5_000)
+            probe_page.locator(".site-probe-bulk-bar").get_by_role(
+                "button", name="启用所选", exact=True
+            ).click()
+            probe_page.wait_for_timeout(250)
+            if not file_site["enabled"]:
+                raise AssertionError("批量启用未生效")
+            probe_page.locator(".site-probe-bulk-bar").get_by_role(
+                "button", name="清除", exact=True
+            ).click()
+            probe_page.locator(
+                '[data-site-row="file.example.com"] button[aria-label="移出 file.example.com"]'
+            ).click()
+            remove_modal = probe_page.locator(".site-probe-remove-modal")
+            remove_modal.wait_for(timeout=10_000)
+            if "同时删除" not in remove_modal.inner_text() and "历史结果" not in remove_modal.inner_text():
+                raise AssertionError("移除确认缺少历史删除提示")
+            remove_modal.get_by_role("button", name="取消", exact=True).click()
+            probe_page.wait_for_selector(
+                ".site-probe-remove-modal", state="detached", timeout=5_000
+            )
+            probe_page.locator(
+                '[data-site-row="file.example.com"] button[aria-label="移出 file.example.com"]'
+            ).click()
+            remove_modal.wait_for(timeout=10_000)
+            remove_modal.get_by_role("button", name="移出 1 个站点", exact=True).click()
+            probe_page.wait_for_selector(
+                ".site-probe-remove-modal", state="detached", timeout=5_000
+            )
+            probe_page.wait_for_function(
+                "document.querySelector('[data-site-row=\"file.example.com\"]') === null",
+                timeout=10_000,
+            )
+            if any(item["host"] == "file.example.com" for item in site_probe_state["items"]):
+                raise AssertionError("移除站点后 mock 列表仍存在")
+
+            # 运行中刷新恢复，模拟服务重启 -> 轮次 404 失效提示与关闭快照。
+            site_probe_state["run_scenario"] = "hold"
+            probe_page.locator("[data-site-probe-run-all]").click()
+            probe_page.wait_for_selector(
+                '[data-site-probe-run][data-run-status="running"]', timeout=10_000
+            )
+            probe_page.wait_for_function(
+                "document.querySelector('[data-site-probe-run]')?.textContent?.includes('当前处理')",
+                timeout=8_000,
+            )
+            hold_run_id = site_probe_state["active_run_id"]
+            if not hold_run_id:
+                raise AssertionError("运行中轮次未记录 active_run_id")
+            probe_page.reload(wait_until="networkidle")
+            probe_page.wait_for_selector("[data-site-probes-page]", timeout=10_000)
+            probe_page.wait_for_selector(
+                '[data-site-probe-run][data-run-status="running"]', timeout=10_000
+            )
+            if "当前处理" not in probe_page.locator("[data-site-probe-run]").inner_text():
+                raise AssertionError("刷新后未恢复运行中轮次进度")
+            site_probe_state["active_run_id"] = None
+            site_probe_state["stale_runs"].add(hold_run_id)
+            expected_resource_errors["remaining"] += 1
+            probe_page.wait_for_function(
+                "document.querySelector('[data-site-probe-run]')?.textContent?.includes('轮次已失效')",
+                timeout=8_000,
+            )
+            probe_page.get_by_role("button", name="关闭快照", exact=True).click()
+            probe_page.wait_for_selector("[data-site-probe-run]", state="detached", timeout=5_000)
+
+            # 取消进行中的轮次：已完成结果保留，状态终态为 cancelled。
+            site_probe_state["run_scenario"] = "hold"
+            probe_page.locator("[data-site-probe-run-all]").click()
+            probe_page.wait_for_selector(
+                '[data-site-probe-run][data-run-status="running"]', timeout=10_000
+            )
+            probe_page.wait_for_function(
+                "document.querySelector('[data-site-probe-run]')?.textContent?.includes('当前处理')",
+                timeout=8_000,
+            )
+            cancel_run_id = site_probe_state["active_run_id"]
+            probe_page.get_by_role("button", name="取消拨测", exact=True).click()
+            probe_page.wait_for_selector(
+                '[data-site-probe-run][data-run-status="cancelled"]', timeout=10_000
+            )
+            if "拨测已取消" not in probe_page.locator("[data-site-probe-run]").inner_text():
+                raise AssertionError("取消后终态文案异常")
+            cancelled_run = site_probe_state["runs"][cancel_run_id]["snapshot"]
+            if cancelled_run["status"] != "cancelled" or not site_probe_state["latest_run"] or site_probe_state["latest_run"]["status"] != "cancelled":
+                raise AssertionError("取消轮次未收敛为 cancelled 并写入最近轮次")
+            if site_probe_state["active_run_id"] is not None:
+                raise AssertionError("取消后 active_run_id 未清空")
+            probe_page.get_by_role("button", name="关闭结果", exact=True).click()
+            probe_page.wait_for_selector("[data-site-probe-run]", state="detached", timeout=5_000)
+
+            # 390/1024 窄屏卡片、无页面横滚与设置弹窗不横滚。
+            probe_page.set_viewport_size({"width": 390, "height": 900})
+            probe_page.wait_for_timeout(150)
+            if probe_page.locator(".site-probe-table-wrap").is_visible():
+                raise AssertionError("390 网站拨测不应显示桌面表格")
+            if not probe_page.locator(".site-probe-cards .zone-card").first.is_visible():
+                raise AssertionError("390 网站拨测未切换为卡片")
+            overflow = probe_page.evaluate(
+                "document.documentElement.scrollWidth - window.innerWidth"
+            )
+            if overflow > 1:
+                raise AssertionError(f"390 网站拨测页面横滚 {overflow}px")
+            probe_page.screenshot(
+                path=os.path.join(shots, "site_probes_390.png"), full_page=True
+            )
+            probe_page.locator("[data-site-probe-settings-trigger]").click()
+            probe_page.wait_for_selector(".site-probe-settings-modal", timeout=10_000)
+            settings_overflow = probe_page.evaluate(
+                """() => {
+                  const modal = document.querySelector('.site-probe-settings-modal');
+                  return modal ? modal.scrollWidth - modal.clientWidth : 0;
+                }"""
+            )
+            if settings_overflow > 1:
+                raise AssertionError(f"390 拨测设置弹窗横滚 {settings_overflow}px")
+            probe_page.locator(
+                '.site-probe-settings-modal header button[aria-label="关闭"]'
+            ).click()
+            probe_page.wait_for_selector(
+                ".site-probe-settings-modal", state="detached", timeout=5_000
+            )
+            probe_page.set_viewport_size({"width": 1440, "height": 1000})
+            probe_page.close()
+            if probe_errors:
+                errors.extend(probe_errors[:3])
+
+            # 域名管理页联动：勾选域名 -> 加入拨测清单 -> 打开网站拨测。
+            previous_zones = [dict(item) for item in ZONES["items"]]
+            ZONES["items"] = [
+                {
+                    "name": "linked-a.example.com",
+                    "status": "active",
+                    "id": "zla",
+                    "name_servers": ["ns1.linked-a.example.com", "ns2.linked-a.example.com"],
+                },
+                {
+                    "name": "linked-b.example.com",
+                    "status": "active",
+                    "id": "zlb",
+                    "name_servers": ["ns1.linked-b.example.com", "ns2.linked-b.example.com"],
+                },
+            ]
+            ZONES["total"] = len(ZONES["items"])
+            directory_state["revision"] += 1
+            directory_state["sync"] = None
+            directory_state["zone_map"] = {}
+            directory_state["account_state"] = {}
+            link_errors: list[str] = []
+            link_page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            link_page.on(
+                "pageerror",
+                lambda exc: link_errors.append(f"link pageerror: {exc}"),
+            )
+            link_page.route("**/api/v1/**", api)
+            link_page.goto(f"{base}/zones", wait_until="networkidle")
+            link_page.wait_for_selector("[data-zones-page]", timeout=10_000)
+            link_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 2",
+                timeout=10_000,
+            )
+            for host in ("linked-a.example.com", "linked-b.example.com"):
+                link_page.locator(
+                    f'[data-zone-row="{host}"] input[type="checkbox"]'
+                ).check()
+            link_page.locator(".zones-bulk-bar").get_by_role(
+                "button", name="加入拨测", exact=True
+            ).click()
+            add_to_probes = link_page.locator(".add-to-probes-modal")
+            add_to_probes.wait_for(timeout=10_000)
+            if "不会立即拨测" not in add_to_probes.inner_text():
+                raise AssertionError("加入拨测确认未说明仅加入清单")
+            if "linked-a.example.com" not in add_to_probes.inner_text():
+                raise AssertionError("加入拨测确认未列出所选域名")
+            add_to_probes.get_by_role("button", name="加入清单", exact=True).click()
+            add_to_probes.locator(".site-probe-import-result").wait_for(timeout=5_000)
+            result_text = add_to_probes.inner_text()
+            if "新增 2" not in result_text or "已存在 0" not in result_text:
+                raise AssertionError(f"加入拨测结果统计异常: {result_text}")
+            link_page.screenshot(
+                path=os.path.join(shots, "zones_add_to_probes_1440.png")
+            )
+            add_to_probes.locator("[data-open-site-probes]").click()
+            link_page.wait_for_function(
+                "window.location.pathname === '/probes'", timeout=10_000
+            )
+            link_page.wait_for_selector("[data-site-probes-page]", timeout=10_000)
+            link_page.wait_for_selector(
+                '[data-site-row="linked-a.example.com"]', timeout=10_000
+            )
+            link_page.wait_for_selector(
+                '[data-site-row="linked-b.example.com"]', timeout=10_000
+            )
+            link_page.close()
+            ZONES["items"] = previous_zones
+            ZONES["total"] = len(ZONES["items"])
+            directory_state["revision"] += 1
+            if link_errors:
+                errors.extend(link_errors[:3])
 
             # 局域网口令：401 -> 口令页；错误口令提示；正确口令进入；刷新免输；页面修改口令。
             auth_password = "lan-test-pass"

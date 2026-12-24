@@ -7,13 +7,16 @@
 
 from __future__ import annotations
 
+import logging
 import os
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import engine_adapter
+from . import deps, engine_adapter
 from .errors import DomainError, InvalidInputError, NotFoundError, StateConflictError
 from .routers import (
     auth,
@@ -24,12 +27,32 @@ from .routers import (
     meta,
     proxy,
     records,
+    site_probes,
     uploads,
     zone_batches,
     zone_directory,
     zone_removals,
     zones,
 )
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """应用生命周期内启停网站拨测定时线程；未配置时不启动。"""
+    started = False
+    if deps.get_config_path():
+        try:
+            deps.get_site_probe_scheduler().start()
+            started = True
+        except Exception:  # noqa: BLE001 - 定时线程失败不影响 Web 服务
+            logger.exception("网站拨测定时线程启动失败")
+    try:
+        yield
+    finally:
+        if started:
+            deps.reset_site_probe_scheduler()
 
 
 def _validation_detail(exc: RequestValidationError) -> str:
@@ -46,7 +69,7 @@ def _validation_detail(exc: RequestValidationError) -> str:
 
 def create_app(frontend: str = "") -> FastAPI:
     """构建 FastAPI 应用（测试与启动共用）。"""
-    app = FastAPI(title="Cloudflare DNS WebUI")
+    app = FastAPI(title="Cloudflare DNS WebUI", lifespan=_lifespan)
 
     @app.exception_handler(RequestValidationError)
     async def request_validation_error_handler(
@@ -90,6 +113,7 @@ def create_app(frontend: str = "") -> FastAPI:
     app.include_router(zone_batches.router)
     app.include_router(zone_directory.router)
     app.include_router(zone_removals.router)
+    app.include_router(site_probes.router)
     app.include_router(zones.router)
     app.include_router(records.router)
     app.include_router(email_routing.router)

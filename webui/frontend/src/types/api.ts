@@ -750,3 +750,228 @@ export type ApiJobExports = {
 };
 
 export type JobSubmitPayload = Record<string, unknown>;
+
+export type ApiSiteProbeVerdict =
+  | "ok"
+  | "suspected_suspended"
+  | "dns_error"
+  | "web_unreachable"
+  | "probe_error";
+
+export type ApiSiteProbeTrigger = "manual" | "scheduled";
+export type ApiSiteProbeRunStatus =
+  | "running"
+  | "cancelling"
+  | "done"
+  | "cancelled"
+  | "failed";
+export type ApiSiteProbeScope = "all" | "selected";
+export type ApiSiteProbeEgressMode = "direct" | "proxy";
+export type ApiSiteProbeDohProvider = "cloudflare" | "google";
+export type ApiSiteProbeDnsStatus =
+  | "ok"
+  | "no_records"
+  | "nxdomain"
+  | "servfail"
+  | "refused"
+  | "error"
+  | "unavailable";
+export type ApiSiteProbeHttpErrorKind =
+  | ""
+  | "timeout"
+  | "tls"
+  | "connection"
+  | "proxy"
+  | "redirect"
+  | "request";
+
+export type ApiSiteProbeReason = {
+  code: string;
+  message: string;
+};
+
+export type ApiSiteProbeSignature = {
+  code: string;
+  label: string;
+  source: "url" | "body";
+};
+
+export type ApiSiteProbeDns = {
+  status: ApiSiteProbeDnsStatus;
+  rcode: string;
+  a: string[];
+  aaaa: string[];
+  cname: string[];
+  provider: ApiSiteProbeDohProvider;
+  fallback_used: boolean;
+  elapsed_ms: number;
+  error: string;
+};
+
+export type ApiSiteProbeHttpStage = {
+  skipped: boolean;
+  reachable: boolean;
+  protocol: "" | "http" | "https";
+  status_code: number | null;
+  final_url: string;
+  elapsed_ms: number;
+  error_kind: ApiSiteProbeHttpErrorKind;
+  error: string;
+  signatures: ApiSiteProbeSignature[];
+};
+
+export type ApiSiteProbeResult = {
+  site_id: number;
+  host: string;
+  run_id: string;
+  trigger: ApiSiteProbeTrigger;
+  egress_mode: ApiSiteProbeEgressMode;
+  checked_at: string;
+  verdict: ApiSiteProbeVerdict;
+  reasons: ApiSiteProbeReason[];
+  dns: ApiSiteProbeDns;
+  robots: ApiSiteProbeHttpStage;
+  home: ApiSiteProbeHttpStage;
+  signatures: ApiSiteProbeSignature[];
+};
+
+export type ApiSiteProbeSite = {
+  id: number;
+  host: string;
+  note: string;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+  latest_result: ApiSiteProbeResult | null;
+  consecutive_failures: number;
+  first_failure_at: string;
+};
+
+export type ApiSiteProbeVerdictCounts = {
+  ok: number;
+  suspected_suspended: number;
+  dns_error: number;
+  web_unreachable: number;
+  probe_error: number;
+};
+
+export type ApiSiteProbeOverviewCounts = {
+  total: number;
+  enabled: number;
+  disabled: number;
+  untested: number;
+  verdicts: ApiSiteProbeVerdictCounts;
+};
+
+export type ApiSiteProbeRunItem = {
+  site_id: number;
+  host: string;
+  status: "pending" | "running" | "done" | "cancelled";
+  verdict: string;
+  result: ApiSiteProbeResult | null;
+};
+
+export type ApiSiteProbeRun = {
+  run_id: string;
+  trigger: ApiSiteProbeTrigger;
+  status: ApiSiteProbeRunStatus;
+  scope: ApiSiteProbeScope;
+  egress_mode: ApiSiteProbeEgressMode;
+  doh_provider: ApiSiteProbeDohProvider;
+  total: number;
+  processed: number;
+  counts: ApiSiteProbeVerdictCounts;
+  current_hosts: string[];
+  items: ApiSiteProbeRunItem[];
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+  error: string;
+  can_cancel: boolean;
+};
+
+export type ApiSiteProbeRunSummary = {
+  run_id: string;
+  trigger: ApiSiteProbeTrigger;
+  status: ApiSiteProbeRunStatus;
+  scope: ApiSiteProbeScope;
+  egress_mode: ApiSiteProbeEgressMode;
+  doh_provider: ApiSiteProbeDohProvider;
+  total: number;
+  counts: ApiSiteProbeVerdictCounts;
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+  error: string;
+};
+
+export type ApiSiteProbeProxyAvailability = {
+  enabled: boolean;
+  active: boolean;
+  enabled_count: number;
+  total: number;
+  mode: string;
+};
+
+export type ApiSiteProbeSettings = {
+  schedule_enabled: boolean;
+  schedule_interval_minutes: number;
+  egress_mode: ApiSiteProbeEgressMode;
+  doh_provider: ApiSiteProbeDohProvider;
+  updated_at: string;
+  next_run_at: string;
+  proxy: ApiSiteProbeProxyAvailability;
+};
+
+export type ApiSiteProbeOverview = {
+  items: ApiSiteProbeSite[];
+  counts: ApiSiteProbeOverviewCounts;
+  active_run: ApiSiteProbeRun | null;
+  latest_run: ApiSiteProbeRunSummary | null;
+  settings: ApiSiteProbeSettings;
+};
+
+export type ApiSiteProbeInvalidItem = {
+  index: number;
+  raw: string;
+  reason: string;
+};
+
+export type ApiSiteProbeBulkResponse = {
+  added: number;
+  existing: number;
+  invalid: number;
+  invalid_items: ApiSiteProbeInvalidItem[];
+};
+
+export type ApiSiteProbeBulkStatusResponse = {
+  updated: number;
+  enabled: boolean;
+};
+
+export type ApiSiteProbeBulkDeleteResponse = {
+  deleted: number;
+};
+
+export type ApiSiteProbeDeleteResponse = {
+  deleted: boolean;
+};
+
+export type ApiSiteProbeHistoryResponse = {
+  site_id: number;
+  host: string;
+  limit: number;
+  items: ApiSiteProbeResult[];
+};
+
+export type ApiSiteProbeRunCreate = {
+  scope?: ApiSiteProbeScope;
+  site_ids?: number[];
+};
+
+export type ApiSiteProbeSettingsUpdate = {
+  schedule_enabled: boolean;
+  schedule_interval_minutes: number;
+  egress_mode: ApiSiteProbeEgressMode;
+  doh_provider: ApiSiteProbeDohProvider;
+};

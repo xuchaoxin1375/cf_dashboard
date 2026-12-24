@@ -2,7 +2,7 @@
 
 本文说明 Cloudflare DNS WebUI 的依赖、首次部署、配置、升级与排障。日常操作见 [USAGE.md](USAGE.md)，接口与架构见 [README.md](README.md)。
 
-适用范围：Windows 本机单用户；后台管理脚本 `serve-webui.ps1` 依赖 PowerShell 5.1+。其他平台可在仓库根目录前台运行 `uv run --locked python start_web_ui.py`，但未做验收，也不适用 `serve-webui.ps1` 的进程管理。
+适用范围：Windows 本机单用户；后台管理脚本 `serve-webui.ps1` 依赖 PowerShell 5.1+。网站拨测的目标部署服务器为 Linux，可将整个 WebUI 部署到能正常访问目标站点的服务器并按“Linux 部署与 systemd 守护”运行；Linux 启动与 systemd 示例未在本仓库的 Linux 实机验证，Windows 仍为当前验证平台。
 
 ## 版本与依赖
 
@@ -144,7 +144,7 @@ Invoke-RestMethod http://127.0.0.1:8600/api/v1/meta
 | `webui/frontend/node_modules/` | 前端构建依赖，仅构建时需要 | 否 |
 | `.venv/` | uv 管理的 Python 虚拟环境 | 否，由 `uv sync --locked` 生成 |
 | `webui.log`、`webui.log.1` | 服务日志，超过 512KB 轮转一份 | 否 |
-| `<config-dir>/cf_web.db` | 任务历史与审计 SQLite（WAL；运行时可能同时存在 `cf_web.db-wal`、`cf_web.db-shm`） | 否，运行时生成 |
+| `<config-dir>/cf_web.db` | 任务历史、审计、跨账号目录快照与网站拨测站点/设置/历史 SQLite（WAL；运行时可能同时存在 `cf_web.db-wal`、`cf_web.db-shm`） | 否，运行时生成 |
 | `<config-dir>/cf_backup/` | 变更前快照默认目录 | 否，运行时生成 |
 | `<config-dir>/cf_export/` | 导出文件默认目录 | 否，运行时生成 |
 | `<config-dir>/cf_config.csv` 或 `.json` | 账号与默认配置 | 否，含凭据 |
@@ -177,6 +177,98 @@ Invoke-RestMethod http://127.0.0.1:8600/api/v1/meta
 - 切回仅本机：`.\serve-webui.ps1 -Restart -NoLan` 默认保留口令；要停用口令用 `-Restart -NoLan -NoPassword`，现有口令文件会归档为 `.disabled-<时间戳>`。
 - 忘记口令：服务仍在运行时用 `.\serve-webui.ps1 -Restart -Lan -Password '<临时口令>'` 覆盖启动一次，进入后立即修改；服务已停止时在启动命令中加入 `-Config`、`-Lan` 与 `-Password '<临时口令>'`。也可以删除或改名 `auth.json` 后重新设置；口令文件只存哈希，无法反推原口令。
 - 同一端口只跑一个实例；多实例可用 `-Port` 指定不同端口，用 `-Ports` 查看。
+
+## Linux 部署与 systemd 守护
+
+用于把整个 WebUI 部署到能正常访问目标网站的 Linux 服务器（例如需要从境外网络发起拨测）。以下命令以 Debian/Ubuntu 风格为例，服务用户、安装目录与路径可按实际调整；这些步骤未在 Linux 实机验证，首次部署请配合 `curl` 与页面实际走查确认。
+
+前提：
+
+- 已安装 `git`、`uv`、Node.js `^20.19.0` 或 `>=22.12.0` 与 npm；Python 运行时由 `uv sync --locked` 按 `.python-version` 准备。
+- 服务器能访问 PyPI 与 npm registry；访问目标网站与 DoH（`cloudflare-dns.com` / `dns.google`）的网络链路正常，或被配置的出口代理可达。
+- 对外监听必须启用访问口令；HTTP 明文只用于可信内网，建议配合防火墙白名单、SSH 隧道或反向代理 TLS，不直接暴露公网。
+
+准备目录与代码：
+
+```bash
+sudo useradd --system --create-home --shell /usr/sbin/nologin cf-dashboard
+sudo mkdir -p /opt/cf-dashboard /var/lib/cf-dashboard /var/log/cf-dashboard
+sudo chown -R cf-dashboard:cf-dashboard /var/lib/cf-dashboard /var/log/cf-dashboard
+sudo git clone https://github.com/xuchaoxin1375/cf_dashboard.git /opt/cf-dashboard
+cd /opt/cf-dashboard
+sudo -u cf-dashboard uv sync --locked --no-dev
+sudo -u cf-dashboard npm ci --prefix webui/frontend
+sudo -u cf-dashboard npm --prefix webui/frontend run build
+```
+
+配置与运行数据：把仓库外准备好的账号配置放到 `/var/lib/cf-dashboard/cf_config.json` 并限制权限；数据库 `cf_web.db`、拨测站点/设置/历史与网站在同目录生成。`/var/lib/cf-dashboard` 需要服务用户可写：
+
+```bash
+sudo cp /path/to/cf_config.json /var/lib/cf-dashboard/cf_config.json
+sudo chown cf-dashboard:cf-dashboard /var/lib/cf-dashboard/cf_config.json
+sudo chmod 600 /var/lib/cf-dashboard/cf_config.json
+```
+
+初始化访问口令文件（推荐流程）：先只在回环地址临时启动一次，通过 SSH 隧道打开页面并在顶栏钥匙入口修改为长期口令，修改会把 PBKDF2 哈希写入 `/var/lib/cf-dashboard/auth.json`：
+
+```bash
+sudo -u cf-dashboard /opt/cf-dashboard/.venv/bin/python /opt/cf-dashboard/start_web_ui.py \
+  --host 127.0.0.1 --port 8600 \
+  --config /var/lib/cf-dashboard/cf_config.json \
+  --password '<初始口令>' \
+  --auth-file /var/lib/cf-dashboard/auth.json
+# 在本地另开终端建立隧道后访问 http://127.0.0.1:8600/ 修改口令：
+# ssh -L 8600:127.0.0.1:8600 <user>@<server>
+```
+
+确认 `/var/lib/cf-dashboard/auth.json` 已生成后按 `Ctrl+C` 停止临时进程。也可以先在 systemd 启动命令中临时使用 `--password` 启动一次并修改口令，随后改为 `--auth-file`；不要把长期口令写入公开文档或提交到仓库。若需要重启后仍保留出口代理列表，可在 `ExecStart` 中增加 `--proxy-file /etc/cf-dashboard/proxies.txt` 或一个或多个 `-P <url>`；代理文件权限设为 `600`。
+
+systemd 单元示例 `/etc/systemd/system/cf-dashboard.service`：
+
+```ini
+[Unit]
+Description=cf_dashboard WebUI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cf-dashboard
+Group=cf-dashboard
+WorkingDirectory=/opt/cf-dashboard
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/cf-dashboard/.venv/bin/python /opt/cf-dashboard/start_web_ui.py \
+  --host 0.0.0.0 --port 8600 \
+  --config /var/lib/cf-dashboard/cf_config.json \
+  --auth-file /var/lib/cf-dashboard/auth.json \
+  --log-file /var/log/cf-dashboard/webui.log
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/var/lib/cf-dashboard /var/log/cf-dashboard
+
+[Install]
+WantedBy=multi-user.target
+```
+
+启用、检查与日志：
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now cf-dashboard
+sudo systemctl status cf-dashboard --no-pager
+curl -fsS http://127.0.0.1:8600/api/v1/meta
+curl -fsS -H 'X-Auth-Token: <口令>' http://127.0.0.1:8600/api/v1/site-probes/sites
+sudo tail -n 100 /var/log/cf-dashboard/webui.log
+sudo journalctl -u cf-dashboard -n 100 --no-pager
+```
+
+- 防火墙只放行可信来源访问 8600，或让其仅监听回环并通过带 HTTPS 的反向代理/内网访问；不要绕过口令直接暴露公网。
+- 网站拨测的定时调度线程随 WebUI 进程运行，进程需持续运行；定时设置、站点与历史保存在 `/var/lib/cf-dashboard/cf_web.db`。升级时重新执行 `uv sync --locked`、`npm ci`、`npm run build` 后 `sudo systemctl restart cf-dashboard`。
+- 备份时先停服务，一并复制 `/var/lib/cf-dashboard/cf_web.db*`、`cf_config.json`、`auth.json` 与代理文件（如使用）；这些文件含凭据或运行数据，不得入库。
+- 若页面在“拨测设置”选择“走现有出口代理”，请在页面或启动参数中配置并启用代理；无可用代理时保存与启动会被拒绝，不会回退直连。
 
 ## 升级与回滚
 
@@ -343,5 +435,5 @@ uv run --locked playwright install chromium
 ## 平台边界
 
 - Windows 是当前验证平台；`serve-webui.ps1` 的 `-Status`、`-Logs`、`-Restart`、`-Lan` 等管理能力都依赖 PowerShell。
-- Linux/macOS 可尝试在仓库根目录执行 `uv sync --locked` 后前台运行 `uv run --locked python start_web_ui.py --config <config> --port 8600`，但未在本仓库验收；不要假定 `serve-webui.ps1` 或 Windows 路径默认值可用，启动时必须显式传 `--config`。
-- 对外长期运行、开机自启、反向代理与 HTTPS 不在当前部署范围；需要时先补相应 Runbook 与验证，不直接套用本机 Hidden 进程方式。
+- 网站拨测目标服务器为 Linux，按上文“Linux 部署与 systemd 守护”运行；Linux/macOS 命令行入口已按跨平台方式实现，但本仓库当前只在 Windows 验证，Linux 实机启动与 systemd 步骤尚未实测。不要假定 `serve-webui.ps1` 或 Windows 路径默认值可用，启动时必须显式传 `--config`。
+- 对外长期运行与 TLS 保护需自行按服务器环境补充反向代理与防火墙规则；WebUI 默认 HTTP 明文，只用于可信网络或 SSH 隧道。

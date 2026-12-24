@@ -1,0 +1,733 @@
+# -*- coding: utf-8 -*-
+"""单站探测：DoH 解析、robots.txt / 首页 HTTP 探测与停放特征判定。
+
+网络访问通过可注入的 ProbeClient 抽象；生产实现使用 requests.Session，
+每次请求禁用环境代理、固定 UA、开启证书校验并限制重定向最多 5 跳。
+结果只保存状态、耗时、最终 URL 与特征命中，不保存响应正文或代理地址。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Callable, Literal, Optional, Protocol, cast
+from urllib.parse import urlsplit
+
+import requests
+
+from .contracts import (
+    BODY_PREFIX_BYTES,
+    DOH_ENDPOINTS,
+    DOH_TIMEOUT,
+    FALLBACK_DOH_PROVIDER,
+    HOME_TIMEOUT,
+    MAX_REDIRECTS,
+    PARKING_HOSTS,
+    PARKING_KEYWORDS,
+    ROBOTS_TIMEOUT,
+    SLOW_HOME_MS,
+    DnsStatus,
+    DnsView,
+    DoHProvider,
+    EgressMode,
+    HttpErrorKind,
+    HttpStageView,
+    ProbeResultView,
+    ReasonView,
+    SignatureHit,
+    Trigger,
+)
+from .egress import EgressSnapshot
+
+HTTP_USER_AGENT = "CFDashboard-SiteProbe/1.0"
+_ERROR_KINDS: frozenset[str] = frozenset(
+    {"timeout", "tls", "connection", "proxy", "redirect", "request"}
+)
+_ERROR_LABELS = {
+    "timeout": "请求超时",
+    "tls": "TLS 错误",
+    "connection": "连接失败",
+    "proxy": "代理连接失败",
+    "redirect": "重定向次数过多",
+    "request": "请求失败",
+}
+
+
+def utc_now_ms() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+@dataclass
+class FetchResult:
+    """一次 HTTP/DoH 请求的原始结果；error_kind 非空表示未收到 HTTP 响应。"""
+
+    status_code: int = 0
+    url: str = ""
+    body: bytes = b""
+    error_kind: str = ""
+    error: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return not self.error_kind
+
+
+class ProbeClient(Protocol):
+    """可注入的 HTTP 客户端接口；测试用假实现覆盖判定矩阵。"""
+
+    def fetch(
+        self,
+        url: str,
+        *,
+        params: Optional[dict[str, str]] = None,
+        headers: Optional[dict[str, str]] = None,
+        proxies: Optional[dict[str, str]] = None,
+        timeout: tuple[float, float] = (5.0, 8.0),
+    ) -> FetchResult: ...
+
+
+def _classify_request_error(exc: BaseException) -> tuple[str, str]:
+    if isinstance(exc, requests.exceptions.ProxyError):
+        return "proxy", "代理连接失败"
+    if isinstance(exc, requests.exceptions.SSLError):
+        return "tls", "TLS 握手或证书校验失败"
+    if isinstance(exc, requests.exceptions.Timeout):
+        return "timeout", "请求超时"
+    if isinstance(exc, requests.exceptions.TooManyRedirects):
+        return "redirect", f"重定向超过最多 {MAX_REDIRECTS} 跳"
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return "connection", "连接失败"
+    if isinstance(exc, requests.exceptions.RequestException):
+        return "request", "请求失败"
+    return "request", "请求失败"
+
+
+class RequestsProbeClient:
+    """生产网络客户端：独立 Session、trust_env=False、流式读取前 64KB。"""
+
+    def fetch(
+        self,
+        url: str,
+        *,
+        params: Optional[dict[str, str]] = None,
+        headers: Optional[dict[str, str]] = None,
+        proxies: Optional[dict[str, str]] = None,
+        timeout: tuple[float, float] = (5.0, 8.0),
+    ) -> FetchResult:
+        session = requests.Session()
+        session.trust_env = False
+        session.max_redirects = MAX_REDIRECTS
+        try:
+            response = session.get(
+                url,
+                params=params,
+                headers=headers,
+                proxies=proxies,
+                timeout=timeout,
+                allow_redirects=True,
+                stream=True,
+                verify=True,
+            )
+            chunks: list[bytes] = []
+            total = 0
+            try:
+                for chunk in response.iter_content(chunk_size=8192):
+                    if not chunk:
+                        continue
+                    remaining = BODY_PREFIX_BYTES - total
+                    if remaining > 0:
+                        piece = chunk[:remaining]
+                        chunks.append(piece)
+                        total += len(piece)
+                    if total >= BODY_PREFIX_BYTES:
+                        break
+            except requests.exceptions.RequestException:
+                # 已收到 HTTP 响应头但正文读取中断，仍视为收到 HTTP 响应。
+                pass
+            finally:
+                response.close()
+            return FetchResult(
+                status_code=int(response.status_code),
+                url=str(response.url or url),
+                body=b"".join(chunks),
+            )
+        except BaseException as exc:  # noqa: BLE001 - 统一转换为无响应错误分类
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
+            kind, message = _classify_request_error(exc)
+            return FetchResult(error_kind=kind, error=message)
+        finally:
+            session.close()
+
+
+class _ResolverError(Exception):
+    pass
+
+
+def _normalized_error_kind(kind: str) -> HttpErrorKind:
+    if kind in _ERROR_KINDS:
+        return cast(HttpErrorKind, kind)
+    return "request" if kind else ""
+
+
+def _error_label(kind: str) -> str:
+    return _ERROR_LABELS.get(kind, "请求失败")
+
+
+def find_signatures(final_url: str, body: bytes) -> list[SignatureHit]:
+    """匹配最终 URL 停放域名与正文前 64KB 关键词，仅返回命中元数据。"""
+    hits: list[SignatureHit] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    host = ""
+    try:
+        host = (urlsplit(final_url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        host = ""
+    for parked in PARKING_HOSTS:
+        if host == parked or host.endswith("." + parked):
+            key = ("parking_host", parked, "url")
+            if key not in seen:
+                seen.add(key)
+                hits.append(
+                    SignatureHit(code="parking_host", label=parked, source="url")
+                )
+
+    prefix = bytes(body[:BODY_PREFIX_BYTES])
+    text_utf8 = prefix.decode("utf-8", errors="ignore").lower()
+    try:
+        text_gbk = prefix.decode("gb18030", errors="ignore").lower()
+    except LookupError:
+        text_gbk = ""
+    for keyword in PARKING_KEYWORDS:
+        needle = keyword.lower()
+        if needle in text_utf8 or (text_gbk and needle in text_gbk):
+            key = ("parking_keyword", keyword, "body")
+            if key not in seen:
+                seen.add(key)
+                hits.append(
+                    SignatureHit(
+                        code="parking_keyword", label=keyword, source="body"
+                    )
+                )
+    return hits
+
+
+class ProbeChecker:
+    """单站检查器：按 DNS 主判据与 robots.txt / 首页结果得出结论。"""
+
+    def __init__(
+        self,
+        egress: EgressSnapshot,
+        client: Optional[ProbeClient] = None,
+        clock: Callable[[], str] = utc_now_ms,
+    ) -> None:
+        self.egress = egress
+        self.client: ProbeClient = client or RequestsProbeClient()
+        self._clock = clock
+
+    def check(
+        self,
+        *,
+        site_id: int,
+        host: str,
+        run_id: str = "",
+        trigger: str = "manual",
+        proxies: Optional[dict[str, str]] = None,
+    ) -> ProbeResultView:
+        trigger_value: Trigger = (
+            "scheduled" if trigger == "scheduled" else "manual"
+        )
+        egress_mode: EgressMode = self.egress.mode
+        checked_at = self._clock()
+        dns = self._resolve(host, proxies)
+
+        if dns.status == "unavailable":
+            return ProbeResultView(
+                site_id=site_id,
+                host=host,
+                run_id=run_id,
+                trigger=trigger_value,
+                egress_mode=egress_mode,
+                checked_at=checked_at,
+                verdict="probe_error",
+                reasons=[
+                    ReasonView(
+                        code="doh_unavailable",
+                        message=(
+                            "DoH 主备解析器均不可达："
+                            + (dns.error or "请求失败")
+                        ),
+                    )
+                ],
+                dns=dns,
+                robots=HttpStageView(skipped=True),
+                home=HttpStageView(skipped=True),
+            )
+
+        if dns.status in {"nxdomain", "no_records"}:
+            if dns.status == "nxdomain":
+                code = "dns_nxdomain"
+                message = "DNS 返回 NXDOMAIN，域名可能已停止解析"
+            else:
+                code = "dns_no_records"
+                message = "DNS 无 A/AAAA 记录，域名可能已停止解析"
+            return ProbeResultView(
+                site_id=site_id,
+                host=host,
+                run_id=run_id,
+                trigger=trigger_value,
+                egress_mode=egress_mode,
+                checked_at=checked_at,
+                verdict="suspected_suspended",
+                reasons=[ReasonView(code=code, message=message)],
+                dns=dns,
+                robots=HttpStageView(skipped=True),
+                home=HttpStageView(skipped=True),
+            )
+
+        if dns.status in {"servfail", "refused", "error"}:
+            if dns.status == "servfail":
+                code = "dns_servfail"
+                message = "DNS 返回 SERVFAIL"
+            elif dns.status == "refused":
+                code = "dns_refused"
+                message = "DNS 返回 REFUSED"
+            else:
+                code = "dns_error"
+                message = f"DNS 返回错误响应（{dns.rcode or '未知'}）"
+            return ProbeResultView(
+                site_id=site_id,
+                host=host,
+                run_id=run_id,
+                trigger=trigger_value,
+                egress_mode=egress_mode,
+                checked_at=checked_at,
+                verdict="dns_error",
+                reasons=[ReasonView(code=code, message=message)],
+                dns=dns,
+                robots=HttpStageView(skipped=True),
+                home=HttpStageView(skipped=True),
+            )
+
+        robots = self._fetch_stage(
+            host, "/robots.txt", ROBOTS_TIMEOUT, proxies
+        )
+        if robots.error_kind == "proxy":
+            return ProbeResultView(
+                site_id=site_id,
+                host=host,
+                run_id=run_id,
+                trigger=trigger_value,
+                egress_mode=egress_mode,
+                checked_at=checked_at,
+                verdict="probe_error",
+                reasons=[
+                    ReasonView(
+                        code="proxy_error", message="robots.txt 请求代理连接失败"
+                    )
+                ],
+                dns=dns,
+                robots=robots,
+                home=HttpStageView(skipped=True),
+                signatures=list(robots.signatures),
+            )
+
+        if not robots.reachable:
+            error_hint = _error_label(robots.error_kind)
+            return ProbeResultView(
+                site_id=site_id,
+                host=host,
+                run_id=run_id,
+                trigger=trigger_value,
+                egress_mode=egress_mode,
+                checked_at=checked_at,
+                verdict="web_unreachable",
+                reasons=[
+                    ReasonView(
+                        code="web_unreachable",
+                        message=(
+                            "robots.txt 在 HTTPS 与 HTTP 尝试后均无 HTTP 响应"
+                            f"（{error_hint}）"
+                        ),
+                    )
+                ],
+                dns=dns,
+                robots=robots,
+                home=HttpStageView(skipped=True),
+                signatures=list(robots.signatures),
+            )
+
+        home = self._fetch_stage(host, "/", HOME_TIMEOUT, proxies)
+        aggregated: list[SignatureHit] = []
+        seen_hits: set[tuple[str, str, str]] = set()
+        for hit in [*robots.signatures, *home.signatures]:
+            key = (hit.code, hit.label, hit.source)
+            if key not in seen_hits:
+                seen_hits.add(key)
+                aggregated.append(hit)
+
+        if home.error_kind == "proxy":
+            return ProbeResultView(
+                site_id=site_id,
+                host=host,
+                run_id=run_id,
+                trigger=trigger_value,
+                egress_mode=egress_mode,
+                checked_at=checked_at,
+                verdict="probe_error",
+                reasons=[
+                    ReasonView(
+                        code="proxy_error", message="首页请求代理连接失败"
+                    )
+                ],
+                dns=dns,
+                robots=robots,
+                home=home,
+                signatures=aggregated,
+            )
+
+        if aggregated:
+            details: list[str] = []
+            for stage_label, stage in (("robots.txt", robots), ("首页", home)):
+                for hit in stage.signatures:
+                    source_label = "URL" if hit.source == "url" else "正文"
+                    details.append(
+                        f"{stage_label} {source_label}命中 {hit.label}"
+                    )
+            message = "DNS 正常，但检测到停放或投诉特征：" + "；".join(
+                details[:4]
+            )
+            return ProbeResultView(
+                site_id=site_id,
+                host=host,
+                run_id=run_id,
+                trigger=trigger_value,
+                egress_mode=egress_mode,
+                checked_at=checked_at,
+                verdict="suspected_suspended",
+                reasons=[
+                    ReasonView(code="parking_signature", message=message)
+                ],
+                dns=dns,
+                robots=robots,
+                home=home,
+                signatures=aggregated,
+            )
+
+        reasons: list[ReasonView] = []
+        if robots.status_code is not None and robots.status_code >= 500:
+            reasons.append(
+                ReasonView(
+                    code="robots_http_error",
+                    message=(
+                        f"robots.txt 返回 HTTP {robots.status_code}，"
+                        "已收到 HTTP 响应，仍视为可达"
+                    ),
+                )
+            )
+        if home.error_kind == "timeout":
+            reasons.append(
+                ReasonView(
+                    code="home_timeout",
+                    message="首页请求超时，不影响站点结论",
+                )
+            )
+        elif home.error_kind:
+            reasons.append(
+                ReasonView(
+                    code="home_error",
+                    message=(
+                        f"首页无法访问（{_error_label(home.error_kind)}），"
+                        "不影响站点结论"
+                    ),
+                )
+            )
+        elif home.status_code is not None and home.status_code >= 500:
+            reasons.append(
+                ReasonView(
+                    code="home_http_error",
+                    message=(
+                        f"首页返回 HTTP {home.status_code}，不影响站点结论"
+                    ),
+                )
+            )
+        elif home.reachable and home.elapsed_ms >= SLOW_HOME_MS:
+            reasons.append(
+                ReasonView(
+                    code="home_slow",
+                    message=(
+                        f"首页响应较慢（{home.elapsed_ms}ms），"
+                        "不影响站点结论"
+                    ),
+                )
+            )
+
+        return ProbeResultView(
+            site_id=site_id,
+            host=host,
+            run_id=run_id,
+            trigger=trigger_value,
+            egress_mode=egress_mode,
+            checked_at=checked_at,
+            verdict="ok",
+            reasons=reasons,
+            dns=dns,
+            robots=robots,
+            home=home,
+        )
+
+    # ---- DNS ----
+
+    def _resolve(
+        self, host: str, proxies: Optional[dict[str, str]]
+    ) -> DnsView:
+        started = time.monotonic()
+        primary = self.egress.doh_provider
+        backup = FALLBACK_DOH_PROVIDER[primary]
+        primary_error = ""
+        try:
+            payloads = self._query_provider(primary, host, proxies)
+        except _ResolverError as exc:
+            primary_error = str(exc)
+            try:
+                payloads = self._query_provider(backup, host, proxies)
+            except _ResolverError as exc2:
+                elapsed = max(0, int((time.monotonic() - started) * 1000))
+                return DnsView(
+                    status="unavailable",
+                    provider=primary,
+                    fallback_used=True,
+                    elapsed_ms=elapsed,
+                    error=(
+                        f"主解析器 {primary} 失败（{primary_error}）；"
+                        f"备用解析器 {backup} 失败（{exc2}）"
+                    ),
+                )
+            elapsed = max(0, int((time.monotonic() - started) * 1000))
+            return self._build_dns_view(
+                payloads,
+                provider=backup,
+                fallback_used=True,
+                elapsed_ms=elapsed,
+            )
+
+        elapsed = max(0, int((time.monotonic() - started) * 1000))
+        return self._build_dns_view(
+            payloads,
+            provider=primary,
+            fallback_used=False,
+            elapsed_ms=elapsed,
+        )
+
+    def _query_provider(
+        self,
+        provider: DoHProvider,
+        host: str,
+        proxies: Optional[dict[str, str]],
+    ) -> list[dict[str, Any]]:
+        url = DOH_ENDPOINTS[provider]
+        payloads: list[dict[str, Any]] = []
+        for record_type in ("A", "AAAA"):
+            result = self.client.fetch(
+                url,
+                params={"name": host, "type": record_type},
+                headers={
+                    "Accept": "application/dns-json",
+                    "User-Agent": HTTP_USER_AGENT,
+                },
+                proxies=proxies,
+                timeout=DOH_TIMEOUT,
+            )
+            if result.error_kind:
+                raise _ResolverError(_error_label(result.error_kind))
+            if result.status_code != 200:
+                raise _ResolverError(f"DoH 返回 HTTP {result.status_code}")
+            try:
+                decoded = json.loads(result.body.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise _ResolverError("DoH 响应不是有效 JSON") from exc
+            if not isinstance(decoded, dict):
+                raise _ResolverError("DoH 响应格式错误")
+            status = decoded.get("Status")
+            if not isinstance(status, int) or isinstance(status, bool):
+                raise _ResolverError("DoH 响应缺少 Status")
+            answers = decoded.get("Answer")
+            if answers is not None and not isinstance(answers, list):
+                raise _ResolverError("DoH 响应 Answer 格式错误")
+            payloads.append(decoded)
+        return payloads
+
+    @staticmethod
+    def _build_dns_view(
+        payloads: list[dict[str, Any]],
+        *,
+        provider: DoHProvider,
+        fallback_used: bool,
+        elapsed_ms: int,
+    ) -> DnsView:
+        statuses = [int(payload.get("Status", 0)) for payload in payloads]
+        a_records: list[str] = []
+        aaaa_records: list[str] = []
+        cname_records: list[str] = []
+        seen: set[tuple[str, str]] = set()
+        for payload in payloads:
+            answers = payload.get("Answer") or []
+            if not isinstance(answers, list):
+                continue
+            for answer in answers:
+                if not isinstance(answer, dict):
+                    continue
+                record_type = answer.get("type")
+                data = answer.get("data")
+                if not isinstance(data, str):
+                    continue
+                value = data.strip()
+                if not value:
+                    continue
+                if record_type == 1:
+                    target, bucket = "A", a_records
+                elif record_type == 28:
+                    target, bucket = "AAAA", aaaa_records
+                elif record_type == 5:
+                    target, bucket = "CNAME", cname_records
+                    value = value.rstrip(".")
+                else:
+                    continue
+                key = (target, value)
+                if key not in seen:
+                    seen.add(key)
+                    bucket.append(value)
+
+        rcode_map = {0: "NOERROR", 2: "SERVFAIL", 3: "NXDOMAIN", 5: "REFUSED"}
+        bad_status = next((code for code in statuses if code not in {0, 3}), None)
+        if bad_status is not None:
+            rcode = rcode_map.get(bad_status, f"RCODE_{bad_status}")
+            if bad_status == 2:
+                dns_status: DnsStatus = "servfail"
+            elif bad_status == 5:
+                dns_status = "refused"
+            else:
+                dns_status = "error"
+            return DnsView(
+                status=dns_status,
+                rcode=rcode,
+                a=a_records,
+                aaaa=aaaa_records,
+                cname=cname_records,
+                provider=provider,
+                fallback_used=fallback_used,
+                elapsed_ms=elapsed_ms,
+            )
+
+        if not a_records and not aaaa_records:
+            if any(code == 3 for code in statuses):
+                return DnsView(
+                    status="nxdomain",
+                    rcode="NXDOMAIN",
+                    a=[],
+                    aaaa=[],
+                    cname=cname_records,
+                    provider=provider,
+                    fallback_used=fallback_used,
+                    elapsed_ms=elapsed_ms,
+                )
+            return DnsView(
+                status="no_records",
+                rcode="NOERROR",
+                a=[],
+                aaaa=[],
+                cname=cname_records,
+                provider=provider,
+                fallback_used=fallback_used,
+                elapsed_ms=elapsed_ms,
+            )
+
+        return DnsView(
+            status="ok",
+            rcode="NOERROR",
+            a=a_records,
+            aaaa=aaaa_records,
+            cname=cname_records,
+            provider=provider,
+            fallback_used=fallback_used,
+            elapsed_ms=elapsed_ms,
+        )
+
+    # ---- HTTP ----
+
+    def _fetch_stage(
+        self,
+        host: str,
+        path: str,
+        timeout: tuple[float, float],
+        proxies: Optional[dict[str, str]],
+    ) -> HttpStageView:
+        started = time.monotonic()
+        last_result: Optional[FetchResult] = None
+        for scheme in ("https", "http"):
+            url = f"{scheme}://{host}{path}"
+            result = self.client.fetch(
+                url,
+                params=None,
+                headers={
+                    "User-Agent": HTTP_USER_AGENT,
+                    "Accept": "*/*",
+                },
+                proxies=proxies,
+                timeout=timeout,
+            )
+            if result.error_kind == "proxy":
+                elapsed = max(0, int((time.monotonic() - started) * 1000))
+                return HttpStageView(
+                    skipped=False,
+                    reachable=False,
+                    protocol="",
+                    status_code=None,
+                    final_url="",
+                    elapsed_ms=elapsed,
+                    error_kind="proxy",
+                    error=result.error or "代理连接失败",
+                )
+            if not result.error_kind:
+                elapsed = max(0, int((time.monotonic() - started) * 1000))
+                final_url = result.url or url
+                try:
+                    final_scheme = urlsplit(final_url).scheme.lower()
+                except ValueError:
+                    final_scheme = scheme
+                protocol: Literal["http", "https"] = (
+                    "http" if final_scheme == "http" else "https"
+                )
+                return HttpStageView(
+                    skipped=False,
+                    reachable=True,
+                    protocol=protocol,
+                    status_code=int(result.status_code),
+                    final_url=final_url,
+                    elapsed_ms=elapsed,
+                    error_kind="",
+                    error="",
+                    signatures=find_signatures(final_url, result.body),
+                )
+            last_result = result
+
+        elapsed = max(0, int((time.monotonic() - started) * 1000))
+        error_kind = _normalized_error_kind(
+            last_result.error_kind if last_result is not None else ""
+        )
+        return HttpStageView(
+            skipped=False,
+            reachable=False,
+            protocol="",
+            status_code=None,
+            final_url="",
+            elapsed_ms=elapsed,
+            error_kind=error_kind,
+            error=(
+                (last_result.error if last_result is not None else "")
+                or _error_label(error_kind)
+            ),
+        )

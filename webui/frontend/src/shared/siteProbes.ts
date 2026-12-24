@@ -1,0 +1,184 @@
+import type {
+  ApiSiteProbeDns,
+  ApiSiteProbeDohProvider,
+  ApiSiteProbeEgressMode,
+  ApiSiteProbeHttpStage,
+  ApiSiteProbeResult,
+  ApiSiteProbeRunStatus,
+  ApiSiteProbeSite,
+  ApiSiteProbeTrigger,
+  ApiSiteProbeVerdict,
+} from "../types";
+
+export const SITE_PROBE_VERDICTS: ApiSiteProbeVerdict[] = [
+  "ok",
+  "suspected_suspended",
+  "dns_error",
+  "web_unreachable",
+  "probe_error",
+];
+
+export const SITE_PROBE_VERDICT_LABELS: Record<string, string> = {
+  ok: "正常",
+  suspected_suspended: "疑似停止解析",
+  dns_error: "解析异常",
+  web_unreachable: "无法访问",
+  probe_error: "探测失败",
+};
+
+export const SITE_PROBE_VERDICT_RANK: Record<string, number> = {
+  suspected_suspended: 0,
+  web_unreachable: 1,
+  dns_error: 2,
+  probe_error: 3,
+  ok: 4,
+};
+
+export function siteProbeVerdictLabel(verdict: string | null | undefined): string {
+  if (!verdict) return "未拨测";
+  return SITE_PROBE_VERDICT_LABELS[verdict] ?? verdict;
+}
+
+export function siteProbeVerdictTone(verdict: string | null | undefined): string {
+  if (!verdict) return "untested";
+  return SITE_PROBE_VERDICTS.includes(verdict as ApiSiteProbeVerdict)
+    ? verdict
+    : "probe_error";
+}
+
+export function siteProbeTriggerLabel(trigger: ApiSiteProbeTrigger | string): string {
+  return trigger === "scheduled" ? "定时" : "手动";
+}
+
+export function siteProbeEgressLabel(mode: ApiSiteProbeEgressMode | string): string {
+  return mode === "proxy" ? "走出口代理" : "直连";
+}
+
+export function siteProbeDohLabel(provider: ApiSiteProbeDohProvider | string): string {
+  return provider === "google" ? "Google DoH" : "Cloudflare DoH";
+}
+
+export function siteProbeRunStatusLabel(status: ApiSiteProbeRunStatus | string): string {
+  if (status === "running") return "拨测进行中";
+  if (status === "cancelling") return "正在取消";
+  if (status === "done") return "拨测完成";
+  if (status === "cancelled") return "拨测已取消";
+  if (status === "failed") return "拨测失败";
+  return status;
+}
+
+export function siteProbeHttpErrorLabel(kind: string): string {
+  if (kind === "timeout") return "超时";
+  if (kind === "tls") return "TLS 错误";
+  if (kind === "connection") return "连接失败";
+  if (kind === "proxy") return "代理连接失败";
+  if (kind === "redirect") return "重定向过多";
+  if (kind === "request") return "请求失败";
+  return "请求失败";
+}
+
+export function siteProbeDnsSummary(dns: ApiSiteProbeDns | null | undefined): string {
+  if (!dns) return "—";
+  if (dns.status === "ok") {
+    const primary = dns.a[0] ?? dns.aaaa[0] ?? "";
+    const extra = Math.max(0, dns.a.length + dns.aaaa.length - 1);
+    if (!primary) return "解析正常";
+    return extra > 0 ? `${primary} +${extra}` : primary;
+  }
+  if (dns.status === "no_records") return "无 A/AAAA 记录";
+  if (dns.status === "nxdomain") return "NXDOMAIN";
+  if (dns.status === "servfail") return "SERVFAIL";
+  if (dns.status === "refused") return "REFUSED";
+  if (dns.status === "unavailable") return "DoH 不可用";
+  return dns.rcode || "解析错误";
+}
+
+export function siteProbeDnsDetail(dns: ApiSiteProbeDns | null | undefined): string {
+  if (!dns) return "尚无解析结果";
+  const parts: string[] = [
+    `状态：${dns.status}${dns.rcode ? ` (${dns.rcode})` : ""}`,
+    `解析器：${siteProbeDohLabel(dns.provider)}${dns.fallback_used ? "（已切换备用）" : ""}`,
+  ];
+  if (dns.a.length) parts.push(`A：${dns.a.join(", ")}`);
+  if (dns.aaaa.length) parts.push(`AAAA：${dns.aaaa.join(", ")}`);
+  if (dns.cname.length) parts.push(`CNAME：${dns.cname.join(" → ")}`);
+  if (dns.error) parts.push(`错误：${dns.error}`);
+  return parts.join("\n");
+}
+
+export function siteProbeHttpSummary(stage: ApiSiteProbeHttpStage | null | undefined): string {
+  if (!stage) return "—";
+  if (stage.skipped) return "未探测";
+  if (stage.reachable) {
+    const status = stage.status_code ?? 0;
+    return `${status} · ${stage.elapsed_ms}ms`;
+  }
+  if (stage.error_kind) {
+    return `${siteProbeHttpErrorLabel(stage.error_kind)} · ${stage.elapsed_ms}ms`;
+  }
+  return `未响应 · ${stage.elapsed_ms}ms`;
+}
+
+export function siteProbeHttpDetail(
+  stage: ApiSiteProbeHttpStage | null | undefined,
+): string {
+  if (!stage) return "尚无探测结果";
+  if (stage.skipped) return "本阶段未探测";
+  const lines = [
+    stage.reachable ? "已收到 HTTP 响应" : "未收到 HTTP 响应",
+    stage.protocol ? `协议：${stage.protocol.toUpperCase()}` : "",
+    stage.status_code !== null ? `状态码：${stage.status_code}` : "",
+    stage.final_url ? `最终 URL：${stage.final_url}` : "",
+    `耗时：${stage.elapsed_ms}ms`,
+    stage.error ? `错误：${stage.error}` : "",
+  ];
+  for (const hit of stage.signatures) {
+    lines.push(
+      `特征：${hit.source === "url" ? "URL" : "正文"}命中 ${hit.label}`,
+    );
+  }
+  return lines.filter(Boolean).join("\n");
+}
+
+export function siteProbeHomeTone(stage: ApiSiteProbeHttpStage | null | undefined): string {
+  if (!stage || stage.skipped) return "muted";
+  if (!stage.reachable || (stage.status_code ?? 0) >= 500 || stage.elapsed_ms >= 3000) {
+    return "warn";
+  }
+  return "";
+}
+
+export function siteProbeResultReason(result: ApiSiteProbeResult | null | undefined): string {
+  if (!result) return "尚未拨测";
+  if (!result.reasons.length) return "DNS 与 Web 探测正常";
+  return result.reasons.map((reason) => reason.message).join("；");
+}
+
+export function formatSiteProbeTime(value: string, withDate = true): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  if (!withDate) {
+    return date.toLocaleTimeString("zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+  }
+  return date.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+export function siteProbeSortValue(site: ApiSiteProbeSite): string {
+  return site.host.toLowerCase();
+}
+
+export function siteProbeEnabledCount(sites: ApiSiteProbeSite[], ids: Set<number>): number {
+  return sites.filter((site) => ids.has(site.id) && site.enabled).length;
+}

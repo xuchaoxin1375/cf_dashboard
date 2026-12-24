@@ -100,6 +100,48 @@ class OldDbMigrateTest(unittest.TestCase):
         self.assertEqual(rows[0]["id"], "job-new")
         self.assertEqual(rows[0]["status"], "failed")
 
+    def test_site_probe_tables_created_on_old_db(self):
+        cfg = make_old_db()
+        path = db.init_db(cfg)
+        conn = sqlite3.connect(path)
+        try:
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+        finally:
+            conn.close()
+        self.assertTrue(
+            {
+                "site_probe_sites",
+                "site_probe_runs",
+                "site_probe_results",
+                "site_probe_settings",
+                "audit_log",
+                "jobs_history",
+            }.issubset(tables)
+        )
+        # 旧表数据保留，拨测表可正常写入。
+        self.assertEqual(len(db.list_audit(10)), 1)
+        site = db.insert_site_probe_site(
+            "example.com", "旧库迁移", True, "t0", "t0"
+        )
+        self.assertIsNotNone(site)
+        self.assertEqual(
+            db.get_site_probe_settings(), None
+        )
+        saved = db.upsert_site_probe_settings(
+            schedule_enabled=True,
+            schedule_interval_minutes=30,
+            egress_mode="proxy",
+            doh_provider="google",
+            updated_at="t1",
+        )
+        self.assertTrue(saved["schedule_enabled"])
+        self.assertEqual(db.get_site_probe_settings()["doh_provider"], "google")
+
 
 if __name__ == "__main__":
     unittest.main()

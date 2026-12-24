@@ -7,6 +7,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  Radar,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -481,6 +482,18 @@ export default function Sidebar({
                   </NavLink>
                 </div>
               </div>
+              <NavLink
+                to="/probes"
+                className={({ isActive }) =>
+                  `nav-link ${isActive ? "active" : ""}`
+                }
+                aria-label="网站拨测"
+                title="网站拨测"
+                onClick={handleNavigate}
+              >
+                <Radar size={18} className="nav-icon" aria-hidden="true" />
+                <span className="nav-label">网站拨测</span>
+              </NavLink>
             </div>
 
             <div className="nav-group">

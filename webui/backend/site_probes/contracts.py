@@ -1,0 +1,317 @@
+# -*- coding: utf-8 -*-
+"""网站拨测的 API 契约模型、枚举与领域常量。
+
+字段与错误文案以 webui/API_CONTRACT.md 为准；本文件不读写 SQLite、不发起网络请求。
+"""
+
+from __future__ import annotations
+
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field
+
+Verdict = Literal[
+    "ok",
+    "suspected_suspended",
+    "dns_error",
+    "web_unreachable",
+    "probe_error",
+]
+DnsStatus = Literal[
+    "ok",
+    "no_records",
+    "nxdomain",
+    "servfail",
+    "refused",
+    "error",
+    "unavailable",
+]
+HttpErrorKind = Literal[
+    "", "timeout", "tls", "connection", "proxy", "redirect", "request"
+]
+Trigger = Literal["manual", "scheduled"]
+RunStatus = Literal["running", "cancelling", "done", "cancelled", "failed"]
+RunScope = Literal["all", "selected"]
+EgressMode = Literal["direct", "proxy"]
+DoHProvider = Literal["cloudflare", "google"]
+RunItemStatus = Literal["pending", "running", "done", "cancelled"]
+SignatureSource = Literal["url", "body"]
+
+VERDICTS: tuple[Verdict, ...] = (
+    "ok",
+    "suspected_suspended",
+    "dns_error",
+    "web_unreachable",
+    "probe_error",
+)
+TERMINAL_RUN_STATUSES = frozenset({"done", "cancelled", "failed"})
+ACTIVE_RUN_STATUSES = frozenset({"running", "cancelling"})
+
+HISTORY_RETENTION_DAYS = 30
+MAX_TERMINAL_RUNS = 20
+SITE_PROBE_WORKERS = 4
+MAX_BULK_SITES = 2000
+MAX_BULK_BYTES = 2 * 1024 * 1024
+MAX_NOTE_CHARS = 200
+DEFAULT_SCHEDULE_ENABLED = False
+DEFAULT_SCHEDULE_INTERVAL_MINUTES = 60
+MIN_SCHEDULE_INTERVAL_MINUTES = 5
+MAX_SCHEDULE_INTERVAL_MINUTES = 1440
+DEFAULT_EGRESS_MODE: EgressMode = "direct"
+DEFAULT_DOH_PROVIDER: DoHProvider = "cloudflare"
+DEFAULT_HISTORY_LIMIT = 50
+MAX_HISTORY_LIMIT = 200
+
+DOH_ENDPOINTS: dict[DoHProvider, str] = {
+    "cloudflare": "https://cloudflare-dns.com/dns-query",
+    "google": "https://dns.google/resolve",
+}
+FALLBACK_DOH_PROVIDER: dict[DoHProvider, DoHProvider] = {
+    "cloudflare": "google",
+    "google": "cloudflare",
+}
+
+ROBOTS_TIMEOUT = (5.0, 8.0)
+HOME_TIMEOUT = (10.0, 15.0)
+DOH_TIMEOUT = (5.0, 8.0)
+MAX_REDIRECTS = 5
+BODY_PREFIX_BYTES = 64 * 1024
+SLOW_HOME_MS = 3000
+
+PARKING_HOSTS: tuple[str, ...] = (
+    "sedoparking.com",
+    "parkingcrew.net",
+    "bodis.com",
+    "above.com",
+    "dan.com",
+    "afternic.com",
+    "hugedomains.com",
+    "parklogic.com",
+)
+PARKING_KEYWORDS: tuple[str, ...] = (
+    "domain is parked",
+    "domain parking",
+    "domain is for sale",
+    "domain has expired",
+    "domain suspended",
+    "account suspended",
+    "clienthold",
+    "serverhold",
+    "域名已过期",
+    "域名已停用",
+    "域名已停止解析",
+)
+
+
+class ReasonView(BaseModel):
+    code: str
+    message: str
+
+
+class SignatureHit(BaseModel):
+    code: str
+    label: str
+    source: SignatureSource
+
+
+class DnsView(BaseModel):
+    status: DnsStatus = "unavailable"
+    rcode: str = ""
+    a: list[str] = Field(default_factory=list)
+    aaaa: list[str] = Field(default_factory=list)
+    cname: list[str] = Field(default_factory=list)
+    provider: DoHProvider = "cloudflare"
+    fallback_used: bool = False
+    elapsed_ms: int = 0
+    error: str = ""
+
+
+class HttpStageView(BaseModel):
+    skipped: bool = False
+    reachable: bool = False
+    protocol: Literal["", "http", "https"] = ""
+    status_code: Optional[int] = None
+    final_url: str = ""
+    elapsed_ms: int = 0
+    error_kind: HttpErrorKind = ""
+    error: str = ""
+    signatures: list[SignatureHit] = Field(default_factory=list)
+
+
+class ProbeResultView(BaseModel):
+    site_id: int
+    host: str
+    run_id: str = ""
+    trigger: Trigger = "manual"
+    egress_mode: EgressMode = "direct"
+    checked_at: str
+    verdict: Verdict
+    reasons: list[ReasonView] = Field(default_factory=list)
+    dns: DnsView = Field(default_factory=DnsView)
+    robots: HttpStageView = Field(default_factory=HttpStageView)
+    home: HttpStageView = Field(default_factory=HttpStageView)
+    signatures: list[SignatureHit] = Field(default_factory=list)
+
+
+class SiteView(BaseModel):
+    id: int
+    host: str
+    note: str = ""
+    enabled: bool = True
+    created_at: str = ""
+    updated_at: str = ""
+    latest_result: Optional[ProbeResultView] = None
+    consecutive_failures: int = 0
+    first_failure_at: str = ""
+
+
+class VerdictCounts(BaseModel):
+    ok: int = 0
+    suspected_suspended: int = 0
+    dns_error: int = 0
+    web_unreachable: int = 0
+    probe_error: int = 0
+
+
+class SiteOverviewCounts(BaseModel):
+    total: int = 0
+    enabled: int = 0
+    disabled: int = 0
+    untested: int = 0
+    verdicts: VerdictCounts
+
+
+class RunItemView(BaseModel):
+    site_id: int
+    host: str
+    status: RunItemStatus
+    verdict: str = ""
+    result: Optional[ProbeResultView] = None
+
+
+class RunSnapshot(BaseModel):
+    run_id: str
+    trigger: Trigger
+    status: RunStatus
+    scope: RunScope
+    egress_mode: EgressMode
+    doh_provider: DoHProvider
+    total: int
+    processed: int
+    counts: VerdictCounts
+    current_hosts: list[str] = Field(default_factory=list)
+    items: list[RunItemView] = Field(default_factory=list)
+    started_at: str = ""
+    finished_at: str = ""
+    elapsed_ms: int = 0
+    error: str = ""
+    can_cancel: bool = False
+
+
+class RunSummary(BaseModel):
+    run_id: str
+    trigger: Trigger
+    status: RunStatus
+    scope: RunScope
+    egress_mode: EgressMode
+    doh_provider: DoHProvider
+    total: int
+    counts: VerdictCounts
+    started_at: str = ""
+    finished_at: str = ""
+    elapsed_ms: int = 0
+    error: str = ""
+
+
+class ProxyAvailability(BaseModel):
+    enabled: bool = False
+    active: bool = False
+    enabled_count: int = 0
+    total: int = 0
+    mode: str = "round-robin"
+
+
+class SiteProbeSettingsView(BaseModel):
+    schedule_enabled: bool = False
+    schedule_interval_minutes: int = 60
+    egress_mode: EgressMode = "direct"
+    doh_provider: DoHProvider = "cloudflare"
+    updated_at: str = ""
+    next_run_at: str = ""
+    proxy: ProxyAvailability = Field(default_factory=ProxyAvailability)
+
+
+class SiteListResponse(BaseModel):
+    items: list[SiteView] = Field(default_factory=list)
+    counts: SiteOverviewCounts
+    active_run: Optional[RunSnapshot] = None
+    latest_run: Optional[RunSummary] = None
+    settings: SiteProbeSettingsView
+
+
+class SiteCreateRequest(BaseModel):
+    host: str
+    note: str = ""
+
+
+class SiteUpdateRequest(BaseModel):
+    note: Optional[str] = Field(default=None, max_length=MAX_NOTE_CHARS)
+    enabled: Optional[bool] = None
+
+
+class SiteBulkRequest(BaseModel):
+    content: str
+
+
+class InvalidSiteItem(BaseModel):
+    index: int
+    raw: str
+    reason: str
+
+
+class SiteBulkResponse(BaseModel):
+    added: int
+    existing: int
+    invalid: int
+    invalid_items: list[InvalidSiteItem] = Field(default_factory=list)
+
+
+class BulkStatusRequest(BaseModel):
+    site_ids: list[int]
+    enabled: bool
+
+
+class BulkStatusResponse(BaseModel):
+    updated: int
+    enabled: bool
+
+
+class BulkDeleteRequest(BaseModel):
+    site_ids: list[int]
+
+
+class BulkDeleteResponse(BaseModel):
+    deleted: int
+
+
+class SiteDeleteResponse(BaseModel):
+    deleted: bool
+
+
+class RunCreateRequest(BaseModel):
+    scope: RunScope = "all"
+    site_ids: list[int] = Field(default_factory=list)
+
+
+class SiteHistoryResponse(BaseModel):
+    site_id: int
+    host: str
+    limit: int
+    items: list[ProbeResultView] = Field(default_factory=list)
+
+
+class SiteProbeSettingsUpdate(BaseModel):
+    schedule_enabled: bool
+    schedule_interval_minutes: int
+    egress_mode: EgressMode
+    doh_provider: DoHProvider

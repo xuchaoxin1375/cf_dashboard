@@ -5,7 +5,7 @@
 ## 产品定位与部署
 
 - **单机单用户 WebUI**：FastAPI 后端 + React/Vite 单页前端，默认只监听回环地址，支持可信局域网访问与单用户访问口令；不引入多用户、角色权限或公网 HTTPS。
-- **单进程运行**：Uvicorn 单 worker 托管 `/api/v1` 与构建后的前端静态文件；任务、扫描、代理与短时记录缓存状态驻内存并假设单进程；任务终态历史、审计以及跨账号域名目录快照写入配置同目录的 SQLite `cf_web.db`，目录同步运行状态仍只驻内存。
+- **单进程运行**：Uvicorn 单 worker 托管 `/api/v1` 与构建后的前端静态文件；任务、扫描、代理、短时记录缓存与网站拨测活动轮次驻内存并假设单进程；任务终态历史、审计、跨账号域名目录快照以及网站拨测站点、设置、终态轮次与历史写入配置同目录的 SQLite `cf_web.db`，目录同步运行状态与拨测活动快照仍只驻内存。
 - **依赖与构建**：Python 依赖由 uv 管理，声明在 [pyproject.toml](../pyproject.toml) 并由 [uv.lock](../uv.lock) 锁定，`.python-version` 固定 3.13；前端依赖由 npm 与 `webui/frontend/package-lock.json` 管理；`webui/frontend/dist/` 构建后由后端托管。
 
 ## 后端结构与接口
@@ -13,7 +13,7 @@
 - **引擎包与适配层**：根目录 `cf_engine/` 是 Cloudflare 引擎包，按配置、传输、限流与代理、DNS/zone/邮箱操作、批量任务与 provision 等领域组织；后端其他模块不直接导入 `cf_engine`，统一经 `webui/backend/engine_adapter.py` 或领域网关访问。适配层把配置、文件解析与协议错误转换为 `EngineError` 并脱敏密钥。
 - **唯一接口前缀与领域模型**：所有接口挂在 `/api/v1`，不保留兼容别名。新增或修改接口先更新 [API_CONTRACT.md](API_CONTRACT.md) 与契约测试；路由声明 Pydantic 请求模型与 `response_model`，422 的 `detail` 保持字符串。
 - **领域异常**：业务模块使用 `webui/backend/errors.py` 的领域异常而非 `HTTPException`，由应用层统一映射 `400/404/409`；未转换的 `EngineError` 映射为 `502`；错误响应统一为 `{"detail": "中文原因"}`。
-- **后端领域包**：任务模型、线程池与执行器位于 `webui/backend/jobs/`；批量建域的请求/响应模型、网关、状态机、执行器与管理器位于 `webui/backend/zone_batches/`；路由只做鉴权、校验与响应映射，不直接读写任务私有锁或构造引擎对象。
+- **后端领域包**：任务模型、线程池与执行器位于 `webui/backend/jobs/`；批量建域的请求/响应模型、网关、状态机、执行器与管理器位于 `webui/backend/zone_batches/`；网站拨测的规范化、DoH/HTTP 检查器、出口快照、存储门面、轮次状态机、执行器、管理器与定时线程位于 `webui/backend/site_probes/`；路由只做鉴权、校验与响应映射，不直接读写任务私有锁或构造引擎对象。
 - **异步任务约定**：长任务使用显式线程池执行阻塞调用，对外只发布契约快照；取消通过事件传递，不撤销已创建资源；任务只保存在进程内存中，重启或淘汰后返回 `404` 并在页面提示重新提交，不伪造完成状态。
 
 ## 域名与记录交互
@@ -27,6 +27,7 @@
 - **记录操作与校验**：单条新增与编辑在弹窗直接写入；批量操作先提交预览任务，确认后执行；选中记录支持批量设置代理、按 ID 改内容与删除。删除类动作必须限定范围，删域名需快照目录并输入 `DELETE` 确认；重跑清单上传上限 2MB。记录类型允许到 `TXT/MX/NS/CAA/SRV`，仅 `A/AAAA/CNAME` 可开启代理，开启代理时 TTL 固定为 1，其他 TTL 仅允许 `1` 或 `60~86400`，`@` 展开为根域名、短名补 zone 后缀。
 - **记录表展示**：表头按名称/类型/内容两态排序，工具栏“重置排序”恢复默认顺序；列宽支持拖动、键盘调整与本地持久化；1023px 及以下切换为卡片视图。
 - **域名表展示**：复用记录表的 `records-table` 表格协议与 `ColumnResize` 原语：固定列组 + 填充列、勾选列粘左与操作列粘右、表头域名/账号/状态/Zone ID/Nameservers 两态排序、工具栏“重置排序”与 1023px 以下排序下拉、列宽拖动/键盘调整并持久化到 `cf-zones-cols`；1023px 及以下切换卡片视图。全部账号范围增加账号列与本地分页（默认每页 50 条，可选 50/100/200），选择按账号与 `zone_id` 标识并跨页保留、在 `sessionStorage`（`cf-zones-directory-selected`）恢复并按最新目录裁剪；当前账号范围沿用 `cf-zones-selected` 按账号恢复并裁剪，筛选/状态变化清空选择。
+- **网站拨测与健康检查**：独立站点清单与 Cloudflare 账号解耦，支持单个添加、粘贴文本/CSV 与域名管理页勾选后“加入拨测清单”（仅加入、不立即拨测、不建立持续同步）；站点主机名规范化后唯一，单次最多 2000 条、内容最多 2 MB。检查项为 DoH JSON 查询 A/AAAA（Cloudflare 主用、Google 备用，仅请求层失败切换一次）、`robots.txt` 与首页；`robots.txt` 任一 HTTP 响应即视为 Web 可达，HTTPS 连接/TLS 失败回退 HTTP 一次，首页慢/超时/5xx 只作附加提示。结论优先级为 `probe_error` > `suspected_suspended` > `dns_error` > `web_unreachable` > `ok`；停放或投诉特征（最终 URL 域名与正文前 64KB 关键词）只标疑似且不保存响应正文。HTTP 使用 `trust_env=False`、固定 UA、开启证书校验、最多 5 跳重定向、每轮 4 站点并发与单站内串行。轮次同一时间最多一个活动，创建时冻结出口模式、已启用代理 URL 与 DoH 主解析器；`proxy` 模式复用现有出口代理配置（总开关开启且存在启用条目），无可用代理拒绝保存与启动、不回退直连，代理地址与凭据不进入结果、日志、导出或审计。终态一次性写入 SQLite 并清理 30 天前历史、写 `site_probe_run` 审计；写库失败记为 `failed` 且不伪造历史；内存保留最近 20 个终态快照，服务重启后活动/旧轮次返回 `404`。定时默认关闭、间隔默认 60 分钟（5–1440），开启后无历史或到期立即触发，活动轮次时跳过并顺延一个间隔；不新增运行时依赖、不修改 `cf_engine`；首期不做告警、远程节点与趋势图表；目标部署服务器为 Linux，整个 WebUI 部署到可访问目标站点的服务器。详细设计见 [SITE_PROBE_DESIGN.md](SITE_PROBE_DESIGN.md)。
 
 ## 其他功能
 
@@ -38,6 +39,6 @@
 
 ## 前端与验证
 
-- **前端结构与构建**：前端位于 `webui/frontend/`，所有请求直接访问真实 `/api/v1`，不内置 mock 数据分支。`Workspace`、`ZonesPage`、`Advanced` 按路由懒加载；入口预算为 minified 450 kB / gzip 140 kB，`npm run build` 末尾由 `scripts/check-bundle.mjs` 检查，超限直接失败。
+- **前端结构与构建**：前端位于 `webui/frontend/`，所有请求直接访问真实 `/api/v1`，不内置 mock 数据分支。`Workspace`、`ZonesPage`、`SiteProbesPage`、`Advanced` 按路由懒加载；入口预算为 minified 450 kB / gzip 140 kB，`npm run build` 末尾由 `scripts/check-bundle.mjs` 检查，超限直接失败。
 - **契约与浏览器验收**：`tests/test_webui_api_paths.py` 比对前端源码中的 `/api/v1` 路径与后端 OpenAPI 路由表；浏览器验收由 Playwright 拦截 `/api/v1` 提供固定响应，验证界面交互与状态，不访问真实 Cloudflare 账号。
 - **统一验证入口**：`tools/verify.ps1` 依次运行后端单测、Python 编译检查、Ruff、Pyright、前端构建与入口体积检查、API 冒烟、Playwright 浏览器验收与跟踪文件空白检查；`-SkipVisual` 跳过浏览器验收。接口、使用说明与决策变更需与实现同步。

@@ -1,0 +1,257 @@
+# -*- coding: utf-8 -*-
+"""网站拨测存储门面：调用 db.py 读写，组装站点列表、最新结果与历史。
+
+只负责序列化与视图组装；SQL 集中在 webui/backend/db.py。
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+from typing import Any, Optional
+
+from .. import db
+from .contracts import (
+    DEFAULT_DOH_PROVIDER,
+    DEFAULT_EGRESS_MODE,
+    DEFAULT_SCHEDULE_ENABLED,
+    DEFAULT_SCHEDULE_INTERVAL_MINUTES,
+    HISTORY_RETENTION_DAYS,
+    VERDICTS,
+    VerdictCounts,
+)
+
+
+def _json_loads(value: Any, fallback: Any) -> Any:
+    if not isinstance(value, str) or not value:
+        return fallback
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _json_dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _aggregate_signatures(robots: dict[str, Any], home: dict[str, Any]) -> list[dict[str, Any]]:
+    hits: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for stage in (robots, home):
+        for hit in stage.get("signatures") or []:
+            if not isinstance(hit, dict):
+                continue
+            key = (
+                str(hit.get("code", "")),
+                str(hit.get("label", "")),
+                str(hit.get("source", "")),
+            )
+            if key not in seen:
+                seen.add(key)
+                hits.append(
+                    {
+                        "code": key[0],
+                        "label": key[1],
+                        "source": key[2] or "body",
+                    }
+                )
+    return hits
+
+
+def _result_from_row(row: dict[str, Any]) -> dict[str, Any]:
+    robots = _json_loads(row.get("robots_json"), {})
+    home = _json_loads(row.get("home_json"), {})
+    if not isinstance(robots, dict):
+        robots = {}
+    if not isinstance(home, dict):
+        home = {}
+    return {
+        "site_id": int(row.get("site_id", 0)),
+        "host": str(row.get("host", "")),
+        "run_id": str(row.get("run_id", "")),
+        "trigger": str(row.get("trigger") or "manual"),
+        "egress_mode": str(row.get("egress_mode") or "direct"),
+        "checked_at": str(row.get("checked_at", "")),
+        "verdict": str(row.get("verdict", "")),
+        "reasons": _json_loads(row.get("reasons_json"), []),
+        "dns": _json_loads(row.get("dns_json"), {}),
+        "robots": robots,
+        "home": home,
+        "signatures": _aggregate_signatures(robots, home),
+    }
+
+
+def empty_verdict_counts() -> dict[str, int]:
+    return {verdict: 0 for verdict in VERDICTS}
+
+
+class SiteProbeStore:
+    """网站拨测持久化门面。"""
+
+    def get_settings(self) -> dict[str, Any]:
+        row = db.get_site_probe_settings()
+        if row is None:
+            return {
+                "schedule_enabled": DEFAULT_SCHEDULE_ENABLED,
+                "schedule_interval_minutes": DEFAULT_SCHEDULE_INTERVAL_MINUTES,
+                "egress_mode": DEFAULT_EGRESS_MODE,
+                "doh_provider": DEFAULT_DOH_PROVIDER,
+                "updated_at": "",
+            }
+        return {
+            "schedule_enabled": bool(row.get("schedule_enabled", False)),
+            "schedule_interval_minutes": int(
+                row.get("schedule_interval_minutes")
+                or DEFAULT_SCHEDULE_INTERVAL_MINUTES
+            ),
+            "egress_mode": str(row.get("egress_mode") or DEFAULT_EGRESS_MODE),
+            "doh_provider": str(row.get("doh_provider") or DEFAULT_DOH_PROVIDER),
+            "updated_at": str(row.get("updated_at", "")),
+        }
+
+    def save_settings(
+        self,
+        *,
+        schedule_enabled: bool,
+        schedule_interval_minutes: int,
+        egress_mode: str,
+        doh_provider: str,
+        updated_at: str,
+    ) -> dict[str, Any]:
+        return db.upsert_site_probe_settings(
+            schedule_enabled=schedule_enabled,
+            schedule_interval_minutes=schedule_interval_minutes,
+            egress_mode=egress_mode,
+            doh_provider=doh_provider,
+            updated_at=updated_at,
+        )
+
+    def list_sites(self) -> list[dict[str, Any]]:
+        return db.list_site_probe_sites()
+
+    def get_site(self, site_id: int) -> Optional[dict[str, Any]]:
+        return db.get_site_probe_site(site_id)
+
+    def list_enabled_sites(self) -> list[dict[str, Any]]:
+        return [site for site in db.list_site_probe_sites() if site["enabled"]]
+
+    def _build_site_view(
+        self,
+        site: dict[str, Any],
+        latest_row: Optional[dict[str, Any]],
+    ) -> dict[str, Any]:
+        latest = _result_from_row(latest_row) if latest_row is not None else None
+        consecutive = 0
+        first_failure_at = ""
+        if latest is not None and latest["verdict"] != "ok":
+            consecutive, first_failure_at = db.site_probe_consecutive_failures(
+                int(site["id"])
+            )
+        return {
+            "id": int(site["id"]),
+            "host": str(site["host"]),
+            "note": str(site["note"]),
+            "enabled": bool(site["enabled"]),
+            "created_at": str(site["created_at"]),
+            "updated_at": str(site["updated_at"]),
+            "latest_result": latest,
+            "consecutive_failures": int(consecutive),
+            "first_failure_at": first_failure_at,
+        }
+
+    def list_site_views(self) -> list[dict[str, Any]]:
+        sites = db.list_site_probe_sites()
+        latest_rows = db.list_site_probe_latest_result_rows()
+        by_site = {int(row["site_id"]): row for row in latest_rows}
+        return [
+            self._build_site_view(site, by_site.get(int(site["id"])))
+            for site in sites
+        ]
+
+    def get_site_view(self, site_id: int) -> Optional[dict[str, Any]]:
+        site = db.get_site_probe_site(site_id)
+        if site is None:
+            return None
+        rows = db.list_site_probe_result_rows(site_id, 1)
+        latest_row = rows[0] if rows else None
+        return self._build_site_view(site, latest_row)
+
+    def history(self, site_id: int, limit: int) -> list[dict[str, Any]]:
+        rows = db.list_site_probe_result_rows(site_id, limit)
+        return [_result_from_row(row) for row in rows]
+
+    def latest_run_summary(self) -> Optional[dict[str, Any]]:
+        row = db.get_latest_site_probe_run()
+        if row is None:
+            return None
+        counts_raw = _json_loads(row.get("counts_json"), {})
+        if not isinstance(counts_raw, dict):
+            counts_raw = {}
+        counts = VerdictCounts(
+            **{key: int(counts_raw.get(key, 0) or 0) for key in VERDICTS}
+        )
+        return {
+            "run_id": str(row.get("id", "")),
+            "trigger": str(row.get("trigger") or "manual"),
+            "status": str(row.get("status") or "done"),
+            "scope": str(row.get("scope") or "all"),
+            "egress_mode": str(row.get("egress_mode") or "direct"),
+            "doh_provider": str(row.get("doh_provider") or "cloudflare"),
+            "total": int(row.get("total", 0) or 0),
+            "counts": counts.model_dump(),
+            "started_at": str(row.get("started_at", "") or ""),
+            "finished_at": str(row.get("finished_at", "") or ""),
+            "elapsed_ms": int(row.get("elapsed_ms", 0) or 0),
+            "error": str(row.get("error", "") or ""),
+        }
+
+    def last_scheduled_started_at(self) -> str:
+        return db.get_last_scheduled_site_probe_started_at()
+
+    def save_terminal_run(
+        self, snapshot: dict[str, Any], now: datetime
+    ) -> None:
+        """把终态快照与已完成站点结果一次性写入 SQLite 并清理过期历史。"""
+        counts = snapshot.get("counts") or {}
+        counts_payload = {
+            key: int(counts.get(key, 0) or 0) for key in VERDICTS
+        }
+        run_data = {
+            "id": str(snapshot["run_id"]),
+            "trigger": str(snapshot["trigger"]),
+            "status": str(snapshot["status"]),
+            "scope": str(snapshot["scope"]),
+            "egress_mode": str(snapshot["egress_mode"]),
+            "doh_provider": str(snapshot["doh_provider"]),
+            "total": int(snapshot["total"]),
+            "counts_json": _json_dumps(counts_payload),
+            "started_at": str(snapshot.get("started_at", "")),
+            "finished_at": str(snapshot.get("finished_at", "")),
+            "elapsed_ms": int(snapshot.get("elapsed_ms", 0) or 0),
+            "error": str(snapshot.get("error", "") or ""),
+        }
+        results: list[dict[str, Any]] = []
+        for item in snapshot.get("items") or []:
+            if item.get("status") != "done":
+                continue
+            result = item.get("result")
+            if not isinstance(result, dict):
+                continue
+            results.append(
+                {
+                    "run_id": run_data["id"],
+                    "site_id": int(result.get("site_id", item.get("site_id", 0))),
+                    "host": str(result.get("host", item.get("host", ""))),
+                    "checked_at": str(result.get("checked_at", "")),
+                    "verdict": str(result.get("verdict", "")),
+                    "reasons_json": _json_dumps(result.get("reasons") or []),
+                    "dns_json": _json_dumps(result.get("dns") or {}),
+                    "robots_json": _json_dumps(result.get("robots") or {}),
+                    "home_json": _json_dumps(result.get("home") or {}),
+                }
+            )
+        cutoff = (
+            now - timedelta(days=HISTORY_RETENTION_DAYS)
+        ).isoformat(timespec="milliseconds")
+        db.save_site_probe_run(run_data, results, cutoff)

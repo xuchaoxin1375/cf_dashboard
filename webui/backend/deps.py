@@ -59,6 +59,8 @@ _find_manager: Any = None
 _zone_batch_manager: Any = None
 _moved_removal_manager: Any = None
 _zone_directory_manager: Any = None
+_site_probe_manager: Any = None
+_site_probe_scheduler: Any = None
 _directory_config_path: str = ""
 
 
@@ -79,6 +81,7 @@ def configure(
     global _zone_directory_manager, _directory_config_path
     if config_path != _directory_config_path:
         reset_zone_directory_manager()
+        reset_site_probe_manager()
         _directory_config_path = config_path
     _config_path = config_path
     _password = password or ""
@@ -283,6 +286,49 @@ def reset_zone_directory_manager() -> None:
         except Exception:
             pass
         _zone_directory_manager = None
+
+
+def get_site_probe_manager() -> Any:
+    """网站拨测领域服务单例；延迟导入避免循环依赖。"""
+    global _site_probe_manager
+    if _site_probe_manager is None:
+        from .site_probes.manager import SiteProbeManager
+
+        _site_probe_manager = SiteProbeManager()
+    return _site_probe_manager
+
+
+def reset_site_probe_scheduler() -> None:
+    """停止网站拨测定时线程（测试或配置切换用）。"""
+    global _site_probe_scheduler
+    if _site_probe_scheduler is not None:
+        try:
+            _site_probe_scheduler.stop()
+        except Exception:
+            pass
+        _site_probe_scheduler = None
+
+
+def get_site_probe_scheduler() -> Any:
+    """网站拨测定时调度线程单例；随应用生命周期启停。"""
+    global _site_probe_scheduler
+    if _site_probe_scheduler is None:
+        from .site_probes.scheduler import SiteProbeScheduler
+
+        _site_probe_scheduler = SiteProbeScheduler(get_site_probe_manager())
+    return _site_probe_scheduler
+
+
+def reset_site_probe_manager() -> None:
+    """测试或配置切换时停止定时线程并释放拨测轮次线程池。"""
+    reset_site_probe_scheduler()
+    global _site_probe_manager
+    if _site_probe_manager is not None:
+        try:
+            _site_probe_manager.shutdown()
+        except Exception:
+            pass
+        _site_probe_manager = None
 
 
 def get_accounts() -> list[dict]:
