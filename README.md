@@ -15,25 +15,42 @@
 ## 环境要求
 
 - Windows 10/11（当前验证平台）
-- uv（管理 Python 依赖与虚拟环境）
-- Python >= 3.10（`.python-version` 固定使用 3.13）
-- Node.js `^20.19.0` 或 `>=22.12.0`（仅构建前端）
-- PowerShell 5.1+（`serve-webui.ps1`）
+- [uv](https://docs.astral.sh/uv/getting-started/installation/)：管理 Python 与项目依赖；通常由 uv 自动准备 `.python-version` 指定的 Python 3.13，下载受限时可自行安装 Python 3.13
+- [Node.js](https://nodejs.org/en/download) `^20.19.0` 或 `>=22.12.0`：仅构建前端，运行时不启动 Node
+- [Git](https://git-scm.com/downloads)：获取代码与升级；下载 ZIP 包使用时可不安装
+- PowerShell 5.1+：运行 `serve-webui.ps1`
 
 ## 快速开始
 
-首次部署前确认已安装 uv 与 Node.js。以下命令在仓库根目录执行：
+还没有仓库代码时，先克隆并进入项目目录；已有代码直接跳过这两条命令：
+
+```powershell
+git clone https://github.com/xuchaoxin1375/cf_dashboard.git
+cd cf_dashboard
+```
+
+以下命令在仓库根目录的 PowerShell 中执行。如果运行脚本时提示“在此系统上禁止运行脚本”，在 `.\serve-webui.ps1` 命令前加上 `powershell -NoProfile -ExecutionPolicy Bypass -File`（例如 `powershell -NoProfile -ExecutionPolicy Bypass -File .\serve-webui.ps1 -Status`），其余参数不变；详见 [webui/DEPLOY.md](webui/DEPLOY.md#常见问题)。
+
+同步依赖、构建前端，并把配置模板复制到仓库外：
 
 ```powershell
 uv sync --locked
 npm ci --prefix webui/frontend
 npm --prefix webui/frontend run build
-.\serve-webui.ps1 -Config <config>
+New-Item -ItemType Directory -Force "$HOME/cf_dashboard_config" | Out-Null
+Copy-Item examples/cf_config.template.json "$HOME/cf_dashboard_config/cf_config.json"
 ```
 
-配置模板见 [examples/cf_config.template.json](examples/cf_config.template.json) 与 [examples/cf_config.template.csv](examples/cf_config.template.csv)，请复制到仓库外填写真实凭据；格式与部署步骤见 [webui/DEPLOY.md](webui/DEPLOY.md)。
+编辑 `$HOME/cf_dashboard_config/cf_config.json`，把 `<YOUR_CLOUDFLARE_API_TOKEN>` 替换为真实的 Cloudflare API Token；`example-account` 是页面显示的账号名，可改成容易辨认的名字，多个账号可添加多个条目。Token 创建步骤与所需权限见 [webui/DEPLOY.md](webui/DEPLOY.md#首次部署)。
 
-打开 [http://localhost:8600/](http://localhost:8600/)。默认仅监听 `127.0.0.1`；对外监听必须加 `-Lan -Password <初始口令>`。
+启动并检查：
+
+```powershell
+.\serve-webui.ps1 -Config "$HOME/cf_dashboard_config/cf_config.json"
+.\serve-webui.ps1 -Status
+```
+
+打开 [http://localhost:8600/](http://localhost:8600/)，在顶栏依次选择账号和域名，能看到 DNS 记录即启动成功；`-Status` 应显示 `WebUI 正常（200）`。默认仅监听 `127.0.0.1`。配置格式、CSV/Excel 配置与更多部署细节见 [webui/DEPLOY.md](webui/DEPLOY.md#首次部署)。
 
 局域网访问：
 
@@ -43,24 +60,28 @@ $env:CF_WEB_PASSWORD = '<初始口令>'
 .\serve-webui.ps1 -Status
 ```
 
-浏览器打开局域网地址后输入同一口令；进入后点顶栏钥匙图标修改为长期口令。新口令以 PBKDF2 哈希写入 `%LOCALAPPDATA%\cf_dashboard\auth.json`（仓库外），重启后仍生效，其他设备旧口令立即失效。防火墙放行、忘记口令与安全边界见 [webui/USAGE.md](webui/USAGE.md#局域网访问)。
+上面的 `-Restart -Lan` 假定 8600 上的服务正在运行；若服务已停止，改用 `.\serve-webui.ps1 -Config "$HOME/cf_dashboard_config/cf_config.json" -Lan` 并先设置口令。对外监听必须加 `-Lan` 并设置口令（`CF_WEB_PASSWORD` 或 `-Password`）。浏览器打开局域网地址后输入同一口令；进入后点顶栏钥匙图标修改为长期口令。新口令以 PBKDF2 哈希写入 `%LOCALAPPDATA%\cf_dashboard\auth.json`（仓库外），重启后仍生效，其他设备旧口令立即失效。防火墙放行、忘记口令与安全边界见 [webui/USAGE.md](webui/USAGE.md#局域网访问)。
 
 ## 服务管理
 
 - `.\serve-webui.ps1`：后台启动 8600，已在运行则复用
 - `.\serve-webui.ps1 -Status`：查看进程、端口与接口
-- `.\serve-webui.ps1 -Restart`：重启并保持现有配置
-- `.\serve-webui.ps1 -Stop`：停止指定端口的服务
+- `.\serve-webui.ps1 -Restart`：重启 8600 并保持当前运行中的配置与绑定模式（其他端口加 `-Port`；服务已停止后无法沿用，需显式带 `-Config` 等参数）
+- `.\serve-webui.ps1 -Stop`：停止指定端口的服务（默认 8600）
 - `.\serve-webui.ps1 -Logs -Lines 100`：查看 `webui.log`
 - `.\serve-webui.ps1 -Ports`：列出本机所有 WebUI 服务
 
 后端代码改动后必须 `-Restart`；前端重新构建后刷新页面即可。完整参数与排障见 [webui/README.md](webui/README.md) 与 [webui/DEPLOY.md](webui/DEPLOY.md)。
 
+## 升级
+
+升级不是只执行 `git pull`：更新代码后还要同步 Python 依赖、重新构建前端并重启服务。升级前先停止服务，并备份配置目录中的 `cf_web.db*` 文件与配置文件；完整步骤（含保留配置与局域网模式、ZIP 包升级和回滚）见 [webui/DEPLOY.md](webui/DEPLOY.md#升级与回滚)。升级后执行 `.\serve-webui.ps1 -Status`，并在页面确认账号与域名能正常加载。
+
 ## 验证
 
 ```powershell
-powershell -File tools/verify.ps1 -SkipVisual   # 单测、编译、lint、构建、API 冒烟
-powershell -File tools/verify.ps1               # 追加 Playwright 浏览器验收
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/verify.ps1 -SkipVisual   # 单测、编译、lint、构建、API 冒烟
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/verify.ps1               # 追加 Playwright 浏览器验收
 ```
 
 单独跑后端契约测试：
@@ -84,7 +105,7 @@ uv run --locked playwright install chromium
 
 | 文档 | 负责内容 |
 | --- | --- |
-| [README.md](README.md) | 项目概览、快速开始、服务管理与文档地图 |
+| [README.md](README.md) | 项目概览、快速开始、服务管理、升级入口与文档地图 |
 | [AGENTS.md](AGENTS.md) | 代理协作入口、验证命令、改动约束与文档入口 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 开发环境、依赖升级、验证要求与提交约定 |
 | [SECURITY.md](SECURITY.md) | 敏感信息边界与漏洞报告 |

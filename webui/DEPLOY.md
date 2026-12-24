@@ -6,13 +6,14 @@
 
 ## 版本与依赖
 
-| 组件 | 要求 | 说明 |
+| 组件 | 要求 | 获取与说明 |
 |---|---|---|
-| uv | 已在 0.12.17 验证 | 管理 Python 环境与依赖，按 `uv.lock` 同步 `.venv` |
-| Python | `>= 3.10`（`.python-version` 固定 3.13，已在 3.13.15 验证） | 依赖由 `uv` 安装到项目 `.venv` |
-| Node.js | `^20.19.0` 或 `>=22.12.0`（已在 24.21.0 验证） | 仅构建前端，运行时不启动 Node |
+| uv | 已在 0.12.17 验证 | 管理 Python 环境与依赖，按 `uv.lock` 同步 `.venv`；安装见 [uv 官方安装说明](https://docs.astral.sh/uv/getting-started/installation/) |
+| Python | `>= 3.10`（`.python-version` 固定 3.13，已在 3.13.15 验证） | 通常由 uv 按 `.python-version` 自动准备；若自动下载受限，可自行安装 Python 3.13 后重试 |
+| Node.js | `^20.19.0` 或 `>=22.12.0`（已在 24.21.0 验证） | 仅构建前端，运行时不启动 Node；下载见 [Node.js 官网](https://nodejs.org/en/download) |
 | npm | 随 Node 安装（已在 11.19.0 验证） | 按 `package-lock.json` 安装前端依赖 |
 | PowerShell | `5.1+` | `serve-webui.ps1` 的进程管理与 `-Lan` 等参数 |
+| Git | 建议安装 | 克隆仓库与执行 `git pull` 升级；安装见 [Git 官网](https://git-scm.com/downloads)。使用 ZIP 包可不安装 |
 
 Python 依赖声明在 [pyproject.toml](../pyproject.toml)，版本由 [uv.lock](../uv.lock) 锁定：
 
@@ -25,76 +26,115 @@ Python 依赖声明在 [pyproject.toml](../pyproject.toml)，版本由 [uv.lock]
 
 ## 首次部署
 
-以下命令在仓库根目录执行。
+以下命令均在仓库根目录的 PowerShell 中执行。如果运行 `.\serve-webui.ps1` 时提示“在此系统上禁止运行脚本”，在命令前加 `powershell -NoProfile -ExecutionPolicy Bypass -File`，其余参数保持不变（只影响本次调用，不修改系统策略）。例如：
 
-- 同步 Python 环境：
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\serve-webui.ps1 -Status
+```
 
-  ```powershell
-  uv sync --locked
-  ```
+### 获取代码
 
-  `uv sync --locked` 按 `uv.lock` 创建或更新 `.venv`，包含开发依赖；只运行服务时可用 `uv sync --locked --no-dev` 跳过测试与构建工具。
+还没有仓库代码时，用 Git 克隆；后续升级也可直接执行 `git pull`：
 
-  成功判据：`uv run --locked python -c "import fastapi, uvicorn, multipart, requests, pandas, openpyxl"` 无输出、退出码为 `0`。
+```powershell
+git clone https://github.com/xuchaoxin1375/cf_dashboard.git
+cd cf_dashboard
+```
 
-- 安装前端依赖并构建：
+也可以下载 ZIP 并解压到任意非系统目录；ZIP 包没有 Git 历史，升级方式见“从 ZIP 包升级”。
 
-  ```powershell
-  npm ci --prefix webui/frontend
-  npm --prefix webui/frontend run build
-  ```
+### 安装依赖并构建前端
 
-  `npm ci` 按锁文件安装，适合部署；只在有意升级依赖时用 `npm install`。成功判据：生成 `webui/frontend/dist/index.html`。
+同步 Python 环境：
 
-- 准备账号配置。配置文件放在仓库外，可从模板复制：
+```powershell
+uv sync --locked
+```
 
-  - JSON 模板：[examples/cf_config.template.json](../examples/cf_config.template.json)，支持 API Token 或 Email + Global API Key 两种认证方式，也可附加 `default_server_ip`、`email_routing_verified` 字段。
-  - CSV 模板：[examples/cf_config.template.csv](../examples/cf_config.template.csv)，适用于 CSV/Excel 表格；必需列为 `cf_api_email`、`cf_api_key`，可选列为 `account`、`email_routing_verified`。需要 API Token 时使用 JSON 配置。
+`uv sync --locked` 按 `uv.lock` 创建或更新 `.venv`，包含开发依赖；只运行服务时可用 `uv sync --locked --no-dev` 跳过测试与构建工具。
 
-  示例 JSON 结构：
+成功判据：`uv run --locked python -c "import fastapi, uvicorn, multipart, requests, pandas, openpyxl"` 无输出、退出码为 `0`。
 
-  ```json
-  {
-    "accounts": {
-      "example-account": {
-        "cf_api_token": "<YOUR_CLOUDFLARE_API_TOKEN>"
-      }
-    }
-  }
-  ```
+安装前端依赖并构建：
 
-  将模板复制到仓库外并填写真实凭据，例如 `<config-dir>/cf_config.json`。真实 Token、Key 与账号信息不要提交到 Git。
+```powershell
+npm ci --prefix webui/frontend
+npm --prefix webui/frontend run build
+```
 
-- 启动服务。显式指定配置路径，避免依赖默认桌面路径：
+`npm ci` 按锁文件安装，适合部署；只在有意升级依赖时用 `npm install`。成功判据：生成 `webui/frontend/dist/index.html`。
 
-  ```powershell
-  .\serve-webui.ps1 -Config <config-dir>/cf_config.json
-  .\serve-webui.ps1 -Status
-  ```
+### 准备 Cloudflare API Token 与账号配置
 
-  默认监听 `127.0.0.1:8600`。需要局域网访问时（口令不是 Cloudflare API Token）：
+1. 在 Cloudflare 控制台创建 API Token，官方步骤见 [Create API token](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/)。选择 **Create token** 后使用 **Start from scratch**（或自定义 Token），按实际会用到的功能添加权限：
 
-  ```powershell
-  $env:CF_WEB_PASSWORD = '<初始口令>'
-  .\serve-webui.ps1 -Restart -Lan
-  .\serve-webui.ps1 -Status
-  ```
+   | 使用场景 | 建议权限 |
+   | --- | --- |
+   | 查看账号下的域名与 DNS 记录 | `Zone: Read`、`DNS: Read` |
+   | 新增、编辑、删除 DNS 记录 | `DNS: Edit` |
+   | 添加、移除、催激活域名 | `Zone: Edit` |
+   | 配置 SSL、安全、加速等 Zone 设置 | `Zone Settings: Edit` |
+   | 邮箱转发 | `Email Routing Addresses`、`Email Routing Rules` 与相关 Settings 权限（均选 Edit；以 Token 创建页的权限名称为准） |
+   | 使用“添加域名”或“邮箱转发”时解析账号 ID | `Account Settings: Read` |
 
-  无口令拒绝绑定 `0.0.0.0`；环境变量可避免口令留在命令行历史。`-Status` 会输出 `http://192.168.x.x:8600/`；浏览器首次打开会显示访问口令页，输入同一口令即可。进入后点顶栏钥匙图标可修改访问口令：新口令以 PBKDF2 哈希写入当前用户的 `cf_dashboard/auth.json`（Windows 默认 `%LOCALAPPDATA%\cf_dashboard\auth.json`），重启后仍生效，其他设备旧口令立即失效。后续启动优先使用口令文件，不再依赖环境变量或明文命令行参数。防火墙、忘记口令、切换回本机与 HTTP 安全边界见 [USAGE.md](USAGE.md) 的“局域网访问”。
+   Cloudflare 控制台的权限名称可能随版本显示为 Read/Edit 或 Read/Write，按对应名称勾选即可；权限不足时相关操作会返回 403。Token 密钥只在创建时显示一次，请立即保存到安全位置。
 
-- 验证：
+2. 将配置模板复制到仓库外，再填入真实凭据：
 
-  ```powershell
-  Invoke-RestMethod http://127.0.0.1:8600/api/v1/meta
-  ```
+   ```powershell
+   New-Item -ItemType Directory -Force "$HOME/cf_dashboard_config" | Out-Null
+   Copy-Item examples/cf_config.template.json "$HOME/cf_dashboard_config/cf_config.json"
+   ```
 
-  浏览器打开 `http://127.0.0.1:8600/`，能加载账号列表与域名即可。也可以运行 API 冒烟：
+   编辑 `$HOME/cf_dashboard_config/cf_config.json`，把 `<YOUR_CLOUDFLARE_API_TOKEN>` 替换为真实 Token。`accounts` 下的键名 `example-account` 是页面显示的账号名称，可以改成容易辨认的名字；多个账号就添加多个条目：
 
-  ```powershell
-  .\tools\web_smoke.ps1 -Port 8601
-  ```
+   ```json
+   {
+     "accounts": {
+       "personal": {
+         "cf_api_token": "<YOUR_CLOUDFLARE_API_TOKEN>"
+       },
+       "team": {
+         "cf_api_token": "<YOUR_SECOND_CLOUDFLARE_API_TOKEN>"
+       }
+     }
+   }
+   ```
 
-  它使用临时假配置启动独立实例，不访问真实 Cloudflare 账号；成功输出 `SMOKE PASS`。
+   JSON 也支持 Email + Global API Key（`cf_api_email` 与 `cf_api_key`）方式，但优先推荐 API Token；还可附加 `default_server_ip`、`email_routing_verified` 可选字段。CSV 模板见 [examples/cf_config.template.csv](../examples/cf_config.template.csv)，必需列为 `cf_api_email`、`cf_api_key`，可选列为 `account`、`email_routing_verified`。需要 API Token 时使用 JSON 配置；真实配置、Token 与 Key 放在仓库外，不要提交到 Git。
+
+### 启动与验证
+
+显式指定配置路径，避免依赖默认桌面路径：
+
+```powershell
+.\serve-webui.ps1 -Config "$HOME/cf_dashboard_config/cf_config.json"
+.\serve-webui.ps1 -Status
+```
+
+默认监听 `127.0.0.1:8600`。如果 8600 被其他程序占用，脚本会提示输入新端口（直接回车自动顺延）。`-Status` 应显示 `WebUI 正常（200）`、绑定 `127.0.0.1` 和本地入口地址。浏览器打开 [http://127.0.0.1:8600/](http://127.0.0.1:8600/)，在顶栏依次选择账号和域名，能看到 DNS 记录即部署成功。
+
+需要局域网访问时，先设置初始访问口令（口令不是 Cloudflare API Token），再绑定 `0.0.0.0`：
+
+```powershell
+$env:CF_WEB_PASSWORD = '<初始口令>'
+.\serve-webui.ps1 -Restart -Lan
+.\serve-webui.ps1 -Status
+```
+
+上面的 `-Restart -Lan` 假定 8600 上的服务正在运行；若服务已停止，改用 `.\serve-webui.ps1 -Config "$HOME/cf_dashboard_config/cf_config.json" -Lan` 并同样先设置口令。无口令拒绝绑定 `0.0.0.0`；环境变量可避免口令留在命令行历史。`-Status` 会输出 `http://192.168.x.x:8600/`；浏览器首次打开会显示访问口令页，输入同一口令即可。进入后点顶栏钥匙图标可修改访问口令：新口令以 PBKDF2 哈希写入当前用户的 `cf_dashboard/auth.json`（Windows 默认 `%LOCALAPPDATA%\cf_dashboard\auth.json`），重启后仍生效，其他设备旧口令立即失效。后续启动优先使用口令文件，不再依赖环境变量或明文命令行参数。防火墙、忘记口令、切换回本机与 HTTP 安全边界见 [USAGE.md](USAGE.md#局域网访问)。
+
+验证服务元信息，成功时返回包含 `version` 字段的 JSON：
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8600/api/v1/meta
+```
+
+也可以运行 API 冒烟：它使用临时假配置启动独立实例，不访问真实 Cloudflare 账号，成功输出 `SMOKE PASS`。
+
+```powershell
+.\tools\web_smoke.ps1 -Port 8601
+```
 
 ## 配置与运行时文件
 
@@ -104,13 +144,15 @@ Python 依赖声明在 [pyproject.toml](../pyproject.toml)，版本由 [uv.lock]
 | `webui/frontend/node_modules/` | 前端构建依赖，仅构建时需要 | 否 |
 | `.venv/` | uv 管理的 Python 虚拟环境 | 否，由 `uv sync --locked` 生成 |
 | `webui.log`、`webui.log.1` | 服务日志，超过 512KB 轮转一份 | 否 |
-| `<config-dir>/cf_web.db` | 任务历史与审计 SQLite（WAL） | 否，运行时生成 |
+| `<config-dir>/cf_web.db` | 任务历史与审计 SQLite（WAL；运行时可能同时存在 `cf_web.db-wal`、`cf_web.db-shm`） | 否，运行时生成 |
 | `<config-dir>/cf_backup/` | 变更前快照默认目录 | 否，运行时生成 |
 | `<config-dir>/cf_export/` | 导出文件默认目录 | 否，运行时生成 |
 | `<config-dir>/cf_config.csv` 或 `.json` | 账号与默认配置 | 否，含凭据 |
+| `%LOCALAPPDATA%\cf_dashboard\auth.json` | 页面访问口令的 PBKDF2 哈希（Windows 默认位置） | 否，仓库外；按敏感文件保护 |
 
 - 配置路径默认取 `CF_CONFIG_PATH`，未设置时用 `~/Desktop/deploy_configs/cf_config.csv`；`-Config` 与 `--config` 可覆盖。
 - 数据库、快照与导出目录都跟随配置文件所在目录，迁移配置时这些运行数据不会自动跟随。
+- 备份或迁移运行数据时，先停止服务，并把 `cf_web.db` 与同目录中存在的 `cf_web.db-wal`、`cf_web.db-shm` 一起复制；只复制 `cf_web.db` 可能漏掉尚未合并的写入。
 - 页面内设置的出口代理只驻内存，重启后恢复启动参数或直连，不写入配置文件。
 - 日志查看：`.\serve-webui.ps1 -Logs -Lines 100`。
 
@@ -133,46 +175,128 @@ Python 依赖声明在 [pyproject.toml](../pyproject.toml)，版本由 [uv.lock]
   ```
 
 - 切回仅本机：`.\serve-webui.ps1 -Restart -NoLan` 默认保留口令；要停用口令用 `-Restart -NoLan -NoPassword`，现有口令文件会归档为 `.disabled-<时间戳>`。
-- 忘记口令：用 `.\serve-webui.ps1 -Restart -Lan -Password '<临时口令>'` 覆盖启动一次，进入后立即修改；或删除/改名 `auth.json` 后重新设置。口令文件只存哈希，无法反推原口令。
+- 忘记口令：服务仍在运行时用 `.\serve-webui.ps1 -Restart -Lan -Password '<临时口令>'` 覆盖启动一次，进入后立即修改；服务已停止时在启动命令中加入 `-Config`、`-Lan` 与 `-Password '<临时口令>'`。也可以删除或改名 `auth.json` 后重新设置；口令文件只存哈希，无法反推原口令。
 - 同一端口只跑一个实例；多实例可用 `-Port` 指定不同端口，用 `-Ports` 查看。
 
 ## 升级与回滚
 
-升级前先停服务并备份配置目录中的运行数据：
+升级会同时更新后端代码、Python 依赖和前端构建产物；只执行 `git pull` 不会让新版本生效。升级前先记录当前配置路径、端口和访问模式，并备份运行数据。
+
+### 升级前准备
+
+在仓库根目录打开 PowerShell，按实际情况修改下面的变量（示例使用前面创建的 JSON 配置；CSV/Excel 配置把 `$configPath` 改成实际路径即可）：
 
 ```powershell
-.\serve-webui.ps1 -Stop
-Copy-Item <config-dir>/cf_web.db <config-dir>/cf_web.db.bak
+$configPath = "$HOME/cf_dashboard_config/cf_config.json"
+$configDir = Split-Path -Parent $configPath
+$port = 8600
+git rev-parse --short HEAD
 ```
 
-如目录中存在 `cf_web.db-wal`、`cf_web.db-shm`，一并复制。配置文件和快照目录按同样方式备份。
+记下最后一条命令输出的提交短哈希，回滚时使用。确认服务当前状态：
 
-升级步骤：
+```powershell
+.\serve-webui.ps1 -Port $port -Status
+```
+
+若显示绑定 `0.0.0.0`，说明当前是局域网模式，升级后启动时也要带 `-Lan`。然后停止服务并备份数据库与配置：
+
+```powershell
+.\serve-webui.ps1 -Port $port -Stop
+$backupDir = "$configDir/backup-$(Get-Date -Format yyyyMMdd-HHmmss)"
+New-Item -ItemType Directory -Force $backupDir | Out-Null
+Get-ChildItem -LiteralPath $configDir -Filter 'cf_web.db*' | Copy-Item -Destination $backupDir
+Copy-Item -LiteralPath $configPath -Destination $backupDir
+```
+
+备份目录位于配置目录下，包含 `cf_web.db`（以及存在时的 `cf_web.db-wal`、`cf_web.db-shm`）和配置文件；其中仍有凭据与数据，请勿提交到 Git 或公开分享。快照与导出目录如也需要保留，可按同样方式复制。
+
+`-Restart` 只能在旧服务仍在运行时沿用配置、端口和绑定模式；执行 `-Stop` 后旧进程信息已消失，必须用显式参数重新启动。
+
+### 从 Git 升级
+
+确认工作区没有会妨碍更新的未提交改动：
+
+```powershell
+git status --short
+```
+
+应无输出。若显示有本地修改，先确认并处理这些改动（不要用 `git reset --hard` 直接丢弃），否则 `git pull --ff-only` 可能拒绝执行。
 
 ```powershell
 git pull --ff-only
 uv sync --locked
 npm ci --prefix webui/frontend
 npm --prefix webui/frontend run build
-.\serve-webui.ps1 -Restart
-.\serve-webui.ps1 -Status
 ```
 
-- 后端代码（`cf_engine/`、`webui/backend/`、`start_web_ui.py`）在进程启动时加载，升级后必须 `-Restart`。
-- 前端 `dist` 每次请求从磁盘读取，只改前端时重新构建后刷新页面即可；升级流程统一重启更省判断。
-- `cf_web.db` 的缺列由后端启动时自动补齐；仍建议升级前备份。数据库结构升级后不保证能被更旧代码直接读取，回滚时如遇数据库错误，恢复备份的 `cf_web.db` 后再启动。
-
-回滚到上一个提交：
+启动更新后的服务。本机模式：
 
 ```powershell
+.\serve-webui.ps1 -Config $configPath -Port $port
+.\serve-webui.ps1 -Port $port -Status
+```
+
+局域网模式（原来绑定 `0.0.0.0` 时）：已有 `auth.json` 口令文件可直接启动；没有口令文件时先在当前 shell 设置 `CF_WEB_PASSWORD`：
+
+```powershell
+$env:CF_WEB_PASSWORD = '<原口令>'
+.\serve-webui.ps1 -Config $configPath -Port $port -Lan
+.\serve-webui.ps1 -Port $port -Status
+```
+
+启动成功后打开页面，在顶栏选择账号和域名，确认记录能加载；异常时查看日志：
+
+```powershell
+.\serve-webui.ps1 -Logs -Lines 100
+```
+
+如果升级时没有停止服务（例如只重建了前端），对仍在运行的服务执行 `.\serve-webui.ps1 -Restart` 可沿用当前配置、端口和绑定模式；前端重新构建后刷新页面即可。
+
+### 从 ZIP 包升级
+
+如果最初下载的是 ZIP 包，当前目录不是 Git 仓库，不能执行 `git pull`：
+
+- 按“升级前准备”停止服务并备份运行数据。
+- 把新版 ZIP 解压到新目录，在新目录执行 `uv sync --locked`、`npm ci --prefix webui/frontend`、`npm --prefix webui/frontend run build`。
+- 在新目录用同一份配置启动：`.\serve-webui.ps1 -Config $configPath -Port $port`（局域网再加 `-Lan` 与口令），确认页面和数据正常后再决定是否删除旧目录；保留旧目录可直接用于回滚。
+
+### 回滚
+
+回滚代码与依赖（Git 安装方式）：
+
+```powershell
+.\serve-webui.ps1 -Port $port -Stop
 git checkout <previous-commit>
 uv sync --locked
 npm ci --prefix webui/frontend
 npm --prefix webui/frontend run build
-.\serve-webui.ps1 -Restart
 ```
 
-如果回滚目标版本尚未使用 `uv.lock`，按该提交的部署说明同步依赖后再启动。
+把 `<previous-commit>` 换成升级前记下的提交短哈希。`git checkout` 后处于分离 HEAD 状态；再次升级前先执行 `git checkout main` 回到主分支，再按升级步骤操作。如果回滚目标版本尚未使用 `uv.lock`，按该提交的部署说明同步依赖后再启动。
+
+数据库结构升级后不保证能被旧代码直接读取。仅当旧版本启动或读取数据库报错、且确认要回滚数据时，再恢复升级前备份；先确保服务已停止，并只替换配置目录下的 `cf_web.db*`：
+
+```powershell
+$backupDir = Get-ChildItem -LiteralPath $configDir -Filter 'backup-*' -Directory |
+  Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
+if ($backupDir -and (Test-Path -LiteralPath "$backupDir/cf_web.db")) {
+  Get-ChildItem -LiteralPath $configDir -Filter 'cf_web.db*' | Remove-Item -Force
+  Get-ChildItem -LiteralPath $backupDir -Filter 'cf_web.db*' | Copy-Item -Destination $configDir
+  Write-Host "已从 $backupDir 恢复数据库文件"
+} else {
+  Write-Host '未找到可用的 backup-* 数据库备份，本次未修改数据库'
+}
+```
+
+恢复后重新启动（局域网模式按上文加 `-Lan`）：
+
+```powershell
+.\serve-webui.ps1 -Config $configPath -Port $port
+.\serve-webui.ps1 -Port $port -Status
+```
+
+ZIP 包安装的回滚：停止服务，恢复到旧版目录后用同一份 `$configPath` 启动；如遇数据库不兼容，按上面的方式从 `backup-*` 恢复数据库文件。
 
 ## 验证与测试
 
@@ -196,6 +320,7 @@ uv run --locked playwright install chromium
 
 | 现象 | 先查 | 处理 |
 |---|---|---|
+| 提示“在此系统上禁止运行脚本” | 当前 PowerShell 执行策略 | 在 `.\serve-webui.ps1` 命令前加 `powershell -NoProfile -ExecutionPolicy Bypass -File`，其余参数不变（例如 `powershell -NoProfile -ExecutionPolicy Bypass -File .\serve-webui.ps1 -Status`）；也可在个人电脑且组织允许时执行 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` 后重新打开终端 |
 | `未找到 uv` | PATH 中是否有 `uv` | 安装 uv 后重新打开终端，在仓库根目录执行 `uv sync --locked` |
 | `ModuleNotFoundError: No module named 'fastapi'` | 是否用项目环境执行 | 在仓库根目录执行 `uv sync --locked`，用 `uv run --locked python ...` 或 `.venv/Scripts/python.exe` 运行 |
 | `Python 版本过低` 或依赖预检失败 | `uv run --locked python -V` | 在仓库根目录执行 `uv sync --locked`，不要绕过 `uv.lock` 手工装包 |
@@ -203,11 +328,13 @@ uv run --locked playwright install chromium
 | `npm ci` 报 Node 版本不满足 `engines` | `node --version` | 升级到 Node `^20.19.0` 或 `>=22.12.0` |
 | 启动 5 秒未就绪 | `.\serve-webui.ps1 -Logs -Lines 100` | 按日志处理；常见为依赖缺失、配置路径错误或端口冲突 |
 | 端口被占用 | `.\serve-webui.ps1 -Port 8600 -Status`、`-Ports` | 停旧实例、换 `-Port`，或按提示选择空闲端口 |
-| 页面能开但接口 404 | 进程启动时间是否早于代码修改 | `.\serve-webui.ps1 -Restart` |
+| 页面能开但接口 404 | 进程启动时间是否早于代码修改 | 服务仍在运行时执行 `.\serve-webui.ps1 -Restart`；已停止时用 `-Config` 重新启动 |
+| 账号列表为空，或选择账号后返回 401/403 | 配置路径是否正确、Token 是否已替换、Token 权限是否足够 | 检查 `$HOME/cf_dashboard_config/cf_config.json`（或实际配置）中的 `accounts` 与 Token，按首次部署的权限表补齐权限，保存后刷新页面；必要时看 `.\serve-webui.ps1 -Logs -Lines 100` |
+| 升级后 `-Restart` 报配置文件不存在或绑定回 127.0.0.1 | 是否先执行过 `-Stop` | 服务已停止时 `-Restart` 无法沿用旧进程信息；用 `-Config` 指向实际配置重新启动，局域网模式再加 `-Lan` |
 | 返回 401 | 是否设置了口令 | 在页面输入口令；仍失败时检查浏览器 `localStorage` 的 `cf_token` 是否被清除，或重启时口令是否已更换 |
 | 启动报口令文件不可用 | 文件是否损坏或被手工编辑 | 把 `auth.json` 改名或删除后重新设置；不要手工改哈希 |
 | 修改口令失败 | 当前口令与目录权限 | 确认当前口令正确；检查 `%LOCALAPPDATA%/cf_dashboard` 是否可写。错误信息不会回显口令 |
-| 重启后仍是旧口令 | 是否显式传了 `-Password` 或设置 `CF_WEB_PASSWORD` | 显式 `-Password` 优先于口令文件；不带口令参数的 `-Restart` 才使用口令文件 |
+| 重启后仍是旧口令 | 是否显式传了 `-Password`，以及是否存在 `auth.json` | 显式 `-Password` 优先于口令文件；存在 `auth.json` 时 `CF_WEB_PASSWORD` 不会覆盖它；不带口令参数的 `-Restart` 才使用口令文件 |
 | `npm run build` 报入口体积超预算 | 首屏入口 JS 超过 450 kB / gzip 140 kB | 按 [前端 README](frontend/README.md) 的“构建体积”拆路由/面板或移除重依赖；不要调高 `chunkSizeWarningLimit` 静音 |
 | 上传文件返回 500 | 项目环境是否完整 | 在仓库根目录重新执行 `uv sync --locked` |
 | 局域网无法访问 | 是否使用 `-Lan` 且设置了口令 | 先在服务器本机访问 `http://<局域网IP>:8600/` 验证绑定，再检查 Windows 防火墙与访客/AP 隔离 |
