@@ -10,8 +10,14 @@ from threading import Lock, RLock
 from typing import Any, Callable, Optional
 
 from .. import db, engine_adapter
+from ..errors import StateConflictError
 from . import gateway
-from .contracts import TTL_SECONDS
+from .contracts import (
+    DEFAULT_AUTO_SYNC_ENABLED,
+    DEFAULT_AUTO_SYNC_INTERVAL_MINUTES,
+    MAX_AUTO_SYNC_INTERVAL_MINUTES,
+    MIN_AUTO_SYNC_INTERVAL_MINUTES,
+)
 
 MAX_ERROR_CHARS = 500
 
@@ -60,17 +66,124 @@ def _zone_matches(item: dict[str, Any], zone_id: str, zone_name: str) -> bool:
 class ZoneSnapshotStore:
     """按账号保存目录快照，并协调单账号回源与写操作失效。"""
 
-    def __init__(self, ttl_seconds: int = TTL_SECONDS) -> None:
-        self.ttl_seconds = max(0, int(ttl_seconds))
+    def __init__(self, ttl_seconds: Optional[int] = None) -> None:
+        self._fixed_ttl_seconds = (
+            max(0, int(ttl_seconds)) if ttl_seconds is not None else None
+        )
         self._lock = RLock()
         self._snapshots: dict[str, dict[str, Any]] = {}
         self._commit_versions: dict[str, int] = {}
         self._fetch_locks: dict[str, Lock] = {}
         self._revision = 0
         self._loaded = False
+        self._settings_loaded = False
+        self._auto_sync_enabled = DEFAULT_AUTO_SYNC_ENABLED
+        self._auto_sync_interval_minutes = DEFAULT_AUTO_SYNC_INTERVAL_MINUTES
+        self._settings_updated_at = ""
         self._load_from_db()
+        self._ensure_settings_loaded()
 
     # ---- 持久化加载与配置对账 ----
+
+    def _ensure_settings_loaded(self) -> None:
+        if self._settings_loaded:
+            return
+        try:
+            row = db.get_zone_directory_settings()
+        except Exception:  # noqa: BLE001 - 数据库未初始化时使用默认设置
+            return
+        with self._lock:
+            if row is None:
+                self._auto_sync_enabled = DEFAULT_AUTO_SYNC_ENABLED
+                self._auto_sync_interval_minutes = (
+                    DEFAULT_AUTO_SYNC_INTERVAL_MINUTES
+                )
+                self._settings_updated_at = ""
+            else:
+                self._auto_sync_enabled = bool(row.get("auto_sync_enabled"))
+                self._auto_sync_interval_minutes = max(
+                    MIN_AUTO_SYNC_INTERVAL_MINUTES,
+                    min(
+                        MAX_AUTO_SYNC_INTERVAL_MINUTES,
+                        int(
+                            row.get("auto_sync_interval_minutes")
+                            or DEFAULT_AUTO_SYNC_INTERVAL_MINUTES
+                        ),
+                    ),
+                )
+                self._settings_updated_at = str(row.get("updated_at") or "")
+            self._settings_loaded = True
+
+    @property
+    def auto_sync_enabled(self) -> bool:
+        self._ensure_settings_loaded()
+        with self._lock:
+            return bool(self._auto_sync_enabled)
+
+    @property
+    def auto_sync_interval_minutes(self) -> int:
+        self._ensure_settings_loaded()
+        with self._lock:
+            return int(self._auto_sync_interval_minutes)
+
+    @property
+    def ttl_seconds(self) -> int:
+        if self._fixed_ttl_seconds is not None:
+            return self._fixed_ttl_seconds
+        return max(1, self.auto_sync_interval_minutes * 60)
+
+    def _ttl_seconds_unlocked(self) -> int:
+        if self._fixed_ttl_seconds is not None:
+            return self._fixed_ttl_seconds
+        return max(1, int(self._auto_sync_interval_minutes) * 60)
+
+    def settings_view(self) -> dict[str, Any]:
+        """返回当前目录自动拉取设置；无持久化记录时为默认值。"""
+        self._ensure_settings_loaded()
+        with self._lock:
+            return {
+                "auto_sync_enabled": bool(self._auto_sync_enabled),
+                "auto_sync_interval_minutes": int(
+                    self._auto_sync_interval_minutes
+                ),
+                "updated_at": str(self._settings_updated_at),
+            }
+
+    def save_settings(
+        self, *, auto_sync_enabled: bool, auto_sync_interval_minutes: int
+    ) -> dict[str, Any]:
+        """校验并保存目录自动拉取设置，立即更新进程内生效策略。"""
+        try:
+            minutes = int(auto_sync_interval_minutes)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"自动拉取间隔需为 {MIN_AUTO_SYNC_INTERVAL_MINUTES}~"
+                f"{MAX_AUTO_SYNC_INTERVAL_MINUTES} 分钟"
+            ) from exc
+        if (
+            isinstance(auto_sync_interval_minutes, bool)
+            or minutes != auto_sync_interval_minutes
+            or minutes < MIN_AUTO_SYNC_INTERVAL_MINUTES
+            or minutes > MAX_AUTO_SYNC_INTERVAL_MINUTES
+        ):
+            raise ValueError(
+                f"自动拉取间隔需为 {MIN_AUTO_SYNC_INTERVAL_MINUTES}~"
+                f"{MAX_AUTO_SYNC_INTERVAL_MINUTES} 分钟"
+            )
+        updated_at = _utc_now()
+        saved = db.upsert_zone_directory_settings(
+            auto_sync_enabled=bool(auto_sync_enabled),
+            auto_sync_interval_minutes=minutes,
+            updated_at=updated_at,
+        )
+        with self._lock:
+            self._auto_sync_enabled = bool(saved["auto_sync_enabled"])
+            self._auto_sync_interval_minutes = int(
+                saved["auto_sync_interval_minutes"]
+            )
+            self._settings_updated_at = str(saved["updated_at"])
+            self._settings_loaded = True
+        return self.settings_view()
 
     def _load_from_db(self) -> None:
         with self._lock:
@@ -152,7 +265,7 @@ class ZoneSnapshotStore:
         if synced is None:
             return False
         age = (now - synced).total_seconds()
-        return age < self.ttl_seconds
+        return age < self._ttl_seconds_unlocked()
 
     def _needs_sync_unlocked(
         self,
@@ -437,10 +550,35 @@ class ZoneSnapshotStore:
             }
 
     def get_zones(self, account: dict[str, Any]) -> list[dict[str, Any]]:
-        """单账号读取入口：新鲜命中快照，缺失或过期时单飞回源。"""
+        """单账号读取入口。
+
+        自动拉取开启时新鲜命中快照，缺失或过期时单飞回源；关闭时严格
+        只读缓存，快照存在且指纹匹配（即使过期）直接返回，缺失或指纹
+        不匹配抛 StateConflictError 提示手动同步。
+        """
         self.ensure_loaded()
         name = gateway.account_name(account)
         fingerprint = account_fingerprint(account)
+        if not self.auto_sync_enabled:
+            mismatch = False
+            with self._lock:
+                snapshot = self._snapshots.get(name)
+                if (
+                    snapshot is not None
+                    and snapshot.get("config_fingerprint") != fingerprint
+                ):
+                    self._drop_snapshot_unlocked(name)
+                    snapshot = None
+                    mismatch = True
+                if snapshot is not None and snapshot.get("synced_at"):
+                    return _copy_zones(snapshot.get("zones") or [])
+            if mismatch:
+                raise StateConflictError(
+                    "账号配置已变化，请先在域名管理页手动同步"
+                )
+            raise StateConflictError(
+                "自动拉取已关闭，请先在域名管理页手动同步"
+            )
         try:
             result = self.fetch_for_sync(
                 account,
@@ -459,6 +597,131 @@ class ZoneSnapshotStore:
                 raise
             raise engine_adapter.EngineError(message) from exc
         return list(result["zones"])
+
+    def lookup_zone_name(self, account_name: str, zone_id: str) -> str:
+        """从当前目录快照查找域名展示名；找不到返回空字符串。"""
+        self.ensure_loaded()
+        target = str(zone_id or "").strip()
+        if not target:
+            return ""
+        with self._lock:
+            snapshot = self._snapshots.get(str(account_name))
+            if snapshot is None:
+                return ""
+            for zone in snapshot.get("zones") or []:
+                if str(zone.get("id") or "") == target:
+                    return str(zone.get("name") or "")
+        return ""
+
+    def refresh_target_error(
+        self, account: dict[str, Any], zone_id: str
+    ) -> str:
+        """检查账号快照能否刷新目标；可刷新返回空字符串，否则返回不可重试提示。"""
+        self.ensure_loaded()
+        name = gateway.account_name(account)
+        fingerprint = account_fingerprint(account)
+        target_id = str(zone_id or "").strip()
+        with self._lock:
+            snapshot = self._snapshots.get(name)
+            if (
+                snapshot is None
+                or not snapshot.get("synced_at")
+                or snapshot.get("config_fingerprint") != fingerprint
+            ):
+                return "账号目录快照不存在，请先完整同步该账号"
+            if not any(
+                str(item.get("id") or "") == target_id
+                for item in snapshot.get("zones") or []
+            ):
+                return "域名已不在目录快照中，请重新同步该账号"
+        return ""
+
+    def refresh_zone_in_snapshot(
+        self,
+        account: dict[str, Any],
+        zone_id: str,
+        zone: dict[str, Any],
+    ) -> dict[str, Any]:
+        """用单个 zone 详情精确替换目标账号快照条目并写穿 SQLite。
+
+        仅更新已有成功快照中的匹配条目，保留账号级 synced_at、
+        last_attempt_at、last_error 与 zone_count；写库失败不推翻内存更新。
+        """
+        self.ensure_loaded()
+        name = gateway.account_name(account)
+        fingerprint = account_fingerprint(account)
+        normalized = gateway.normalize_zone(zone)
+        if normalized is None:
+            return {
+                "ok": False,
+                "reason": "invalid_zone",
+                "message": "返回的域名信息无效或缺少必填字段",
+                "db_error": "",
+                "revision": self.revision,
+            }
+        target_id = str(zone_id or "").strip()
+        with self._lock:
+            snapshot = self._snapshots.get(name)
+            if (
+                snapshot is None
+                or not snapshot.get("synced_at")
+                or snapshot.get("config_fingerprint") != fingerprint
+            ):
+                return {
+                    "ok": False,
+                    "reason": "missing_snapshot",
+                    "message": "账号目录快照不存在，请先完整同步该账号",
+                    "db_error": "",
+                    "revision": self._revision,
+                }
+            zones = list(snapshot.get("zones") or [])
+            index = next(
+                (
+                    pos
+                    for pos, item in enumerate(zones)
+                    if str(item.get("id") or "") == target_id
+                ),
+                -1,
+            )
+            if index < 0:
+                return {
+                    "ok": False,
+                    "reason": "missing_item",
+                    "message": "域名已不在目录快照中，请重新同步该账号",
+                    "db_error": "",
+                    "revision": self._revision,
+                }
+            zones[index] = normalized
+            snapshot["zones"] = zones
+            self._commit_versions[name] = (
+                self._commit_versions.get(name, 0) + 1
+            )
+            self._revision += 1
+            revision = self._revision
+            db_error = ""
+            try:
+                db.upsert_zone_directory_snapshot(
+                    {
+                        "account": name,
+                        "config_fingerprint": fingerprint,
+                        "zones_json": json.dumps(zones, ensure_ascii=False),
+                        "zone_count": len(zones),
+                        "synced_at": str(snapshot.get("synced_at") or ""),
+                        "last_attempt_at": str(
+                            snapshot.get("last_attempt_at") or ""
+                        ),
+                        "last_error": str(snapshot.get("last_error") or ""),
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001 - 写库失败不推翻内存更新
+                db_error = str(exc).strip() or "写入本地数据库失败"
+            return {
+                "ok": True,
+                "reason": "",
+                "message": "",
+                "db_error": db_error,
+                "revision": revision,
+            }
 
     # ---- 目录视图与待同步筛选 ----
 
@@ -575,7 +838,7 @@ class ZoneSnapshotStore:
             snapshot_payload = {
                 "revision": self._revision,
                 "generated_at": _utc_now(),
-                "ttl_seconds": self.ttl_seconds,
+                "ttl_seconds": self._ttl_seconds_unlocked(),
                 "syncing": bool(syncing),
                 "accounts": account_rows,
                 "total": len(items),

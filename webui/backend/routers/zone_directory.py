@@ -17,13 +17,16 @@ from fastapi.responses import Response
 
 from .. import deps, engine_adapter
 from ..auth import require_auth
-from ..errors import InvalidInputError, StateConflictError
+from ..errors import InvalidInputError, NotFoundError, StateConflictError
 from ..zone_directory import gateway
 from ..zone_directory.contracts import (
     DirectorySyncRequest,
     DirectorySyncSnapshot,
     ZoneDirectorySnapshot,
+    ZoneRefreshSnapshot,
+    ZoneRefreshTaskCreate,
 )
+from ..zone_directory.refresh_task import prepare_refresh_targets
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -89,6 +92,8 @@ def start_directory_sync(
     manager = deps.get_zone_directory_manager()
     if manager.has_active():
         return manager.snapshot()
+    if request.stale_only and not manager.store.auto_sync_enabled:
+        return manager.snapshot()
     manager.store.reconcile(accounts)
     if request.stale_only:
         candidates = manager.store.needs_sync_accounts(targets)
@@ -113,6 +118,66 @@ def cancel_directory_sync() -> dict[str, Any]:
     if not manager.cancel():
         raise StateConflictError("当前没有可取消的同步任务")
     return manager.snapshot()
+
+
+@router.post(
+    "/api/v1/zones/directory/refresh-tasks",
+    response_model=ZoneRefreshSnapshot,
+)
+def start_zone_refresh_task(
+    payload: ZoneRefreshTaskCreate | None = None,
+) -> dict[str, Any]:
+    """创建所选域名刷新任务并提交后台执行。"""
+    request = payload or ZoneRefreshTaskCreate()
+    accounts = _accounts_or_502()
+    targets = prepare_refresh_targets(accounts, request)
+    manager = deps.get_zone_refresh_manager()
+    task = manager.start(
+        accounts,
+        targets,
+        proxy_pool=deps.get_proxy_pool(),
+    )
+    return task.snapshot(manager.store.revision)
+
+
+@router.get(
+    "/api/v1/zones/directory/refresh-tasks/{task_id}",
+    response_model=ZoneRefreshSnapshot,
+)
+def get_zone_refresh_task(task_id: str) -> dict[str, Any]:
+    """读取刷新任务快照；不存在或服务重启后返回 404。"""
+    manager = deps.get_zone_refresh_manager()
+    task = manager.get(task_id)
+    if task is None:
+        raise NotFoundError(f"刷新任务不存在或已失效: {task_id}")
+    return task.snapshot(manager.store.revision)
+
+
+@router.post(
+    "/api/v1/zones/directory/refresh-tasks/{task_id}/cancel",
+    response_model=ZoneRefreshSnapshot,
+)
+def cancel_zone_refresh_task(task_id: str) -> dict[str, Any]:
+    """取消活动刷新任务；终态返回 409，cancelling 重复调用幂等。"""
+    manager = deps.get_zone_refresh_manager()
+    task = manager.cancel_task(task_id)
+    return task.snapshot(manager.store.revision)
+
+
+@router.post(
+    "/api/v1/zones/directory/refresh-tasks/{task_id}/retry",
+    response_model=ZoneRefreshSnapshot,
+)
+def retry_zone_refresh_task(task_id: str) -> dict[str, Any]:
+    """只重试可重试失败项并沿同一任务标识重新执行。"""
+    accounts = _accounts_or_502()
+    manager = deps.get_zone_refresh_manager()
+    task = manager.retry_task(
+        task_id,
+        accounts,
+        proxy_pool=deps.get_proxy_pool(),
+    )
+    return task.snapshot(manager.store.revision)
 
 
 @router.get("/api/v1/zones/directory.csv")

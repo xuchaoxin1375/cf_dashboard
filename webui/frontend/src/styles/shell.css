@@ -408,6 +408,21 @@
   gap: 3px;
 }
 
+.resource-manual-empty {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px;
+  border: 1px solid color-mix(in srgb, var(--warning) 30%, var(--line));
+  border-radius: var(--radius-sm);
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.resource-hint.is-manual {
+  color: var(--warning);
+}
+
 .resource-error {
   justify-content: space-between;
   color: var(--danger);

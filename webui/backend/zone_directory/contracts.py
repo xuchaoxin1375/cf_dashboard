@@ -11,11 +11,18 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-TTL_SECONDS = 300
+DEFAULT_AUTO_SYNC_ENABLED = False
+DEFAULT_AUTO_SYNC_INTERVAL_MINUTES = 60
+MIN_AUTO_SYNC_INTERVAL_MINUTES = 5
+MAX_AUTO_SYNC_INTERVAL_MINUTES = 1440
+TTL_SECONDS = DEFAULT_AUTO_SYNC_INTERVAL_MINUTES * 60
 ACCOUNT_WORKERS = 4
 INTERVAL = 0.5
 MAX_RETRIES = 5
 MAX_EVENTS = 400
+REFRESH_WORKERS = 4
+MAX_REFRESH_ITEMS = 1000
+MAX_RETAINED_REFRESH_TASKS = 20
 
 SyncStatus = Literal[
     "idle",
@@ -144,3 +151,112 @@ class DirectorySyncSnapshot(BaseModel):
     finished_at: str = ""
     elapsed_ms: int = 0
     revision: int = 0
+
+
+class ZoneDirectorySettings(BaseModel):
+    """域名目录自动拉取设置。"""
+
+    auto_sync_enabled: bool = DEFAULT_AUTO_SYNC_ENABLED
+    auto_sync_interval_minutes: int = DEFAULT_AUTO_SYNC_INTERVAL_MINUTES
+    updated_at: str = ""
+
+
+class ZoneDirectorySettingsUpdate(BaseModel):
+    """保存域名目录自动拉取设置的请求体。"""
+
+    auto_sync_enabled: bool
+    auto_sync_interval_minutes: int
+
+
+RefreshTaskStatus = Literal[
+    "pending",
+    "running",
+    "cancelling",
+    "done",
+    "partial",
+    "failed",
+    "cancelled",
+]
+RefreshItemStatus = Literal[
+    "pending",
+    "refreshing",
+    "done",
+    "error",
+    "cancelled",
+]
+
+
+class ZoneRefreshTarget(BaseModel):
+    """单个待刷新的域名目标。"""
+
+    account: str
+    zone_id: str
+
+
+class ZoneRefreshTaskCreate(BaseModel):
+    """创建所选域名刷新任务的请求体。"""
+
+    items: list[ZoneRefreshTarget] = Field(default_factory=list)
+
+
+class ZoneRefreshParams(BaseModel):
+    """刷新任务生效的并发与限流参数。"""
+
+    workers: int = REFRESH_WORKERS
+    interval: float = INTERVAL
+    max_retries: int = MAX_RETRIES
+
+
+class ZoneRefreshItem(BaseModel):
+    """单个域名的刷新状态。"""
+
+    index: int
+    account: str
+    zone_id: str
+    zone: str = ""
+    status: RefreshItemStatus
+    message: str = ""
+    retryable: bool = False
+    error_kind: ErrorKind = ""
+    attempts: int = 0
+    retry_delay: float = 0.0
+    retry_until: str = ""
+    retry_kind: RetryKind = ""
+    started_at: str = ""
+    finished_at: str = ""
+    elapsed_ms: int = 0
+
+
+class ZoneRefreshEvent(BaseModel):
+    """刷新任务的结构化事件。"""
+
+    ts: str
+    level: EventLevel
+    account: str = ""
+    zone_id: str = ""
+    message: str
+
+
+class ZoneRefreshSnapshot(BaseModel):
+    """所选域名刷新任务的可轮询快照。"""
+
+    task_id: str
+    status: RefreshTaskStatus
+    run_seq: int = 0
+    params: ZoneRefreshParams = Field(default_factory=ZoneRefreshParams)
+    total: int = 0
+    finished: int = 0
+    done: int = 0
+    failed: int = 0
+    retryable_failed: int = 0
+    cancelled: int = 0
+    in_flight: list[str] = Field(default_factory=list)
+    items: list[ZoneRefreshItem] = Field(default_factory=list)
+    events: list[ZoneRefreshEvent] = Field(default_factory=list)
+    revision: int = 0
+    started_at: str = ""
+    finished_at: str = ""
+    elapsed_ms: int = 0
+    can_cancel: bool = False
+    can_retry: bool = False
+    error: str = ""

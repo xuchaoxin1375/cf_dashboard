@@ -27,6 +27,7 @@ from .routers import (
     meta,
     proxy,
     records,
+    settings,
     site_probes,
     uploads,
     zone_batches,
@@ -113,6 +114,7 @@ def create_app(frontend: str = "") -> FastAPI:
     app.include_router(proxy.router)
     app.include_router(zone_batches.router)
     app.include_router(zone_directory.router)
+    app.include_router(settings.router)
     app.include_router(zone_removals.router)
     app.include_router(zone_list_removals.router)
     app.include_router(site_probes.router)

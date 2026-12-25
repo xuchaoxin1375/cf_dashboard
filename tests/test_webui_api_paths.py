@@ -78,6 +78,17 @@ class FrontendApiPathTest(unittest.TestCase):
         self.assertIn("/api/v1/site-probes/proxy", self.front)
         self.assertIn("/api/v1/site-probes/proxy/test", self.front)
         self.assertIn("/api/v1/site-probes/proxy/discover", self.front)
+        self.assertIn("/api/v1/settings/zone-directory", self.front)
+        self.assertIn("/api/v1/zones/directory/refresh-tasks", self.front)
+        self.assertIn(
+            "/api/v1/zones/directory/refresh-tasks/{}", self.front
+        )
+        self.assertIn(
+            "/api/v1/zones/directory/refresh-tasks/{}/cancel", self.front
+        )
+        self.assertIn(
+            "/api/v1/zones/directory/refresh-tasks/{}/retry", self.front
+        )
 
     def test_every_frontend_path_has_backend_route(self):
         missing = sorted(self.front - self.back)
@@ -98,6 +109,17 @@ class BackendOpenApiContractTest(unittest.TestCase):
             path for path in self.spec["paths"] if not path.startswith("/api/v1/")
         )
         self.assertEqual(legacy, [])
+
+    def test_zone_directory_settings_and_refresh_routes_published(self):
+        paths = self.spec["paths"]
+        settings = paths["/api/v1/settings/zone-directory"]
+        self.assertIn("get", settings)
+        self.assertIn("put", settings)
+        base = "/api/v1/zones/directory/refresh-tasks"
+        self.assertIn("post", paths[base])
+        self.assertIn("get", paths[base + "/{task_id}"])
+        self.assertIn("post", paths[base + "/{task_id}/cancel"])
+        self.assertIn("post", paths[base + "/{task_id}/retry"])
 
     def test_every_json_response_declares_a_schema(self):
         missing: list[str] = []

@@ -5,6 +5,7 @@
 - jobs_history：终态 upsert，供任务页历史查询。
 - audit_log：execute 提交与单条增删改审计。
 - zone_directory_accounts：跨账号域名目录的按账号快照与最近尝试状态。
+- zone_directory_settings：域名目录自动拉取开关与间隔的单行设置。
 - site_probe_sites / site_probe_runs / site_probe_results / site_probe_settings /
   site_probe_proxies：网站拨测站点清单、终态轮次、逐站结果、单行设置与拨测代理。
 
@@ -49,6 +50,13 @@ ZONE_DIRECTORY_COLUMNS = [
     ("synced_at", "TEXT"),
     ("last_attempt_at", "TEXT"),
     ("last_error", "TEXT"),
+]
+
+ZONE_DIRECTORY_SETTINGS_COLUMNS = [
+    ("id", "INTEGER PRIMARY KEY CHECK (id = 1)"),
+    ("auto_sync_enabled", "INTEGER NOT NULL DEFAULT 0"),
+    ("auto_sync_interval_minutes", "INTEGER NOT NULL DEFAULT 60"),
+    ("updated_at", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 
@@ -212,6 +220,11 @@ def init_db(config_path: str) -> str:
             _ensure_jobs_table(conn)
             _ensure_table(conn, "audit_log", AUDIT_COLUMNS)
             _ensure_table(conn, "zone_directory_accounts", ZONE_DIRECTORY_COLUMNS)
+            _ensure_table(
+                conn,
+                "zone_directory_settings",
+                ZONE_DIRECTORY_SETTINGS_COLUMNS,
+            )
             _ensure_site_probe_tables(conn)
             conn.commit()
         finally:
@@ -420,6 +433,91 @@ def delete_zone_directory_accounts_except(accounts: list[str]) -> None:
                     f"DELETE FROM zone_directory_accounts WHERE account NOT IN ({placeholders})",
                     keep,
                 )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_zone_directory_settings() -> dict[str, Any] | None:
+    """读取目录自动拉取设置单行；无记录返回 None。"""
+    _require_db()
+    with _lock:
+        conn = _connect()
+        try:
+            _ensure_table(
+                conn,
+                "zone_directory_settings",
+                ZONE_DIRECTORY_SETTINGS_COLUMNS,
+            )
+            row = conn.execute(
+                "SELECT auto_sync_enabled, auto_sync_interval_minutes, updated_at"
+                " FROM zone_directory_settings WHERE id = 1"
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "auto_sync_enabled": bool(row["auto_sync_enabled"]),
+                "auto_sync_interval_minutes": int(
+                    row["auto_sync_interval_minutes"]
+                ),
+                "updated_at": str(row["updated_at"] or ""),
+            }
+        finally:
+            conn.close()
+
+
+def upsert_zone_directory_settings(
+    *,
+    auto_sync_enabled: bool,
+    auto_sync_interval_minutes: int,
+    updated_at: str,
+) -> dict[str, Any]:
+    """写入目录自动拉取设置单行并返回保存值。"""
+    _require_db()
+    with _lock:
+        conn = _connect()
+        try:
+            _ensure_table(
+                conn,
+                "zone_directory_settings",
+                ZONE_DIRECTORY_SETTINGS_COLUMNS,
+            )
+            conn.execute(
+                "INSERT INTO zone_directory_settings("
+                "id, auto_sync_enabled, auto_sync_interval_minutes, updated_at"
+                ") VALUES(1,?,?,?)"
+                " ON CONFLICT(id) DO UPDATE SET"
+                " auto_sync_enabled=excluded.auto_sync_enabled,"
+                " auto_sync_interval_minutes=excluded.auto_sync_interval_minutes,"
+                " updated_at=excluded.updated_at",
+                (
+                    1 if auto_sync_enabled else 0,
+                    int(auto_sync_interval_minutes),
+                    str(updated_at or ""),
+                ),
+            )
+            conn.commit()
+            return {
+                "auto_sync_enabled": bool(auto_sync_enabled),
+                "auto_sync_interval_minutes": int(auto_sync_interval_minutes),
+                "updated_at": str(updated_at or ""),
+            }
+        finally:
+            conn.close()
+
+
+def delete_zone_directory_settings() -> None:
+    """删除目录自动拉取设置单行（恢复默认值用）。"""
+    _require_db()
+    with _lock:
+        conn = _connect()
+        try:
+            _ensure_table(
+                conn,
+                "zone_directory_settings",
+                ZONE_DIRECTORY_SETTINGS_COLUMNS,
+            )
+            conn.execute("DELETE FROM zone_directory_settings WHERE id = 1")
             conn.commit()
         finally:
             conn.close()

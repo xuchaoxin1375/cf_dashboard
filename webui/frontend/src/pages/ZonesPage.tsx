@@ -30,7 +30,9 @@ import {
   requestZoneActivation,
   useAccounts,
   useStartDirectorySync,
+  useStartZoneRefreshTask,
   useZoneDirectory,
+  useZoneDirectorySettings,
   useZoneDirectorySync,
 } from "../api/hooks";
 import type {
@@ -44,6 +46,7 @@ import MovedRemovalDialog from "../components/MovedRemovalDialog";
 import RemoveZonesDialog from "../components/RemoveZonesDialog";
 import type { RemoveZoneTarget } from "../components/RemoveZonesDialog";
 import ZoneDirectorySyncPanel from "../components/ZoneDirectorySyncPanel";
+import ZoneRefreshDialog from "../components/ZoneRefreshDialog";
 import {
   ResizeHandle,
   useColumnWidths,
@@ -56,6 +59,10 @@ import { timestamp } from "../shared/format";
 import { readStoredListRemovalId } from "../shared/listRemoval";
 import { readStoredMovedRemovalId } from "../shared/movedRemoval";
 import { zoneListStatusLabel } from "../shared/zoneStatus";
+import {
+  readStoredZoneRefreshId,
+  storeStoredZoneRefreshId,
+} from "../shared/zoneRefresh";
 import {
   ALL_ACCOUNTS,
   directorySelectionKey,
@@ -382,9 +389,11 @@ export default function ZonesPage({
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const accountsQuery = useAccounts();
+  const settingsQuery = useZoneDirectorySettings();
   const directoryQuery = useZoneDirectory();
   const syncQuery = useZoneDirectorySync();
   const startSync = useStartDirectorySync();
+  const startRefreshTask = useStartZoneRefreshTask();
   const [scope, setScope] = useState(() => account || ALL_ACCOUNTS);
   const [filter, setFilter] = useState("");
   const [status, setStatus] = useState("all");
@@ -414,6 +423,11 @@ export default function ZonesPage({
   const [probeDialogHosts, setProbeDialogHosts] = useState<string[] | null>(
     null,
   );
+  const [refreshTaskId, setRefreshTaskId] = useState<string | null>(() =>
+    readStoredZoneRefreshId(),
+  );
+  const [refreshStarting, setRefreshStarting] = useState(false);
+  const refreshStartRef = useRef(false);
   const [exiting, setExiting] = useState<Set<string>>(() => new Set());
   const activationAbortRef = useRef<AbortController | null>(null);
   const removalTimersRef = useRef<Map<string, number>>(new Map());
@@ -429,6 +443,9 @@ export default function ZonesPage({
   const accounts = accountsQuery.data ?? [];
   const directory = directoryQuery.data;
   const sync = syncQuery.data;
+  const autoSyncEnabled = settingsQuery.data?.auto_sync_enabled === true;
+  const settingsPending = settingsQuery.isPending;
+  const manualMode = !autoSyncEnabled && !settingsPending;
   const allScope = isAllAccounts(scope);
   const columns = allScope ? ALL_COLUMN_SPECS : BASE_COLUMN_SPECS;
   const colw = useColumnWidths(
@@ -540,6 +557,10 @@ export default function ZonesPage({
   const hasScopeReady = allScope ? accounts.length > 0 : Boolean(scope);
 
   useEffect(() => {
+    if (!autoSyncEnabled) {
+      autoSyncKeyRef.current = "";
+      return;
+    }
     if (!directory || !syncQuery.isSuccess || startSync.isPending) return;
     if (!accountsQuery.isSuccess) return;
     if (needsSyncAccounts.length === 0) return;
@@ -562,6 +583,7 @@ export default function ZonesPage({
       })
       .catch(() => undefined);
   }, [
+    autoSyncEnabled,
     directory,
     syncQuery.isSuccess,
     accountsQuery.isSuccess,
@@ -674,6 +696,7 @@ export default function ZonesPage({
     [selectedZones],
   );
   const batchBusy = batchActivation !== null;
+  const refreshBusy = refreshStarting || refreshTaskId !== null;
   const allSelected =
     pagedZones.length > 0 &&
     pagedZones.every((zone) => selected.has(selectionKeyFor(zone, allScope)));
@@ -692,9 +715,11 @@ export default function ZonesPage({
       hasScopeReady &&
       needsSyncAccounts.length > 0 &&
       !syncFailed &&
-      !directoryQuery.isError);
+      !directoryQuery.isError &&
+      (autoSyncEnabled || settingsPending || scopeSyncing));
   const zonesError = directoryQuery.isError && zoneItems.length === 0;
   const scopeNeedsSync = needsSyncAccounts.length > 0;
+  const hasScopeCache = scopeAccountRows.some((row) => Boolean(row.synced_at));
 
   function changeSort(key: SortKey) {
     const next = sortKey !== key ? key : sortDesc ? key : `-${key}`;
@@ -904,6 +929,31 @@ export default function ZonesPage({
       });
     } catch (error) {
       onNotify("同步失败：" + messageOf(error));
+    }
+  }
+
+  async function refreshSelectedZones() {
+    if (refreshStartRef.current || batchBusy || refreshBusy) return;
+    if (!selectedZones.length) return;
+    const items = selectedZones.map((zone) => ({
+      account: zone.account,
+      zone_id: zone.id,
+    }));
+    if (items.some((item) => !item.zone_id)) {
+      onNotify("所选域名缺少 Zone ID，无法刷新");
+      return;
+    }
+    refreshStartRef.current = true;
+    setRefreshStarting(true);
+    try {
+      const data = await startRefreshTask.mutateAsync({ items });
+      storeStoredZoneRefreshId(data.task_id);
+      setRefreshTaskId(data.task_id);
+    } catch (error) {
+      onNotify("刷新所选失败：" + messageOf(error));
+    } finally {
+      refreshStartRef.current = false;
+      setRefreshStarting(false);
     }
   }
 
@@ -1158,6 +1208,15 @@ export default function ZonesPage({
       <div className="context-strip zones-context">
         <Globe2 size={14} aria-hidden="true" />
         <strong className="context-zone">{scopeLabel}</strong>
+        {manualMode && (
+          <span
+            className="zone-directory-sync-tag is-manual"
+            data-zones-auto-sync="off"
+            title="当前不会自动访问 Cloudflare；请手动同步，或在设置页开启自动拉取"
+          >
+            自动拉取已关闭 · 手动同步
+          </span>
+        )}
         {zonesInitialLoading ? (
           <span className="context-meta">{contextLoadingText || "正在读取账号域名…"}</span>
         ) : (
@@ -1352,6 +1411,31 @@ export default function ZonesPage({
             >
               <RefreshCw size={15} aria-hidden="true" />
               重新同步
+            </button>
+          </div>
+        ) : zoneItems.length === 0 && manualMode && !hasScopeCache ? (
+          <div className="empty-state" data-zones-manual-empty>
+            <Globe2 size={26} aria-hidden="true" />
+            <p className="empty-title">尚未同步域名缓存</p>
+            <p className="empty-copy">
+              自动拉取已关闭，不会自动访问 Cloudflare。请先手动同步当前范围，或到设置页开启自动拉取。
+            </p>
+            <button
+              type="button"
+              className="button primary"
+              onClick={() => void refreshScope()}
+              disabled={!hasScopeReady || refreshing}
+            >
+              {refreshing ? (
+                <Loader2 size={15} className="spin" aria-hidden="true" />
+              ) : (
+                <RefreshCw size={15} aria-hidden="true" />
+              )}
+              {refreshing
+                ? "同步中…"
+                : allScope
+                  ? "同步全部账号"
+                  : "同步当前账号"}
             </button>
           </div>
         ) : zoneItems.length === 0 ? (
@@ -1665,6 +1749,39 @@ export default function ZonesPage({
           <button
             type="button"
             className="button ghost"
+            onClick={() => void refreshSelectedZones()}
+            disabled={
+              batchBusy || refreshBusy || selectedZones.length === 0
+            }
+            aria-busy={refreshStarting || undefined}
+            title={
+              batchBusy
+                ? "批量催激活进行中，暂不能刷新所选域名"
+                : refreshBusy
+                  ? "域名刷新任务进行中，请先在弹窗中完成或取消"
+                  : "仅刷新所选域名的目录信息（名称、状态、Zone ID、nameservers）"
+            }
+            data-zone-refresh-selected
+          >
+            {refreshStarting ? (
+              <Loader2 size={15} className="spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw size={15} aria-hidden="true" />
+            )}
+            {refreshStarting ? "提交中…" : "刷新所选"}
+          </button>
+          {(batchBusy || refreshBusy) && (
+            <span className="bulk-hint" data-zone-refresh-busy-hint>
+              {batchBusy
+                ? "批量催激活进行中，暂不能刷新"
+                : refreshStarting
+                  ? "正在创建刷新任务…"
+                  : "域名刷新任务进行中，请先完成或取消"}
+            </span>
+          )}
+          <button
+            type="button"
+            className="button ghost"
             onClick={() =>
               setProbeDialogHosts(
                 Array.from(new Set(selectedZones.map((zone) => zone.name))),
@@ -1767,6 +1884,14 @@ export default function ZonesPage({
             navigate("/probes");
           }}
           onNotify={onNotify}
+        />
+      )}
+
+      {refreshTaskId && (
+        <ZoneRefreshDialog
+          key={refreshTaskId}
+          taskId={refreshTaskId}
+          onClose={() => setRefreshTaskId(null)}
         />
       )}
     </div>

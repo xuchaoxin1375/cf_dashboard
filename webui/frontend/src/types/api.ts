@@ -134,6 +134,92 @@ export type ApiDirectorySyncRequest = {
   stale_only?: boolean;
 };
 
+export type ApiZoneDirectorySettings = {
+  auto_sync_enabled: boolean;
+  auto_sync_interval_minutes: number;
+  updated_at: string;
+};
+
+export type ApiZoneDirectorySettingsUpdate = {
+  auto_sync_enabled: boolean;
+  auto_sync_interval_minutes: number;
+};
+
+export type ApiZoneRefreshStatus =
+  | "pending"
+  | "running"
+  | "cancelling"
+  | "done"
+  | "partial"
+  | "failed"
+  | "cancelled";
+
+export type ApiZoneRefreshItemStatus =
+  | "pending"
+  | "refreshing"
+  | "done"
+  | "error"
+  | "cancelled";
+
+export type ApiZoneRefreshParams = {
+  workers: number;
+  interval: number;
+  max_retries: number;
+};
+
+export type ApiZoneRefreshItem = {
+  index: number;
+  account: string;
+  zone_id: string;
+  zone: string;
+  status: ApiZoneRefreshItemStatus;
+  message: string;
+  retryable: boolean;
+  error_kind: ApiDirectorySyncErrorKind;
+  attempts: number;
+  retry_delay: number;
+  retry_until: string;
+  retry_kind: ApiDirectorySyncRetryKind;
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+};
+
+export type ApiZoneRefreshEvent = {
+  ts: string;
+  level: "info" | "success" | "warning" | "error" | string;
+  account: string;
+  zone_id: string;
+  message: string;
+};
+
+export type ApiZoneRefreshSnapshot = {
+  task_id: string;
+  status: ApiZoneRefreshStatus;
+  run_seq: number;
+  params: ApiZoneRefreshParams;
+  total: number;
+  finished: number;
+  done: number;
+  failed: number;
+  retryable_failed: number;
+  cancelled: number;
+  in_flight: string[];
+  items: ApiZoneRefreshItem[];
+  events: ApiZoneRefreshEvent[];
+  revision: number;
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+  can_cancel: boolean;
+  can_retry: boolean;
+  error: string;
+};
+
+export type ApiZoneRefreshCreatePayload = {
+  items: Array<{ account: string; zone_id: string }>;
+};
+
 export type ApiZoneBatchTaskStatus =
   | "pending"
   | "running"

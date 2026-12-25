@@ -1554,6 +1554,30 @@
   white-space: nowrap;
 }
 
+.zone-directory-sync-tag.is-manual {
+  border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent);
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.zone-directory-sync-manual-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 9px;
+  border: 1px solid color-mix(in srgb, var(--warning) 28%, var(--line));
+  border-radius: var(--radius-sm);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.zone-directory-sync-manual-note svg {
+  flex: none;
+  margin-top: 1px;
+}
+
 .zone-directory-sync-progress-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -1688,6 +1712,67 @@
 
 .zone-directory-sync-log .moved-removal-log {
   max-height: 130px;
+}
+
+/* ---------- 所选域名刷新弹窗：复用移除弹窗、并发槽位与紧凑表格协议 ---------- */
+
+.zone-refresh-modal {
+  width: min(760px, 100%);
+}
+
+.zone-refresh-body {
+  gap: 10px;
+}
+
+.zone-refresh-summary {
+  display: grid;
+  gap: 8px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.zone-refresh-title.is-running,
+.zone-refresh-title.is-pending,
+.zone-refresh-title.is-cancelling {
+  color: var(--accent-strong);
+}
+
+.zone-refresh-title.is-done {
+  color: var(--success);
+}
+
+.zone-refresh-title.is-failed {
+  color: var(--danger);
+}
+
+.zone-refresh-title.is-partial,
+.zone-refresh-title.is-cancelled {
+  color: var(--warning);
+}
+
+.zone-refresh-live {
+  background: var(--surface);
+}
+
+.zone-refresh-active {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.zone-refresh-table-wrap {
+  min-width: 0;
+}
+
+.zone-refresh-actions {
+  flex-wrap: wrap;
+}
+
+.zone-refresh-close-hint {
+  flex: 1 1 240px;
+  min-width: 0;
+  white-space: normal;
 }
 
 .zone-account-name {

@@ -14,6 +14,7 @@ import {
   isDirectorySyncActive,
   useStartDirectorySync,
   useZoneDirectory,
+  useZoneDirectorySettings,
   useZoneDirectorySync,
 } from "../api/hooks";
 import { apiErrorText } from "../shared/errors";
@@ -113,7 +114,11 @@ export default function ResourceSwitcher({
 
   const directoryQuery = useZoneDirectory(zoneOpen);
   const syncQuery = useZoneDirectorySync(zoneOpen);
+  const settingsQuery = useZoneDirectorySettings();
   const startSync = useStartDirectorySync();
+  const autoSyncEnabled = settingsQuery.data?.auto_sync_enabled === true;
+  const settingsReady = !settingsQuery.isPending;
+  const manualMode = !autoSyncEnabled && settingsReady;
 
   const filteredAccounts = useMemo(() => {
     const query = accountQuery.trim().toLowerCase();
@@ -215,6 +220,10 @@ export default function ResourceSwitcher({
 
   useEffect(() => {
     if (!zoneOpen) return;
+    if (!autoSyncEnabled) {
+      autoSyncKeyRef.current = "";
+      return;
+    }
     if (!directory || !syncQuery.isSuccess || startSync.isPending) return;
     const syncState = syncQuery.data;
     const key = `${activeTab}:${account}:${directory.revision}:${syncState?.sync_id ?? ""}`;
@@ -257,6 +266,7 @@ export default function ResourceSwitcher({
     syncQuery.data,
     syncActive,
     startSync,
+    autoSyncEnabled,
   ]);
 
   function closeAccountMenu() {
@@ -710,15 +720,60 @@ export default function ResourceSwitcher({
                     activeTab === "current" && account
                       ? [account]
                       : accounts.map((item) => item.name);
+                  if (!settingsReady) {
+                    return (
+                      <p
+                        className="resource-empty resource-loading"
+                        role="status"
+                      >
+                        <Loader2
+                          size={13}
+                          className="spin"
+                          aria-hidden="true"
+                        />
+                        正在读取同步设置…
+                      </p>
+                    );
+                  }
+                  const scopeAccountRows = (directory?.accounts ?? []).filter(
+                    (row) => scopeNames.includes(row.account),
+                  );
+                  const hasCache = scopeAccountRows.some((row) =>
+                    Boolean(row.synced_at),
+                  );
+                  if (manualMode && !hasCache) {
+                    return (
+                      <div
+                        className="resource-empty resource-manual-empty"
+                        role="status"
+                        data-resource-manual-empty
+                      >
+                        <span>
+                          自动拉取已关闭，当前没有可展示的域名缓存。
+                        </span>
+                        <span>
+                          请到域名管理页手动同步后，再回来选择域名。
+                        </span>
+                        <button
+                          type="button"
+                          className="link-button"
+                          onClick={manageZones}
+                        >
+                          去域名管理页同步
+                        </button>
+                      </div>
+                    );
+                  }
                   const pendingSync =
                     syncActive ||
-                    Boolean(
-                      directory?.accounts.some(
-                        (row) =>
-                          scopeNames.includes(row.account) &&
-                          row.needs_sync,
-                      ),
-                    );
+                    (autoSyncEnabled &&
+                      Boolean(
+                        directory?.accounts.some(
+                          (row) =>
+                            scopeNames.includes(row.account) &&
+                            row.needs_sync,
+                        ),
+                      ));
                   if (pendingSync) {
                     return (
                       <p className="resource-empty">
@@ -785,8 +840,15 @@ export default function ResourceSwitcher({
                   </p>
                 )}
             </div>
-            <p className="resource-hint">
-              选择域名会同时切换账号；完整同步进度与错误详情在域名管理页查看。
+            <p
+              className={`resource-hint${manualMode ? " is-manual" : ""}`}
+              data-resource-sync-mode={
+                manualMode ? "manual" : autoSyncEnabled ? "auto" : "unknown"
+              }
+            >
+              {manualMode
+                ? "自动拉取已关闭（手动同步）：仅显示已缓存域名，不会自动访问 Cloudflare；首次同步或更新请到域名管理页手动同步。"
+                : "选择域名会同时切换账号；完整同步进度与错误详情在域名管理页查看。"}
             </p>
           </div>
         )}

@@ -19,6 +19,7 @@ import type { ApiMeta } from "../types";
 const Workspace = lazy(() => import("../pages/Workspace"));
 const ZonesPage = lazy(() => import("../pages/ZonesPage"));
 const SiteProbesPage = lazy(() => import("../pages/SiteProbesPage"));
+const SettingsPage = lazy(() => import("../pages/SettingsPage"));
 const Advanced = lazy(() => import("../pages/Advanced"));
 
 type QueryFlag = {
@@ -258,6 +259,7 @@ export default function AppRoutes({
             path="/probes"
             element={<SiteProbesPage onNotify={notify} />}
           />
+          <Route path="/settings" element={<SettingsPage />} />
           <Route
             path="/advanced/:section?"
             element={

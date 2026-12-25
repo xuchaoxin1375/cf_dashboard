@@ -228,10 +228,16 @@ class ZoneDirectoryApiTest(unittest.TestCase):
     def setUp(self) -> None:
         deps.reset_zone_directory_manager()
         db.delete_zone_directory_accounts_except([])
+        db.delete_zone_directory_settings()
         deps.set_proxy_pool(None)
         with open(self.cfg, "w", encoding="utf-8") as handle:
             handle.write(CONFIG_JSON)
         deps.configure(self.cfg)
+        # 本套回归用例沿用历史自动拉取语义；间隔设为 5 分钟保持 TTL=300 秒断言。
+        deps.get_zone_directory_store().save_settings(
+            auto_sync_enabled=True,
+            auto_sync_interval_minutes=5,
+        )
 
     def tearDown(self) -> None:
         deps.reset_zone_directory_manager()

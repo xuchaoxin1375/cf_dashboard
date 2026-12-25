@@ -243,6 +243,36 @@ def get_zones(account: dict, **updater_kwargs: Any) -> list[dict]:
         raise EngineError(f"读取域名列表失败: {exc}") from exc
 
 
+def unwrap_zone_detail(data: Any) -> dict[str, Any]:
+    """解包引擎 get_zone 返回的 Cloudflare 结果对象。"""
+    if not isinstance(data, dict):
+        return {}
+    if "result" in data:
+        result = data.get("result")
+        return dict(result) if isinstance(result, dict) else {}
+    return dict(data)
+
+
+def read_zone(updater: Any, zone_id: str) -> dict[str, Any]:
+    """用已构造的 updater 读取单个 zone 详情；失败抛 EngineError。"""
+    try:
+        data = updater.get_zone(str(zone_id or "").strip())
+    except Exception as exc:
+        raise EngineError(f"读取域名信息失败: {exc}") from exc
+    result = unwrap_zone_detail(data)
+    if not result:
+        raise EngineError("读取域名信息失败: 返回结果为空")
+    return result
+
+
+def get_zone(
+    account: dict, zone_id: str, **updater_kwargs: Any
+) -> dict[str, Any]:
+    """读取单个 zone 详情并解包 result，失败抛 EngineError。"""
+    updater = build_updater(account, **updater_kwargs)
+    return read_zone(updater, zone_id)
+
+
 def get_records(
     account: dict, zone_id: str, record_type: str = "ALL", **updater_kwargs: Any
 ) -> list[dict]:

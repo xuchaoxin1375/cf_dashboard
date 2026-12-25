@@ -4,11 +4,44 @@ import type {
   ApiDirectorySyncRequest,
   ApiDirectorySyncSnapshot,
   ApiZoneDirectorySnapshot,
+  ApiZoneRefreshCreatePayload,
+  ApiZoneRefreshSnapshot,
 } from "../../types";
-import { apiGet, apiPost, downloadFileWithMeta } from "../client";
+import { ApiError, apiGet, apiPost, downloadFileWithMeta } from "../client";
 
 export const ZONE_DIRECTORY_KEY = ["zone-directory"] as const;
 export const ZONE_DIRECTORY_SYNC_KEY = ["zone-directory-sync"] as const;
+
+export function zoneRefreshTaskKey(taskId: string) {
+  return ["zone-refresh-task", taskId] as const;
+}
+
+export const ZONE_REFRESH_ACTIVE_STATUSES = [
+  "pending",
+  "running",
+  "cancelling",
+] as const;
+
+export const ZONE_REFRESH_TERMINAL_STATUSES = [
+  "done",
+  "partial",
+  "failed",
+  "cancelled",
+] as const;
+
+export function isZoneRefreshActive(status: string | undefined): boolean {
+  return Boolean(
+    status &&
+      (ZONE_REFRESH_ACTIVE_STATUSES as readonly string[]).includes(status),
+  );
+}
+
+export function isZoneRefreshTerminal(status: string | undefined): boolean {
+  return Boolean(
+    status &&
+      (ZONE_REFRESH_TERMINAL_STATUSES as readonly string[]).includes(status),
+  );
+}
 
 export const DIRECTORY_SYNC_ACTIVE_STATUSES = [
   "pending",
@@ -104,6 +137,10 @@ export function useStartDirectorySync() {
       ),
     onSuccess: (data) => {
       queryClient.setQueryData(ZONE_DIRECTORY_SYNC_KEY, data);
+      if (isDirectorySyncTerminal(data.status)) {
+        void queryClient.invalidateQueries({ queryKey: ZONE_DIRECTORY_KEY });
+        void queryClient.invalidateQueries({ queryKey: ["zones"] });
+      }
     },
   });
 }
@@ -117,6 +154,124 @@ export function useCancelDirectorySync() {
       ),
     onSuccess: (data) => {
       queryClient.setQueryData(ZONE_DIRECTORY_SYNC_KEY, data);
+    },
+  });
+}
+
+function invalidateZoneRefreshCaches(
+  queryClient: ReturnType<typeof useQueryClient>,
+  snapshot: ApiZoneRefreshSnapshot,
+) {
+  void queryClient.invalidateQueries({ queryKey: ZONE_DIRECTORY_KEY });
+  const accounts = Array.from(
+    new Set(snapshot.items.map((item) => item.account)),
+  );
+  for (const account of accounts) {
+    void queryClient.invalidateQueries({ queryKey: ["zones", account] });
+  }
+}
+
+export function useZoneRefreshTask(taskId: string | null) {
+  const queryClient = useQueryClient();
+  const query = useQuery({
+    queryKey: taskId
+      ? zoneRefreshTaskKey(taskId)
+      : (["zone-refresh-task", "none"] as const),
+    queryFn: async ({ signal }): Promise<ApiZoneRefreshSnapshot> => {
+      if (!taskId) throw new Error("缺少刷新任务标识");
+      return apiGet<ApiZoneRefreshSnapshot>(
+        `/api/v1/zones/directory/refresh-tasks/${encodeURIComponent(taskId)}`,
+        { signal },
+      );
+    },
+    enabled: Boolean(taskId),
+    retry: (failureCount, error) => {
+      if (error instanceof ApiError && error.status === 404) return false;
+      return failureCount < 1;
+    },
+    refetchInterval: (current) => {
+      const error = current.state.error;
+      if (error instanceof ApiError && error.status === 404) return false;
+      return isZoneRefreshActive(current.state.data?.status) ? 1_000 : false;
+    },
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    staleTime: 300,
+  });
+
+  const lastRevision = useRef<number | null>(null);
+  useEffect(() => {
+    lastRevision.current = null;
+  }, [taskId]);
+  useEffect(() => {
+    const data = query.data;
+    if (!data) return;
+    if (lastRevision.current !== null && lastRevision.current !== data.revision) {
+      invalidateZoneRefreshCaches(queryClient, data);
+    }
+    lastRevision.current = data.revision;
+  }, [query.data, queryClient]);
+
+  const previousStatus = useRef<string | null>(null);
+  const terminalHandled = useRef("");
+  useEffect(() => {
+    previousStatus.current = null;
+    terminalHandled.current = "";
+  }, [taskId]);
+  useEffect(() => {
+    const data = query.data;
+    if (!data) return;
+    const wasActive = isZoneRefreshActive(previousStatus.current ?? undefined);
+    previousStatus.current = data.status;
+    if (!isZoneRefreshTerminal(data.status)) return;
+    const key = `${data.task_id}:${data.run_seq}:${data.status}:${data.finished_at}`;
+    if (!wasActive && terminalHandled.current === key) return;
+    terminalHandled.current = key;
+    invalidateZoneRefreshCaches(queryClient, data);
+  }, [query.data, queryClient]);
+
+  return query;
+}
+
+export function useStartZoneRefreshTask() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (
+      payload: ApiZoneRefreshCreatePayload,
+    ): Promise<ApiZoneRefreshSnapshot> =>
+      apiPost<ApiZoneRefreshSnapshot>(
+        "/api/v1/zones/directory/refresh-tasks",
+        payload,
+        { timeoutMs: 30_000 },
+      ),
+    onSuccess: (data) => {
+      queryClient.setQueryData(zoneRefreshTaskKey(data.task_id), data);
+    },
+  });
+}
+
+export function useCancelZoneRefreshTask() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (taskId: string): Promise<ApiZoneRefreshSnapshot> =>
+      apiPost<ApiZoneRefreshSnapshot>(
+        `/api/v1/zones/directory/refresh-tasks/${encodeURIComponent(taskId)}/cancel`,
+      ),
+    onSuccess: (data) => {
+      queryClient.setQueryData(zoneRefreshTaskKey(data.task_id), data);
+    },
+  });
+}
+
+export function useRetryZoneRefreshTask() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (taskId: string): Promise<ApiZoneRefreshSnapshot> =>
+      apiPost<ApiZoneRefreshSnapshot>(
+        `/api/v1/zones/directory/refresh-tasks/${encodeURIComponent(taskId)}/retry`,
+      ),
+    onSuccess: (data) => {
+      queryClient.setQueryData(zoneRefreshTaskKey(data.task_id), data);
     },
   });
 }

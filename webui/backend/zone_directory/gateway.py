@@ -41,6 +41,10 @@ class DirectoryAccountClient:
         zones = self._updater.get_all_zones()
         return [zone for zone in (zones or []) if isinstance(zone, dict)]
 
+    def get_zone(self, zone_id: str) -> dict[str, Any]:
+        """读取单个 zone 详情，解包 result；失败抛 EngineError。"""
+        return engine_adapter.read_zone(self._updater, zone_id)
+
 
 def create_directory_client(
     account: dict[str, Any],

@@ -54,6 +54,11 @@ class ZonesApiTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.c = make_client()
+        # 本套回归沿用历史自动拉取语义；间隔设为 5 分钟。
+        deps.get_zone_directory_store().save_settings(
+            auto_sync_enabled=True,
+            auto_sync_interval_minutes=5,
+        )
 
     def setUp(self) -> None:
         zones_service.invalidate()

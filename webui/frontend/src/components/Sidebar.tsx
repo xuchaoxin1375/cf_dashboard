@@ -8,6 +8,7 @@ import {
   PanelLeftOpen,
   Plus,
   Radar,
+  Settings,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -531,6 +532,23 @@ export default function Sidebar({
                   <span className="nav-badge">{runningJobs}</span>
                 )}
               </button>
+            </div>
+
+            <div className="nav-group">
+              <div className="nav-group-title">系统</div>
+              <NavLink
+                to="/settings"
+                className={({ isActive }) =>
+                  `nav-link ${isActive ? "active" : ""}`
+                }
+                aria-label="设置"
+                title="设置"
+                onClick={handleNavigate}
+                data-settings-nav
+              >
+                <Settings size={18} className="nav-icon" aria-hidden="true" />
+                <span className="nav-label">设置</span>
+              </NavLink>
             </div>
           </nav>
 

@@ -22,6 +22,7 @@ import {
   useCancelDirectorySync,
   useStartDirectorySync,
   useZoneDirectory,
+  useZoneDirectorySettings,
   useZoneDirectorySync,
 } from "../api/hooks";
 import { apiErrorText } from "../shared/errors";
@@ -206,6 +207,7 @@ export default function ZoneDirectorySyncPanel({
 }) {
   const directoryQuery = useZoneDirectory();
   const syncQuery = useZoneDirectorySync();
+  const settingsQuery = useZoneDirectorySettings();
   const startSync = useStartDirectorySync();
   const cancelSync = useCancelDirectorySync();
   const [expanded, setExpanded] = useState(false);
@@ -253,9 +255,15 @@ export default function ZoneDirectorySyncPanel({
     counts.total > 0
       ? Math.min(100, Math.round((counts.finished / counts.total) * 100))
       : 0;
-  const statusText = sync
-    ? syncStatusLabel(displayStatus, hasCache)
-    : "读取同步状态…";
+  const autoSyncEnabled = settingsQuery.data?.auto_sync_enabled === true;
+  const manualMode = !autoSyncEnabled && !settingsQuery.isPending;
+  const statusText = manualMode && displayStatus === "idle"
+    ? hasCache
+      ? "已加载缓存 · 手动模式"
+      : "等待手动同步"
+    : sync
+      ? syncStatusLabel(displayStatus, hasCache)
+      : "读取同步状态…";
   const tone = scopeActive
     ? "running"
     : displayStatus === "done"
@@ -347,9 +355,39 @@ export default function ZoneDirectorySyncPanel({
             <span className="zone-directory-sync-id">{sync.sync_id}</span>
           )}
           {sync?.stale_only && (
-            <span className="zone-directory-sync-tag">自动同步</span>
+            <span
+              className="zone-directory-sync-tag"
+              data-directory-sync-tag="auto"
+            >
+              自动同步
+            </span>
+          )}
+          {sync?.sync_id && !sync.stale_only && (
+            <span
+              className="zone-directory-sync-tag is-manual"
+              data-directory-sync-tag="manual"
+            >
+              手动同步
+            </span>
+          )}
+          {manualMode && (
+            <span
+              className="zone-directory-sync-tag is-manual"
+              data-directory-manual-mode
+            >
+              自动拉取已关闭
+            </span>
           )}
         </div>
+        {manualMode && (
+          <div className="zone-directory-sync-manual-note" role="status">
+            <Info size={13} aria-hidden="true" />
+            <span>
+              自动拉取已关闭（严格手动）：进入页面或切换范围不会访问
+              Cloudflare；可点击“{startLabel}”手动同步，或在域名列表勾选后用“刷新所选”更新。可在侧栏“设置”开启自动拉取。
+            </span>
+          </div>
+        )}
         <div className="zone-directory-sync-progress-row">
           <div
             className={`progress-track zone-directory-sync-progress${
