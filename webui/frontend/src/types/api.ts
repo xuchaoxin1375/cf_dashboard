@@ -45,6 +45,50 @@ export type ApiZoneDirectorySnapshot = {
   items: ApiZoneDirectoryItem[];
 };
 
+export type ApiZoneDirectoryMatchRequest = {
+  scope: "all" | "account";
+  account?: string;
+  text: string;
+  normalize?: boolean;
+};
+
+export type ApiZoneDirectoryMatchInvalidItem = {
+  line: number;
+  raw: string;
+  reason: string;
+};
+
+export type ApiZoneDirectoryMatchMissingReason =
+  | "unknown_account"
+  | "out_of_scope"
+  | "account_unsynced"
+  | "not_found";
+
+export type ApiZoneDirectoryMatchMissingItem = {
+  account: string;
+  zone: string;
+  reason: ApiZoneDirectoryMatchMissingReason;
+};
+
+export type ApiZoneDirectoryMatchResponse = {
+  revision: number;
+  scope: "all" | "account";
+  account: string;
+  normalize: boolean;
+  accounts_total: number;
+  accounts_cached_total: number;
+  unsynced_accounts: string[];
+  entries_total: number;
+  account_entries_total: number;
+  duplicate_total: number;
+  invalid_total: number;
+  invalid_items: ApiZoneDirectoryMatchInvalidItem[];
+  matched_entries_total: number;
+  matched_total: number;
+  items: ApiZoneDirectoryItem[];
+  missing: ApiZoneDirectoryMatchMissingItem[];
+};
+
 export type ApiDirectorySyncStatus =
   | "idle"
   | "pending"

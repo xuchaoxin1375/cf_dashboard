@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   ApiDirectorySyncRequest,
   ApiDirectorySyncSnapshot,
+  ApiZoneDirectoryMatchRequest,
+  ApiZoneDirectoryMatchResponse,
   ApiZoneDirectorySnapshot,
   ApiZoneRefreshCreatePayload,
   ApiZoneRefreshSnapshot,
@@ -78,6 +80,19 @@ export function useZoneDirectory(enabled = true) {
     enabled,
     staleTime: 10_000,
     refetchOnWindowFocus: true,
+  });
+}
+
+export function useMatchZoneDirectory() {
+  return useMutation({
+    mutationFn: async (
+      payload: ApiZoneDirectoryMatchRequest,
+    ): Promise<ApiZoneDirectoryMatchResponse> =>
+      apiPost<ApiZoneDirectoryMatchResponse>(
+        "/api/v1/zones/directory/match",
+        payload,
+        { timeoutMs: 30_000 },
+      ),
   });
 }
 

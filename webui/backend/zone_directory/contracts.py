@@ -23,6 +23,19 @@ MAX_EVENTS = 400
 REFRESH_WORKERS = 4
 MAX_REFRESH_ITEMS = 1000
 MAX_RETAINED_REFRESH_TASKS = 20
+MATCH_MAX_TEXT_BYTES = 2 * 1024 * 1024
+MATCH_MAX_ENTRIES = 500
+MATCH_DETAIL_LIMIT = 200
+MATCH_MAX_RAW_CHARS = 200
+MATCH_MAX_ENTRY_CHARS = 300
+
+DirectoryMatchScope = Literal["all", "account"]
+DirectoryMatchMissingReason = Literal[
+    "unknown_account",
+    "out_of_scope",
+    "account_unsynced",
+    "not_found",
+]
 
 SyncStatus = Literal[
     "idle",
@@ -90,6 +103,52 @@ class ZoneDirectorySnapshot(BaseModel):
     accounts: list[DirectoryAccountSummary] = Field(default_factory=list)
     total: int = 0
     items: list[DirectoryZoneItem] = Field(default_factory=list)
+
+
+class ZoneDirectoryMatchRequest(BaseModel):
+    """按清单勾选目录域名的匹配请求体。"""
+
+    scope: DirectoryMatchScope = "all"
+    account: str = ""
+    text: str
+    normalize: bool = True
+
+
+class ZoneDirectoryMatchInvalidItem(BaseModel):
+    """清单中无法解析的行，line 从 1 起。"""
+
+    line: int
+    raw: str
+    reason: str
+
+
+class ZoneDirectoryMatchMissingItem(BaseModel):
+    """清单中未命中目录缓存的条目。"""
+
+    account: str = ""
+    zone: str
+    reason: DirectoryMatchMissingReason
+
+
+class ZoneDirectoryMatchResponse(BaseModel):
+    """按清单匹配目录缓存的只读响应。"""
+
+    revision: int
+    scope: DirectoryMatchScope
+    account: str = ""
+    normalize: bool
+    accounts_total: int
+    accounts_cached_total: int
+    unsynced_accounts: list[str] = Field(default_factory=list)
+    entries_total: int
+    account_entries_total: int
+    duplicate_total: int
+    invalid_total: int
+    invalid_items: list[ZoneDirectoryMatchInvalidItem] = Field(default_factory=list)
+    matched_entries_total: int
+    matched_total: int
+    items: list[DirectoryZoneItem] = Field(default_factory=list)
+    missing: list[ZoneDirectoryMatchMissingItem] = Field(default_factory=list)
 
 
 class DirectorySyncParams(BaseModel):

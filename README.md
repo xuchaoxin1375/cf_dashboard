@@ -118,11 +118,12 @@ uv run --locked playwright install chromium
 | [webui/FEATURES.md](webui/FEATURES.md) | 产品定位、功能清单与边界 |
 | [webui/DEPLOY.md](webui/DEPLOY.md) | 依赖、首次部署、配置、升级、回滚与排障 |
 | [webui/USAGE.md](webui/USAGE.md) | 页面操作手册 |
-| [webui/API_CONTRACT.md](webui/API_CONTRACT.md) | 后端接口约定、错误模型与跨账号域名目录、批量建域/待迁移域名移除任务状态机、网站拨测接口 |
+| [webui/API_CONTRACT.md](webui/API_CONTRACT.md) | 后端接口约定、错误模型与跨账号域名目录、目录按清单匹配、批量建域/待迁移域名移除任务状态机、网站拨测接口 |
 | [webui/TASK_PROGRESS_DESIGN.md](webui/TASK_PROGRESS_DESIGN.md) | 批量任务进度展示设计标准、扫描条目有序编号、并发呈现与紧凑表格规范 |
 | [webui/CROSS_ACCOUNT_DESIGN.md](webui/CROSS_ACCOUNT_DESIGN.md) | 跨账号域名目录、快照缓存、同步并发策略与页内进度展示规范 |
 | [webui/CROSS_ACCOUNT_FIND_DESIGN.md](webui/CROSS_ACCOUNT_FIND_DESIGN.md) | 跨账号查找移入域名管理页与批量域名查找：清单解析、任务状态、取消/继续与弹窗交互设计 |
 | [webui/ZONE_LIST_REMOVAL_DESIGN.md](webui/ZONE_LIST_REMOVAL_DESIGN.md) | 按清单批量移除域名：清单解析、账号范围匹配、未匹配结算、任务状态与弹窗交互设计 |
+| [webui/ZONE_LIST_SELECTION_DESIGN.md](webui/ZONE_LIST_SELECTION_DESIGN.md) | 按清单勾选域名：目录匹配接口、清单解析、未命中原因、选择键与仅看已选设计 |
 | [webui/SITE_PROBE_DESIGN.md](webui/SITE_PROBE_DESIGN.md) | 网站拨测站点清单、DoH/HTTP 判定模型、轮次调度、代理出口与存储设计 |
 | [webui/BACKEND.md](webui/BACKEND.md) | 后端模块职责、依赖方向、状态归属与扩展步骤 |
 | [webui/DECISIONS.md](webui/DECISIONS.md) | 架构与产品决策 |

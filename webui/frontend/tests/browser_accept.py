@@ -371,6 +371,11 @@ def main() -> None:
         "mode": "normal",
         "account_state": {},
     }
+    directory_match_state: dict = {
+        "requests": [],
+        "mode": "ok",
+        "response": None,
+    }
     zone_directory_settings = {
         "auto_sync_enabled": False,
         "auto_sync_interval_minutes": 60,
@@ -3755,6 +3760,50 @@ def main() -> None:
                     "revision": directory_state["revision"],
                 }
                 body = directory_state["sync"]
+        elif path.endswith("/api/v1/zones/directory/match") and method == "POST":
+            payload = json.loads(request.post_data or "{}")
+            directory_match_state["requests"].append(payload)
+            if directory_match_state["mode"] == "error":
+                route.fulfill(
+                    status=400,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "模拟匹配失败"}),
+                )
+                return
+            override = directory_match_state["response"]
+            if override is None:
+                override = {
+                    "revision": directory_state["revision"],
+                    "scope": "all",
+                    "account": "",
+                    "normalize": True,
+                    "accounts_total": 1,
+                    "accounts_cached_total": 1,
+                    "unsynced_accounts": [],
+                    "entries_total": 0,
+                    "account_entries_total": 0,
+                    "duplicate_total": 0,
+                    "invalid_total": 0,
+                    "invalid_items": [],
+                    "matched_entries_total": 0,
+                    "matched_total": 0,
+                    "items": [],
+                    "missing": [],
+                }
+            body = dict(override)
+            body["scope"] = "account" if payload.get("scope") == "account" else "all"
+            body["account"] = (
+                str(payload.get("account") or "")
+                if body["scope"] == "account"
+                else ""
+            )
+            body["normalize"] = bool(payload.get("normalize", True))
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(body),
+            )
+            return
         elif path.endswith("/api/v1/zones/directory") and method == "GET":
             directory_requests.append(("GET", path, {}))
             body = directory_snapshot_body()
@@ -9410,6 +9459,512 @@ def main() -> None:
             cross_page.close()
             if cross_errors:
                 errors.extend(cross_errors[:3])
+
+            # 按清单勾选：匹配预览、无效/未命中原因、追加与先清空、清筛选与仅看已选、出错保留输入与 390 布局。
+            match_errors: list[str] = []
+            saved_match_zone_items = [dict(item) for item in ZONES["items"]]
+            saved_match_zone_total = ZONES["total"]
+            saved_match_directory_state = {
+                "revision": directory_state["revision"],
+                "sync": directory_state["sync"],
+                "zone_map": {
+                    key: [dict(zone) for zone in rows]
+                    for key, rows in directory_state["zone_map"].items()
+                },
+                "account_state": json.loads(
+                    json.dumps(directory_state["account_state"])
+                ),
+                "mode": directory_state["mode"],
+            }
+            saved_match_requests = list(directory_match_state["requests"])
+            saved_match_mode = directory_match_state["mode"]
+            saved_match_response = directory_match_state["response"]
+            full_match_response = {
+                "revision": saved_match_directory_state["revision"] + 1,
+                "scope": "all",
+                "account": "",
+                "normalize": True,
+                "accounts_total": 2,
+                "accounts_cached_total": 1,
+                "unsynced_accounts": ["t2"],
+                "entries_total": 5,
+                "account_entries_total": 1,
+                "duplicate_total": 1,
+                "invalid_total": 1,
+                "invalid_items": [
+                    {
+                        "line": 2,
+                        "raw": "not a domain",
+                        "reason": "域名格式无效",
+                    }
+                ],
+                "matched_entries_total": 2,
+                "matched_total": 2,
+                "items": [
+                    {
+                        "account": "t1",
+                        "name": "beta.example.com",
+                        "status": "pending",
+                        "id": "zm2",
+                        "name_servers": [],
+                    },
+                    {
+                        "account": "t1",
+                        "name": "delta.example.net",
+                        "status": "moved",
+                        "id": "zm4",
+                        "name_servers": ["ns1.delta.example.net"],
+                    },
+                ],
+                "missing": [
+                    {
+                        "account": "",
+                        "zone": "missing.example.org",
+                        "reason": "not_found",
+                    },
+                    {
+                        "account": "t2",
+                        "zone": "ghost.example.com",
+                        "reason": "unknown_account",
+                    },
+                    {
+                        "account": "t2",
+                        "zone": "other.example.com",
+                        "reason": "out_of_scope",
+                    },
+                    {
+                        "account": "t1",
+                        "zone": "unsynced.example.com",
+                        "reason": "account_unsynced",
+                    },
+                ],
+            }
+            try:
+                ZONES["items"] = [
+                    {
+                        "name": "alpha.example.com",
+                        "status": "active",
+                        "id": "zm1",
+                        "name_servers": ["ns1.alpha.example.com"],
+                    },
+                    {
+                        "name": "beta.example.com",
+                        "status": "pending",
+                        "id": "zm2",
+                        "name_servers": [],
+                    },
+                    {
+                        "name": "gamma.example.com",
+                        "status": "active",
+                        "id": "zm3",
+                        "name_servers": ["ns1.gamma.example.com"],
+                    },
+                    {
+                        "name": "delta.example.net",
+                        "status": "moved",
+                        "id": "zm4",
+                        "name_servers": ["ns1.delta.example.net"],
+                    },
+                ]
+                ZONES["total"] = len(ZONES["items"])
+                directory_state["revision"] = (
+                    saved_match_directory_state["revision"] + 1
+                )
+                directory_state["sync"] = None
+                directory_state["zone_map"] = {}
+                directory_state["account_state"] = {}
+                directory_match_state["requests"].clear()
+                directory_match_state["mode"] = "ok"
+                directory_match_state["response"] = full_match_response
+
+                match_page = browser.new_page(
+                    viewport={"width": 1440, "height": 1000}
+                )
+                match_page.on(
+                    "pageerror",
+                    lambda exc: match_errors.append(f"match pageerror: {exc}"),
+                )
+                match_page.route("**/api/v1/**", api)
+                match_page.goto(base + "/zones", wait_until="networkidle")
+                match_page.wait_for_selector("[data-zones-page]", timeout=10_000)
+                match_page.wait_for_function(
+                    "document.querySelectorAll('[data-zone-row]').length === 4",
+                    timeout=10_000,
+                )
+                if match_page.locator("[data-zone-list-select-trigger]").count() != 1:
+                    raise AssertionError("域名管理页工具栏缺少“按清单勾选”入口")
+
+                # 先在筛选状态下勾选 alpha，验证匹配不受筛选影响且应用后清除筛选。
+                match_page.locator('[aria-label="过滤域名"]').fill("alpha")
+                match_page.wait_for_function(
+                    "document.querySelectorAll('[data-zone-row]').length === 1",
+                    timeout=5_000,
+                )
+                match_page.locator(
+                    '[data-zone-row="alpha.example.com"] .check-cell input'
+                ).check()
+                match_page.wait_for_selector(".zones-bulk-bar", timeout=5_000)
+                if (
+                    match_page.locator("[data-zones-selected-only]")
+                    .get_attribute("aria-pressed")
+                    != "false"
+                ):
+                    raise AssertionError("初始仅看已选应为关闭")
+
+                match_page.locator("[data-zone-list-select-trigger]").click()
+                match_dialog = match_page.locator("[data-zone-match-dialog]")
+                match_dialog.wait_for(timeout=10_000)
+                setup_text = match_dialog.inner_text()
+                if (
+                    "在全部账号（1 个）的完整目录缓存中匹配" not in setup_text
+                    or "忽略当前搜索、状态筛选与分页" not in setup_text
+                    or "不访问 Cloudflare" not in setup_text
+                ):
+                    raise AssertionError(f"按清单勾选设置说明异常: {setup_text[:500]}")
+                match_page.wait_for_function(
+                    "document.activeElement?.hasAttribute('data-zone-match-input') === true",
+                    timeout=5_000,
+                )
+                if not match_dialog.locator(
+                    "[data-zone-match-normalize]"
+                ).is_checked():
+                    raise AssertionError("按清单勾选默认应启用清理清单写法")
+
+                # 空清单先提示且不发请求。
+                match_dialog.locator("[data-zone-match-submit]").click()
+                match_dialog.locator("[data-zone-match-error]").wait_for(
+                    timeout=5_000
+                )
+                if (
+                    "请提供域名清单"
+                    not in match_dialog.locator("[data-zone-match-error]").inner_text()
+                ):
+                    raise AssertionError("空清单未展示提示")
+                if directory_match_state["requests"]:
+                    raise AssertionError("空清单不应调用匹配接口")
+
+                # 文件导入填入文本与文件名。
+                match_dialog.locator('input[type="file"]').set_input_files(
+                    {
+                        "name": "domains.txt",
+                        "mimeType": "text/plain",
+                        "buffer": b"beta.example.com\ndelta.example.net\n",
+                    }
+                )
+                match_dialog.locator("[data-zone-match-file]").wait_for(
+                    timeout=5_000
+                )
+                if (
+                    "domains.txt"
+                    not in match_dialog.locator("[data-zone-match-file]").inner_text()
+                    or match_dialog.locator("[data-zone-match-input]").input_value()
+                    != "beta.example.com\ndelta.example.net\n"
+                ):
+                    raise AssertionError("文件导入未填入清单内容或文件名")
+
+                match_text = (
+                    "beta.example.com\n"
+                    "https://www.Delta.example.net/path\n"
+                    "not a domain\n"
+                    "beta.example.com\n"
+                )
+                match_input = match_dialog.locator("[data-zone-match-input]")
+                match_input.fill(match_text)
+                if match_dialog.locator("[data-zone-match-file]").count() != 0:
+                    raise AssertionError("手工修改清单后应清除文件名提示")
+
+                # 匹配失败保留输入与设置。
+                directory_match_state["mode"] = "error"
+                match_dialog.locator("[data-zone-match-submit]").click()
+                match_dialog.locator("[data-zone-match-error]").wait_for(
+                    timeout=5_000
+                )
+                error_text = match_dialog.locator(
+                    "[data-zone-match-error]"
+                ).inner_text()
+                if (
+                    "模拟匹配失败" not in error_text
+                    or match_dialog.locator("[data-zone-match-result]").count() != 0
+                    or match_input.input_value() != match_text
+                ):
+                    raise AssertionError("匹配失败未保留输入或未展示错误")
+
+                # 成功结果：统计、未同步、无效行、未命中原因、命中明细与单选。
+                directory_match_state["mode"] = "ok"
+                match_dialog.locator("[data-zone-match-submit]").click()
+                match_dialog.locator("[data-zone-match-result]").wait_for(
+                    timeout=10_000
+                )
+                match_request = directory_match_state["requests"][-1]
+                if match_request != {
+                    "scope": "all",
+                    "account": "",
+                    "text": match_text,
+                    "normalize": True,
+                }:
+                    raise AssertionError(f"按清单勾选请求载荷异常: {match_request}")
+                result_text = match_dialog.inner_text()
+                if (
+                    "命中 2 条清单项，对应 2 个 zone" not in result_text
+                    or "有效 5 条" not in result_text
+                    or "未匹配 4 条" not in result_text
+                    or "有 1 个账号尚未同步目录缓存" not in result_text
+                    or "先清空当前选择（当前已选 1 个）" not in result_text
+                ):
+                    raise AssertionError(f"按清单勾选结果摘要异常: {result_text[:700]}")
+                if (
+                    match_dialog.locator("[data-zone-match-replace] input").is_checked()
+                ):
+                    raise AssertionError("先清空当前选择默认不应勾选")
+                projected_text = match_dialog.locator(
+                    "[data-zone-match-projected]"
+                ).inner_text()
+                if "勾选后共 3 个域名" not in projected_text:
+                    raise AssertionError(f"追加后预计选择数异常: {projected_text}")
+                apply_button = match_dialog.locator("[data-zone-match-apply]")
+                if "勾选 2 个域名" not in apply_button.inner_text():
+                    raise AssertionError("确认按钮未展示命中数量")
+                match_page.wait_for_function(
+                    "document.activeElement?.hasAttribute('data-zone-match-apply') === true",
+                    timeout=5_000,
+                )
+                match_dialog.locator("[data-zone-match-invalid] summary").click()
+                invalid_text = match_dialog.locator(
+                    "[data-zone-match-invalid]"
+                ).inner_text()
+                if "第 2 行" not in invalid_text or "域名格式无效" not in invalid_text:
+                    raise AssertionError(f"无效行明细异常: {invalid_text[:300]}")
+                match_dialog.locator("[data-zone-match-missing] summary").click()
+                missing_text = match_dialog.locator(
+                    "[data-zone-match-missing]"
+                ).inner_text()
+                for label in (
+                    "未找到该域名",
+                    "账号未配置",
+                    "账号不在当前范围",
+                    "账号尚未同步",
+                ):
+                    if label not in missing_text:
+                        raise AssertionError(f"未命中原因缺少 {label}: {missing_text[:400]}")
+                match_dialog.locator("[data-zone-match-items] summary").click()
+                items_text = match_dialog.locator("[data-zone-match-items]").inner_text()
+                if (
+                    "beta.example.com" not in items_text
+                    or "delta.example.net" not in items_text
+                    or "待激活" not in items_text
+                    or "待迁移" not in items_text
+                ):
+                    raise AssertionError(f"命中明细异常: {items_text[:400]}")
+                match_page.screenshot(
+                    path=os.path.join(shots, "zones_list_match_result_1440.png")
+                )
+
+                match_dialog.locator("[data-zone-match-replace] input").check()
+                if (
+                    "勾选后共 2 个域名"
+                    not in match_dialog.locator("[data-zone-match-projected]").inner_text()
+                ):
+                    raise AssertionError("先清空当前选择后预计选择数异常")
+                match_dialog.locator("[data-zone-match-replace] input").uncheck()
+
+                # 应用：追加勾选、清空搜索与状态筛选、进入仅看已选。
+                apply_button.click()
+                match_page.wait_for_selector(
+                    "[data-zone-match-dialog]", state="detached", timeout=5_000
+                )
+                if match_page.locator('[aria-label="过滤域名"]').input_value() != "":
+                    raise AssertionError("应用按清单勾选后未清空搜索")
+                if match_page.locator('[aria-label="状态筛选"]').input_value() != "all":
+                    raise AssertionError("应用按清单勾选后未恢复全部状态")
+                match_page.wait_for_function(
+                    "document.querySelectorAll('[data-zone-row]').length === 3",
+                    timeout=5_000,
+                )
+                selected_names = match_page.locator("[data-zone-row]").evaluate_all(
+                    "(els) => els.map((el) => el.getAttribute('data-zone-row'))"
+                )
+                if sorted(selected_names) != [
+                    "alpha.example.com",
+                    "beta.example.com",
+                    "delta.example.net",
+                ]:
+                    raise AssertionError(f"按清单勾选后可见行异常: {selected_names}")
+                if "已选 3 个域名" not in match_page.locator(
+                    ".zones-bulk-bar"
+                ).inner_text():
+                    raise AssertionError("按清单勾选后批量条计数异常")
+                selected_only = match_page.locator("[data-zones-selected-only]")
+                if (
+                    selected_only.get_attribute("aria-pressed") != "true"
+                    or "仅看已选（3）" not in selected_only.inner_text()
+                ):
+                    raise AssertionError("应用后未进入仅看已选")
+
+                # 退出仅看已选保留选择，重新进入仍只显示所选。
+                selected_only.click()
+                match_page.wait_for_function(
+                    "document.querySelectorAll('[data-zone-row]').length === 4",
+                    timeout=5_000,
+                )
+                if (
+                    selected_only.get_attribute("aria-pressed") != "false"
+                    or "已选 3 个域名"
+                    not in match_page.locator(".zones-bulk-bar").inner_text()
+                ):
+                    raise AssertionError("退出仅看已选后选择未保留")
+                selected_only.click()
+                match_page.wait_for_function(
+                    "document.querySelectorAll('[data-zone-row]').length === 3",
+                    timeout=5_000,
+                )
+                match_page.screenshot(
+                    path=os.path.join(shots, "zones_list_match_1440.png"),
+                    full_page=True,
+                )
+
+                # 手动修改搜索清空选择并退出仅看已选。
+                match_page.locator('[aria-label="过滤域名"]').fill("gamma")
+                match_page.wait_for_function(
+                    "document.querySelectorAll('[data-zone-row]').length === 1",
+                    timeout=5_000,
+                )
+                if match_page.locator(".zones-bulk-bar").count() != 0:
+                    raise AssertionError("修改搜索后未清空选择")
+                if (
+                    selected_only.get_attribute("aria-pressed") != "false"
+                    or not selected_only.is_disabled()
+                ):
+                    raise AssertionError("清空选择后仅看已选未退出或仍可点击")
+                match_page.locator('[aria-label="过滤域名"]').fill("")
+                match_page.wait_for_function(
+                    "document.querySelectorAll('[data-zone-row]').length === 4",
+                    timeout=5_000,
+                )
+
+                # 单账号范围、关闭清理、无命中禁用确认、返回修改保留输入与 Esc 关闭。
+                match_page.locator('[aria-label="账号范围"]').select_option("t1")
+                match_page.wait_for_function(
+                    "document.querySelectorAll('[data-zone-row]').length === 4",
+                    timeout=5_000,
+                )
+                if match_page.locator(".zones-bulk-bar").count() != 0:
+                    raise AssertionError("切换账号范围后应恢复该范围选择")
+                match_page.locator("[data-zone-list-select-trigger]").click()
+                match_dialog = match_page.locator("[data-zone-match-dialog]")
+                match_dialog.wait_for(timeout=10_000)
+                if "当前账号 t1" not in match_dialog.inner_text():
+                    raise AssertionError("单账号范围弹窗未展示当前账号")
+                match_dialog.locator("[data-zone-match-input]").fill(
+                    "beta.example.com"
+                )
+                match_dialog.locator("[data-zone-match-normalize]").uncheck()
+                directory_match_state["response"] = {
+                    **full_match_response,
+                    "scope": "account",
+                    "account": "t1",
+                    "accounts_total": 1,
+                    "accounts_cached_total": 1,
+                    "unsynced_accounts": [],
+                    "entries_total": 1,
+                    "account_entries_total": 0,
+                    "duplicate_total": 0,
+                    "invalid_total": 0,
+                    "invalid_items": [],
+                    "matched_entries_total": 0,
+                    "matched_total": 0,
+                    "items": [],
+                    "missing": [
+                        {
+                            "account": "",
+                            "zone": "beta.example.com",
+                            "reason": "not_found",
+                        }
+                    ],
+                }
+                match_dialog.locator("[data-zone-match-submit]").click()
+                match_dialog.locator("[data-zone-match-result]").wait_for(
+                    timeout=10_000
+                )
+                scoped_request = directory_match_state["requests"][-1]
+                if (
+                    scoped_request.get("scope") != "account"
+                    or scoped_request.get("account") != "t1"
+                    or scoped_request.get("normalize") is not False
+                ):
+                    raise AssertionError(f"单账号/关闭清理请求载荷异常: {scoped_request}")
+                if "没有可勾选的域名" not in match_dialog.inner_text():
+                    raise AssertionError("无命中结果缺少空态提示")
+                if not match_dialog.locator("[data-zone-match-apply]").is_disabled():
+                    raise AssertionError("无命中时确认勾选按钮应禁用")
+                match_dialog.locator("[data-zone-match-back]").click()
+                match_dialog.locator("[data-zone-match-setup]").wait_for(
+                    timeout=5_000
+                )
+                if (
+                    match_dialog.locator("[data-zone-match-input]").input_value()
+                    != "beta.example.com"
+                    or match_dialog.locator("[data-zone-match-normalize]").is_checked()
+                ):
+                    raise AssertionError("返回修改未保留清单与清理设置")
+                match_page.keyboard.press("Escape")
+                match_page.wait_for_selector(
+                    "[data-zone-match-dialog]", state="detached", timeout=5_000
+                )
+
+                # 390 窄屏：弹窗、底栏与内容不超出视口，页面无横向滚动。
+                directory_match_state["response"] = full_match_response
+                match_page.set_viewport_size({"width": 390, "height": 900})
+                match_page.locator("[data-zone-list-select-trigger]").click()
+                match_dialog = match_page.locator("[data-zone-match-dialog]")
+                match_dialog.wait_for(timeout=10_000)
+                match_dialog.locator("[data-zone-match-input]").fill(
+                    "beta.example.com\ndelta.example.net"
+                )
+                match_dialog.locator("[data-zone-match-submit]").click()
+                match_dialog.locator("[data-zone-match-result]").wait_for(
+                    timeout=10_000
+                )
+                match_dialog.locator("[data-zone-match-items] summary").click()
+                match_metrics = match_page.evaluate(
+                    """() => {
+                      const modal = document.querySelector('[data-zone-match-dialog]');
+                      const body = modal?.querySelector('.modal-body');
+                      const footer = modal?.querySelector('.modal-actions');
+                      const box = modal ? modal.getBoundingClientRect() : null;
+                      const buttons = footer ? Array.from(footer.querySelectorAll('button')) : [];
+                      return {
+                        pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+                        modalOverflow: modal ? modal.scrollWidth - modal.clientWidth : 0,
+                        bodyOverflowX: body ? getComputedStyle(body).overflowX : '',
+                        modalWithin: box ? box.left >= -1 && box.right <= window.innerWidth + 1 : false,
+                        buttonsVisible: buttons.length > 0 && buttons.every((button) => {
+                          const rect = button.getBoundingClientRect();
+                          return rect.width > 0 && rect.left >= -1 && rect.right <= window.innerWidth + 1;
+                        }),
+                      };
+                    }"""
+                )
+                if (
+                    match_metrics["pageOverflow"] > 1
+                    or match_metrics["modalOverflow"] > 1
+                    or not match_metrics["modalWithin"]
+                    or match_metrics["bodyOverflowX"] not in {"auto", "scroll"}
+                    or not match_metrics["buttonsVisible"]
+                ):
+                    raise AssertionError(f"390 按清单勾选弹窗布局异常: {match_metrics}")
+                match_page.screenshot(
+                    path=os.path.join(shots, "zones_list_match_390.png")
+                )
+                match_page.close()
+            finally:
+                ZONES["items"] = saved_match_zone_items
+                ZONES["total"] = saved_match_zone_total
+                directory_state.update(saved_match_directory_state)
+                directory_match_state["requests"] = saved_match_requests
+                directory_match_state["mode"] = saved_match_mode
+                directory_match_state["response"] = saved_match_response
+                if match_errors:
+                    errors.extend(match_errors[:3])
 
             # 独立设置页、严格手动模式与所选域名刷新任务。
             refresh_section_errors: list[str] = []

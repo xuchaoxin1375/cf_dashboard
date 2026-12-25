@@ -25,6 +25,15 @@ def account_name(account: dict[str, Any]) -> str:
     return str(account.get("name") or account.get("email") or "unknown")
 
 
+def normalize_zone_name(text: str) -> str:
+    """从清单输入提取规范化 zone 名；无法解析时返回空字符串。"""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    value = engine_adapter.main_domain_name(raw)
+    return str(value or "").strip().lower()
+
+
 class DirectoryAccountClient:
     """单账号目录读取客户端；封装引擎 updater，只暴露读取能力。"""
 

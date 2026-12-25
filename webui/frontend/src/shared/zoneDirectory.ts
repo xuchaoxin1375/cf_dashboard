@@ -17,6 +17,15 @@ export function directorySelectionKey(
   return `${account}\u0000${zoneId || zoneName}`;
 }
 
+export function zoneSelectionKey(
+  zone: { account: string; id: string; name: string },
+  allScope: boolean,
+): string {
+  return allScope
+    ? directorySelectionKey(zone.account, zone.id, zone.name)
+    : zone.name;
+}
+
 export function formatCacheTime(value: string): string {
   if (!value) return "—";
   const date = new Date(value);

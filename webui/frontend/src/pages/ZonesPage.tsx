@@ -9,6 +9,8 @@ import {
   Download,
   FileText,
   Globe2,
+  ListChecks,
+  ListFilter,
   Loader2,
   Plus,
   Radar,
@@ -36,6 +38,7 @@ import {
   useZoneDirectorySync,
 } from "../api/hooks";
 import type {
+  ApiZoneDirectoryItem,
   ApiZoneDirectorySnapshot,
   DirectoryZone,
   RuntimeSettings,
@@ -48,6 +51,7 @@ import MovedRemovalDialog from "../components/MovedRemovalDialog";
 import RemoveZonesDialog from "../components/RemoveZonesDialog";
 import type { RemoveZoneTarget } from "../components/RemoveZonesDialog";
 import ZoneDirectorySyncPanel from "../components/ZoneDirectorySyncPanel";
+import ZoneListMatchDialog from "../components/ZoneListMatchDialog";
 import ZoneRefreshDialog from "../components/ZoneRefreshDialog";
 import {
   ResizeHandle,
@@ -71,6 +75,7 @@ import {
   directorySelectionKey,
   formatCacheTime,
   isAllAccounts,
+  zoneSelectionKey,
 } from "../shared/zoneDirectory";
 
 const ZONE_EXIT_MS = 220;
@@ -145,9 +150,7 @@ function messageOf(error: unknown): string {
 }
 
 function selectionKeyFor(zone: DirectoryZone, allScope: boolean): string {
-  return allScope
-    ? directorySelectionKey(zone.account, zone.id, zone.name)
-    : zone.name;
+  return zoneSelectionKey(zone, allScope);
 }
 
 function readStoredSelection(account: string): Set<string> {
@@ -431,6 +434,8 @@ export default function ZonesPage({
   const [probeDialogHosts, setProbeDialogHosts] = useState<string[] | null>(
     null,
   );
+  const [listMatchOpen, setListMatchOpen] = useState(false);
+  const [selectedOnly, setSelectedOnly] = useState(false);
   const [refreshTaskId, setRefreshTaskId] = useState<string | null>(() =>
     readStoredZoneRefreshId(),
   );
@@ -446,7 +451,6 @@ export default function ZonesPage({
   const autoSyncKeyRef = useRef("");
   const scopeMountedRef = useRef(false);
   const topbarAccountRef = useRef(account);
-  const firstFilterEffectRef = useRef(true);
 
   const accounts = accountsQuery.data ?? [];
   const directory = directoryQuery.data;
@@ -498,6 +502,8 @@ export default function ZonesPage({
       : readStoredSelection(scope);
     selectedRef.current = restored;
     setSelected(restored);
+    setSelectedOnly(false);
+    setListMatchOpen(false);
     setPage(1);
     autoSyncKeyRef.current = "";
   }, [scope]);
@@ -605,16 +611,6 @@ export default function ZonesPage({
   ]);
 
   useEffect(() => {
-    if (firstFilterEffectRef.current) {
-      firstFilterEffectRef.current = false;
-      return;
-    }
-    commitSelection((current) => (current.size ? new Set() : current));
-    setPage(1);
-    setBatchFailed([]);
-  }, [filter, status]);
-
-  useEffect(() => {
     commitSelection((current) => {
       if (!current.size) return current;
       const valid = new Set(
@@ -624,6 +620,10 @@ export default function ZonesPage({
       return next.size === current.size ? current : next;
     });
   }, [zoneItems, directory, allScope, selected]);
+
+  useEffect(() => {
+    if (selectedOnly && selected.size === 0) setSelectedOnly(false);
+  }, [selectedOnly, selected]);
 
   useEffect(() => {
     if (!allScope) {
@@ -667,9 +667,16 @@ export default function ZonesPage({
     [columns],
   );
 
+  const effectiveSelectedOnly = selectedOnly && selected.size > 0;
   const filtered = useMemo(() => {
     const keyword = filter.trim().toLowerCase();
     const rows = zoneItems.filter((zone) => {
+      if (
+        effectiveSelectedOnly &&
+        !selected.has(selectionKeyFor(zone, allScope))
+      ) {
+        return false;
+      }
       if (status !== "all" && zone.status !== status) return false;
       return !keyword || zone.name.toLowerCase().includes(keyword);
     });
@@ -678,7 +685,16 @@ export default function ZonesPage({
     return [...rows].sort(
       (a, b) => direction * compareZones(a, b, sortKey),
     );
-  }, [zoneItems, filter, status, sortKey, sortDesc]);
+  }, [
+    zoneItems,
+    filter,
+    status,
+    sortKey,
+    sortDesc,
+    effectiveSelectedOnly,
+    selected,
+    allScope,
+  ]);
 
   const pageCount = allScope
     ? Math.max(1, Math.ceil(filtered.length / perPage))
@@ -757,6 +773,73 @@ export default function ZonesPage({
 
   function clearSelection() {
     commitSelection((current) => (current.size ? new Set() : current));
+    setSelectedOnly(false);
+  }
+
+  function resetSelectionForFilterChange() {
+    commitSelection((current) => (current.size ? new Set() : current));
+    setSelectedOnly(false);
+    setPage(1);
+    setBatchFailed([]);
+  }
+
+  function handleFilterChange(value: string) {
+    setFilter(value);
+    resetSelectionForFilterChange();
+  }
+
+  function handleStatusChange(value: string) {
+    setStatus(value);
+    resetSelectionForFilterChange();
+  }
+
+  function applyListMatch(
+    items: ApiZoneDirectoryItem[],
+    {
+      replaceExisting,
+      unmatchedCount,
+      invalidCount,
+    }: {
+      replaceExisting: boolean;
+      unmatchedCount: number;
+      invalidCount: number;
+    },
+  ) {
+    const validKeys = new Set(
+      zoneItems.map((zone) => selectionKeyFor(zone, allScope)),
+    );
+    const requestedKeys = new Set(
+      items.map((item) => zoneSelectionKey(item, allScope)),
+    );
+    const keys = new Set(
+      [...requestedKeys].filter((key) => validKeys.has(key)),
+    );
+    if (keys.size === 0) {
+      setListMatchOpen(false);
+      onNotify("当前目录中没有可勾选的命中域名，请刷新目录后重试");
+      return;
+    }
+    commitSelection((current) => {
+      const next = replaceExisting ? new Set<string>() : new Set(current);
+      for (const key of keys) next.add(key);
+      return next;
+    });
+    setFilter("");
+    setStatus("all");
+    setPage(1);
+    setBatchFailed([]);
+    setSelectedOnly(true);
+    setListMatchOpen(false);
+    const missing = requestedKeys.size - keys.size;
+    const details = [
+      unmatchedCount > 0 ? `未匹配 ${unmatchedCount} 条` : "",
+      invalidCount > 0 ? `无效 ${invalidCount} 行` : "",
+      missing > 0 ? `${missing} 个已不在当前目录` : "",
+    ].filter(Boolean);
+    onNotify(
+      `已按清单勾选 ${keys.size} 个域名` +
+        (details.length ? `（${details.join("，")}）` : ""),
+    );
   }
 
   function openRemoveDialog() {
@@ -1330,7 +1413,7 @@ export default function ZonesPage({
               <Search size={14} aria-hidden="true" />
               <input
                 value={filter}
-                onChange={(event) => setFilter(event.target.value)}
+                onChange={(event) => handleFilterChange(event.target.value)}
                 placeholder={
                   zonesInitialLoading ? "正在读取域名…" : "过滤域名"
                 }
@@ -1345,7 +1428,7 @@ export default function ZonesPage({
             <span className="field-label">状态</span>
             <select
               value={status}
-              onChange={(event) => setStatus(event.target.value)}
+              onChange={(event) => handleStatusChange(event.target.value)}
               aria-label="状态筛选"
               disabled={!hasScopeReady || zonesInitialLoading}
             >
@@ -1380,6 +1463,39 @@ export default function ZonesPage({
               重置排序
             </button>
           )}
+          <div className="zones-toolbar-actions">
+            <button
+              type="button"
+              className="button ghost zones-toolbar-action"
+              onClick={() => setListMatchOpen(true)}
+              disabled={!hasScopeReady || zonesInitialLoading}
+              data-zone-list-select-trigger
+              title="粘贴或导入域名清单，在当前账号范围的目录缓存中匹配并勾选"
+            >
+              <ListChecks size={14} aria-hidden="true" />
+              按清单勾选
+            </button>
+            <button
+              type="button"
+              className={`button ghost zones-toolbar-action zones-selected-only${
+                effectiveSelectedOnly ? " is-active" : ""
+              }`}
+              onClick={() => setSelectedOnly((current) => !current)}
+              disabled={selected.size === 0}
+              aria-pressed={effectiveSelectedOnly}
+              data-zones-selected-only
+              title={
+                selected.size === 0
+                  ? "先勾选域名后再切换到仅看已选"
+                  : effectiveSelectedOnly
+                    ? "退出仅看已选，显示当前账号范围全部域名"
+                    : "只显示已勾选的域名"
+              }
+            >
+              <ListFilter size={14} aria-hidden="true" />
+              仅看已选{selected.size > 0 ? `（${selected.size}）` : ""}
+            </button>
+          </div>
           <span className="zones-toolbar-spacer" />
           <span className="zones-count">
             {!hasScopeReady
@@ -1477,8 +1593,16 @@ export default function ZonesPage({
           </div>
         ) : filtered.length === 0 ? (
           <div className="empty-state">
-            <p className="empty-title">没有匹配域名</p>
-            <p className="empty-copy">调整搜索关键字或状态筛选。</p>
+            <p className="empty-title">
+              {effectiveSelectedOnly
+                ? "已选域名不在当前筛选结果中"
+                : "没有匹配域名"}
+            </p>
+            <p className="empty-copy">
+              {effectiveSelectedOnly
+                ? "清除搜索或状态筛选，或退出仅看已选查看全部域名。"
+                : "调整搜索关键字或状态筛选。"}
+            </p>
             {directoryQuery.isError && (
               <button
                 type="button"
@@ -1903,6 +2027,16 @@ export default function ZonesPage({
           onClose={() => setListDialogOpen(false)}
           onZonesChanged={handleMovedZonesChanged}
           onNotify={onNotify}
+        />
+      )}
+
+      {listMatchOpen && (
+        <ZoneListMatchDialog
+          scope={scope}
+          accountCount={accounts.length}
+          selectedKeys={selected}
+          onApply={applyListMatch}
+          onClose={() => setListMatchOpen(false)}
         />
       )}
 

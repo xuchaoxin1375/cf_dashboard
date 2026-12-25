@@ -22,11 +22,14 @@ from ..zone_directory import gateway
 from ..zone_directory.contracts import (
     DirectorySyncRequest,
     DirectorySyncSnapshot,
+    ZoneDirectoryMatchRequest,
+    ZoneDirectoryMatchResponse,
     ZoneDirectorySnapshot,
     ZoneRefreshSnapshot,
     ZoneRefreshTaskCreate,
 )
 from ..zone_directory.refresh_task import prepare_refresh_targets
+from ..zone_directory.selection import match_directory_text
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -69,6 +72,28 @@ def zone_directory() -> dict[str, Any]:
         syncing_accounts=manager.syncing_accounts(),
     )
     return snapshot
+
+
+@router.post(
+    "/api/v1/zones/directory/match",
+    response_model=ZoneDirectoryMatchResponse,
+)
+def match_zone_directory(
+    payload: ZoneDirectoryMatchRequest,
+) -> dict[str, Any]:
+    """按清单只读匹配目录缓存；不访问 Cloudflare，不修改缓存。"""
+    accounts = _accounts_or_502()
+    manager = deps.get_zone_directory_manager()
+    return match_directory_text(
+        payload.text,
+        scope=payload.scope,
+        account=payload.account,
+        normalize=payload.normalize,
+        accounts=accounts,
+        store=manager.store,
+        syncing=manager.has_active(),
+        syncing_accounts=manager.syncing_accounts(),
+    )
 
 
 @router.get(

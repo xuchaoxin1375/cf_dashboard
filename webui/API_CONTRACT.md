@@ -1,6 +1,6 @@
 ## WebUI 后端 API 契约
 
-本文件定义 WebUI 后端的通用接口约定，以及跨账号查找扫描、跨账号域名目录与同步、批量建域(zone batch)、待迁移域名跨账号移除任务、按清单批量移除域名任务与网站拨测的完整契约。既有接口的字段以当前实现、领域 Pydantic 模型与契约测试为准；所有 JSON 响应均在 FastAPI 路由上声明 `response_model`，完整结构可从 OpenAPI 查看。
+本文件定义 WebUI 后端的通用接口约定，以及跨账号查找扫描、跨账号域名目录与同步、目录按清单匹配、批量建域(zone batch)、待迁移域名跨账号移除任务、按清单批量移除域名任务与网站拨测的完整契约。既有接口的字段以当前实现、领域 Pydantic 模型与契约测试为准；所有 JSON 响应均在 FastAPI 路由上声明 `response_model`，完整结构可从 OpenAPI 查看。
 
 ### 适用范围与原则
 
@@ -1006,6 +1006,70 @@ flowchart LR
 | `502` | 账号配置或引擎初始化错误说明 | 读取账号配置失败或引擎无法加载 |
 
 单账号等读取入口经 `services.zones.get_zones` 复用目录快照：开启自动拉取时，新鲜命中快照；缺失、过期或配置指纹变化时单飞回源并提交快照。关闭自动拉取时只读内存或 SQLite 缓存，快照存在且指纹匹配（即使过期）直接返回；无快照、无成功同步时间或指纹不匹配返回 `409`，`detail` 提示先在域名管理页手动同步；此时必须通过“同步全部/当前账号”或所选刷新显式触发写入。
+
+#### 目录按清单匹配
+
+`POST /api/v1/zones/directory/match`
+
+用于域名管理页“按清单勾选”：在请求账号范围的目录缓存中匹配粘贴或导入的域名清单，返回命中 zone、未命中条目与原因、无效行与未同步账号。只读本地目录快照与当前账号配置，不访问 Cloudflare，不修改目录缓存、账号配置或任何 zone，也不保存服务端选择状态；详细交互见 [ZONE_LIST_SELECTION_DESIGN.md](ZONE_LIST_SELECTION_DESIGN.md)。
+
+请求体 `ZoneDirectoryMatchRequest`：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `scope` | `all\|account` | 默认 `all`；按全部已配置账号或单个账号目录匹配 |
+| `account` | string | `scope=account` 时必填，必须是已配置账号名（忽略大小写并归一为配置显示名）；`scope=all` 时忽略，可为空 |
+| `text` | string | 清单原文；UTF-8 字节上限 2MB，去重后最多 500 条有效条目 |
+| `normalize` | boolean | 默认 `true`；`true` 按规范化域名匹配，`false` 保留原始写法精确匹配 |
+
+清单解析规则：
+
+- 文本按 UTF-8 解析，可带 BOM，换行归一；空文本返回 `400 请提供域名清单`，超过 2MB 返回 `400 清单内容过大（上限 2MB）`。
+- 首个非空 CSV 记录包含 `zone` 或 `domain` 列（不区分大小写，优先 `zone`）时按 CSV 解析，可选 `account` 列，其余列忽略；否则按纯文本逐行解析，每行一个条目，忽略空行与 `#` 开头注释，不按逗号或空白拆列。
+- `normalize=true` 时沿用域名提取规则：从域名、URL、Markdown 链接或通配符提取 hostname，统一小写并忽略开头 `www.`、协议、路径、端口与末尾点，不把子域名截成根域名；`normalize=false` 时仅去除首尾空白，保留大小写、协议、`www.`、路径、端口等原始写法，长度超过 300 字符记为无效。
+- `account` 去首尾空白后按已配置账号名忽略大小写归一到配置显示名；未知账号保留原文用于未命中原因。按 `(account.lower(), zone)` 去重并保留首次出现，重复条数计入 `duplicate_total`；`normalize=true` 的 `zone` 为规范化域名，`false` 时为原始文本。
+- 每行缺少域名时无效原因为 `缺少域名`，域名格式无效或超长时为 `域名格式无效`；无效行明细最多返回前 200 条，`invalid_total` 保留完整计数。有效去重条目超过 500 条返回 `400 清单条目超出上限（最多 500 条）`。
+
+匹配规则：
+
+- 使用当前账号配置生成目录视图（与 `GET /api/v1/zones/directory` 相同只读快照，`revision` 取快照版本），再按 `scope` 筛选账号与条目；`accounts_total`、`accounts_cached_total` 为范围内账号数与其中有成功同步缓存（`synced_at` 非空）的账号数，`unsynced_accounts` 为范围内未同步账号名（按配置顺序）。
+- 指定账号的条目仅在该账号内查找；未指定账号的条目在范围内所有已缓存账号内查找，命中多个账号时全部进入 `items`，`matched_entries_total` 只计该清单条目一次。
+- `normalize=true` 时目录侧按规范化小写 zone 名建立索引；`false` 时按快照存储的原始 `name` 做精确匹配。`items` 按目录视图顺序（配置账号顺序，账号内域名升序、同域名按 Zone ID 升序）返回，按 `(account, id, name)` 去重。
+- 未命中原因：`unknown_account`（清单指定账号不在当前配置中）、`out_of_scope`（清单指定账号已配置但不在本次范围）、`account_unsynced`（相关账号在范围内但没有目录缓存；未指定账号时只要范围内存在未同步账号即用此原因）、`not_found`（相关账号均有缓存但未找到匹配 zone）。`missing` 按输入顺序返回，字段为 `{account, zone, reason}`。
+
+响应 `200` 为 `ZoneDirectoryMatchResponse`：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `revision` | integer | 匹配时目录快照 `revision` |
+| `scope`、`account` | enum / string | 归一后的范围；`scope=all` 时 `account` 为空字符串 |
+| `normalize` | boolean | 本次匹配模式 |
+| `accounts_total`、`accounts_cached_total` | integer | 范围内账号数与已有目录缓存的账号数 |
+| `unsynced_accounts` | array[string] | 范围内未同步账号名；全部有缓存时为空数组 |
+| `entries_total`、`account_entries_total` | integer | 去重后的有效清单条目数与其中限定账号的条目数 |
+| `duplicate_total`、`invalid_total` | integer | 重复丢弃条数与无效行数 |
+| `invalid_items` | object[] | 无效行前 200 条：`{line, raw, reason}`，`line` 从 1 起，`raw` 截断至 200 字符 |
+| `matched_entries_total` | integer | 至少命中一个 zone 的清单条目数 |
+| `matched_total` | integer | 命中 zone 总数，等于 `len(items)` |
+| `items` | object[] | 命中条目，字段为 `DirectoryZoneItem`：`account`、`name`、`status`、`id`、`name_servers` |
+| `missing` | object[] | 未命中条目，按输入顺序：`{account, zone, reason}` |
+
+不变量：`matched_total == len(items)`；`matched_entries_total <= entries_total`；`entries_total = matched_entries_total + len(missing)`；`unsynced_accounts` 与范围内 `synced_at` 为空的账号集合一致。
+
+错误：
+
+| 状态码 | `detail` | 触发条件 |
+| --- | --- | --- |
+| `400` | `请提供域名清单` | 清单文本为空或仅空白 |
+| `400` | `清单内容过大（上限 2MB）` | UTF-8 字节超过 2MB |
+| `400` | `清单中没有有效域名` | 去重后没有有效条目 |
+| `400` | `清单条目超出上限（最多 500 条）` | 有效去重条目超过 500 条 |
+| `400` | `请选择账号` | `scope=account` 但 `account` 为空 |
+| `400` | `未知账号: ...` | `scope=account` 指定的账号不在当前配置中 |
+| `400` | `当前没有可用账号` | 当前配置没有任何可用账号 |
+| `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
+| `422` | `请求参数格式错误：...` | 字段类型错误或缺少必填字段 |
+| `502` | 账号配置或引擎初始化错误说明 | 读取账号配置失败或引擎无法加载 |
 
 #### 域名目录自动拉取设置
 

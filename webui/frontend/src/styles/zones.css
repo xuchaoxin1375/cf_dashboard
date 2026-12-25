@@ -1872,4 +1872,95 @@
   .zones-pagination {
     align-items: flex-start;
   }
+
+  .zones-toolbar-actions {
+    flex: 1 1 100%;
+  }
+
+  .zones-toolbar-actions .button {
+    flex: 1 1 auto;
+  }
+}
+
+/* ---------- 按清单勾选弹窗与仅看已选 ---------- */
+
+.zones-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.zones-toolbar-actions .button {
+  min-height: 32px;
+}
+
+.zones-selected-only.is-active {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.zones-selected-only.is-active:hover {
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  color: var(--accent-strong);
+}
+
+.modal.zone-match-modal {
+  width: min(760px, 100%);
+}
+
+.zone-match-body {
+  gap: 10px;
+}
+
+.zone-match-setup {
+  min-width: 0;
+}
+
+.zone-match-modal .modal-subtitle {
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.zone-match-list {
+  max-height: 220px;
+}
+
+.zone-match-reason {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.zone-match-reason code {
+  max-width: 100%;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.zone-match-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+@media (max-width: 720px) {
+  .zone-match-modal .modal-actions {
+    flex-wrap: wrap;
+  }
+
+  .zone-match-modal .modal-actions .button {
+    flex: 1 1 auto;
+  }
 }
