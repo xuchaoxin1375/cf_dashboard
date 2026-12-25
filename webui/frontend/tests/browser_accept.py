@@ -455,6 +455,15 @@ def main() -> None:
         "cancels": [],
         "scenario": "normal",
     }
+    list_state = {
+        "seq": 0,
+        "tasks": {},
+        "missing": set(),
+        "actions": [],
+        "confirm_payloads": [],
+        "cancels": [],
+        "previews": [],
+    }
 
     def zb_iso(offset: float = 0.0) -> str:
         return (datetime.now(timezone.utc) + timedelta(seconds=offset)).isoformat(
@@ -1574,6 +1583,542 @@ def main() -> None:
                 f"重试 {len(targets)} 个可重试失败项，开始删除前复核状态",
             )
             return 200, moved_snapshot(task)
+        return 404, {"detail": f"not mocked: {method} {path}"}
+
+    def list_event(
+        task: dict, level: str, message: str, account: str = "", zone_name: str = ""
+    ) -> None:
+        task["events"].append(
+            {
+                "ts": zb_iso(),
+                "level": level,
+                "account": account,
+                "zone": zone_name,
+                "message": message,
+            }
+        )
+
+    def list_item(
+        index: int, account: str, zone_name: str, zone_id: str, **patch
+    ) -> dict:
+        item = moved_item(index, account, zone_name, zone_id, **patch)
+        item["zone_status"] = patch.get("zone_status", "active")
+        return item
+
+    def list_account_scan(account: str, status: str = "pending", **patch) -> dict:
+        row = {
+            "account": account,
+            "status": status,
+            "zones_total": 0,
+            "matched_total": 0,
+            "error": "",
+            "started_at": "",
+            "finished_at": "",
+            "elapsed_ms": 0,
+        }
+        row.update(patch)
+        return row
+
+    def list_snapshot(task: dict) -> dict:
+        items = [dict(it) for it in task["items"]]
+        counts = moved_counts(items)
+        terminal = task["status"] in {"done", "partial", "failed", "cancelled"}
+        return {
+            "task_id": task["task_id"],
+            "status": task["status"],
+            "scope": task["scope"],
+            "account": task["account"],
+            "params": dict(task["params"]),
+            "accounts_total": task["accounts_total"],
+            "accounts_scanned": task["accounts_scanned"],
+            "current_account": task["current_account"],
+            "entries_total": task["entries_total"],
+            "duplicate_total": task["duplicate_total"],
+            "invalid_total": task["invalid_total"],
+            "unmatched_entries_total": task["unmatched_entries_total"],
+            "unmatched_entries": [dict(row) for row in task["unmatched_entries"]],
+            "total": len(items),
+            **counts,
+            "can_confirm": task["status"] == "awaiting_confirm"
+            and counts["available"] > 0,
+            "can_cancel": task["status"]
+            in {"pending", "scanning", "awaiting_confirm", "deleting"},
+            "can_retry": terminal
+            and any(it["status"] == "error" and it["retryable"] for it in items),
+            "items": items,
+            "account_scans": [dict(row) for row in task["account_scans"]],
+            "account_errors": [dict(row) for row in task["account_errors"]],
+            "events": [dict(row) for row in task["events"]],
+            "error": task["error"],
+            "started_at": task["started_at"],
+            "finished_at": task["finished_at"],
+            "elapsed_ms": task["elapsed_ms"],
+            "run_seq": task["run_seq"],
+        }
+
+    def list_preview(task: dict) -> None:
+        if task.get("scope") == "account":
+            task["items"] = [
+                list_item(0, "t1", "list-a.example.com", "za1"),
+                list_item(1, "t1", "flip.example.com", "za2", zone_status="pending"),
+            ]
+            task["accounts_scanned"] = 1
+            task["account_scans"] = [
+                list_account_scan(
+                    "t1",
+                    "done",
+                    zones_total=6,
+                    matched_total=2,
+                    started_at=zb_iso(-1),
+                    finished_at=zb_iso(),
+                    elapsed_ms=420,
+                )
+            ]
+            task["unmatched_entries"] = [
+                {"account": "t2", "zone": "two.example.net", "reason": "out_of_scope"}
+            ]
+            task["unmatched_entries_total"] = 1
+            task["account_errors"] = []
+            list_event(
+                task,
+                "success",
+                "扫描完成：匹配到 2 个清单域名，等待确认；未匹配清单条目 1 条",
+            )
+        else:
+            task["items"] = [
+                list_item(0, "t1", "list-a.example.com", "za1"),
+                list_item(1, "t1", "flip.example.com", "za2", zone_status="pending"),
+                list_item(2, "t1", "rate.example.com", "zr1", zone_status="moved"),
+                list_item(3, "t2", "unselected.example.org", "zu1"),
+            ]
+            task["accounts_scanned"] = 3
+            task["account_scans"] = [
+                list_account_scan(
+                    "t1",
+                    "done",
+                    zones_total=6,
+                    matched_total=3,
+                    started_at=zb_iso(-1),
+                    finished_at=zb_iso(),
+                    elapsed_ms=420,
+                ),
+                list_account_scan(
+                    "t2",
+                    "done",
+                    zones_total=4,
+                    matched_total=1,
+                    started_at=zb_iso(-1),
+                    finished_at=zb_iso(),
+                    elapsed_ms=380,
+                ),
+                list_account_scan(
+                    "t3",
+                    "error",
+                    zones_total=0,
+                    matched_total=0,
+                    error="token invalid",
+                    started_at=zb_iso(-1),
+                    finished_at=zb_iso(),
+                    elapsed_ms=160,
+                ),
+            ]
+            task["account_errors"] = [{"account": "t3", "error": "token invalid"}]
+            task["unmatched_entries"] = [
+                {"account": "", "zone": "missing.example.com", "reason": "not_found"},
+                {
+                    "account": "t3",
+                    "zone": "only-t3.example.net",
+                    "reason": "account_unverified",
+                },
+            ]
+            task["unmatched_entries_total"] = 2
+            list_event(
+                task,
+                "warning",
+                "扫描完成：匹配到 4 个清单域名，等待确认；未匹配清单条目 2 条，另有 1 个账号读取失败",
+            )
+        task["status"] = "awaiting_confirm"
+        task["current_account"] = ""
+        task["finished_at"] = ""
+        task["elapsed_ms"] = 1200
+
+    def list_finish_first(task: dict) -> None:
+        for item in task["items"]:
+            if item["status"] not in {"queued", "in_flight", "retrying"}:
+                continue
+            if item["zone_id"] == "za1":
+                item.update(
+                    status="removed",
+                    message="已移除",
+                    finished_at=zb_iso(),
+                    elapsed_ms=120,
+                )
+            elif item["zone_id"] == "za2":
+                item.update(
+                    status="skipped",
+                    message="域名信息已变化，未执行删除",
+                    finished_at=zb_iso(),
+                    elapsed_ms=80,
+                )
+            elif item["zone_id"] == "zr1":
+                item.update(
+                    status="error",
+                    message="HTTP 429: rate limit exceeded",
+                    error_kind="rate_limit",
+                    retryable=True,
+                    attempts=1,
+                    finished_at=zb_iso(),
+                    elapsed_ms=200,
+                )
+        task["status"] = "partial"
+        task["finished_at"] = zb_iso()
+        task["elapsed_ms"] = 2400
+        task["current_account"] = ""
+        list_event(
+            task,
+            "warning",
+            "移除部分完成：已移除 1，跳过 2，失败 1（其中 1 项可重试），另有 1 个账号扫描失败",
+        )
+
+    def list_finish_retry(task: dict) -> None:
+        for item in task["items"]:
+            if item["status"] not in {"queued", "in_flight", "retrying"}:
+                continue
+            item.update(
+                status="removed",
+                message="已移除（重试 1 次后成功）",
+                attempts=1,
+                retryable=False,
+                error_kind="",
+                finished_at=zb_iso(),
+                elapsed_ms=120,
+            )
+        task["status"] = "partial"
+        task["finished_at"] = zb_iso()
+        task["elapsed_ms"] = 3000
+        task["current_account"] = ""
+        list_event(
+            task,
+            "warning",
+            "移除部分完成：已移除 2，跳过 2，失败 0（其中 0 项可重试），另有 1 个账号扫描失败",
+        )
+
+    def list_api(method: str, path: str, request) -> tuple[int, dict]:
+        if path.endswith("/api/v1/zones/list-removal-preview") and method == "POST":
+            raw = str(request.post_data or "")
+            list_state["previews"].append(raw)
+            if not raw.strip():
+                return 400, {"detail": "请提供域名清单"}
+            if "list-a.example.com" not in raw:
+                return 200, {
+                    "entries_total": 0,
+                    "account_entries_total": 0,
+                    "duplicate_total": 0,
+                    "invalid_total": 1,
+                    "invalid_items": [
+                        {
+                            "line": 1,
+                            "raw": raw.strip()[:200],
+                            "reason": "域名格式无效",
+                        }
+                    ],
+                    "preview_items": [],
+                }
+            return 200, {
+                "entries_total": 6,
+                "account_entries_total": 1,
+                "duplicate_total": 1,
+                "invalid_total": 1,
+                "invalid_items": [
+                    {
+                        "line": 9,
+                        "raw": "bad,domain with space",
+                        "reason": "域名格式无效",
+                    }
+                ],
+                "preview_items": [
+                    {"account": "", "zone": "list-a.example.com"},
+                    {"account": "", "zone": "flip.example.com"},
+                    {"account": "", "zone": "rate.example.com"},
+                    {"account": "", "zone": "unselected.example.org"},
+                    {"account": "", "zone": "missing.example.com"},
+                    {"account": "t3", "zone": "only-t3.example.net"},
+                ],
+            }
+        prefix = "/api/v1/zones/list-removal-tasks"
+        if not path.startswith(prefix):
+            return 404, {"detail": f"not mocked: {method} {path}"}
+        rest = path[len(prefix) :].strip("/")
+        parts = [part for part in rest.split("/") if part]
+        if not parts and method == "POST":
+            payload = json.loads(request.post_data or "{}")
+            scope = str(payload.get("scope") or "all")
+            account = str(payload.get("account") or "").strip()
+            text = str(payload.get("text") or "")
+            if scope not in {"account", "all"}:
+                return 422, {"detail": "请求参数格式错误：scope"}
+            if scope == "account" and not account:
+                return 400, {"detail": "请选择目标账号"}
+            if "list-a.example.com" not in text:
+                return 400, {"detail": "清单中没有有效域名"}
+            list_state["seq"] += 1
+            task_id = f"zl-{list_state['seq']:04d}"
+            accounts_total = 1 if scope == "account" else 3
+            account_names = [account] if scope == "account" else ["t1", "t2", "t3"]
+            task = {
+                "task_id": task_id,
+                "status": "scanning",
+                "scope": scope,
+                "account": account if scope == "account" else "",
+                "params": {
+                    "scan_workers": 4,
+                    "workers": 4,
+                    "interval": 0.5,
+                    "max_retries": 5,
+                },
+                "accounts_total": accounts_total,
+                "accounts_scanned": 0,
+                "current_account": "t1",
+                "entries_total": 3 if scope == "account" else 6,
+                "duplicate_total": 0 if scope == "account" else 1,
+                "invalid_total": 0 if scope == "account" else 1,
+                "unmatched_entries_total": 0,
+                "unmatched_entries": [],
+                "items": [],
+                "account_scans": [list_account_scan(name) for name in account_names],
+                "account_errors": [],
+                "events": [],
+                "error": "",
+                "started_at": zb_iso(),
+                "finished_at": "",
+                "elapsed_ms": 300,
+                "run_seq": 1,
+                "_release_scan": False,
+                "_release_delete": False,
+                "_release_retry": False,
+                "_scan_live": False,
+            }
+            if scope == "account":
+                list_event(task, "info", f"任务已创建，准备扫描账号 {account}")
+            else:
+                list_event(task, "info", "任务已创建，准备扫描 3 个账号")
+            list_state["tasks"][task_id] = task
+            list_state["latest_id"] = task_id
+            return 200, list_snapshot(task)
+
+        task_id = parts[0] if parts else ""
+        action = parts[1] if len(parts) > 1 else ""
+        if not task_id or task_id in list_state["missing"]:
+            return 404, {"detail": f"按清单移除任务不存在: {task_id}"}
+        task = list_state["tasks"].get(task_id)
+        if task is None:
+            return 404, {"detail": f"按清单移除任务不存在: {task_id}"}
+        if method == "GET" and not action:
+            if task["status"] == "scanning":
+                if task["_release_scan"]:
+                    list_preview(task)
+                elif not task["_scan_live"]:
+                    task["_scan_live"] = True
+                    if task["scope"] == "account":
+                        task["accounts_scanned"] = 0
+                        task["current_account"] = "t1"
+                        task["account_scans"] = [
+                            list_account_scan(
+                                "t1",
+                                "scanning",
+                                matched_total=1,
+                                started_at=zb_iso(),
+                                elapsed_ms=200,
+                            )
+                        ]
+                        task["items"] = [
+                            list_item(0, "t1", "list-a.example.com", "za1")
+                        ]
+                        list_event(task, "info", "开始扫描账号 t1", account="t1")
+                        list_event(
+                            task,
+                            "success",
+                            "匹配到清单域名：list-a.example.com",
+                            account="t1",
+                            zone_name="list-a.example.com",
+                        )
+                    else:
+                        task["accounts_scanned"] = 1
+                        task["current_account"] = "t2"
+                        task["account_scans"] = [
+                            list_account_scan(
+                                "t1",
+                                "done",
+                                zones_total=6,
+                                matched_total=1,
+                                started_at=zb_iso(-1),
+                                finished_at=zb_iso(),
+                                elapsed_ms=420,
+                            ),
+                            list_account_scan(
+                                "t2",
+                                "scanning",
+                                started_at=zb_iso(),
+                                elapsed_ms=120,
+                            ),
+                            list_account_scan(
+                                "t3",
+                                "scanning",
+                                started_at=zb_iso(),
+                                elapsed_ms=80,
+                            ),
+                        ]
+                        task["items"] = [
+                            list_item(0, "t1", "list-a.example.com", "za1")
+                        ]
+                        for name in ("t1", "t2", "t3"):
+                            list_event(
+                                task,
+                                "info",
+                                f"开始扫描账号 {name}",
+                                account=name,
+                            )
+                        list_event(
+                            task,
+                            "success",
+                            "匹配到清单域名：list-a.example.com",
+                            account="t1",
+                            zone_name="list-a.example.com",
+                        )
+                        list_event(
+                            task,
+                            "success",
+                            "扫描完成：匹配到 1 个清单域名（共 6 个 zone）",
+                            account="t1",
+                        )
+                    task["elapsed_ms"] = 800
+                return 200, list_snapshot(task)
+            if task["status"] == "deleting":
+                if task["run_seq"] == 2 and task["_release_delete"]:
+                    list_finish_first(task)
+                elif task["run_seq"] >= 3 and task["_release_retry"]:
+                    list_finish_retry(task)
+                return 200, list_snapshot(task)
+            return 200, list_snapshot(task)
+        if method == "POST" and action == "confirm":
+            if task["status"] != "awaiting_confirm":
+                return 409, {"detail": "任务当前状态不能确认删除"}
+            payload = json.loads(request.post_data or "{}")
+            targets = payload.get("targets") or []
+            list_state["confirm_payloads"].append(targets)
+            list_state["actions"].append(("confirm", task_id))
+            if not targets:
+                return 400, {"detail": "请选择要移除的域名"}
+            keys = set()
+            for target in targets:
+                account = str((target or {}).get("account") or "").strip()
+                zone_id = str((target or {}).get("zone_id") or "").strip()
+                if not account and not zone_id:
+                    continue
+                keys.add((account, zone_id))
+            if not keys:
+                return 400, {"detail": "请选择要移除的域名"}
+            available = {
+                (item["account"], item["zone_id"])
+                for item in task["items"]
+                if item["status"] == "available"
+            }
+            for account, zone_id in keys:
+                if (account, zone_id) not in available:
+                    return 400, {
+                        "detail": f"目标不在本次移除列表中: {account}/{zone_id}"
+                    }
+            for item in task["items"]:
+                if item["status"] != "available":
+                    continue
+                key = (item["account"], item["zone_id"])
+                if key in keys:
+                    item.update(status="queued", message="", started_at=zb_iso())
+                else:
+                    item.update(
+                        status="skipped",
+                        message="未选择，不删除",
+                        finished_at=zb_iso(),
+                    )
+            first = next(
+                (item for item in task["items"] if item["status"] == "queued"), None
+            )
+            if first is not None:
+                first.update(status="in_flight", started_at=zb_iso())
+            task["status"] = "deleting"
+            task["run_seq"] = 2
+            task["current_account"] = first["account"] if first else ""
+            task["finished_at"] = ""
+            task["_release_delete"] = False
+            list_event(
+                task,
+                "info",
+                f"已确认移除 {len(keys)} 个域名，开始删除前复核状态",
+            )
+            return 200, list_snapshot(task)
+        if method == "POST" and action == "cancel":
+            list_state["cancels"].append(task_id)
+            if task["status"] in {"done", "partial", "failed", "cancelled"}:
+                return 409, {"detail": "任务已结束，不能取消"}
+            now = zb_iso()
+            for item in task["items"]:
+                if item["status"] in {"available", "queued"}:
+                    item.update(
+                        status="cancelled",
+                        message="任务已取消，未执行",
+                        finished_at=now,
+                    )
+                elif item["status"] in {"in_flight", "retrying"}:
+                    item.update(
+                        status="cancelled",
+                        message="已取消：请求未完成",
+                        finished_at=now,
+                    )
+            for row in task["account_scans"]:
+                if row["status"] in {"pending", "scanning"}:
+                    row.update(status="cancelled", finished_at=now)
+            task["status"] = "cancelled"
+            task["finished_at"] = now
+            task["current_account"] = ""
+            list_event(task, "warning", "任务已取消：未执行任何删除")
+            return 200, list_snapshot(task)
+        if method == "POST" and action == "retry":
+            list_state["actions"].append(("retry", task_id))
+            if task["status"] not in {"done", "partial", "failed", "cancelled"}:
+                return 409, {"detail": "任务当前状态不能重试"}
+            targets = [
+                item
+                for item in task["items"]
+                if item["status"] == "error" and item["retryable"]
+            ]
+            if not targets:
+                return 409, {"detail": "没有可重试的失败项"}
+            for item in targets:
+                item.update(
+                    status="queued",
+                    message="",
+                    retryable=False,
+                    error_kind="",
+                    attempts=0,
+                    retry_delay=0.0,
+                    retry_until="",
+                    retry_kind="",
+                    started_at=zb_iso(),
+                    finished_at="",
+                    elapsed_ms=0,
+                )
+            targets[0]["status"] = "in_flight"
+            task["run_seq"] += 1
+            task["status"] = "deleting"
+            task["finished_at"] = ""
+            task["current_account"] = targets[0]["account"]
+            task["_release_retry"] = False
+            list_event(
+                task,
+                "info",
+                f"重试 {len(targets)} 个可重试失败项，开始删除前复核状态",
+            )
+            return 200, list_snapshot(task)
         return 404, {"detail": f"not mocked: {method} {path}"}
 
     def directory_account_names() -> list[str]:
@@ -2796,6 +3341,15 @@ def main() -> None:
         elif path.endswith("/api/v1/zones/directory") and method == "GET":
             directory_requests.append(("GET", path, {}))
             body = directory_snapshot_body()
+        elif path.startswith("/api/v1/zones/list-removal"):
+            status_code, body = list_api(method, path, request)
+            if status_code != 200:
+                route.fulfill(
+                    status=status_code,
+                    content_type="application/json",
+                    body=json.dumps(body),
+                )
+                return
         elif path.startswith("/api/v1/zones/moved-removal-tasks"):
             status_code, body = moved_api(method, path, request)
             if status_code != 200:
@@ -4787,6 +5341,533 @@ def main() -> None:
             stress_page.close()
             ZONES["items"] = zones_snapshot["items"]
             ZONES["total"] = zones_snapshot["total"]
+
+            # 按清单移除域名：解析预览、扫描匹配、确认勾选、删除重试、取消、恢复与失效。
+            list_page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            list_page.on(
+                "pageerror",
+                lambda exc: errors.append(f"list removal pageerror: {exc}"),
+            )
+            list_page.route("**/api/v1/**", api)
+            list_page.goto(f"{base}/zones", wait_until="networkidle")
+            list_page.wait_for_selector("[data-zones-page]", timeout=10_000)
+            list_page.locator("[data-list-removal-trigger]").click()
+            list_modal = list_page.locator(".list-removal-modal")
+            list_modal.wait_for(timeout=10_000)
+            list_page.wait_for_selector(".list-removal-setup", timeout=10_000)
+            list_setup_text = list_modal.inner_text()
+            if (
+                "按清单移除域名" not in list_setup_text
+                or "清单中的域名是本次删除目标" not in list_setup_text
+                or "扫描范围" not in list_setup_text
+                or "选择 .txt / .csv 文件" not in list_setup_text
+            ):
+                raise AssertionError(f"按清单移除设置页异常: {list_setup_text[:500]}")
+            if not list_modal.locator(
+                'input[name="list-removal-scope"][value="account"]'
+            ).is_disabled():
+                raise AssertionError("未选择账号时按清单移除当前账号范围应禁用")
+            if not list_modal.locator(
+                'input[name="list-removal-scope"][value="all"]'
+            ).is_checked():
+                raise AssertionError("未选择账号时按清单移除默认范围应为全部账号")
+            scan_btn = list_modal.get_by_role(
+                "button", name="扫描匹配域名", exact=True
+            )
+            if not scan_btn.is_disabled():
+                raise AssertionError("未解析清单前扫描按钮应禁用")
+            list_page.screenshot(
+                path=os.path.join(shots, "zones_list_setup_1440.png")
+            )
+
+            # 无效清单：解析预览报无效行并禁用扫描。
+            list_modal.locator("textarea").fill("bad domain")
+            list_modal.locator("[data-list-parse]").click()
+            list_page.wait_for_selector("[data-list-preview]", timeout=10_000)
+            invalid_preview_text = list_modal.inner_text()
+            if (
+                "有效 0 条" not in invalid_preview_text
+                or "无效 1 条" not in invalid_preview_text
+                or not scan_btn.is_disabled()
+            ):
+                raise AssertionError(f"无效清单解析预览异常: {invalid_preview_text[:500]}")
+            list_modal.locator("details.moved-removal-errors summary").click()
+            if "第 1 行" not in list_modal.inner_text():
+                raise AssertionError("无效清单行号明细未展示")
+
+            # 文件导入有效清单：自动解析并展示有效/重复/无效统计与样例。
+            csv_bytes = (
+                "account,zone\n"
+                ",list-a.example.com\n"
+                ",flip.example.com\n"
+                ",rate.example.com\n"
+                ",unselected.example.org\n"
+                ",missing.example.com\n"
+                "t3,only-t3.example.net\n"
+                ",list-a.example.com\n"
+                "bad,domain with space\n"
+            ).encode("utf-8")
+            list_modal.locator('input[type="file"]').set_input_files(
+                {"name": "remove-list.csv", "mimeType": "text/csv", "buffer": csv_bytes}
+            )
+            list_page.wait_for_function(
+                "document.querySelector('.list-removal-modal')?.innerText.includes('有效 6 条')",
+                timeout=10_000,
+            )
+            list_preview_text = list_modal.inner_text()
+            if (
+                "其中 1 条限定账号" not in list_preview_text
+                or "忽略重复 1 条，无效 1 条" not in list_preview_text
+                or "remove-list.csv" not in list_preview_text
+            ):
+                raise AssertionError(f"清单文件解析结果异常: {list_preview_text[:500]}")
+            if not list_modal.locator("textarea").input_value().count("list-a.example.com"):
+                raise AssertionError("文件内容未填入清单文本框")
+            list_modal.locator("details.moved-removal-errors summary").click()
+            if "第 9 行" not in list_modal.inner_text() or "域名格式无效" not in list_modal.inner_text():
+                raise AssertionError("无效清单明细异常")
+            list_modal.locator("details").filter(has_text="查看有效条目").locator("summary").click()
+            if "t3/only-t3.example.net" not in list_modal.inner_text():
+                raise AssertionError("有效条目样例未展示 t3 限定账号")
+            if list_state["previews"][-1].find("list-a.example.com") < 0:
+                raise AssertionError("预览请求未携带清单原文")
+            if scan_btn.is_disabled():
+                raise AssertionError("有效清单解析后扫描按钮应可点击")
+            list_page.screenshot(
+                path=os.path.join(shots, "zones_list_preview_1440.png")
+            )
+
+            # 扫描阶段：并发槽位、账号明细、实时匹配与日志。
+            scan_btn.click()
+            list_page.wait_for_selector("[data-list-scan]", timeout=10_000)
+            list_page.wait_for_selector('[data-moved-found-item="za1"]', timeout=10_000)
+            list_scan_text = list_modal.inner_text()
+            if (
+                "正在按清单匹配全部账号的域名" not in list_scan_text
+                or "已扫描 1/3" not in list_scan_text
+                or "清单有效 6 条" not in list_scan_text
+                or "已匹配 1" not in list_scan_text
+                or "并发 4" not in list_scan_text
+                or "正在扫描 2/4" not in list_scan_text
+                or "账号扫描明细" not in list_scan_text
+                or "扫描进度日志" not in list_scan_text
+            ):
+                raise AssertionError(f"按清单扫描态展示异常: {list_scan_text[:500]}")
+            if list_state["tasks"]["zl-0001"]["scope"] != "all":
+                raise AssertionError("按清单全部账号扫描未以 scope=all 创建任务")
+            list_scan_metrics = list_page.evaluate(
+                """() => {
+                  const table = document.querySelector('.moved-removal-account-table');
+                  const rows = [...(table?.querySelectorAll('tbody tr') ?? [])];
+                  const accounts = Object.fromEntries(
+                    rows.map((row) => [
+                      row.dataset.movedAccountScan,
+                      {
+                        state: row.dataset.movedAccountState,
+                        matched: row.dataset.movedAccountMoved,
+                        text: row.innerText,
+                      },
+                    ])
+                  );
+                  const log = document.querySelector('[data-moved-log="scan"]');
+                  const heights = rows.map((row) => row.getBoundingClientRect().height);
+                  return {
+                    header: [...(table?.querySelectorAll('thead th') ?? [])].map((th) => th.textContent?.trim()),
+                    serials: rows.map((row) => row.querySelector('.moved-removal-seq')?.textContent?.trim()),
+                    accounts,
+                    slots: [...document.querySelectorAll('[data-list-scan-slot]')].map((el) => el.dataset.listScanSlot),
+                    logCount: Number(log?.dataset.movedLogCount ?? 0),
+                    logText: log?.innerText ?? '',
+                    minHeight: Math.min(...heights),
+                    maxHeight: Math.max(...heights),
+                  };
+                }"""
+            )
+            if (
+                list_scan_metrics["header"]
+                != ["序号", "账号", "状态", "Zone 总数", "匹配数", "说明"]
+                or list_scan_metrics["serials"] != ["1", "2", "3"]
+                or list_scan_metrics["slots"] != ["active", "active", "idle", "idle"]
+                or list_scan_metrics["accounts"]["t1"]["state"] != "done"
+                or list_scan_metrics["accounts"]["t1"]["matched"] != "1"
+                or "已完成" not in list_scan_metrics["accounts"]["t1"]["text"]
+                or list_scan_metrics["accounts"]["t2"]["state"] != "scanning"
+                or list_scan_metrics["accounts"]["t2"]["matched"] != "0"
+                or "正在读取账号 zone 列表" not in list_scan_metrics["accounts"]["t2"]["text"]
+                or list_scan_metrics["logCount"] <= 0
+                or "匹配到清单域名：list-a.example.com" not in list_scan_metrics["logText"]
+                or list_scan_metrics["minHeight"] < 16
+                or list_scan_metrics["maxHeight"] > 46
+            ):
+                raise AssertionError(f"按清单扫描明细异常: {list_scan_metrics}")
+            if not list_modal.get_by_role("button", name="关闭").is_disabled():
+                raise AssertionError("按清单扫描进行中不应允许关闭弹窗")
+            list_page.screenshot(
+                path=os.path.join(shots, "zones_list_scanning_1440.png")
+            )
+
+            # 刷新恢复活动任务。
+            list_page.reload(wait_until="networkidle")
+            list_page.wait_for_selector(".list-removal-modal", timeout=10_000)
+            list_modal = list_page.locator(".list-removal-modal")
+            list_page.wait_for_selector("[data-list-scan]", timeout=10_000)
+            if (
+                list_page.evaluate(
+                    "sessionStorage.getItem('cf-list-removal-task') === 'zl-0001'"
+                )
+                is not True
+            ):
+                raise AssertionError("刷新后未保留按清单移除任务标识")
+
+            # 390 窄屏：弹窗不撑宽页面，表格与日志在容器内滚动。
+            list_page.set_viewport_size({"width": 390, "height": 900})
+            list_page.wait_for_timeout(160)
+            list_scan_mobile = list_page.evaluate(
+                """() => {
+                  const modal = document.querySelector('.list-removal-modal').getBoundingClientRect();
+                  const wrap = document.querySelector('.moved-removal-table-wrap-account');
+                  const wrapRect = wrap.getBoundingClientRect();
+                  const log = document.querySelector('[data-moved-log="scan"]');
+                  return {
+                    overflow: document.documentElement.scrollWidth - window.innerWidth,
+                    modalWithin: modal.left >= -1 && modal.right <= window.innerWidth + 1,
+                    wrapWithin: wrapRect.left >= modal.left - 1 && wrapRect.right <= modal.right + 1,
+                    accountTableScrollable: wrap.scrollWidth > wrap.clientWidth,
+                    logWithin: log ? log.getBoundingClientRect().right <= modal.right + 1 : false,
+                  };
+                }"""
+            )
+            if (
+                list_scan_mobile["overflow"] > 1
+                or not list_scan_mobile["modalWithin"]
+                or not list_scan_mobile["wrapWithin"]
+                or not list_scan_mobile["accountTableScrollable"]
+                or not list_scan_mobile["logWithin"]
+            ):
+                raise AssertionError(f"390 按清单扫描态异常: {list_scan_mobile}")
+            list_page.screenshot(
+                path=os.path.join(shots, "zones_list_scanning_390.png")
+            )
+            list_page.set_viewport_size({"width": 1440, "height": 1000})
+            list_page.wait_for_timeout(120)
+
+            # 扫描完成：预览、未匹配原因、默认全选与按账号勾选。
+            list_state["tasks"]["zl-0001"]["_release_scan"] = True
+            list_page.wait_for_selector('[data-list-account="t1"]', timeout=10_000)
+            list_preview_ready = list_modal.inner_text()
+            if (
+                "匹配到 4 个清单域名，分布在 2 个账号；另有 2 条清单未匹配"
+                not in list_preview_ready
+                or "list-a.example.com" not in list_preview_ready
+                or "t3" not in list_preview_ready
+                or "未匹配清单条目 2 条" not in list_preview_ready
+            ):
+                raise AssertionError(f"按清单预览内容异常: {list_preview_ready[:600]}")
+            focused = list_page.evaluate(
+                "document.activeElement?.textContent?.trim() ?? ''"
+            )
+            if focused != "取消":
+                raise AssertionError(f"按清单预览默认焦点应在取消按钮，实际: {focused}")
+            list_modal.locator(".moved-removal-account-warning summary").click()
+            if "token invalid" not in list_modal.inner_text():
+                raise AssertionError("按清单预览未展示失败账号原因")
+            list_modal.locator("details.list-removal-unmatched summary").click()
+            unmatched_text = list_modal.inner_text()
+            if (
+                "未找到同名域名" not in unmatched_text
+                or "账号读取失败，无法确认" not in unmatched_text
+                or list_modal.locator("[data-list-unmatched]").count() != 2
+            ):
+                raise AssertionError(f"未匹配清单原因展示异常: {unmatched_text[-500:]}")
+            confirm_all = list_modal.get_by_role(
+                "button", name="移除所选 4 个域名", exact=True
+            )
+            if confirm_all.is_disabled():
+                raise AssertionError("按清单预览默认应可确认全部匹配目标")
+            preview_table = list_page.evaluate(
+                """() => {
+                  const table = document.querySelector('.moved-removal-table-wrap-preview .moved-removal-table');
+                  const rows = [...(table?.querySelectorAll('tbody tr') ?? [])];
+                  return {
+                    header: [...(table?.querySelectorAll('thead th') ?? [])].map((th) => th.textContent?.trim()),
+                    serials: rows.map((row) => row.querySelector('.moved-removal-seq')?.textContent?.trim()),
+                    firstHeight: rows[0]?.getBoundingClientRect().height ?? 0,
+                  };
+                }"""
+            )
+            if (
+                preview_table["header"]
+                != ["序号", "选择", "域名", "账号", "Zone ID", "状态"]
+                or preview_table["serials"] != ["1", "2", "3", "4"]
+                or not preview_table["firstHeight"] <= 40
+            ):
+                raise AssertionError(f"按清单预览表格异常: {preview_table}")
+            list_modal.locator('[data-moved-item="za2"] input').uncheck()
+            list_page.wait_for_function(
+                "document.querySelector('.list-removal-modal')?.innerText.includes('移除所选 3 个域名')",
+                timeout=5_000,
+            )
+            t1_group = list_modal.locator('[data-list-account="t1"] input')
+            if not t1_group.evaluate("el => el.indeterminate"):
+                raise AssertionError("按清单账号分组勾选未显示半选状态")
+            t1_group.check()
+            list_page.wait_for_function(
+                "document.querySelector('.list-removal-modal')?.innerText.includes('移除所选 4 个域名')",
+                timeout=5_000,
+            )
+            list_modal.get_by_role("button", name="清除选择", exact=True).click()
+            if not list_modal.get_by_role(
+                "button", name="移除所选 0 个域名", exact=True
+            ).is_disabled():
+                raise AssertionError("按清单清空选择后移除按钮仍可点击")
+            list_modal.get_by_role("button", name="全选", exact=True).click()
+            list_page.wait_for_function(
+                "document.querySelector('.list-removal-modal')?.innerText.includes('已选 4 / 4 个域名')",
+                timeout=5_000,
+            )
+            list_page.set_viewport_size({"width": 390, "height": 900})
+            list_page.wait_for_timeout(160)
+            list_preview_mobile = list_page.evaluate(
+                """() => {
+                  const modal = document.querySelector('.list-removal-modal').getBoundingClientRect();
+                  const wrap = document.querySelector('.moved-removal-table-wrap-preview');
+                  const wrapRect = wrap.getBoundingClientRect();
+                  return {
+                    overflow: document.documentElement.scrollWidth - window.innerWidth,
+                    modalWithin: modal.left >= -1 && modal.right <= window.innerWidth + 1,
+                    wrapWithin: wrapRect.left >= modal.left - 1 && wrapRect.right <= modal.right + 1,
+                    tableScrollable: wrap.scrollWidth > wrap.clientWidth,
+                    modalLeft: modal.left,
+                    modalRight: modal.right,
+                    wrapLeft: wrapRect.left,
+                    wrapRight: wrapRect.right,
+                  };
+                }"""
+            )
+            if (
+                list_preview_mobile["overflow"] > 1
+                or not list_preview_mobile["modalWithin"]
+                or not list_preview_mobile["wrapWithin"]
+                or not list_preview_mobile["tableScrollable"]
+            ):
+                raise AssertionError(f"390 按清单预览弹窗异常: {list_preview_mobile}")
+            list_page.screenshot(
+                path=os.path.join(shots, "zones_list_preview_390.png")
+            )
+            list_page.set_viewport_size({"width": 1440, "height": 1000})
+            list_page.wait_for_timeout(120)
+            list_page.screenshot(
+                path=os.path.join(shots, "zones_list_preview_ready_1440.png")
+            )
+            list_modal.locator('[data-moved-item="zu1"] input').uncheck()
+            list_page.wait_for_function(
+                "document.querySelector('.list-removal-modal')?.innerText.includes('移除所选 3 个域名')",
+                timeout=5_000,
+            )
+
+            # 确认删除、部分失败与失败重试。
+            list_modal.get_by_role(
+                "button", name="移除所选 3 个域名", exact=True
+            ).click()
+            list_page.wait_for_selector("[data-list-live]", timeout=10_000)
+            list_live = list_modal.locator("[data-list-live]")
+            list_live_text = list_live.inner_text()
+            if (
+                "正在移除清单域名" not in list_live_text
+                or "并发 4" not in list_live_text
+                or "进行中 1/4" not in list_live_text
+                or "已移除 0" not in list_live_text
+                or "%" in list_live_text
+            ):
+                raise AssertionError(f"按清单删除进行中展示异常: {list_live_text}")
+            delete_log = list_modal.locator('[data-moved-log="delete"]')
+            if delete_log.count() != 1:
+                raise AssertionError("按清单删除进行中缺少进度日志面板")
+            if (
+                "已确认移除 3 个域名" not in delete_log.inner_text()
+                or int(delete_log.get_attribute("data-moved-log-count") or "0") <= 0
+            ):
+                raise AssertionError("按清单删除进度日志异常")
+            if list_state["confirm_payloads"][-1] != [
+                {"account": "t1", "zone_id": "za1"},
+                {"account": "t1", "zone_id": "za2"},
+                {"account": "t1", "zone_id": "zr1"},
+            ]:
+                raise AssertionError(
+                    f"按清单确认目标载荷异常: {list_state['confirm_payloads'][-1]}"
+                )
+            if (
+                list_modal.locator('[data-moved-row="za1"]').get_attribute(
+                    "data-moved-status"
+                )
+                != "in_flight"
+                or list_modal.locator('[data-moved-row="zr1"]').get_attribute(
+                    "data-moved-status"
+                )
+                != "queued"
+                or list_modal.locator('[data-moved-row="zu1"]').get_attribute(
+                    "data-moved-status"
+                )
+                != "skipped"
+            ):
+                raise AssertionError("按清单删除逐项状态未体现进行中、等待与未选择跳过")
+            list_page.screenshot(
+                path=os.path.join(shots, "zones_list_running_1440.png")
+            )
+            list_state["tasks"]["zl-0001"]["_release_delete"] = True
+            list_page.wait_for_selector(
+                ".remove-zones-result.is-warning", timeout=10_000
+            )
+            list_partial_text = list_modal.inner_text()
+            if (
+                "已移除 1 个，跳过 2 个，失败 1 个" not in list_partial_text
+                or "域名信息已变化，未执行删除" not in list_partial_text
+                or "HTTP 429: rate limit exceeded" not in list_partial_text
+                or "重试失败项（1）" not in list_partial_text
+            ):
+                raise AssertionError(f"按清单部分失败结果异常: {list_partial_text[:600]}")
+            if (
+                list_modal.locator('[data-moved-row="za1"]').get_attribute(
+                    "data-moved-status"
+                )
+                != "removed"
+                or list_modal.locator('[data-moved-row="za2"]').get_attribute(
+                    "data-moved-status"
+                )
+                != "skipped"
+                or list_modal.locator('[data-moved-row="zr1"]').get_attribute(
+                    "data-moved-status"
+                )
+                != "error"
+                or list_modal.locator('[data-moved-row="zu1"]').get_attribute(
+                    "data-moved-status"
+                )
+                != "skipped"
+            ):
+                raise AssertionError("按清单部分失败逐项状态异常")
+            list_page.screenshot(
+                path=os.path.join(shots, "zones_list_result_1440.png")
+            )
+            list_modal.get_by_role(
+                "button", name="重试失败项（1）", exact=True
+            ).click()
+            list_page.wait_for_selector("[data-list-live]", timeout=10_000)
+            list_state["tasks"]["zl-0001"]["_release_retry"] = True
+            list_page.wait_for_function(
+                "document.querySelector('.list-removal-modal')?.innerText.includes('重试 1 次后成功')",
+                timeout=10_000,
+            )
+            list_retry_text = list_modal.inner_text()
+            if (
+                "已移除 2 个，跳过 2 个，1 个账号扫描失败" not in list_retry_text
+                or "重试失败项" in list_retry_text
+            ):
+                raise AssertionError(f"按清单重试结果异常: {list_retry_text[:600]}")
+            list_modal.get_by_role("button", name="完成", exact=True).click()
+            list_page.wait_for_selector(
+                ".list-removal-modal", state="detached", timeout=5_000
+            )
+
+            # 服务重启/任务失效：保留过期提示并重新选择清单与范围。
+            list_page.evaluate(
+                "sessionStorage.setItem('cf-list-removal-task', 'zl-missing')"
+            )
+            list_page.reload(wait_until="networkidle")
+            list_page.wait_for_selector(".list-removal-modal", timeout=10_000)
+            list_modal = list_page.locator(".list-removal-modal")
+            expired_text = list_modal.inner_text()
+            if (
+                "上次任务已失效" not in expired_text
+                or "重新选择清单与范围" not in expired_text
+            ):
+                raise AssertionError(f"按清单失效任务提示异常: {expired_text[:400]}")
+            list_modal.get_by_role(
+                "button", name="重新选择清单与范围", exact=True
+            ).click()
+            list_page.wait_for_selector(".list-removal-setup", timeout=10_000)
+            if list_modal.locator("textarea").input_value() != "":
+                raise AssertionError("重新选择清单与范围后应清空已解析内容")
+            list_modal.get_by_role("button", name="取消", exact=True).click()
+            list_page.wait_for_selector(
+                ".list-removal-modal", state="detached", timeout=5_000
+            )
+            list_page.close()
+
+            # 当前账号范围与“更换清单/范围”取消等待确认任务。
+            list_scope_page = browser.new_page(
+                viewport={"width": 1440, "height": 1000}
+            )
+            list_scope_page.on(
+                "pageerror",
+                lambda exc: errors.append(f"list scope pageerror: {exc}"),
+            )
+            list_scope_page.route("**/api/v1/**", api)
+            list_scope_page.goto(f"{base}/zones", wait_until="networkidle")
+            list_scope_page.wait_for_selector("[data-zones-page]", timeout=10_000)
+            pick_account(list_scope_page, "t1")
+            list_scope_page.locator(".zones-account select").select_option("t1")
+            list_scope_page.wait_for_function(
+                "document.querySelector('.zones-account select')?.value === 't1'",
+                timeout=5_000,
+            )
+            list_scope_page.locator("[data-list-removal-trigger]").click()
+            list_scope_page.wait_for_selector(".list-removal-modal", timeout=10_000)
+            list_scope_page.wait_for_selector(".list-removal-setup", timeout=10_000)
+            scope_modal = list_scope_page.locator(".list-removal-modal")
+            if not scope_modal.locator(
+                'input[name="list-removal-scope"][value="account"]'
+            ).is_checked():
+                raise AssertionError("已选账号时按清单移除默认范围应为当前账号")
+            if "当前账号：t1" not in scope_modal.inner_text():
+                raise AssertionError("按清单当前账号范围未展示账号名")
+            scope_modal.locator("textarea").fill(
+                "account,zone\n,list-a.example.com\n,flip.example.com\nt2,two.example.net"
+            )
+            scope_modal.locator("[data-list-parse]").click()
+            list_scope_page.wait_for_selector("[data-list-preview]", timeout=10_000)
+            scope_modal.get_by_role(
+                "button", name="扫描匹配域名", exact=True
+            ).click()
+            list_scope_page.wait_for_selector("[data-list-scan]", timeout=10_000)
+            list_scope_page.wait_for_selector(
+                '[data-moved-found-item="za1"]', timeout=10_000
+            )
+            if "正在按清单匹配当前账号 t1 的域名" not in scope_modal.inner_text():
+                raise AssertionError("按清单当前账号扫描进度未展示账号名")
+            list_state["tasks"]["zl-0002"]["_release_scan"] = True
+            list_scope_page.wait_for_selector('[data-list-account="t1"]', timeout=10_000)
+            scope_preview_text = scope_modal.inner_text()
+            if (
+                "当前账号 t1 · " not in scope_preview_text
+                or "匹配到 2 个清单域名" not in scope_preview_text
+                or scope_modal.locator('[data-list-account="t2"]').count() != 0
+                or "账号扫描失败" in scope_preview_text
+            ):
+                raise AssertionError(f"按清单当前账号预览异常: {scope_preview_text[:500]}")
+            scope_modal.locator("details.list-removal-unmatched summary").click()
+            if "不在所选范围" not in scope_modal.inner_text():
+                raise AssertionError("按清单当前账号范围未展示范围外未匹配原因")
+            list_scope_page.screenshot(
+                path=os.path.join(shots, "zones_list_account_scope_1440.png")
+            )
+            scope_modal.locator("[data-list-change-scope]").click()
+            list_scope_page.wait_for_selector(".list-removal-setup", timeout=10_000)
+            if not scope_modal.locator(
+                'input[name="list-removal-scope"][value="account"]'
+            ).is_checked():
+                raise AssertionError("更换清单/范围后未保留当前账号选择")
+            if scope_modal.locator("textarea").input_value() != "":
+                raise AssertionError("更换清单/范围后应清空已解析清单")
+            deadline = time.time() + 5
+            while "zl-0002" not in list_state["cancels"] and time.time() < deadline:
+                time.sleep(0.05)
+            if "zl-0002" not in list_state["cancels"]:
+                raise AssertionError("更换清单/范围未取消等待确认的按清单任务")
+            scope_modal.get_by_role("button", name="取消", exact=True).click()
+            list_scope_page.wait_for_selector(
+                ".list-removal-modal", state="detached", timeout=5_000
+            )
+            list_scope_page.close()
 
             moved_page = browser.new_page(viewport={"width": 1440, "height": 1000})
             moved_page.on(

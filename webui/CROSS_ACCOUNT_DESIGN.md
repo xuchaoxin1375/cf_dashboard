@@ -46,10 +46,10 @@ flowchart LR
     RUNNER --> GW["目录网关<br>fresh get_all_zones"]
     GW --> CF["Cloudflare API"]
     STORE --> DB[("SQLite cf_web.db<br>zone_directory_accounts")]
-    MUT["删除 / 建域 / 迁移移除 / 任务收敛"] --> STORE
+    MUT["删除 / 建域 / 迁移移除 / 清单移除 / 任务收敛"] --> STORE
 ```
 
-图中读取路径有两层：页面读取目录快照不访问 Cloudflare；需要刷新时由同步运行通过目录网关 fresh 读取，每个账号成功后写回快照存储并落 SQLite。删除、批量建域、待迁移移除与任务收敛只更新或失效快照存储，不直接访问同步运行。
+图中读取路径有两层：页面读取目录快照不访问 Cloudflare；需要刷新时由同步运行通过目录网关 fresh 读取，每个账号成功后写回快照存储并落 SQLite。删除、批量建域、待迁移移除、按清单移除与任务收敛只更新或失效快照存储，不直接访问同步运行。
 
 后端新增 `webui/backend/zone_directory/` 领域包，集中管理快照存储、同步状态机、执行器、网关与管理器；`services/zones.py` 保留现有函数签名，改为该存储的门面，使单账号接口、记录与邮箱转发解析、删除接口都复用同一份缓存，不形成第二套 zone 缓存。
 
@@ -109,6 +109,7 @@ flowchart LR
 | `POST /api/v1/zones/delete` 成功 | 从该账号快照中按 `zone_id` 精确移除该项并写穿 SQLite；快照不存在时保持未缓存 | 有变化时递增 |
 | 批量建域一轮收敛且存在新建项 | 失效目标账号快照：删除内存与 SQLite 行 | 是 |
 | 待迁移移除任务终态且账号存在已移除项 | 失效该账号快照 | 是 |
+| 按清单移除任务终态且账号存在已移除项 | 失效该账号快照 | 是 |
 | 工作台任务执行结束（`add`、`delete_zone`、`provision` 等修改 zone 的模式） | 失效全部账号快照，保持现有 `zones_service.invalidate()` 语义 | 是 |
 | 催激活成功 | 不立即失效；状态变化由后续同步反映 | 否 |
 | DNS 记录增删改、邮箱转发写入、导入记录 | 不影响 zone 目录快照 | 否 |
@@ -328,6 +329,7 @@ sequenceDiagram
 | 跨账号批量催激活 | 所选行的账号与域名 | 逐项调用 `POST /api/v1/zones/activation-check`，最多 4 个请求并发 | 每项按所属账号路由；展示进行中 x/y 与失败汇总，支持重试失败项 | 不立即失效 |
 | 移除任意所选域名 | 勾选冻结的 `account`、`zone_id`、域名与状态 | 逐项调用 `POST /api/v1/zones/delete`，最多 4 个请求并发 | 二次确认；逐项成功淡出、失败保留可重试；不回滚已成功项；请求携带 `zone_id`，不匹配返回 `409` | 每成功一项精确移除 |
 | 移除待迁移域名 | 现有独立任务 | `POST/GET /api/v1/zones/moved-removal-tasks` 及 confirm/cancel/retry | fresh 扫描、确认后复核删除；任务失效提示重新扫描；不复用目录缓存做删除判断 | 终态失效有移除项账号快照 |
+| 按清单移除域名 | 独立清单与范围任务 | `POST /api/v1/zones/list-removal-preview`、`POST/GET /api/v1/zones/list-removal-tasks` 及 confirm/cancel/retry | 清单内域名为删除目标，可选 `account` 列与当前/全部账号范围；fresh 匹配、确认后复核 `zone_id` 与名称删除；任务失效提示重新提供清单 | 终态失效有移除项账号快照 |
 | 添加域名 | 单账号建域任务 | 现有 `zone_batches` | 目标账号必须明确；完成后失效目标账号快照 | 失效目标账号快照 |
 | 工作台 DNS 记录批量操作 | 当前账号与域名 | 现有任务与记录接口 | 本期不扩展到多账号；保持现有范围与确认规则 | 修改 zone 模式的任务结束时失效全部快照 |
 
@@ -338,6 +340,7 @@ sequenceDiagram
 - 后端 `POST /api/v1/zones/delete` 的 `zone_id` 为可选项：请求带 `zone_id` 时与解析到的 zone ID 比对，不一致返回 `409`，前端标记该项失败并提示刷新列表；成功响应后从目录快照精确移除该项并写 `single_delete` 审计。不会仅凭目录快照就判定删除成功，Cloudflare 错误原样转 `502`。
 - 成功项淡出并从当前页面选择与目录查询缓存中移除，失败项保留错误原因并提供重试失败项；已成功项不回滚。关闭弹窗后清理已移除项选择并按需重新读取目录视图。
 - “移除待迁移”继续作为处理 `moved` 域名的推荐入口：它通过独立任务重新扫描账号、确认后再 fresh 复核并删除，不复用目录快照做删除前判断；目录视图中的 `moved` 数量与筛选用于发现目标和入口提示，不替代任务复核。
+- “按清单移除”使用独立的按清单移除任务（见 [ZONE_LIST_REMOVAL_DESIGN.md](ZONE_LIST_REMOVAL_DESIGN.md)）：用户提供域名清单与范围，任务 fresh 匹配任意状态 zone 并在确认后复核删除；不复用目录缓存做删除前判断，终态仅失效存在已移除项的账号快照。
 
 #### 导出语义
 

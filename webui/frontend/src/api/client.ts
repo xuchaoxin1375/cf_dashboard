@@ -147,6 +147,20 @@ export async function apiPost<T>(
   });
 }
 
+export async function apiPostText<T>(
+  path: string,
+  body: string,
+  options: FetchOptions = {},
+): Promise<T> {
+  return apiRequest<T>(path, {
+    method: "POST",
+    headers: { "Content-Type": "text/plain; charset=utf-8" },
+    body,
+    signal: options.signal,
+    timeoutMs: options.timeoutMs,
+  });
+}
+
 export async function apiPatch<T>(
   path: string,
   json?: unknown,

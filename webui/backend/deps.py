@@ -58,6 +58,7 @@ _manager: Optional[JobManager] = None
 _find_manager: Any = None
 _zone_batch_manager: Any = None
 _moved_removal_manager: Any = None
+_list_removal_manager: Any = None
 _zone_directory_manager: Any = None
 _site_probe_manager: Any = None
 _site_probe_scheduler: Any = None
@@ -260,6 +261,27 @@ def reset_moved_removal_manager() -> None:
         except Exception:
             pass
         _moved_removal_manager = None
+
+
+def get_list_removal_manager() -> Any:
+    """按清单移除域名任务注册表单例；延迟导入避免循环依赖。"""
+    global _list_removal_manager
+    if _list_removal_manager is None:
+        from .zone_removals.list_manager import ListRemovalManager
+
+        _list_removal_manager = ListRemovalManager()
+    return _list_removal_manager
+
+
+def reset_list_removal_manager() -> None:
+    """测试或重新配置时释放按清单移除线程池与任务。"""
+    global _list_removal_manager
+    if _list_removal_manager is not None:
+        try:
+            _list_removal_manager.shutdown()
+        except Exception:
+            pass
+        _list_removal_manager = None
 
 
 def get_zone_directory_manager() -> Any:

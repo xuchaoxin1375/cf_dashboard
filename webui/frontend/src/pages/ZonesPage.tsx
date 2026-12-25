@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Copy,
   Download,
+  FileText,
   Globe2,
   Loader2,
   Plus,
@@ -38,6 +39,7 @@ import type {
   Zone,
 } from "../types";
 import AddToProbesDialog from "../components/AddToProbesDialog";
+import ListRemovalDialog from "../components/ListRemovalDialog";
 import MovedRemovalDialog from "../components/MovedRemovalDialog";
 import RemoveZonesDialog from "../components/RemoveZonesDialog";
 import type { RemoveZoneTarget } from "../components/RemoveZonesDialog";
@@ -51,6 +53,7 @@ import {
 import { copyText } from "../shared/clipboard";
 import { downloadCsv } from "../shared/csv";
 import { timestamp } from "../shared/format";
+import { readStoredListRemovalId } from "../shared/listRemoval";
 import { readStoredMovedRemovalId } from "../shared/movedRemoval";
 import { zoneListStatusLabel } from "../shared/zoneStatus";
 import {
@@ -404,6 +407,9 @@ export default function ZonesPage({
   );
   const [movedDialogOpen, setMovedDialogOpen] = useState(() =>
     Boolean(readStoredMovedRemovalId()),
+  );
+  const [listDialogOpen, setListDialogOpen] = useState(() =>
+    Boolean(readStoredListRemovalId()),
   );
   const [probeDialogHosts, setProbeDialogHosts] = useState<string[] | null>(
     null,
@@ -1103,6 +1109,16 @@ export default function ZonesPage({
           <button
             type="button"
             className="button"
+            onClick={() => setListDialogOpen(true)}
+            data-list-removal-trigger
+            title="按域名清单匹配所选账号中的域名并确认移除"
+          >
+            <FileText size={15} aria-hidden="true" />
+            按清单移除
+          </button>
+          <button
+            type="button"
+            className="button"
             onClick={() => void exportZones()}
             disabled={!hasScopeReady || directoryInitialLoading}
             title={
@@ -1727,6 +1743,16 @@ export default function ZonesPage({
           account={account}
           accounts={accounts.map((item) => item.name)}
           onClose={() => setMovedDialogOpen(false)}
+          onZonesChanged={handleMovedZonesChanged}
+          onNotify={onNotify}
+        />
+      )}
+
+      {listDialogOpen && (
+        <ListRemovalDialog
+          account={account}
+          accounts={accounts.map((item) => item.name)}
+          onClose={() => setListDialogOpen(false)}
           onZonesChanged={handleMovedZonesChanged}
           onNotify={onNotify}
         />

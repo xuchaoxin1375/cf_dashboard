@@ -386,6 +386,105 @@ export type ApiMovedRemovalTarget = {
   zone_id: string;
 };
 
+export type ApiListRemovalScope = "account" | "all";
+export type ApiListRemovalStatus = ApiMovedRemovalStatus;
+export type ApiListRemovalItem = ApiMovedRemovalItem;
+export type ApiListRemovalEvent = ApiMovedRemovalEvent;
+export type ApiListRemovalAccountError = ApiMovedRemovalAccountError;
+export type ApiListRemovalParams = ApiMovedRemovalParams;
+export type ApiListRemovalUnmatchedReason =
+  | "unknown_account"
+  | "out_of_scope"
+  | "not_found"
+  | "account_unverified";
+
+export type ApiListRemovalAccountScan = {
+  account: string;
+  status: ApiMovedRemovalAccountScanStatus;
+  zones_total: number;
+  matched_total: number;
+  error: string;
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+};
+
+export type ApiListRemovalPreviewItem = {
+  account: string;
+  zone: string;
+};
+
+export type ApiListRemovalInvalidItem = {
+  line: number;
+  raw: string;
+  reason: string;
+};
+
+export type ApiListRemovalPreview = {
+  entries_total: number;
+  account_entries_total: number;
+  duplicate_total: number;
+  invalid_total: number;
+  invalid_items: ApiListRemovalInvalidItem[];
+  preview_items: ApiListRemovalPreviewItem[];
+};
+
+export type ApiListRemovalCreatePayload = {
+  scope: ApiListRemovalScope;
+  account?: string;
+  text: string;
+};
+
+export type ApiListRemovalUnmatchedEntry = {
+  account: string;
+  zone: string;
+  reason: ApiListRemovalUnmatchedReason;
+};
+
+export type ApiListRemovalSnapshot = {
+  task_id: string;
+  status: ApiListRemovalStatus;
+  scope: ApiListRemovalScope;
+  account: string;
+  params: ApiListRemovalParams;
+  accounts_total: number;
+  accounts_scanned: number;
+  current_account: string;
+  entries_total: number;
+  duplicate_total: number;
+  invalid_total: number;
+  unmatched_entries_total: number;
+  unmatched_entries: ApiListRemovalUnmatchedEntry[];
+  total: number;
+  processed: number;
+  available: number;
+  queued: number;
+  retrying: number;
+  in_flight: string[];
+  removed: number;
+  skipped: number;
+  failed: number;
+  cancelled: number;
+  retryable_failed: number;
+  can_confirm: boolean;
+  can_cancel: boolean;
+  can_retry: boolean;
+  items: ApiListRemovalItem[];
+  account_scans: ApiListRemovalAccountScan[];
+  account_errors: ApiListRemovalAccountError[];
+  events: ApiListRemovalEvent[];
+  error: string;
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+  run_seq: number;
+};
+
+export type ApiListRemovalTarget = {
+  account: string;
+  zone_id: string;
+};
+
 export type ApiRecord = {
   id: string;
   type: string;

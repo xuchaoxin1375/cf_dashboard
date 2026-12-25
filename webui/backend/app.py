@@ -31,6 +31,7 @@ from .routers import (
     uploads,
     zone_batches,
     zone_directory,
+    zone_list_removals,
     zone_removals,
     zones,
 )
@@ -113,6 +114,7 @@ def create_app(frontend: str = "") -> FastAPI:
     app.include_router(zone_batches.router)
     app.include_router(zone_directory.router)
     app.include_router(zone_removals.router)
+    app.include_router(zone_list_removals.router)
     app.include_router(site_probes.router)
     app.include_router(zones.router)
     app.include_router(records.router)

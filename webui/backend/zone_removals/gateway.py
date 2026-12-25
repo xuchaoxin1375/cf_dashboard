@@ -56,6 +56,15 @@ def create_removal_client(
     return ZoneRemovalClient(updater)
 
 
+def normalize_zone_name(text: str) -> str:
+    """从清单行提取规范化 zone 名；无法解析时返回空字符串。"""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    value = engine_adapter.main_domain_name(raw)
+    return str(value or "").strip().lower()
+
+
 def is_moved(zone: dict[str, Any]) -> bool:
     """zone 是否为待迁移状态。"""
     return str(zone.get("status") or "").strip().lower() == "moved"

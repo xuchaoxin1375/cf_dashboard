@@ -180,6 +180,7 @@
 
 .remove-zones-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   align-content: start;
 }
@@ -1282,6 +1283,81 @@
 
 .modal-action-spacer {
   flex: 1;
+}
+
+/* ---------- 按清单移除域名弹窗：复用待迁移移除的弹窗、并发与紧凑表格协议 ---------- */
+
+.list-removal-modal {
+  width: min(720px, 100%);
+}
+
+.list-removal-setup {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.list-removal-input {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.list-removal-input .field {
+  margin: 0;
+}
+
+.list-removal-input textarea {
+  min-height: 116px;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.list-removal-file-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.list-removal-file-button {
+  position: relative;
+  cursor: pointer;
+}
+
+.list-removal-file-button:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.list-removal-file-button input[type="file"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.list-removal-file-name {
+  min-width: 0;
+  max-width: 240px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list-removal-toolbar-spacer {
+  flex: 1;
+}
+
+.list-removal-unmatched .moved-removal-table-wrap {
+  max-height: min(24vh, 200px);
+  margin-top: 6px;
 }
 
 @media (max-width: 1023px) {

@@ -3,6 +3,7 @@ export * from "./accounts";
 export * from "./zoneDirectory";
 export * from "./zoneBatch";
 export * from "./movedRemoval";
+export * from "./listRemoval";
 export * from "./emailRouting";
 export * from "./records";
 export * from "./jobs";

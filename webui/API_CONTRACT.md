@@ -1,6 +1,6 @@
 ## WebUI 后端 API 契约
 
-本文件定义 WebUI 后端的通用接口约定，以及跨账号域名目录与同步、批量建域(zone batch)、待迁移域名跨账号移除任务与网站拨测的完整契约。既有接口的字段以当前实现、领域 Pydantic 模型与契约测试为准；所有 JSON 响应均在 FastAPI 路由上声明 `response_model`，完整结构可从 OpenAPI 查看。
+本文件定义 WebUI 后端的通用接口约定，以及跨账号域名目录与同步、批量建域(zone batch)、待迁移域名跨账号移除任务、按清单批量移除域名任务与网站拨测的完整契约。既有接口的字段以当前实现、领域 Pydantic 模型与契约测试为准；所有 JSON 响应均在 FastAPI 路由上声明 `response_model`，完整结构可从 OpenAPI 查看。
 
 ### 适用范围与原则
 
@@ -656,6 +656,127 @@ flowchart LR
 - **缓存失效**：账号内存在 `removed` 项时，在账号处理完成后失效该账号目录快照（内存与 SQLite）；前端在任务终态后刷新所有受影响账号的域名列表与目录缓存。
 - **审计**：任务进入删除阶段后的终态时，对每个有选中或重试目标的账号写一条 `audit_log`：`kind=batch_delete`、`account=目标账号`、`detail` 含 `moved_removals`、`task={task_id}`、`run={run_seq}` 及 `removed/skipped/failed/cancelled` 计数；审计失败不影响任务结果。
 - **内存与淘汰**：进程内同时最多执行 1 个待迁移移除任务，保留最近 20 个任务；超过上限时优先淘汰最早进入终态的任务，活跃与 `awaiting_confirm` 任务不淘汰。服务重启后任务返回 `404`。
+
+### 按清单批量移除域名任务
+
+按清单批量移除域名任务由域名管理页“按清单移除”入口创建：用户上传或粘贴域名清单并选择账号范围，任务 fresh 读取账号 zone 列表并按清单匹配域名（不限制 zone 状态），列出匹配结果与未匹配条目供用户勾选确认，确认后逐项复核并永久删除。清单内的域名是**删除目标**，与白名单限定操作范围的语义一致；清单支持可选 `account` 列。完整设计见 [ZONE_LIST_REMOVAL_DESIGN.md](ZONE_LIST_REMOVAL_DESIGN.md)。任务驻进程内存，重启或淘汰后返回 `404`。
+
+```mermaid
+flowchart LR
+    P["pending<br>排队"] --> S["scanning<br>按清单匹配"]
+    S --> A["awaiting_confirm<br>等待勾选确认"]
+    S --> D["done / partial / failed"]
+    A --> R["deleting<br>复核并删除"]
+    A --> X["cancelled<br>取消"]
+    R --> C["cancelling<br>取消中"]
+    C --> X
+    R --> T["done / partial / failed"]
+    T -->|"retry 可重试失败项"| R
+```
+
+- **活跃状态**：`pending`、`scanning`、`deleting`、`cancelling`；`awaiting_confirm` 停止自动轮询，确认后恢复；终态为 `done`、`partial`、`failed`、`cancelled`。
+- **终态判定**：未取消且无删除失败且无账号扫描失败为 `done`；存在删除失败或账号扫描失败且至少有 `removed` 或 `skipped` 项为 `partial`；其余失败场景为 `failed`；取消收敛为 `cancelled`。扫描未匹配到任何域名时：账号均读取成功为 `done`，存在读取失败账号为 `partial`，全部账号读取失败为 `failed`。
+
+#### 清单预览与解析
+
+`POST /api/v1/zones/list-removal-preview`
+
+请求体为原始清单文本字节（UTF-8 / UTF-8-SIG，上限 `2MB`），不使用 JSON 包装；解析规则与创建任务一致。响应 `200` 返回 `ListRemovalPreviewResponse`：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `entries_total` | integer | 规范化去重后的有效条目数 |
+| `account_entries_total` | integer | 其中带非空 `account` 限定的条目数 |
+| `duplicate_total` | integer | 去重丢弃的重复条目数 |
+| `invalid_total` | integer | 无法解析的无效行数 |
+| `invalid_items` | object[] | 无效明细前 200 条：`{line, raw, reason}`；`line` 从 1 开始，`reason` 为 `域名格式无效` 或 `缺少域名` |
+| `preview_items` | object[] | 有效条目预览前 200 条：`{account, zone}` |
+
+解析规则：纯文本每行一个域名、URL 或 Markdown 链接，空行与 `#` 开头注释忽略，沿用白名单规则提取 hostname 并去除 `www.`/`*.` 后转小写；首个非空 CSV 记录包含 `zone` 列（不区分大小写）时按 CSV 解析，`zone` 必填、`account` 可选、其余列忽略；按 `(account.lower(), zone)` 去重。`account` 为空表示对所选范围内所有账号生效。
+
+错误：
+
+| 状态码 | `detail` | 触发条件 |
+| --- | --- | --- |
+| `400` | `请提供域名清单` | 文本为空或仅空白 |
+| `400` | `清单内容过大（上限 2MB）` | UTF-8 字节数超过上限 |
+| `400` | `清单解码失败: ...` | 请求体不是有效 UTF-8 |
+| `400` | `清单 CSV 格式无效: ...` | CSV 解析失败 |
+| `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
+
+#### 创建任务
+
+`POST /api/v1/zones/list-removal-tasks`
+
+请求体为 JSON `ListRemovalTaskCreate`：
+
+| 字段 | 类型 | 必填 | 默认 | 说明 |
+| --- | --- | --- | --- | --- |
+| `scope` | enum | 否 | `all` | `account`（仅当前账号）或 `all`（全部已配置账号） |
+| `account` | string | `scope=account` 时是 | `""` | 目标账号名，去空白后匹配配置账号 |
+| `text` | string | 是 | — | 清单原文，服务端重新解析，不信任客户端解析结果 |
+
+服务端解析文本并把清单账号名按配置账号名忽略大小写归一为显示名；至少需要 1 条有效条目。响应 `200` 返回初始 `ListRemovalSnapshot`，任务标识形如 `zl-0001`。
+
+错误：
+
+| 状态码 | `detail` | 触发条件 |
+| --- | --- | --- |
+| `400` | `请提供域名清单` | `text` 为空或仅空白 |
+| `400` | `清单内容过大（上限 2MB）` | `text` 的 UTF-8 字节数超过上限 |
+| `400` | `清单中没有有效域名` | 解析后没有任何有效条目 |
+| `400` | `请选择目标账号` | `scope=account` 且 `account` 去空白后为空 |
+| `400` | `未知账号: {account}` | `scope=account` 的账号不在当前配置 |
+| `400` | `当前没有可用账号` | `scope=all` 且当前无可用账号 |
+| `502` | 账号配置或引擎初始化错误说明 | 读取账号配置失败或引擎无法加载 |
+| `422` | `请求参数格式错误：...` | 请求体结构或字段类型错误 |
+| `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
+
+#### 查询、确认、取消与重试
+
+- `GET /api/v1/zones/list-removal-tasks/{task_id}`：读取快照；不存在、已淘汰或服务重启返回 `404`，`detail` 为 `按清单移除任务不存在: {task_id}`。
+- `POST /api/v1/zones/list-removal-tasks/{task_id}/confirm`：请求体 `{targets: [{account, zone_id}]}`；重复目标去重，只接受本任务 `status=available` 的项；确认后未选 `available` 项转 `skipped`（`未选择，不删除`），选中项转 `queued`，任务进入 `deleting`。缺少目标或目标不在列表返回 `400`，非 `awaiting_confirm` 返回 `409`，任务不存在返回 `404`。
+- `POST /api/v1/zones/list-removal-tasks/{task_id}/cancel`：无请求体；`awaiting_confirm` 直接转 `cancelled` 且所有 `available` 项转 `cancelled`（`任务已取消，未执行`）；`pending`/`scanning`/`deleting` 转 `cancelling` 并传递停止信号，排队项转 `cancelled`；已成功删除项仍为 `removed` 且不回滚；`cancelling` 重复调用幂等，终态返回 `409`（`任务已结束，不能取消`）。
+- `POST /api/v1/zones/list-removal-tasks/{task_id}/retry`：无请求体；只把 `status=error` 且 `retryable=true` 的项重置为 `queued`，任务回到 `deleting`，`run_seq` 递增；重试前重新读取账号最新 zone 列表并再次复核；任务活跃或等待确认返回 `409`（`任务当前状态不能重试`），无可用失败项返回 `409`（`没有可重试的失败项`）。
+
+#### 快照字段
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `task_id` | string | 任务标识，例如 `zl-0001` |
+| `status` | enum | `pending` / `scanning` / `awaiting_confirm` / `deleting` / `cancelling` / `done` / `partial` / `failed` / `cancelled` |
+| `scope` | enum | `account` / `all` |
+| `account` | string | `scope=account` 时目标账号名，否则空字符串 |
+| `params` | object | 固定 `scan_workers=4`、`workers=4`、`interval=0.5`、`max_retries=5` |
+| `accounts_total` | integer | 纳入任务的账号数（单账号范围为 1） |
+| `accounts_scanned` | integer | 已到扫描终态的账号数 |
+| `current_account` | string | 删除阶段当前账号 |
+| `entries_total` | integer | 规范化去重后的有效清单条数 |
+| `duplicate_total` | integer | 去重丢弃的重复条数 |
+| `invalid_total` | integer | 无效行数 |
+| `unmatched_entries_total` | integer | 未匹配条目总数 |
+| `unmatched_entries` | object[] | 未匹配明细前 200 条：`{account, zone, reason}` |
+| `total` | integer | 匹配到的 zone 总数，等于 `len(items)` |
+| `processed` | integer | 已到终态的逐项数，等于 `removed + skipped + failed + cancelled` |
+| `available`、`queued`、`retrying`、`removed`、`skipped`、`failed`、`cancelled`、`retryable_failed` | integer | 与逐项状态一致的计数 |
+| `in_flight` | string[] | 正在请求或退避等待的 `account/zone` |
+| `can_confirm`、`can_cancel`、`can_retry` | boolean | 是否可确认、取消、重试 |
+| `items` | object[] | 逐项状态，字段与待迁移域名移除项一致（`index`、`account`、`zone`、`zone_id`、`zone_status`、`status`、`message`、`retryable`、`error_kind`、`attempts`、`retry_delay`、`retry_until`、`retry_kind`、`started_at`、`finished_at`、`elapsed_ms`） |
+| `account_scans` | object[] | 账号扫描：`{account, status, zones_total, matched_total, error, started_at, finished_at, elapsed_ms}` |
+| `account_errors` | object[] | 扫描失败账号 `{account, error}` |
+| `events` | object[] | 结构化事件 `{ts, level, account, zone, message}`，最多保留最近 400 条 |
+| `error`、`started_at`、`finished_at`、`elapsed_ms`、`run_seq` | 同待迁移域名移除 | 任务级错误、时间与轮次 |
+
+快照不变量：`total == len(items)`；`processed == removed + skipped + failed + cancelled`；`processed + queued + len(in_flight) + available == total`；`retryable_failed <= failed`；`retrying <= len(in_flight)`；`unmatched_entries_total >= len(unmatched_entries)` 且 `len(unmatched_entries) <= 200`；`accounts_scanned` 等于 `account_scans` 中 `status=done|error` 的数量；`total` 等于各账号 `matched_total` 之和（扫描完成且未取消时）。
+
+#### 执行语义
+
+- **扫描匹配**：按 `scope` 最多同时扫描 `4` 个账号，每个账号独立客户端与限速器，fresh 读取 `get_all_zones()` 绕过目录快照；遍历清单中 `account` 为空或等于该账号的有效条目，按规范化 `zone.name` 忽略大小写匹配（同一账号匹配多个同名 zone 时按各自 `zone_id` 分别成为条目）；每发现新 `(account, zone_id)` 追加到 `items` 并分配连续 `index`（界面序号为 `index + 1`），递增该账号 `matched_total`。所有状态均可匹配，条目记录扫描时的 `zone_status`。
+- **未匹配结算**：扫描结束后结算未匹配条目，`reason` 取值：`unknown_account`（清单账号不在当前配置）、`out_of_scope`（清单账号已配置但不在所选范围）、`not_found`（所选范围内未找到同名 zone 且相关账号读取成功）、`account_unverified`（相关账号读取失败无法确认）。`account` 为空条目只要任一适用账号匹配成功即不算未匹配；适用账号部分读取失败且未匹配成功记为 `account_unverified`。账号读取失败写入 `account_errors` 与 `account_scans[].status=error`，不阻塞其他账号。
+- **删除前复核**：删除阶段按账号串行、账号内最多 `4` 个并发；每个有选中目标的账号重新读取最新 zone 列表，按 `zone_id` 查找。读取失败时该账号所有 `queued` 项记为 `error`（`读取账号域名失败: ...`，按错误分类可重试性）；`zone_id` 不存在记为 `skipped`（`zone 已不在账号中，未执行删除`）；存在但规范化名称与条目不一致记为 `skipped`（`域名信息已变化，未执行删除`）；复核通过后调用 `delete_zone(zone_id)`，不限制 zone 状态。
+- **限速、失败分类与重试**：沿用固定并发、间隔、重试与 `[RETRY]` 日志到 `retrying` 字段映射；限流、服务端临时错误、网络错误标记 `retryable=true`，其余为 `manual` 不可重试；单项失败不中断整批，`retry` 只重试可重试失败项并在删除前再次复核。
+- **缓存与审计**：账号内存在 `removed` 项时在账号处理完成后失效该账号目录快照（内存与 SQLite）；任务进入删除阶段后的终态，对每个有选中或重试目标的账号写 `audit_log`，`kind=batch_delete`，`detail` 含 `list_removals`、`task={task_id}`、`run={run_seq}` 与 `removed/skipped/failed/cancelled` 计数；审计失败不影响任务结果。
+- **内存与淘汰**：进程内同时最多执行 1 个按清单移除任务，保留最近 20 个任务；超过上限时优先淘汰最早进入终态的任务，活跃与 `awaiting_confirm` 任务不淘汰；任务失效（`404`）后保留最后快照供核对，重新提交创建新任务并重新编号。
 
 ### 执行语义
 
