@@ -3,18 +3,11 @@ import {
   Gauge,
   History,
   Mail,
-  Search,
   Upload,
   Wand2,
 } from "lucide-react";
 
 export const ADVANCED_SECTIONS = [
-  {
-    key: "find",
-    label: "跨账号查找",
-    description: "扫描全部账号查找一个 zone；显示进度与部分结果，可取消。",
-    icon: Search,
-  },
   {
     key: "provision",
     label: "配置向导",

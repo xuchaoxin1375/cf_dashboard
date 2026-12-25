@@ -11,7 +11,7 @@
 - 按清单批量移除域名：域名管理页顶部“按清单移除”打开弹窗，粘贴或上传 `.txt`/`.csv` 域名清单（CSV 可带 `account` 列限定账号，2MB 内）并选择当前账号或全部账号范围；清单内域名为删除目标，解析预览有效/重复/无效行后后台任务最多 4 个账号并行 fresh 匹配任意状态 zone，展示并发槽位、账号匹配明细、实时匹配表、未匹配原因与进度日志；确认勾选后逐项复核 Zone ID 与名称再删除，支持取消、失败重试、更换清单/范围、刷新恢复与失效提示
 - 网站拨测与健康检查：独立站点清单（手动/粘贴/CSV 导入，域名管理页可“加入拨测”），按 DoH JSON 解析 A/AAAA、`robots.txt` 与首页检查；支持标准 GET、轻量 HEAD（默认）与极简模式，分别覆盖完整正文特征、省流量 URL 特征与跳过首页；支持疑似停止解析/解析异常/无法访问/探测失败等结论、停放特征提示、每轮最多 4 站点并发、手动与定时轮次、取消、历史与最新结果 CSV 导出；拨测设置内嵌独立拨测代理（可持久化、快捷填入本地端口、发现本机可用 HTTP 代理与保存前连通性测试），代理凭据脱敏回显并不进入结果/日志/审计/导出，支持 Linux 服务器部署与 systemd 守护
 - 批量操作任务、失败清单重跑、请求异常报告、任务进度与日志
-- 邮箱转发、跨账号查找、出口代理与速度档位
+- 邮箱转发、域名管理页跨账号查找（支持域名清单批量查找）、出口代理与速度档位
 - 服务端分页与前端本地筛选/排序，桌面与窄屏布局
 - 访问口令与可信局域网访问
 
@@ -121,6 +121,7 @@ uv run --locked playwright install chromium
 | [webui/API_CONTRACT.md](webui/API_CONTRACT.md) | 后端接口约定、错误模型与跨账号域名目录、批量建域/待迁移域名移除任务状态机、网站拨测接口 |
 | [webui/TASK_PROGRESS_DESIGN.md](webui/TASK_PROGRESS_DESIGN.md) | 批量任务进度展示设计标准、扫描条目有序编号、并发呈现与紧凑表格规范 |
 | [webui/CROSS_ACCOUNT_DESIGN.md](webui/CROSS_ACCOUNT_DESIGN.md) | 跨账号域名目录、快照缓存、同步并发策略与页内进度展示规范 |
+| [webui/CROSS_ACCOUNT_FIND_DESIGN.md](webui/CROSS_ACCOUNT_FIND_DESIGN.md) | 跨账号查找移入域名管理页与批量域名查找：清单解析、任务状态、取消/继续与弹窗交互设计 |
 | [webui/ZONE_LIST_REMOVAL_DESIGN.md](webui/ZONE_LIST_REMOVAL_DESIGN.md) | 按清单批量移除域名：清单解析、账号范围匹配、未匹配结算、任务状态与弹窗交互设计 |
 | [webui/SITE_PROBE_DESIGN.md](webui/SITE_PROBE_DESIGN.md) | 网站拨测站点清单、DoH/HTTP 判定模型、轮次调度、代理出口与存储设计 |
 | [webui/BACKEND.md](webui/BACKEND.md) | 后端模块职责、依赖方向、状态归属与扩展步骤 |

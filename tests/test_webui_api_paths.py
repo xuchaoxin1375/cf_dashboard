@@ -79,6 +79,11 @@ class FrontendApiPathTest(unittest.TestCase):
         self.assertIn("/api/v1/site-probes/proxy/test", self.front)
         self.assertIn("/api/v1/site-probes/proxy/discover", self.front)
         self.assertIn("/api/v1/settings/zone-directory", self.front)
+        self.assertIn("/api/v1/find/domains-preview", self.front)
+        self.assertIn("/api/v1/find/batch-scans", self.front)
+        self.assertIn("/api/v1/find/batch-scans/{}", self.front)
+        self.assertIn("/api/v1/find/batch-scans/{}/cancel", self.front)
+        self.assertIn("/api/v1/find/batch-scans/{}/continue", self.front)
         self.assertIn("/api/v1/zones/directory/refresh-tasks", self.front)
         self.assertIn(
             "/api/v1/zones/directory/refresh-tasks/{}", self.front
@@ -120,6 +125,17 @@ class BackendOpenApiContractTest(unittest.TestCase):
         self.assertIn("get", paths[base + "/{task_id}"])
         self.assertIn("post", paths[base + "/{task_id}/cancel"])
         self.assertIn("post", paths[base + "/{task_id}/retry"])
+
+    def test_find_batch_routes_published(self):
+        paths = self.spec["paths"]
+        self.assertIn(
+            "post", paths["/api/v1/find/domains-preview"]
+        )
+        base = "/api/v1/find/batch-scans"
+        self.assertIn("post", paths[base])
+        self.assertIn("get", paths[base + "/{scan_id}"])
+        self.assertIn("post", paths[base + "/{scan_id}/cancel"])
+        self.assertIn("post", paths[base + "/{scan_id}/continue"])
 
     def test_every_json_response_declares_a_schema(self):
         missing: list[str] = []

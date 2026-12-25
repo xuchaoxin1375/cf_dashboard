@@ -16,7 +16,7 @@
 | `webui/backend/app.py` | 创建 FastAPI 应用、注册路由、422 字符串化、领域异常与 `EngineError` 到 HTTP 的统一映射、SPA 静态回退与防路径穿越 | 业务逻辑、账号或引擎调用 |
 | `webui/backend/routers/` | HTTP 适配：鉴权依赖、查询参数与领域请求模型、状态码、`response_model`、模块特有异常到 HTTP 的映射；含 `settings.py`（`/api/v1/settings/zone-directory`） | 跨模块业务编排、直接构造引擎对象或导入 `cf_engine` |
 | `webui/backend/errors.py` | 领域异常类型：`InvalidInputError`(400)、`NotFoundError`(404)、`StateConflictError`(409)，基类携带面向用户的中文 `detail` | FastAPI/HTTP 类型或具体 HTTP 响应 |
-| `webui/backend/services/` | 可复用业务能力：账号、记录缓存/校验与模型、zone 目录门面与删除、任务提交编排、跨账号查找、邮箱转发、代理配置；错误以领域异常或 `EngineError` 表达 | 直接依赖 FastAPI 类型或 `HTTPException` |
+| `webui/backend/services/` | 可复用业务能力：账号、记录缓存/校验与模型、zone 目录门面与删除、任务提交编排、跨账号查找（单域名 `find.py`、批量清单解析/任务与 `FindBatchManager` `find_batch.py`）、邮箱转发、代理配置；错误以领域异常或 `EngineError` 表达 | 直接依赖 FastAPI 类型或 `HTTPException` |
 | `webui/backend/jobs/` | 任务领域包：`contracts` 请求/响应模型与参数校验、`models` 任务状态与 CSV、`context` 线程日志上下文、`manager` 线程池与历史落盘、`runner` 模式分发与 provision 执行 | 让路由直接访问任务私有锁或引擎对象 |
 | `webui/backend/zone_batches/` | 批量建域完整领域切片：`contracts` 请求/响应模型与校验、`gateway` 引擎网关、`task` 状态机、`runner` 执行器、`manager` 注册表与线程池 | 被前端状态或页面布局反向渗透 |
 | `webui/backend/zone_removals/` | 跨账号域名移除完整领域切片：`contracts`/`list_contracts` 请求/快照模型与校验、`gateway` 引擎网关（fresh zone 列表、规范化、删除与错误分类）、`task`/`list_task` 状态机（待迁移移除复用 MovedRemovalTask；按清单移除新增 ListRemovalTask 与清单匹配/未匹配结算）、`runner`/`list_runner` 执行器、`manager`/`list_manager` 注册表与线程池、`list_parse` 清单解析与账号归一 | 被前端状态或页面布局反向渗透 |
@@ -51,7 +51,7 @@
 | --- | --- | --- | --- |
 | 账号配置、口令 | `deps.py` 与 `auth_store.py` | 进程启动加载，口令可在页面修改并写哈希文件 | 重启后按启动参数/口令文件恢复 |
 | 代理列表、总开关与单项开关 | `deps.py` 内存配置与引擎 `ProxyPool` | 仅当前进程；进行中任务保留原代理池 | 重启恢复启动参数或直连 |
-| 批量任务、批量建域任务、待迁移移除任务、按清单移除任务、查找扫描 | `jobs.manager.JobManager`、`zone_batches.manager.ZoneBatchManager`、`zone_removals.manager.MovedRemovalManager`、`zone_removals.list_manager.ListRemovalManager`、`services.find.FindScanManager` | 内存保存；批量建域、待迁移移除、按清单移除与查找保留最近若干终态任务 | 重启或淘汰后失效，前端提示重新提交/查找/重新扫描 |
+| 批量任务、批量建域任务、待迁移移除任务、按清单移除任务、查找扫描（单域名/批量） | `jobs.manager.JobManager`、`zone_batches.manager.ZoneBatchManager`、`zone_removals.manager.MovedRemovalManager`、`zone_removals.list_manager.ListRemovalManager`、`services.find.FindScanManager`、`services.find_batch.FindBatchManager` | 内存保存；批量建域、待迁移移除、按清单移除与查找保留最近若干终态任务 | 重启或淘汰后失效，前端提示重新提交/查找/重新扫描 |
 | 网站拨测轮次、站点/设置/历史与定时调度 | `site_probes/manager.py`、`site_probes/scheduler.py`、`site_probes/store.py`、`db.py` | 单活动轮次与最近 20 个终态快照驻内存；站点、设置、终态轮次与逐站结果持久化 SQLite（历史保留 30 天）；定时线程随 FastAPI 应用生命周期启停 | 重启后活动轮次返回 `404` 并保留最后快照提示重新拨测；站点、设置、历史与下次定时从 SQLite 恢复；删除站点连带删除其历史 |
 | zone 目录快照、同步运行与刷新任务 | `zone_directory/store.py`、`zone_directory/manager.py`、`zone_directory/refresh_manager.py`；单账号门面 `services/zones.py` | 目录快照与自动拉取设置写穿 SQLite（`zone_directory_accounts`、`zone_directory_settings`），快照按账号长期保留（新鲜期动态取设置间隔，默认 60 分钟，读取时按配置对账，写操作精确移除或失效）；同步运行快照驻内存并保存最近一次完成运行；刷新任务单活动、最多 4 并发、保留最近 20 个终态任务，服务重启后目录与设置从 SQLite 恢复、同步状态回到 `idle`、刷新任务查询返回 `404` | 设置保存即生效；显式同步与重试、开启后懒加载自动同步、严格手动只读缓存与 `409`、所选刷新按 `zone_id` 精确更新并保留账号同步时间、单条删除精确移除、建域/待迁移移除/任务收敛失效、配置变化丢弃指纹不匹配快照 |
 | 记录列表缓存 | `services/records.py` | 内存 TTL 缓存 30 秒 | 写入、任务执行与邮箱转发后失效，显式刷新绕过 |
@@ -86,7 +86,7 @@
 | `tests/test_zone_list_removal_tasks.py` | 按清单移除域名契约：清单解析预览、CSV account 列、账号/范围匹配、未匹配四类原因、确认复核删除、取消/重试、审计/缓存与任务淘汰 |
 | `tests/test_site_probes.py` | 网站拨测契约：主机名/CSV 规范化、DoH 主备与判定矩阵、三种探测方式与 HEAD 回退、停放特征、独立拨测代理保存/测试/脱敏/本机发现与冻结快照、轮次互斥/取消/落库清理、存储失败、定时调度与 API 错误码 |
 | `tests/test_zones_api.py` | zone 列表、nameservers、催激活与单账号域名移除接口 |
-| `tests/test_records_api.py`、`tests/test_find_scan.py`、`tests/test_webui_email_routing.py`、`tests/test_webui_proxy.py` | 记录 CRUD/缓存与模型校验、跨账号查找、邮箱转发状态、代理配置 |
+| `tests/test_records_api.py`、`tests/test_find_scan.py`、`tests/test_find_batch_scan.py`、`tests/test_webui_email_routing.py`、`tests/test_webui_proxy.py` | 记录 CRUD/缓存与模型校验、跨账号查找（单域名与批量清单解析/任务/取消/继续/限流并发）、邮箱转发状态、代理配置 |
 | `tests/test_webui_auth.py`、`tests/test_db_migrate.py`、`tests/test_log_events.py` | 访问口令与持久化、SQLite 迁移、任务日志事件解析 |
 | `tests/test_webui_extra.py` | 增量端点回归、服务层领域异常类型、应用层 `400/404/409/502` 映射、日志监听 |
 | `tests/test_jobs_runner.py` | 任务执行器经适配层的 updater 构造、重跑过滤、失败汇总、provision 结果映射与后端模块不得直接导入 `cf_engine` 的守卫 |

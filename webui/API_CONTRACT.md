@@ -1,10 +1,10 @@
 ## WebUI 后端 API 契约
 
-本文件定义 WebUI 后端的通用接口约定，以及跨账号域名目录与同步、批量建域(zone batch)、待迁移域名跨账号移除任务、按清单批量移除域名任务与网站拨测的完整契约。既有接口的字段以当前实现、领域 Pydantic 模型与契约测试为准；所有 JSON 响应均在 FastAPI 路由上声明 `response_model`，完整结构可从 OpenAPI 查看。
+本文件定义 WebUI 后端的通用接口约定，以及跨账号查找扫描、跨账号域名目录与同步、批量建域(zone batch)、待迁移域名跨账号移除任务、按清单批量移除域名任务与网站拨测的完整契约。既有接口的字段以当前实现、领域 Pydantic 模型与契约测试为准；所有 JSON 响应均在 FastAPI 路由上声明 `response_model`，完整结构可从 OpenAPI 查看。
 
 ### 适用范围与原则
 
-- **契约先行**：新增或修改接口先更新本文档与契约测试，再改实现；请求与响应使用靠近领域的 Pydantic 模型，FastAPI 路由声明 `response_model`，让 OpenAPI 与本文档一致。领域模型放在 `services/records.py`、`services/proxy.py`、`services/find.py`、`services/email_routing.py`、`zone_directory/contracts.py`、`jobs/contracts.py`、`zone_batches/contracts.py`、`site_probes/contracts.py` 或对应路由模块中。
+- **契约先行**：新增或修改接口先更新本文档与契约测试，再改实现；请求与响应使用靠近领域的 Pydantic 模型，FastAPI 路由声明 `response_model`，让 OpenAPI 与本文档一致。领域模型放在 `services/records.py`、`services/proxy.py`、`services/find.py`、`services/find_batch.py`、`services/email_routing.py`、`zone_directory/contracts.py`、`jobs/contracts.py`、`zone_batches/contracts.py`、`site_probes/contracts.py` 或对应路由模块中。
 - **领域与适配边界**：引擎能力在 `cf_engine/` 包内按领域实现并导出；后端只经 `engine_adapter` 或领域网关访问，路由只做鉴权、校验与响应映射，不直接导入 `cf_engine`、拼装引擎对象或访问私有方法。
 - **统一接口前缀**：所有接口统一挂在 `/api/v1`。破坏性变更直接更新契约、契约测试与前端调用。
 - **变更同步**：行为变更先更新契约、契约测试与前端路径检查，再改实现。
@@ -791,6 +791,105 @@ flowchart LR
 - **结果顺序**：`items` 始终按初始输入顺序返回；并发完成顺序不影响 `index` 与排序。
 - **取消延迟**：正在等待 `Retry-After` 或限速器放行的请求会在可中断等待点尽快退出；正在进行的 HTTP 请求最多等待其请求超时。界面在 `cancelling` 阶段显示仍在进行的域名，不提前显示已取消。
 
+### 跨账号查找扫描接口
+
+跨账号查找由服务端后台扫描任务执行：按配置账号查询单个 zone 名（`get_zone_by_name`，不限制 `status=active`），只读，不修改目录快照，不读取 DNS 记录。扫描结果与事件驻进程内存，任务不存在、被淘汰或服务重启后返回 `404`（`detail` 为字符串）。原 `/api/v1/find/scans` 单域名扫描接口保持兼容；域名管理页 `/zones` 的“跨账号查找”弹窗使用批量扫描接口，设计见 [CROSS_ACCOUNT_FIND_DESIGN.md](CROSS_ACCOUNT_FIND_DESIGN.md)。
+
+#### 域名清单预览
+
+`POST /api/v1/find/domains-preview`
+
+- 请求体为原始清单文本（`Content-Type` 任意，UTF-8/UTF-8-SIG，按原始字节读取，上限 `2MB`）；不是 JSON。
+- 解析规则：首个非空 CSV 记录包含 `domain` 或 `zone` 表头列（忽略大小写）时按 CSV 取该列，否则逐行解析；空行与 `#` 开头行忽略。每项按现有查找规则提取 hostname（支持 URL、Markdown 链接、`www.` 与 `*.` 前缀去除），小写化并校验格式；按域名去重保留首次顺序（重复计入 `duplicate_total`）。无法解析的行计入 `invalid_total`，原因 `缺少域名` 或 `域名格式无效`，明细最多 `200` 条。有效且去重后的域名最多 `200` 个。
+- 响应 `200` 为 `FindDomainsPreviewResponse`：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `domains_total` | integer | 有效且去重后的域名数 |
+| `duplicate_total` | integer | 重复域名条数 |
+| `invalid_total` | integer | 无效行数 |
+| `invalid_items` | object[] | 最多前 `200` 条：`{line, raw, reason}`，`line` 从 `1` 起，`raw` 最多 `200` 字符加省略号 |
+| `preview_domains` | string[] | 有效域名预览，最多前 `200` 个 |
+
+- 错误：空清单 `400 请提供域名清单`；超过 `2MB` `400 清单内容过大（上限 2MB）`；超过 `200` 个有效域名 `400 域名数量超出上限（最多 200 个）`；编码或 CSV 错误 `400`。请求体不是合法 JSON 的接口错误沿用 `422` 字符串 `detail`。
+
+#### 批量扫描任务
+
+`POST /api/v1/find/batch-scans`
+
+请求模型 `FindBatchScanRequest`：
+
+| 字段 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `text` | string | 必填 | 原始域名清单文本（规则同上，`2MB` / 有效域名最多 `200` 个） |
+| `speed` | string | `"eco"` | 速度档位名，决定每批 `account_workers`、`request_interval` 与默认重试上限 |
+| `max_retries` | integer | `5` | 引擎每次请求最大重试次数，范围 `0–20` |
+| `stop_on_first` | boolean | `true` | 按域名命中一个账号后是否停止该域名剩余账号检查 |
+
+- 账号范围为创建时全部已配置账号；按账号串行查询并复用该账号的引擎客户端与限速器，全局并发不超过 `min(account_workers, 账号数)`。
+- 成功返回 `200` 与 `FindBatchSnapshot`，任务标识 `fb-0001` 递增（最多同时执行 2 个批任务，保留最近 20 个任务，超限时优先淘汰最早终态任务，活跃任务不淘汰）。
+- 错误：清单为空、无有效域名、超过上限、参数边界或未知速度档位返回 `400`；无可用账号返回 `400 当前没有可用账号`；账号配置加载或引擎初始化返回 `502`。
+
+`GET /api/v1/find/batch-scans/{scan_id}` 返回 `FindBatchSnapshot`；不存在、已淘汰或服务重启后 `404 扫描不存在: {scan_id}`。
+
+`POST /api/v1/find/batch-scans/{scan_id}/cancel` 无请求体：仅 `pending`/`running` 可取消，进入 `cancelling` 后停止派发新查询并在途查询可中断点返回，已完成域名结果保留、未完成域名记 `cancelled`；终态 `409 扫描已结束，不能取消`；`cancelling` 重复取消幂等返回快照。
+
+`POST /api/v1/find/batch-scans/{scan_id}/continue` 无请求体：仅终态且存在未检查账号时可用，重新打开有未检查账号的域名，仅补查未检查账号并复用已有结果；`stop_on_first` 置为 `false`。无未检查账号 `409 没有未检查的账号`；仍在运行等状态不允许 `409`；未找到可继续的账号配置 `409 未找到可继续的账号配置`；未知任务 `404`。
+
+#### 批量扫描快照
+
+`FindBatchSnapshot` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `scan_id` | string | 任务标识，例如 `fb-0001` |
+| `status` | enum | `pending` / `running` / `cancelling` / `done` / `partial` / `failed` / `cancelled` |
+| `stop_on_first` | boolean | 当前任务的命中即停设置；执行 `continue` 后为 `false` |
+| `stopped_early` | boolean | 是否至少一个域名因命中即停提前完成 |
+| `stop_reason` | string | `cancelled` / `first_hit` / 空字符串 |
+| `domains_total`、`domains_completed` | integer | 有效域名总数与已进入终态域名数 |
+| `accounts_total` | integer | 参与扫描的账号数 |
+| `total` | integer | 潜在检查项总数 `domains_total * accounts_total` |
+| `checked`、`unchecked` | integer | 已返回结果（命中/未找到/错误）的检查项数与未检查数 |
+| `hits`、`misses`、`failed` | integer | 命中账号数、未找到账号数与读取失败账号数 |
+| `duplicate_total`、`invalid_total` | integer | 创建时清单重复与无效行计数 |
+| `params` | object | `{speed, account_workers, request_interval, max_retries}` |
+| `domains` | object[] | 域名维度快照，始终按输入顺序，`index` 从 `0` 起 |
+| `events` | object[] | 最近最多 `400` 条结构化事件：`{ts, level, domain, account, message}` |
+| `in_flight` | object[] | 进行中的查询：`[{domain, account}]`，数量不超过 `params.account_workers` |
+| `can_cancel`、`can_continue` | boolean | 是否可取消、是否可继续查询剩余账号 |
+| `started_at`、`finished_at` | string | UTC ISO 时间或空字符串 |
+| `elapsed_ms` | integer | 任务用时毫秒 |
+| `complete` | boolean | `checked >= total`、无提前停止且终态为 `done`/`partial`/`failed` |
+
+`domains[]` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `index` | integer | 输入顺序索引（从 `0` 起） |
+| `domain` | string | 规范化后的域名 |
+| `status` | enum | `pending` / `running` / `done` / `partial` / `failed` / `cancelled` |
+| `stopped_early`、`stop_reason` | boolean / string | 该域名是否命中即停及原因 |
+| `total`、`checked`、`unchecked` | integer | 该域名账号总数、已检查数、未检查数 |
+| `hits`、`misses`、`failed` | integer | 命中、未找到与读取失败账号数 |
+| `results` | object[] | 命中行：`{account, zone, zone_id, status, elapsed_ms, nameservers}` |
+| `errors` | object[] | 失败行：`{account, error, elapsed_ms}` |
+| `missed_accounts`、`unchecked_accounts` | string[] | 未找到账号与未检查账号 |
+| `in_flight` | string[] | 当前进行中的账号名 |
+| `started_at`、`finished_at`、`elapsed_ms` | string / integer | 该域名当前轮时间信息 |
+| `complete` | boolean | 该域名检查完整、无提前停止且状态为 `done`/`partial`/`failed` |
+
+- 终态判定：全部检查项均为读取失败时任务为 `failed`；存在至少一个失败且未达到全部失败为 `partial`；其余非取消终态为 `done`。取消时未完成或未开始的域名记 `cancelled`，已完成域名保留状态与结果。
+- 不变量：域名级 `checked == hits + misses + failed`、`hits == len(results)`、`misses == len(missed_accounts)`、`failed == len(errors)`、`unchecked == total - checked`、`unchecked_accounts` 与未检查账号集合一致、`in_flight` 为未检查账号子集；任务级 `total == domains_total * accounts_total`、`checked`/`hits`/`misses`/`failed` 为各域名之和、`unchecked == total - checked`、`len(in_flight) <= params.account_workers`、`can_cancel == (status in {pending, running})`、`can_continue == (status in {done, partial, failed, cancelled} and unchecked > 0)`；`domains[].index` 连续从 `0` 开始。
+- `results[].nameservers` 仅来自命中 zone 的 `name_servers`，不访问 DNS 记录接口。
+
+#### 单域名扫描兼容接口
+
+以下既有接口继续保留且行为不变：
+
+- `POST /api/v1/find/scans`：请求 `{domain, speed, max_retries, stop_on_first}`，响应 `FindScanSnapshot`（单域名 `scan-0001` 递增）。
+- `GET /api/v1/find/scans/{scan_id}`、`POST .../cancel`、`POST .../continue`：查询、取消与继续单域名扫描。
+
 ### 跨账号域名目录与同步
 
 跨账号域名目录把全部已配置账号的 zone 汇总成统一视图，按账号把读取结果保存为目录快照，缓存于进程内存与 SQLite 表 `zone_directory_accounts`。自动拉取默认关闭（严格手动模式）：关闭时任何隐式读取都不访问 Cloudflare，已缓存快照即使过期也直接返回，缺失或配置指纹不匹配时返回 `409` 提示手动同步；开启后在进入域名管理页、打开域名选择器或读取账号域名且快照达到设置间隔时，才通过后台同步运行向 Cloudflare 读取。目录快照的新鲜度间隔由 `zone_directory_settings` 表保存的分钟数决定（默认 `60` 分钟，范围 `5–1440`）。同一时间最多一个活动同步运行，账号级并发上限为 `4`。缓存设计、并发策略与界面进度标准见 [CROSS_ACCOUNT_DESIGN.md](CROSS_ACCOUNT_DESIGN.md)，自动拉取设置与所选刷新设计见 [ZONE_DIRECTORY_REFRESH_DESIGN.md](ZONE_DIRECTORY_REFRESH_DESIGN.md)。
@@ -1391,3 +1490,4 @@ flowchart LR
 - 待迁移域名移除任务覆盖：无账号返回 `400`、账号配置读取失败返回 `502`、`scope=account` 只扫描指定账号及空账号/未知账号/非法范围校验、扫描只收集 `moved` 且绕过目录快照缓存、扫描中 `items` 实时追加与 `account_scans` 账号状态/`zones_total`/`moved_total` 实时更新、账号间扫描并发上限与并行完成顺序、扫描中事件日志包含开始/发现/完成/失败、账号扫描失败不阻塞其他账号、全部账号失败为 `failed`；确认目标空/非法/重复/状态冲突校验；删除前复核状态变化与 zone 不存在记 `skipped`、账号最新列表读取失败不删除；失败分类、可重试失败仅重试一次并再次复核、不可重试失败不被重试；扫描/等待确认/删除中取消与重复取消；缓存失效与 `batch_delete` 审计；任务保留淘汰与重启 `404`；快照不变量；前端路径检查与浏览器验收拦截接口覆盖范围选择（当前账号/全部账号）、扫描中并行槽位/账号扫描明细表/进度日志与实时发现列表、按账号勾选确认、删除进行中、跳过/部分失败重试、刷新恢复、更换范围与 390 无横滚。
 - 跨账号域名目录覆盖：无快照与 `needs_sync`、新鲜/过期判定、账号与条目排序、计数与 `revision`、配置对账与指纹变化丢弃快照、SQLite 持久化与重启恢复、写库失败不推翻内存成功；同步触发 `stale_only` 跳过新鲜账号且无候选不创建运行、手动强制刷新、未知账号与空账号 `400`、配置失败 `502`、活动运行幂等单飞、`idle` 快照形状；并发上限 4、稳定排队顺序、账号内串行分页、引擎重试日志映射、取消与重复取消、终态 `done`/`partial`/`failed`/`cancelled` 与全部快照不变量；失败保留旧快照、写入 `last_error`/`last_attempt_at`、按失败账号列表重试；单账号读取与目录同步共享单飞锁、删除精确移除、批量建域/待迁移移除/任务收敛失效、记录写入不影响目录；目录 CSV 列与 BOM、过滤、覆盖/缺失/过期响应头、无快照 `409`、文件名时间戳与单账号 CSV `zone_id` 列正确；目录自动拉取设置默认值/持久化/范围校验/动态 TTL/重启恢复、关闭自动拉取时严格手动（`stale_only=true` 不创建运行、缓存过期仍可读、无快照与指纹不匹配 `409`）；所选域名刷新任务请求校验、单活动任务与保留 20 终态、只更新目标条目并保留账号字段、`revision` 递增与 SQLite 写穿、写库失败 warning、404/快照缺失不可重试保留旧行、限流/服务端错误可重试且重试仅重置可重试失败项、取消保留已完成项、共享账号客户端与 4 并发上限、重启 `404`；前端路径检查与浏览器拦截验收覆盖设置工作台加载失败重试/分类树选中与计数/搜索匹配与无结果清除回焦/仅已修改筛选空态与清除/开关失败回滚与重试/失败项重试不覆盖另一项已保存值/数字校验与即时保存/恢复默认/离开重进无草稿/390 分类选择器且无页面横滚或拉长、严格手动不自动同步与选择器空态提示、所选刷新弹窗进度/取消/重试/刷新恢复/404 失效与 390 容器横滚、同步面板、缓存展示、增量刷新、分页选择、CSV 导出、跨账号选择器与跨账号删除并发槽位与失败重试。
 - 网站拨测覆盖：主机名/URL 规范化与拒绝非法输入、文本与 CSV 批量解析及 2000 条/2MB 上限、DoH 主备切换与 RCODE/A/AAAA/CNAME 解析、完整判定矩阵（NXDOMAIN/无记录/解析错误、robots.txt 任一 HTTP 响应可达与 HTTPS→HTTP 回退、首页超时与 5xx 不判失败、停放域名/关键词仅标疑似且不存正文）、三种探测方式（standard GET 正文检测、head 使用 HEAD 不读正文且 405/501 仍可达、HEAD 连接/TLS 错误同协议回退 GET、HEAD 超时不立即回退、minimal 跳过首页并写 `home_skipped` 原因、`probe_mode`/`method` 贯穿结果与历史）、直连与拨测代理出口（独立代理表保存与重启恢复、无可用代理拒绝保存设置/代理列表与启动、当前 `proxy` 模式拒绝清空全部启用项、代理错误归探测失败、冻结代理快照、响应/历史/审计不泄露代理地址与凭据、代理测试接口逐条成功/失败/超时/无效条目处理、本机代理发现只返回可用 HTTP 候选且不泄露控制口 secret/凭据/路径）、单活动轮次互斥与取消、终态一次性落库与 30 天清理、写库失败转 failed 不伪造历史、内存保留最近 20 个终态快照与重启后 `404`、连续非 ok 计数与首次异常时间、删除站点连带删除历史、定时调度（默认关闭、间隔 5–1440、无历史立即到期、活动轮次跳过顺延、无启用站点不创建空轮次、代理不可用时跳过而非直连）、设置/代理/历史持久化与旧库迁移、前端路径检查与浏览器拦截验收（空态/添加/批量导入/筛选排序/列宽与卡片/运行中取消/刷新恢复/轮次失效提示/历史含探测方式/设置探测方式与代理添加快捷填入/本机代理发现/启停/删除/连通测试/保存顺序/代理不可用提示/域名页加入拨测联动）。
+- 跨账号批量查找覆盖：清单解析（纯文本、URL、通配符、注释、CSV `domain`/`zone` 表头、重复与无效行原因、2MB 与 200 个有效域名上限、空清单）；预览与创建路由错误码（无有效域名、未知速度、字符串 `422`、无可用账号、404/409）；任务状态机与不变量（按域名汇总命中/未找到/失败/未检查、全部失败判定、命中即停、取消保留已完成域名、继续仅补查未检查账号、账号会话/限速器复用与全局并发上限、事件截断、最近 20 个任务淘汰）；前端路径检查与浏览器拦截验收（域名管理页入口与旧 `/advanced/find` 重定向、清单解析/预览/无效行、运行中并发槽位与汇总表、命中明细与详情弹窗、打开工作台入口、继续查询、取消与进行中禁止关闭、刷新恢复、404 失效与离线提示、390 弹窗与容器内横滚且页面不横滚）。

@@ -38,9 +38,11 @@ import {
 import type {
   ApiZoneDirectorySnapshot,
   DirectoryZone,
+  RuntimeSettings,
   Zone,
 } from "../types";
 import AddToProbesDialog from "../components/AddToProbesDialog";
+import FindDialog from "../components/FindDialog";
 import ListRemovalDialog from "../components/ListRemovalDialog";
 import MovedRemovalDialog from "../components/MovedRemovalDialog";
 import RemoveZonesDialog from "../components/RemoveZonesDialog";
@@ -56,6 +58,7 @@ import {
 import { copyText } from "../shared/clipboard";
 import { downloadCsv } from "../shared/csv";
 import { timestamp } from "../shared/format";
+import { readStoredFindBatchId } from "../shared/findScan";
 import { readStoredListRemovalId } from "../shared/listRemoval";
 import { readStoredMovedRemovalId } from "../shared/movedRemoval";
 import { zoneListStatusLabel } from "../shared/zoneStatus";
@@ -377,11 +380,13 @@ function ZonesLoadingSkeleton({ showAccount }: { showAccount: boolean }) {
 
 export default function ZonesPage({
   account,
+  runtime,
   onOpenZone,
   onAddZone,
   onNotify,
 }: {
   account: string;
+  runtime: RuntimeSettings;
   onOpenZone: (account: string, zone: string) => void;
   onAddZone: () => void;
   onNotify: (message: string) => void;
@@ -413,6 +418,9 @@ export default function ZonesPage({
   const [batchFailed, setBatchFailed] = useState<DirectoryZone[]>([]);
   const [removeTargets, setRemoveTargets] = useState<RemoveZoneTarget[] | null>(
     null,
+  );
+  const [findDialogOpen, setFindDialogOpen] = useState(() =>
+    Boolean(readStoredFindBatchId()),
   );
   const [movedDialogOpen, setMovedDialogOpen] = useState(() =>
     Boolean(readStoredMovedRemovalId()),
@@ -1149,6 +1157,16 @@ export default function ZonesPage({
           <button
             type="button"
             className="button"
+            onClick={() => setFindDialogOpen(true)}
+            data-find-trigger
+            title="按域名清单扫描全部账号并汇总命中"
+          >
+            <Search size={15} aria-hidden="true" />
+            跨账号查找
+          </button>
+          <button
+            type="button"
+            className="button"
             onClick={() => setMovedDialogOpen(true)}
             data-moved-removal-trigger
             title="扫描全部账号中待迁移的域名并确认移除"
@@ -1844,6 +1862,19 @@ export default function ZonesPage({
             清除
           </button>
         </div>
+      )}
+
+      {findDialogOpen && (
+        <FindDialog
+          accounts={accounts}
+          runtime={runtime}
+          onClose={() => setFindDialogOpen(false)}
+          onOpenWorkspace={(nextAccount, nextZone) => {
+            setFindDialogOpen(false);
+            onOpenZone(nextAccount, nextZone);
+          }}
+          onNotify={onNotify}
+        />
       )}
 
       {removeTargets && (

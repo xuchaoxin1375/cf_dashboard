@@ -11,7 +11,6 @@ import type {
   ApiMovedRemovalAccountError,
   ApiMovedRemovalAccountScan,
   ApiListRemovalAccountScan,
-  ApiMovedRemovalEvent,
   ApiMovedRemovalItem,
 } from "../types";
 import { movedRemovalItemKey } from "../shared/movedRemoval";
@@ -20,7 +19,14 @@ import { zoneListStatusLabel } from "../shared/zoneStatus";
 export type AccountScanLike =
   | ApiMovedRemovalAccountScan
   | ApiListRemovalAccountScan;
-type RemovalEventLike = ApiMovedRemovalEvent;
+type RemovalEventLike = {
+  ts: string;
+  level: string;
+  account: string;
+  zone?: string;
+  domain?: string;
+  message: string;
+};
 type ItemLike = ApiMovedRemovalItem;
 
 function EventIcon({ level }: { level: string }) {
@@ -49,6 +55,9 @@ export function EventRows({ events }: { events: RemovalEventLike[] }) {
             <EventIcon level={event.level} />
           </span>
           <time>{formatEventTime(event.ts)}</time>
+          {event.domain && (
+            <span className="step-chip">{event.domain}</span>
+          )}
           {event.account && (
             <span className="step-chip">{event.account}</span>
           )}

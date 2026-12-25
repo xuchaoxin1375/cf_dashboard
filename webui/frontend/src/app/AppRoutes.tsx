@@ -1,6 +1,6 @@
 import { lazy, Suspense } from "react";
 import { LoaderCircle } from "lucide-react";
-import { Route, Routes, useNavigate } from "react-router-dom";
+import { Route, Routes, Navigate, useNavigate } from "react-router-dom";
 import type { Dispatch, SetStateAction } from "react";
 import type {
   Account,
@@ -249,6 +249,7 @@ export default function AppRoutes({
             element={
               <ZonesPage
                 account={account}
+                runtime={runtime}
                 onOpenZone={openScope}
                 onAddZone={openAddZones}
                 onNotify={notify}
@@ -260,6 +261,7 @@ export default function AppRoutes({
             element={<SiteProbesPage onNotify={notify} />}
           />
           <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/advanced/find" element={<Navigate to="/zones" replace />} />
           <Route
             path="/advanced/:section?"
             element={

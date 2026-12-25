@@ -56,6 +56,7 @@ _proxy_pool: Any = None
 _proxy_config: ProxyConfig = ProxyConfig()
 _manager: Optional[JobManager] = None
 _find_manager: Any = None
+_find_batch_manager: Any = None
 _zone_batch_manager: Any = None
 _moved_removal_manager: Any = None
 _list_removal_manager: Any = None
@@ -214,12 +215,34 @@ def get_find_manager() -> Any:
 def reset_find_manager() -> None:
     """测试或重新配置时释放扫描线程池。"""
     global _find_manager
+    reset_find_batch_manager()
     if _find_manager is not None:
         try:
             _find_manager.shutdown()
         except Exception:
             pass
         _find_manager = None
+
+
+def get_find_batch_manager() -> Any:
+    """跨账号批量查找任务注册表单例；延迟导入避免与 services 循环依赖。"""
+    global _find_batch_manager
+    if _find_batch_manager is None:
+        from .services.find_batch import FindBatchManager
+
+        _find_batch_manager = FindBatchManager()
+    return _find_batch_manager
+
+
+def reset_find_batch_manager() -> None:
+    """测试或重新配置时释放批量查找线程池与任务。"""
+    global _find_batch_manager
+    if _find_batch_manager is not None:
+        try:
+            _find_batch_manager.shutdown()
+        except Exception:
+            pass
+        _find_batch_manager = None
 
 
 def get_zone_batch_manager() -> Any:

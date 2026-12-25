@@ -294,3 +294,166 @@ input[type="file"]::file-selector-button:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- cross-account batch find dialog ---------- */
+
+.modal.find-modal {
+  width: min(920px, 100%);
+}
+
+.find-body {
+  gap: 10px;
+}
+
+.find-setup {
+  gap: 10px;
+}
+
+.find-summary {
+  min-width: 0;
+}
+
+.find-summary .remove-zones-result {
+  margin: 0;
+}
+
+.find-summary-note,
+.find-runtime-hint {
+  margin: 0;
+}
+
+.moved-removal-table.find-summary-table {
+  min-width: 760px;
+}
+
+.find-summary-table .find-col-domain {
+  width: 170px;
+}
+
+.find-summary-table .find-col-status {
+  width: 132px;
+}
+
+.find-summary-table .find-col-count {
+  width: 62px;
+  text-align: right;
+}
+
+.find-summary-table .find-col-message {
+  width: 190px;
+}
+
+.find-count-cell {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.find-count-cell.is-danger {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.moved-removal-table.find-hit-table {
+  min-width: 720px;
+}
+
+.find-hit-table .find-col-domain {
+  width: 180px;
+}
+
+.find-hit-table .moved-removal-col-account {
+  width: 96px;
+}
+
+.find-hit-table .moved-removal-col-status {
+  width: 84px;
+}
+
+.find-hit-table .moved-removal-col-zoneid {
+  width: 170px;
+}
+
+.find-hit-table .find-col-elapsed {
+  width: 82px;
+  text-align: right;
+}
+
+.find-hit-table .find-col-action {
+  width: 118px;
+  text-align: right;
+}
+
+.find-elapsed-cell {
+  color: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.find-hit-table td.moved-removal-action {
+  text-align: right;
+}
+
+.find-hit-table .find-domain-link {
+  max-width: 100%;
+}
+
+.find-hit-table .find-domain-link span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.find-error-details.find-details {
+  margin: 0;
+}
+
+.find-unchecked-list {
+  display: grid;
+  gap: 6px;
+  max-height: 160px;
+  padding: 0 9px 9px;
+  overflow: auto;
+}
+
+.find-unchecked-row {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.find-unchecked-row strong {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.find-footer-hint {
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: normal;
+}
+
+.find-actions {
+  flex-wrap: wrap;
+}
+
+.scan-event {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 720px) {
+  .find-actions .button {
+    flex: 1 1 auto;
+  }
+
+  .find-footer-hint {
+    flex-basis: 100%;
+  }
+}

@@ -3,7 +3,6 @@ import { useEffect } from "react";
 import { Navigate, useParams } from "react-router-dom";
 import { ADVANCED_SECTIONS } from "../shared/advancedSections";
 import EmailRoutingPanel from "../components/EmailRoutingPanel";
-import FindPanel from "../components/FindPanel";
 import AttachmentPanel from "./advanced/AttachmentPanel";
 import HistoryPanel from "./advanced/HistoryPanel";
 import ProvisionPanel from "./advanced/ProvisionPanel";
@@ -67,14 +66,6 @@ export default function Advanced({
       )}
 
       <div className="advanced-section">
-        {active.key === "find" && (
-          <FindPanel
-            accounts={accounts}
-            runtime={runtime}
-            onOpenScope={onOpenScope}
-            onNotify={onNotify}
-          />
-        )}
         {active.key === "provision" && (
           <ProvisionPanel
             accounts={accounts}

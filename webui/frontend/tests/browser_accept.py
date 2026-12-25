@@ -15,6 +15,7 @@ import csv
 import io
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -341,9 +342,21 @@ def main() -> None:
 
     job_posts: list[dict] = []
     record_posts: list[dict] = []
-    find_scan_posts: list[dict] = []
-    find_continue_posts: list[int] = []
-    find_scan_polls = {"count": 0}
+    find_batch_posts: list[dict] = []
+    find_batch_preview_posts: list[str] = []
+    find_batch_continue_posts: list[int] = []
+    find_batch_cancel_posts: list[int] = []
+    find_batch_state = {
+        "scenario": "normal",
+        "next_scenario": "normal",
+        "polls": 0,
+        "domains": ["example.com"],
+        "duplicate_total": 0,
+        "invalid_total": 0,
+        "stop_on_first": True,
+        "continued": False,
+        "scan_id": "fb-9001",
+    }
     records_failures = {"remaining": 0}
     activation_requests: list[dict] = []
     activation_failures = {"remaining": 0}
@@ -379,73 +392,383 @@ def main() -> None:
     }
     proxy_seq = {"n": 0}
 
-    def find_scan_body(
-        status: str,
-        checked: int,
-        hits: int,
-        misses: int,
-        stopped_early: bool = False,
-    ) -> dict:
-        """固定扫描快照：先 running 再 done，覆盖进度、命中与提前停止。"""
-        missed = [f"t{n}" for n in range(2, 2 + misses)]
-        results = (
-            [
-                {
-                    "account": "t1",
-                    "zone": "example.com",
-                    "zone_id": "z1",
-                    "status": "active",
-                    "elapsed_ms": 1400,
-                    "nameservers": ["ns1.example.com", "ns2.example.com"],
-                }
-            ]
-            if hits
-            else []
+    def find_preview_body(text: str) -> dict:
+        domains: list[str] = []
+        seen: set[str] = set()
+        duplicate_total = 0
+        invalid_total = 0
+        invalid_items: list[dict] = []
+        source = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+        lines = source.split("\n")
+        first_idx = next(
+            (index for index, line in enumerate(lines) if line.strip()), None
         )
+        column = -1
+        if first_idx is not None:
+            header = [cell.strip().lower() for cell in lines[first_idx].split(",")]
+            if "domain" in header:
+                column = header.index("domain")
+            elif "zone" in header:
+                column = header.index("zone")
+        entries: list[tuple[int, str, str]] = []
+        if column >= 0 and first_idx is not None:
+            for offset, row in enumerate(
+                lines[first_idx + 1 :], start=first_idx + 2
+            ):
+                if not row.strip():
+                    continue
+                cells = row.split(",")
+                entries.append(
+                    (
+                        offset,
+                        row,
+                        cells[column] if column < len(cells) else "",
+                    )
+                )
+        else:
+            for line_no, raw_line in enumerate(lines, start=1):
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                entries.append((line_no, line, line))
+        for line_no, raw_line, raw_value in entries:
+            value = str(raw_value or "").strip()
+            md_link = re.search(r"\((https?://[^)]+)\)", value)
+            if md_link:
+                value = md_link.group(1)
+            value = value.strip("[]()<>\"'")
+            value = re.sub(
+                r"^[a-z][a-z0-9+.-]*://", "", value, flags=re.IGNORECASE
+            )
+            value = (
+                value.split("/")[0]
+                .split("?")[0]
+                .split("#")[0]
+                .lower()
+                .strip(".")
+            )
+            if value.startswith("www."):
+                value = value[4:]
+            if value.startswith("*."):
+                value = value[2:]
+            if not re.fullmatch(
+                r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+                r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?",
+                value,
+            ):
+                invalid_total += 1
+                if len(invalid_items) < 200:
+                    invalid_items.append(
+                        {
+                            "line": line_no,
+                            "raw": raw_line[:200],
+                            "reason": "缺少域名"
+                            if not str(raw_value or "").strip()
+                            else "域名格式无效",
+                        }
+                    )
+                continue
+            if value in seen:
+                duplicate_total += 1
+                continue
+            seen.add(value)
+            domains.append(value)
         return {
-            "scan_id": "scan-9001",
-            "domain": "example.com",
+            "domains_total": len(domains),
+            "duplicate_total": duplicate_total,
+            "invalid_total": invalid_total,
+            "invalid_items": invalid_items,
+            "preview_domains": domains[:200],
+            "_domains": domains[:200],
+        }
+
+    def find_hit_row(account: str, domain: str) -> dict:
+        return {
+            "account": account,
+            "zone": domain,
+            "zone_id": "z1" if domain == "example.com" else "z2",
+            "status": "active",
+            "elapsed_ms": 1400,
+            "nameservers": ["ns1.example.com", "ns2.example.com"],
+        }
+
+    def find_domain_snapshot(
+        index: int,
+        domain: str,
+        *,
+        status: str = "pending",
+        checked: int = 0,
+        hits: int = 0,
+        misses: int = 0,
+        failed: int = 0,
+        stopped_early: bool = False,
+        results: list | None = None,
+        errors: list | None = None,
+        missed_accounts: list | None = None,
+        unchecked_accounts: list | None = None,
+        in_flight: list | None = None,
+        accounts_total: int = 2,
+    ) -> dict:
+        result_rows = list(results or [])
+        error_rows = list(errors or [])
+        missed = list(missed_accounts or [])
+        if unchecked_accounts is None:
+            checked_names = (
+                {row["account"] for row in result_rows}
+                | set(missed)
+                | {row["account"] for row in error_rows}
+            )
+            unchecked_accounts = [
+                f"t{account_index}"
+                for account_index in range(1, accounts_total + 1)
+                if f"t{account_index}" not in checked_names
+            ]
+        return {
+            "index": index,
+            "domain": domain,
             "status": status,
-            "stop_on_first": True,
             "stopped_early": stopped_early,
-            "stop_reason": "first_hit" if stopped_early else "",
-            "total": 59,
+            "stop_reason": "first_hit"
+            if stopped_early
+            else ("cancelled" if status == "cancelled" else ""),
+            "total": accounts_total,
             "checked": checked,
-            "unchecked": max(0, 59 - checked),
+            "unchecked": max(0, accounts_total - checked),
             "hits": hits,
             "misses": misses,
-            "failed": 0,
-            "results": results,
-            "errors": [],
+            "failed": failed,
+            "results": result_rows,
+            "errors": error_rows,
             "missed_accounts": missed,
-            "unchecked_accounts": [
-                f"u{n}" for n in range(checked + 1, 60)
-            ],
-            "events": [
-                {
-                    "ts": "2026-11-16T10:00:00+00:00",
-                    "level": "info",
-                    "account": "",
-                    "message": "开始扫描 59 个账号",
-                },
-                {
-                    "ts": "2026-11-16T10:00:01+00:00",
-                    "level": "success",
-                    "account": "t1",
-                    "message": "找到 example.com（active）",
-                },
-            ],
-            "in_flight": ["t2", "t3"]
-            if status in {"running", "cancelling"}
-            else [],
+            "unchecked_accounts": list(unchecked_accounts),
+            "in_flight": list(in_flight or []),
+            "started_at": "2026-11-16T10:00:00+00:00"
+            if status != "pending"
+            else "",
+            "finished_at": "2026-11-16T10:00:02+00:00"
+            if status in {"done", "partial", "failed", "cancelled"}
+            else "",
+            "elapsed_ms": 2000 if status != "pending" else 0,
+            "complete": accounts_total > 0
+            and checked >= accounts_total
+            and not stopped_early
+            and status in {"done", "partial", "failed"},
+        }
+
+    def find_batch_body(
+        status: str,
+        *,
+        domains: list[str] | None = None,
+        domains_rows: list[dict] | None = None,
+    ) -> dict:
+        state = find_batch_state
+        domain_names = list(domains or state["domains"] or ["example.com"])
+        rows = (
+            list(domains_rows)
+            if domains_rows is not None
+            else [
+                find_domain_snapshot(index, domain)
+                for index, domain in enumerate(domain_names)
+            ]
+        )
+        accounts_total = 2
+        total = len(rows) * accounts_total
+        checked = sum(row["checked"] for row in rows)
+        hits = sum(row["hits"] for row in rows)
+        misses = sum(row["misses"] for row in rows)
+        failed = sum(row["failed"] for row in rows)
+        unchecked = max(0, total - checked)
+        stopped_early = any(row["stopped_early"] for row in rows)
+        in_flight = [
+            {"domain": row["domain"], "account": account}
+            for row in rows
+            for account in row["in_flight"]
+        ]
+        events = [
+            {
+                "ts": "2026-11-16T10:00:00+00:00",
+                "level": "info",
+                "account": "",
+                "domain": "",
+                "message": f"开始查找 {len(rows)} 个域名 × {accounts_total} 个账号（找到第一个就停止）",
+            },
+            {
+                "ts": "2026-11-16T10:00:01+00:00",
+                "level": "success",
+                "account": "t1",
+                "domain": domain_names[0],
+                "message": f"找到 {domain_names[0]}（active）",
+            },
+            {
+                "ts": "2026-11-16T10:00:02+00:00",
+                "level": "warning" if status == "cancelled" else "success",
+                "account": "",
+                "domain": "",
+                "message": "查找已取消"
+                if status == "cancelled"
+                else "查找结束：命中 1 个域名（1 个账号）",
+            },
+        ]
+        return {
+            "scan_id": state.get("scan_id", "fb-9001"),
+            "status": status,
+            "stop_on_first": bool(state.get("stop_on_first", True)),
+            "stopped_early": stopped_early,
+            "stop_reason": "cancelled"
+            if status == "cancelled"
+            else ("first_hit" if stopped_early else ""),
+            "domains_total": len(rows),
+            "domains_completed": sum(
+                1
+                for row in rows
+                if row["status"] in {"done", "partial", "failed", "cancelled"}
+            ),
+            "accounts_total": accounts_total,
+            "total": total,
+            "checked": checked,
+            "unchecked": unchecked,
+            "hits": hits,
+            "misses": misses,
+            "failed": failed,
+            "domains": rows,
+            "events": events,
+            "in_flight": in_flight,
+            "duplicate_total": state.get("duplicate_total", 0),
+            "invalid_total": state.get("invalid_total", 0),
+            "params": {
+                "speed": "eco",
+                "account_workers": 2,
+                "request_interval": 0.5,
+                "max_retries": 5,
+            },
+            "can_cancel": status in {"pending", "running"},
+            "can_continue": status in {"done", "partial", "failed", "cancelled"}
+            and unchecked > 0,
             "started_at": "2026-11-16T10:00:00+00:00",
             "finished_at": ""
-            if status in {"running", "cancelling"}
+            if status in {"pending", "running", "cancelling"}
             else "2026-11-16T10:00:02+00:00",
             "elapsed_ms": 2000,
-            "complete": status in {"done", "partial", "failed"}
-            and not stopped_early,
+            "complete": total > 0
+            and checked >= total
+            and not stopped_early
+            and status in {"done", "partial", "failed"},
         }
+
+    def find_running_snapshot() -> dict:
+        domains = list(find_batch_state["domains"])
+        rows: list[dict] = []
+        for index, domain in enumerate(domains):
+            if index == 0:
+                rows.append(
+                    find_domain_snapshot(
+                        index,
+                        domain,
+                        status="running",
+                        checked=0,
+                        in_flight=["t1"],
+                    )
+                )
+            else:
+                rows.append(
+                    find_domain_snapshot(index, domain, status="pending")
+                )
+        return find_batch_body("running", domains=domains, domains_rows=rows)
+
+    def find_final_snapshot() -> dict:
+        domains = list(find_batch_state["domains"])
+        rows: list[dict] = []
+        for index, domain in enumerate(domains):
+            if domain == "example.com":
+                rows.append(
+                    find_domain_snapshot(
+                        index,
+                        domain,
+                        status="done",
+                        checked=1,
+                        hits=1,
+                        missed_accounts=[],
+                        stopped_early=True,
+                        results=[find_hit_row("t1", domain)],
+                        unchecked_accounts=["t2"],
+                    )
+                )
+            else:
+                rows.append(
+                    find_domain_snapshot(
+                        index,
+                        domain,
+                        status="done",
+                        checked=2,
+                        misses=2,
+                        missed_accounts=["t1", "t2"],
+                        unchecked_accounts=[],
+                    )
+                )
+        return find_batch_body("done", domains=domains, domains_rows=rows)
+
+    def find_continued_snapshot() -> dict:
+        domains = list(find_batch_state["domains"])
+        rows: list[dict] = []
+        for index, domain in enumerate(domains):
+            if domain == "example.com":
+                rows.append(
+                    find_domain_snapshot(
+                        index,
+                        domain,
+                        status="done",
+                        checked=2,
+                        hits=1,
+                        misses=1,
+                        results=[find_hit_row("t1", domain)],
+                        missed_accounts=["t2"],
+                        unchecked_accounts=[],
+                    )
+                )
+            else:
+                rows.append(
+                    find_domain_snapshot(
+                        index,
+                        domain,
+                        status="done",
+                        checked=2,
+                        misses=2,
+                        missed_accounts=["t1", "t2"],
+                        unchecked_accounts=[],
+                    )
+                )
+        body = find_batch_body("done", domains=domains, domains_rows=rows)
+        body["stop_on_first"] = False
+        body["complete"] = True
+        return body
+
+    def find_cancelled_snapshot() -> dict:
+        domains = list(find_batch_state["domains"])
+        rows: list[dict] = []
+        for index, domain in enumerate(domains):
+            if index == 0:
+                rows.append(
+                    find_domain_snapshot(
+                        index,
+                        domain,
+                        status="cancelled",
+                        checked=1,
+                        misses=1,
+                        missed_accounts=["t1"],
+                        unchecked_accounts=["t2"],
+                    )
+                )
+            else:
+                rows.append(
+                    find_domain_snapshot(
+                        index,
+                        domain,
+                        status="cancelled",
+                        checked=0,
+                        unchecked_accounts=["t1", "t2"],
+                    )
+                )
+        return find_batch_body("cancelled", domains=domains, domains_rows=rows)
 
     zone_batch_state = {
         "seq": 0,
@@ -3701,60 +4024,93 @@ def main() -> None:
             body = {"items": HISTORY, "total": len(HISTORY), "limit": 50, "offset": 0}
         elif path.endswith("/api/v1/audit"):
             body = {"items": AUDIT, "total": len(AUDIT), "limit": 50, "offset": 0}
-        elif path.endswith("/api/v1/find/scans") and method == "POST":
-            find_scan_posts.append(json.loads(request.post_data or "{}"))
-            body = find_scan_body("running", checked=5, hits=0, misses=5)
-        elif path.endswith("/api/v1/find/scans/scan-9001"):
-            find_scan_polls["count"] += 1
-            if find_scan_polls["count"] == 1:
-                body = find_scan_body("running", checked=5, hits=0, misses=5)
-            else:
-                body = find_scan_body(
-                    "done",
-                    checked=6,
-                    hits=1,
-                    misses=5,
-                    stopped_early=True,
+        elif path.endswith("/api/v1/find/domains-preview") and method == "POST":
+            raw_text = request.post_data or ""
+            find_batch_preview_posts.append(raw_text)
+            preview = find_preview_body(raw_text)
+            if preview["domains_total"] > 200:
+                route.fulfill(
+                    status=400,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {"detail": "域名数量超出上限（最多 200 个）"}
+                    ),
                 )
-        elif path.endswith("/api/v1/find/scans/scan-9001/continue"):
-            find_continue_posts.append(1)
-            body = find_scan_body(
-                "done",
-                checked=59,
-                hits=1,
-                misses=58,
+                return
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(
+                    {
+                        key: value
+                        for key, value in preview.items()
+                        if not key.startswith("_")
+                    }
+                ),
             )
-        elif path.endswith("/api/v1/find/scans/scan-9001/cancel"):
-            body = find_scan_body("cancelled", checked=5, hits=0, misses=5)
-        elif path.endswith("/api/v1/find/scans/scan-expired"):
+            return
+        elif (
+            path.endswith("/api/v1/find/batch-scans") and method == "POST"
+        ):
+            payload = json.loads(request.post_data or "{}")
+            find_batch_posts.append(payload)
+            parsed = find_preview_body(str(payload.get("text") or ""))
+            scenario = find_batch_state.get("next_scenario", "normal")
+            find_batch_state.update(
+                {
+                    "scenario": scenario,
+                    "next_scenario": "normal",
+                    "polls": 0,
+                    "domains": parsed["_domains"] or ["example.com"],
+                    "duplicate_total": parsed["duplicate_total"],
+                    "invalid_total": parsed["invalid_total"],
+                    "stop_on_first": bool(payload.get("stop_on_first", True)),
+                    "continued": False,
+                    "scan_id": "fb-9001",
+                }
+            )
+            body = find_running_snapshot()
+        elif (
+            path.endswith("/api/v1/find/batch-scans/fb-9001")
+            and method == "GET"
+        ):
+            find_batch_state["polls"] += 1
+            scenario = find_batch_state["scenario"]
+            if scenario == "cancel":
+                body = find_running_snapshot()
+            elif scenario == "cancelled":
+                body = find_cancelled_snapshot()
+            elif find_batch_state.get("continued"):
+                body = find_continued_snapshot()
+            elif find_batch_state["polls"] == 1:
+                body = find_running_snapshot()
+            else:
+                body = find_final_snapshot()
+        elif (
+            path.endswith("/api/v1/find/batch-scans/fb-9001/continue")
+            and method == "POST"
+        ):
+            find_batch_continue_posts.append(1)
+            find_batch_state["continued"] = True
+            find_batch_state["polls"] = 0
+            body = find_continued_snapshot()
+        elif (
+            path.endswith("/api/v1/find/batch-scans/fb-9001/cancel")
+            and method == "POST"
+        ):
+            find_batch_cancel_posts.append(1)
+            find_batch_state["scenario"] = "cancelled"
+            body = find_cancelled_snapshot()
+        elif path.endswith("/api/v1/find/batch-scans/fb-expired"):
             route.fulfill(
                 status=404,
                 content_type="application/json",
-                body=json.dumps({"detail": "扫描不存在: scan-expired"}),
+                body=json.dumps({"detail": "扫描不存在: fb-expired"}),
             )
             return
-        elif path.endswith("/api/v1/find/scans/scan-offline"):
+        elif path.endswith("/api/v1/find/batch-scans/fb-offline"):
             route.abort()
             return
-        elif path.endswith("/api/v1/find"):
-            body = {
-                "domain": query.get("domain", [""])[0],
-                "found": 1,
-                "checked": 1,
-                "missed": 0,
-                "failed": 0,
-                "complete": True,
-                "results": [
-                    {
-                        "account": "t1",
-                        "zone": "example.com",
-                        "zone_id": "z1",
-                        "status": "active",
-                        "elapsed_ms": 1400,
-                    }
-                ],
-                "errors": [],
-            }
         elif path.endswith("/api/v1/whitelist-upload"):
             body = {
                 "path": "/tmp/w.txt",
@@ -4242,8 +4598,11 @@ def main() -> None:
                     f"悬停展开使导航图标位移: {rail_icon_y} -> {peek_icon_y}"
                 )
             page.screenshot(path=os.path.join(shots, "sidebar_peek_1440.png"))
-            page.get_by_role("link", name="跨账号查找", exact=True).click()
-            page.wait_for_selector("text=查找域名", timeout=10_000)
+            page.get_by_role("link", name="运行参数", exact=True).click()
+            page.wait_for_function(
+                "window.location.pathname === '/advanced/runtime'", timeout=10_000
+            )
+            page.wait_for_selector("text=速度档位", timeout=10_000)
             if page.locator(".sidebar").get_attribute("data-state") != "peek":
                 raise AssertionError("点击导航后不应立即收起，应在鼠标离开后再收起")
             page.get_by_role("link", name="DNS 记录", exact=True).click()
@@ -4259,8 +4618,11 @@ def main() -> None:
             page.wait_for_timeout(320)
             if page.locator(".app.rail").count() != 0:
                 raise AssertionError("页脚保持展开失败")
-            page.get_by_role("link", name="跨账号查找", exact=True).click()
-            page.wait_for_selector("text=查找域名", timeout=10_000)
+            page.get_by_role("link", name="运行参数", exact=True).click()
+            page.wait_for_function(
+                "window.location.pathname === '/advanced/runtime'", timeout=10_000
+            )
+            page.wait_for_selector("text=速度档位", timeout=10_000)
             if page.locator(".sidebar").get_attribute("data-state") != "pinned":
                 raise AssertionError("固定展开时点击导航不应收起侧栏")
             page.get_by_role("link", name="DNS 记录", exact=True).click()
@@ -4431,21 +4793,21 @@ def main() -> None:
             page.screenshot(path=os.path.join(shots, "add_record_1440.png"))
 
             page.screenshot(path=os.path.join(shots, "drawer_1440.png"))
-            page.get_by_role("link", name="跨账号查找", exact=True).click()
+            page.get_by_role("link", name="配置向导", exact=True).click()
             page.wait_for_function(
-                "window.location.pathname === '/advanced/find'", timeout=10_000
+                "window.location.pathname === '/advanced/provision'", timeout=10_000
             )
             page.wait_for_function(
-                "document.querySelector('.sidebar .nav-link[aria-current=\"page\"]')?.textContent?.includes('跨账号查找')",
+                "document.querySelector('.sidebar .nav-link[aria-current=\"page\"]')?.textContent?.includes('配置向导')",
                 timeout=10_000,
             )
             if (
-                page.get_by_role("link", name="跨账号查找", exact=True).get_attribute(
+                page.get_by_role("link", name="配置向导", exact=True).get_attribute(
                     "aria-current"
                 )
                 != "page"
             ):
-                raise AssertionError("侧栏高级工具默认项不是跨账号查找")
+                raise AssertionError("侧栏高级工具默认项不是配置向导")
             page.screenshot(path=os.path.join(shots, "advanced_1440.png"), full_page=True)
 
             page.get_by_role("link", name="历史与审计", exact=True).click()
@@ -4459,26 +4821,89 @@ def main() -> None:
                 path=os.path.join(shots, "advanced_history_1440.png"), full_page=True
             )
 
-            page.get_by_role("link", name="跨账号查找", exact=True).click()
-            page.get_by_placeholder("example.com").first.fill("example.com")
-            page.get_by_role("button", name="查找", exact=True).click()
-            page.wait_for_selector("text=命中 1 个账号", timeout=10_000)
-            page.wait_for_selector("text=提前停止", timeout=10_000)
-            if (
-                not find_scan_posts
-                or find_scan_posts[-1].get("stop_on_first") is not True
+            # 旧 /advanced/find 重定向到域名管理页；跨账号查找移入页头弹窗。
+            page.goto(base + "/advanced/find", wait_until="networkidle")
+            page.wait_for_function(
+                "window.location.pathname === '/zones'", timeout=10_000
+            )
+            page.wait_for_selector("[data-zones-page]", timeout=10_000)
+            if page.get_by_role("link", name="跨账号查找", exact=True).count() != 0:
+                raise AssertionError("高级工具仍保留旧跨账号查找入口")
+            page.locator("[data-find-trigger]").click()
+            page.wait_for_selector("[data-find-dialog]", timeout=10_000)
+            find_input = page.locator("[data-find-input]")
+            find_input.wait_for(timeout=10_000)
+            if not find_input.evaluate(
+                "el => document.activeElement === el"
             ):
-                raise AssertionError("跨账号查找默认未启用命中即停")
+                raise AssertionError("跨账号查找弹窗首焦不在域名清单输入框")
+            find_input.fill(
+                "example.com\nshop.example.net\nnot valid !!!\nexample.com"
+            )
+            page.locator("[data-find-parse]").click()
+            page.wait_for_selector("[data-find-preview]", timeout=10_000)
+            preview_text = page.locator("[data-find-preview]").inner_text()
+            for expected in ["有效 2 个域名", "忽略重复 1 条", "无效 1 条"]:
+                if expected not in preview_text:
+                    raise AssertionError(f"清单解析预览缺少内容: {expected}")
+            page.locator("[data-find-invalid] summary").click()
+            if "not valid !!!" not in page.locator("[data-find-invalid]").inner_text():
+                raise AssertionError("无效行明细未展示原始行")
+            page.screenshot(
+                path=os.path.join(shots, "find_batch_setup_1440.png"),
+                full_page=True,
+            )
 
-            # 命中结果单击打开详情弹窗：Zone 信息 + DNS 记录，不离开查找页。
+            find_batch_state["next_scenario"] = "normal"
+            page.locator("[data-find-start]").click()
+            page.wait_for_selector("[data-find-summary]", timeout=10_000)
+            page.wait_for_selector(
+                '[data-find-summary][data-find-status="running"]',
+                timeout=10_000,
+            )
+            if page.locator('[data-find-slot="active"]').count() < 1:
+                raise AssertionError("运行中未展示活跃并发槽位")
+            page.screenshot(
+                path=os.path.join(shots, "find_batch_running_1440.png"),
+                full_page=True,
+            )
+            page.wait_for_selector(
+                '[data-find-domain-state="done"][data-find-domain="example.com"]',
+                timeout=15_000,
+            )
+            if (
+                not find_batch_posts
+                or find_batch_posts[-1].get("stop_on_first") is not True
+                or "shop.example.net" not in find_batch_posts[-1].get("text", "")
+            ):
+                raise AssertionError("跨账号查找未提交域名清单或默认未启用命中即停")
+            if not find_batch_preview_posts:
+                raise AssertionError("清单解析未调用后端预览接口")
+            if page.locator("[data-find-summary]").get_attribute("data-find-status") != "done":
+                raise AssertionError("批量查找未收敛为完成态")
+            if "命中 1 个账号" not in page.locator("[data-find-stats]").inner_text():
+                raise AssertionError("批量查找统计缺少命中计数")
+            summary_rows = page.locator("[data-find-domain-table] tbody tr")
+            if summary_rows.count() != 2:
+                raise AssertionError("按域名汇总表行数异常")
+            if (
+                page.locator(
+                    '[data-find-domain="example.com"]'
+                ).get_attribute("data-find-domain-stopped")
+                != "1"
+            ):
+                raise AssertionError("命中即停域名未标记提前停止")
+            page.wait_for_selector('[data-find-outcome="done"]', timeout=10_000)
+
+            # 命中结果单击打开详情弹窗：Zone 信息 + DNS 记录，不离开域名管理页。
             find_rows = page.locator(
-                '[aria-label="跨账号查找结果"] tbody tr.find-result-row'
+                '[aria-label="跨账号查找命中结果"] tbody tr.find-result-row'
             )
             if find_rows.count() != 1:
                 raise AssertionError("跨账号查找命中结果行数量异常")
             if find_rows.first.locator(".table-action", has_text="打开工作台").count() != 1:
                 raise AssertionError("命中结果缺少原有“打开工作台”操作")
-            find_rows.first.locator("td").first.click()
+            find_rows.first.locator("td").nth(1).click()
             page.wait_for_selector("#find-detail-title", timeout=10_000)
             if page.locator("#find-detail-title").inner_text().strip() != "example.com":
                 raise AssertionError("详情弹窗标题不是命中域名")
@@ -4504,8 +4929,8 @@ def main() -> None:
             ]:
                 if expected not in detail_text:
                     raise AssertionError(f"详情弹窗缺少内容: {expected}")
-            if page.evaluate("window.location.pathname") != "/advanced/find":
-                raise AssertionError("打开详情弹窗不应离开查找页")
+            if page.evaluate("window.location.pathname") != "/zones":
+                raise AssertionError("打开详情弹窗不应离开域名管理页")
             page.screenshot(path=os.path.join(shots, "find_detail_1440.png"))
             page.keyboard.press("Escape")
             page.wait_for_selector("#find-detail-title", state="detached", timeout=5_000)
@@ -4522,24 +4947,59 @@ def main() -> None:
             ):
                 raise AssertionError("详情弹窗关闭后焦点未回到域名按钮")
 
-            page.locator("button", has_text="继续查询剩余").click()
-            page.wait_for_selector("text=已检查 59/59 个账号", timeout=10_000)
-            if not find_continue_posts:
+            continue_button = page.locator('[data-find-primary-action="continue"]')
+            if continue_button.count() != 1:
+                raise AssertionError("命中即停终态缺少“继续查询剩余”主操作")
+            continue_button.click()
+            page.wait_for_selector('[data-find-outcome="done"]', timeout=10_000)
+            page.wait_for_function(
+                "document.querySelector('[data-find-stats]')?.innerText?.includes('4/4')",
+                timeout=10_000,
+            )
+            if not find_batch_continue_posts:
                 raise AssertionError("继续查询未调用后端")
+            page.wait_for_selector(
+                '[data-find-domain="example.com"][data-find-domain-stopped="0"]',
+                timeout=10_000,
+            )
 
-            # 服务重启后旧扫描记录失效：自动清理并提示重新查找。
+            # 取消查找：活跃阶段禁止关闭，取消后保留已完成结果并可继续查询。
+            page.locator("[data-find-reset]").click()
+            page.wait_for_selector("[data-find-setup]", timeout=10_000)
+            find_batch_state["next_scenario"] = "cancel"
+            find_input = page.locator("[data-find-input]")
+            find_input.fill("example.com\nshop.example.net")
+            page.locator("[data-find-start]").click()
+            page.wait_for_selector("[data-find-summary]", timeout=10_000)
+            page.wait_for_selector('[data-find-cancel]', timeout=10_000)
+            if page.locator("[data-find-dialog] .icon-button").is_enabled():
+                raise AssertionError("查找进行中关闭按钮不应可用")
+            page.keyboard.press("Escape")
+            if "暂不能关闭弹窗" not in page.locator("[data-find-close-hint]").inner_text():
+                raise AssertionError("查找进行中按 Esc 未提示禁止关闭")
+            page.locator("[data-find-cancel]").click()
+            page.wait_for_selector('[data-find-outcome="cancelled"]', timeout=10_000)
+            if not find_batch_cancel_posts:
+                raise AssertionError("取消查找未调用后端")
+            page.locator(".find-actions button", has_text="关闭").click()
+            page.wait_for_selector("[data-find-dialog]", state="detached", timeout=5_000)
+            if page.evaluate("sessionStorage.getItem('cf-find-batch-scan')") is not None:
+                raise AssertionError("关闭弹窗后未清理查找任务标识")
+
+            # 服务重启后旧查找记录失效：自动清理并提示重新查找。
             expected_resource_errors["remaining"] = 1
             page.evaluate(
-                "sessionStorage.setItem('cf-find-scan', 'scan-expired')"
+                "sessionStorage.setItem('cf-find-batch-scan', 'fb-expired')"
             )
             page.reload(wait_until="networkidle")
-            page.wait_for_selector("text=上次扫描记录已失效", timeout=10_000)
-            if page.evaluate("sessionStorage.getItem('cf-find-scan')") is not None:
-                raise AssertionError("失效扫描 ID 未从 sessionStorage 清理")
-            if page.locator(".error-inline").count():
-                raise AssertionError("失效扫描仍显示红色错误")
-            if not page.get_by_placeholder("example.com").first.is_visible():
-                raise AssertionError("失效扫描后查找表单不可用")
+            page.wait_for_selector("[data-find-dialog]", timeout=10_000)
+            page.wait_for_selector("text=上次查找记录已失效", timeout=10_000)
+            if page.evaluate("sessionStorage.getItem('cf-find-batch-scan')") is not None:
+                raise AssertionError("失效查找 ID 未从 sessionStorage 清理")
+            if page.locator("[data-find-error]").count():
+                raise AssertionError("失效查找仍显示红色错误")
+            if not page.locator("[data-find-input]").is_visible():
+                raise AssertionError("失效查找后清单输入表单不可用")
             page.screenshot(
                 path=os.path.join(shots, "find_expired_1440.png"),
                 full_page=True,
@@ -4547,21 +5007,24 @@ def main() -> None:
             expected_resource_errors["remaining"] = 0
 
             # 后端离线：显示中文连接提示，而不是原始 Failed to fetch。
-            expected_resource_errors["remaining"] = 4
+            expected_resource_errors["remaining"] = 2
             page.evaluate(
-                "sessionStorage.setItem('cf-find-scan', 'scan-offline')"
+                "sessionStorage.setItem('cf-find-batch-scan', 'fb-offline')"
             )
             page.reload(wait_until="networkidle")
+            page.wait_for_selector("[data-find-dialog]", timeout=10_000)
             page.wait_for_selector("text=无法连接服务", timeout=10_000)
             if page.get_by_text("Failed to fetch").count():
                 raise AssertionError("仍显示原始 Failed to fetch")
-            if not page.get_by_placeholder("example.com").first.is_visible():
-                raise AssertionError("后端离线时查找表单不可用")
+            if not page.locator("[data-find-load-error]").is_visible():
+                raise AssertionError("离线时未显示查找状态读取失败块")
             page.screenshot(
                 path=os.path.join(shots, "find_offline_1440.png"),
                 full_page=True,
             )
             expected_resource_errors["remaining"] = 0
+            page.locator("[data-find-dialog] .icon-button").click()
+            page.wait_for_selector("[data-find-dialog]", state="detached", timeout=5_000)
             pick_account(page)
             pick_zone(page)
 
@@ -6814,26 +7277,55 @@ def main() -> None:
 
             mobile.goto(base + "/advanced", wait_until="networkidle")
             mobile.wait_for_function(
-                "window.location.pathname === '/advanced/find'", timeout=10_000
+                "window.location.pathname === '/advanced/provision'", timeout=10_000
             )
-            mobile.wait_for_selector("text=查找域名", timeout=10_000)
-            active_nav = (
-                mobile.locator('.sidebar .nav-link[aria-current="page"]').text_content()
-                or ""
+            mobile.wait_for_function(
+                "document.querySelector('.sidebar .nav-link[aria-current=\"page\"]')?.textContent?.includes('配置向导')",
+                timeout=10_000,
             )
-            if "跨账号查找" not in active_nav:
-                raise AssertionError("390 侧栏高级工具默认项不是跨账号查找")
             mobile_overflow = mobile.evaluate(
                 "document.documentElement.scrollWidth - window.innerWidth"
             )
             if mobile_overflow > 1:
                 raise AssertionError(f"390 高级页横滚 {mobile_overflow}px")
 
-            # 390 查找命中详情弹窗：宽度贴合视口，表格只在自身容器内横滚。
-            mobile.get_by_placeholder("example.com").first.fill("example.com")
-            mobile.get_by_role("button", name="查找", exact=True).click()
-            mobile.wait_for_selector(".find-result-row", timeout=10_000)
-            mobile.locator(".find-result-row td").first.click()
+            # 390 域名管理页跨账号查找弹窗与命中详情：宽度贴合视口，表格只在自身容器内横滚。
+            mobile.goto(f"{base}/zones", wait_until="networkidle")
+            mobile.wait_for_selector("[data-zones-page]", timeout=10_000)
+            mobile.locator("[data-find-trigger]").click()
+            mobile.wait_for_selector("[data-find-dialog]", timeout=10_000)
+            find_modal_box = mobile.locator(".find-modal").bounding_box()
+            if (
+                not find_modal_box
+                or find_modal_box["x"] < 0
+                or find_modal_box["x"] + find_modal_box["width"] > 391
+            ):
+                raise AssertionError(f"390 查找弹窗超出视口: {find_modal_box}")
+            if (
+                mobile.evaluate(
+                    "document.documentElement.scrollWidth - window.innerWidth"
+                )
+                > 1
+            ):
+                raise AssertionError("390 查找弹窗出现页面横滚")
+            mobile.locator("[data-find-input]").fill("example.com")
+            find_batch_state["next_scenario"] = "normal"
+            mobile.locator("[data-find-start]").click()
+            mobile.wait_for_selector(".find-result-row", timeout=15_000)
+            if (
+                mobile.locator(".find-modal .modal-body").evaluate(
+                    "el => el.scrollWidth - el.clientWidth"
+                )
+                > 1
+            ):
+                raise AssertionError("390 查找弹窗正文出现横向溢出")
+            mobile_overflow = mobile.evaluate(
+                "document.documentElement.scrollWidth - window.innerWidth"
+            )
+            if mobile_overflow > 1:
+                raise AssertionError(f"390 查找弹窗横滚 {mobile_overflow}px")
+            mobile.screenshot(path=os.path.join(shots, "find_batch_390.png"))
+            mobile.locator(".find-result-row td").nth(1).click()
             mobile.wait_for_selector("#find-detail-title", timeout=10_000)
             mobile.wait_for_selector(".domain-records-table tbody tr", timeout=10_000)
             detail_box = mobile.locator(".domain-detail-modal").bounding_box()
@@ -6857,6 +7349,10 @@ def main() -> None:
             mobile.keyboard.press("Escape")
             mobile.wait_for_selector(
                 "#find-detail-title", state="detached", timeout=5_000
+            )
+            mobile.locator("[data-find-dialog] .icon-button").click()
+            mobile.wait_for_selector(
+                "[data-find-dialog]", state="detached", timeout=5_000
             )
 
             mobile.get_by_role("button", name="打开导航", exact=True).click()
@@ -7453,13 +7949,16 @@ def main() -> None:
             )
             detail_page.route("**/api/v1/**", api)
             try:
-                detail_page.goto(base + "/advanced/find", wait_until="networkidle")
-                detail_page.wait_for_selector("text=查找域名", timeout=10_000)
-                detail_page.get_by_placeholder("example.com").first.fill("example.com")
-                detail_page.get_by_role("button", name="查找", exact=True).click()
-                detail_page.wait_for_selector(".find-result-row", timeout=10_000)
+                detail_page.goto(base + "/zones", wait_until="networkidle")
+                detail_page.wait_for_selector("[data-zones-page]", timeout=10_000)
+                detail_page.locator("[data-find-trigger]").click()
+                detail_page.wait_for_selector("[data-find-dialog]", timeout=10_000)
+                detail_page.locator("[data-find-input]").fill("example.com")
+                find_batch_state["next_scenario"] = "normal"
+                detail_page.locator("[data-find-start]").click()
+                detail_page.wait_for_selector(".find-result-row", timeout=15_000)
                 hold_paths.add("/api/v1/records")
-                detail_page.locator(".find-result-row td").first.click()
+                detail_page.locator(".find-result-row td").nth(1).click()
                 detail_page.wait_for_selector("#find-detail-title", timeout=10_000)
                 detail_page.wait_for_selector(".domain-record-loading", timeout=10_000)
                 if "正在读取记录…" not in detail_page.locator(
@@ -7501,13 +8000,16 @@ def main() -> None:
             )
             error_page.route("**/api/v1/**", api)
             try:
-                error_page.goto(base + "/advanced/find", wait_until="networkidle")
-                error_page.wait_for_selector("text=查找域名", timeout=10_000)
-                error_page.get_by_placeholder("example.com").first.fill("example.com")
-                error_page.get_by_role("button", name="查找", exact=True).click()
-                error_page.wait_for_selector(".find-result-row", timeout=10_000)
+                error_page.goto(base + "/zones", wait_until="networkidle")
+                error_page.wait_for_selector("[data-zones-page]", timeout=10_000)
+                error_page.locator("[data-find-trigger]").click()
+                error_page.wait_for_selector("[data-find-dialog]", timeout=10_000)
+                error_page.locator("[data-find-input]").fill("example.com")
+                find_batch_state["next_scenario"] = "normal"
+                error_page.locator("[data-find-start]").click()
+                error_page.wait_for_selector(".find-result-row", timeout=15_000)
                 records_failures["remaining"] = 2
-                error_page.locator(".find-result-row td").first.click()
+                error_page.locator(".find-result-row td").nth(1).click()
                 error_page.wait_for_selector("text=DNS 记录读取失败", timeout=10_000)
                 if "模拟读取失败" not in error_page.locator(
                     ".domain-detail-modal"

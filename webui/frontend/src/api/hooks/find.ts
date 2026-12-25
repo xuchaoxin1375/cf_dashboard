@@ -1,23 +1,46 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
-import type { ApiFindScan, ApiFindScanRequest } from "../../types";
-import { apiGet, apiPost } from "../client";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type {
+  ApiFindBatchRequest,
+  ApiFindBatchSnapshot,
+  ApiFindDomainsPreview,
+} from "../../types";
+import { apiGet, apiPost, apiPostText } from "../client";
 
-export function useStartFindScan() {
+const BATCH_QUERY_KEY = "find-batch-scan" as const;
+
+export function usePreviewFindDomains() {
   return useMutation({
-    mutationFn: async (payload: ApiFindScanRequest): Promise<ApiFindScan> =>
-      apiPost<ApiFindScan>("/api/v1/find/scans", payload, {
-        timeoutMs: 30_000,
-      }),
+    mutationFn: async (text: string): Promise<ApiFindDomainsPreview> =>
+      apiPostText<ApiFindDomainsPreview>(
+        "/api/v1/find/domains-preview",
+        text,
+        { timeoutMs: 30_000 },
+      ),
   });
 }
 
-export function useFindScan(scanId: string | null) {
+export function useStartFindBatch() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (
+      payload: ApiFindBatchRequest,
+    ): Promise<ApiFindBatchSnapshot> =>
+      apiPost<ApiFindBatchSnapshot>("/api/v1/find/batch-scans", payload, {
+        timeoutMs: 30_000,
+      }),
+    onSuccess: (data) => {
+      queryClient.setQueryData([BATCH_QUERY_KEY, data.scan_id], data);
+    },
+  });
+}
+
+export function useFindBatchScan(scanId: string | null) {
   return useQuery({
-    queryKey: ["find-scan", scanId] as const,
-    queryFn: async ({ signal }): Promise<ApiFindScan | null> => {
+    queryKey: [BATCH_QUERY_KEY, scanId] as const,
+    queryFn: async ({ signal }): Promise<ApiFindBatchSnapshot | null> => {
       if (!scanId) return null;
-      return apiGet<ApiFindScan>(
-        `/api/v1/find/scans/${encodeURIComponent(scanId)}`,
+      return apiGet<ApiFindBatchSnapshot>(
+        `/api/v1/find/batch-scans/${encodeURIComponent(scanId)}`,
         { signal },
       );
     },
@@ -35,20 +58,30 @@ export function useFindScan(scanId: string | null) {
   });
 }
 
-export function useCancelFindScan() {
+function useFindBatchAction(
+  action: (scanId: string) => Promise<ApiFindBatchSnapshot>,
+) {
+  const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (scanId: string): Promise<ApiFindScan> =>
-      apiPost<ApiFindScan>(
-        `/api/v1/find/scans/${encodeURIComponent(scanId)}/cancel`,
-      ),
+    mutationFn: action,
+    onSuccess: (data) => {
+      queryClient.setQueryData([BATCH_QUERY_KEY, data.scan_id], data);
+    },
   });
 }
 
-export function useContinueFindScan() {
-  return useMutation({
-    mutationFn: async (scanId: string): Promise<ApiFindScan> =>
-      apiPost<ApiFindScan>(
-        `/api/v1/find/scans/${encodeURIComponent(scanId)}/continue`,
-      ),
-  });
+export function useCancelFindBatch() {
+  return useFindBatchAction((scanId) =>
+    apiPost<ApiFindBatchSnapshot>(
+      `/api/v1/find/batch-scans/${encodeURIComponent(scanId)}/cancel`,
+    ),
+  );
+}
+
+export function useContinueFindBatch() {
+  return useFindBatchAction((scanId) =>
+    apiPost<ApiFindBatchSnapshot>(
+      `/api/v1/find/batch-scans/${encodeURIComponent(scanId)}/continue`,
+    ),
+  );
 }

@@ -756,10 +756,11 @@ export type ApiFindEvent = {
   ts: string;
   level: "info" | "success" | "warning" | "error" | string;
   account: string;
+  domain?: string;
   message: string;
 };
 
-export type ApiFindScanStatus =
+export type ApiFindBatchStatus =
   | "pending"
   | "running"
   | "cancelling"
@@ -768,11 +769,22 @@ export type ApiFindScanStatus =
   | "failed"
   | "cancelled";
 
-export type ApiFindScan = {
-  scan_id: string;
+export type ApiFindBatchParams = {
+  speed: string;
+  account_workers: number;
+  request_interval: number;
+  max_retries: number;
+};
+
+export type ApiFindBatchInFlight = {
   domain: string;
-  status: ApiFindScanStatus;
-  stop_on_first: boolean;
+  account: string;
+};
+
+export type ApiFindBatchDomain = {
+  index: number;
+  domain: string;
+  status: "pending" | "running" | "done" | "partial" | "failed" | "cancelled";
   stopped_early: boolean;
   stop_reason: string;
   total: number;
@@ -785,7 +797,6 @@ export type ApiFindScan = {
   errors: ApiFindError[];
   missed_accounts: string[];
   unchecked_accounts: string[];
-  events: ApiFindEvent[];
   in_flight: string[];
   started_at: string;
   finished_at: string;
@@ -793,11 +804,54 @@ export type ApiFindScan = {
   complete: boolean;
 };
 
-export type ApiFindScanRequest = {
-  domain: string;
+export type ApiFindBatchSnapshot = {
+  scan_id: string;
+  status: ApiFindBatchStatus;
+  stop_on_first: boolean;
+  stopped_early: boolean;
+  stop_reason: string;
+  domains_total: number;
+  domains_completed: number;
+  accounts_total: number;
+  total: number;
+  checked: number;
+  unchecked: number;
+  hits: number;
+  misses: number;
+  failed: number;
+  domains: ApiFindBatchDomain[];
+  events: ApiFindEvent[];
+  in_flight: ApiFindBatchInFlight[];
+  duplicate_total: number;
+  invalid_total: number;
+  params: ApiFindBatchParams;
+  can_cancel: boolean;
+  can_continue: boolean;
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+  complete: boolean;
+};
+
+export type ApiFindBatchRequest = {
+  text: string;
   speed: string;
   max_retries: number;
   stop_on_first: boolean;
+};
+
+export type ApiFindDomainsInvalidItem = {
+  line: number;
+  raw: string;
+  reason: string;
+};
+
+export type ApiFindDomainsPreview = {
+  domains_total: number;
+  duplicate_total: number;
+  invalid_total: number;
+  invalid_items: ApiFindDomainsInvalidItem[];
+  preview_domains: string[];
 };
 
 export type ApiWhitelistUpload = {
