@@ -40,12 +40,14 @@ export function DisplayPanel<
   columns,
   optionalColumns,
   anchorRef,
+  elevated = false,
   onClose,
 }: {
   prefs: TablePrefsController<C, O>;
   columns: readonly C[];
   optionalColumns: readonly O[];
   anchorRef?: RefObject<HTMLButtonElement | null>;
+  elevated?: boolean;
   onClose: () => void;
 }) {
   const widths = prefs.prefs.widths as Record<string, number>;
@@ -223,6 +225,7 @@ export function DisplayPanel<
       anchorRef={anchorRef}
       fallbackAnchorRef={previousFocusRef}
       maxWidth={360}
+      elevated={elevated}
       onDismiss={handleDismiss}
     >
       <span className="sr-only" role="status" aria-live="polite">

@@ -24,7 +24,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ZONE_DIRECTORY_KEY,
@@ -106,6 +106,11 @@ import {
   isAllAccounts,
   zoneSelectionKey,
 } from "../shared/zoneDirectory";
+import {
+  zoneDetailPath,
+  type ZoneDetailRouteState,
+  type ZonesViewState,
+} from "../shared/zoneDetail";
 
 const ZONE_EXIT_MS = 220;
 const ZONES_SELECTION_STORAGE_KEY = "cf-zones-selected";
@@ -117,6 +122,20 @@ const ZONES_COLS_STORAGE_KEY = "cf-zones-cols";
 const ZONES_DIRECTORY_COLS_STORAGE_KEY = "cf-zones-directory-cols";
 const ACTIVATION_CONCURRENCY = 4;
 const MAX_ONLINE_EXPORT_SELECTED = 1000;
+
+function readZonesViewState(value: unknown): Partial<ZonesViewState> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return value as Partial<ZonesViewState>;
+}
+
+function isConditionState(value: unknown): value is ZoneConditionState {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as { conditions?: unknown; match?: unknown };
+  return (
+    Array.isArray(candidate.conditions) &&
+    (candidate.match === "all" || candidate.match === "any")
+  );
+}
 
 type SortKey = "name" | "account" | "status" | "id" | "nameservers";
 type ZoneColumnId = SortKey;
@@ -345,18 +364,21 @@ function ZonesLoadingSkeleton({ showAccount }: { showAccount: boolean }) {
 export default function ZonesPage({
   account,
   runtime,
-  onOpenZone,
   onAddZone,
   onNotify,
 }: {
   account: string;
   runtime: RuntimeSettings;
-  onOpenZone: (account: string, zone: string) => void;
   onAddZone: () => void;
   onNotify: (message: string) => void;
 }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const location = useLocation();
+  const restoredView = readZonesViewState(
+    (location.state as ZoneDetailRouteState | null)?.zonesView,
+  );
+  const initialScope = restoredView?.scope || account || ALL_ACCOUNTS;
   const accountsQuery = useAccounts();
   const settingsQuery = useZoneDirectorySettings();
   const directoryQuery = useZoneDirectory();
@@ -364,24 +386,38 @@ export default function ZonesPage({
   const startSync = useStartDirectorySync();
   const startRefreshTask = useStartZoneRefreshTask();
   const startExportTask = useStartZoneExportTask();
-  const [scope, setScope] = useState(() => account || ALL_ACCOUNTS);
-  const [filter, setFilter] = useState("");
-  const [status, setStatus] = useState("all");
-  const [conditions, setConditions] = useState<ZoneConditionState>(
-    EMPTY_ZONE_CONDITION_STATE,
+  const [scope, setScope] = useState(initialScope);
+  const [filter, setFilter] = useState(() =>
+    typeof restoredView?.filter === "string" ? restoredView.filter : "",
   );
-  const [sort, setSort] = useState("");
-  const [page, setPage] = useState(1);
-  const [perPage, setPerPage] = useState<number>(50);
+  const [status, setStatus] = useState(() =>
+    typeof restoredView?.status === "string" ? restoredView.status : "all",
+  );
+  const [conditions, setConditions] = useState<ZoneConditionState>(() =>
+    isConditionState(restoredView?.conditions)
+      ? restoredView.conditions
+      : EMPTY_ZONE_CONDITION_STATE,
+  );
+  const [sort, setSort] = useState(() =>
+    typeof restoredView?.sort === "string" ? restoredView.sort : "",
+  );
+  const [page, setPage] = useState(() =>
+    typeof restoredView?.page === "number" && restoredView.page >= 1
+      ? restoredView.page
+      : 1,
+  );
+  const [perPage, setPerPage] = useState<number>(() =>
+    typeof restoredView?.perPage === "number" ? restoredView.perPage : 50,
+  );
   const [setFooterRef, stickyFooterHeight] = useStickyFooterHeight();
   const pageStyle = {
     "--sticky-footer-height": `${stickyFooterHeight}px`,
   } as CSSProperties;
   const [activating, setActivating] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() =>
-    isAllAccounts(account || ALL_ACCOUNTS)
+    isAllAccounts(initialScope)
       ? readDirectorySelection()
-      : readStoredSelection(account),
+      : readStoredSelection(initialScope),
   );
   const [batchActivation, setBatchActivation] = useState<{
     done: number;
@@ -404,7 +440,9 @@ export default function ZonesPage({
     null,
   );
   const [listMatchOpen, setListMatchOpen] = useState(false);
-  const [selectedOnly, setSelectedOnly] = useState(false);
+  const [selectedOnly, setSelectedOnly] = useState(
+    () => restoredView?.selectedOnly === true,
+  );
   const [refreshTaskId, setRefreshTaskId] = useState<string | null>(() =>
     readStoredZoneRefreshId(),
   );
@@ -426,6 +464,22 @@ export default function ZonesPage({
   const autoSyncKeyRef = useRef("");
   const scopeMountedRef = useRef(false);
   const topbarAccountRef = useRef(account);
+  const pageResetReadyRef = useRef(false);
+  const lastViewStateRef = useRef("");
+
+  const viewSnapshot = useMemo<ZonesViewState>(
+    () => ({
+      scope,
+      filter,
+      status,
+      conditions,
+      sort,
+      page,
+      perPage,
+      selectedOnly,
+    }),
+    [scope, filter, status, conditions, sort, page, perPage, selectedOnly],
+  );
 
   const accounts = accountsQuery.data ?? [];
   const directory = directoryQuery.data;
@@ -505,6 +559,35 @@ export default function ZonesPage({
     topbarAccountRef.current = account;
     setScope(account || ALL_ACCOUNTS);
   }, [account]);
+
+  // 把列表视图写入当前 history entry，进入详情后在浏览器后退/刷新/面包屑返回时恢复。
+  useEffect(() => {
+    const serialized = JSON.stringify(viewSnapshot);
+    const currentState =
+      location.state && typeof location.state === "object"
+        ? (location.state as Record<string, unknown>)
+        : {};
+    const currentSerialized = currentState.zonesView
+      ? JSON.stringify(currentState.zonesView)
+      : "";
+    if (currentSerialized === serialized) {
+      lastViewStateRef.current = serialized;
+      return;
+    }
+    if (lastViewStateRef.current === serialized) return;
+    lastViewStateRef.current = serialized;
+    navigate(`${location.pathname}${location.search}${location.hash}`, {
+      replace: true,
+      state: { ...currentState, zonesView: viewSnapshot },
+    });
+  }, [
+    viewSnapshot,
+    location.pathname,
+    location.search,
+    location.hash,
+    location.state,
+    navigate,
+  ]);
 
   useEffect(() => {
     if (!scopeMountedRef.current) {
@@ -634,6 +717,7 @@ export default function ZonesPage({
   ]);
 
   useEffect(() => {
+    if (!directory) return;
     commitSelection((current) => {
       if (!current.size) return current;
       const valid = new Set(
@@ -649,6 +733,10 @@ export default function ZonesPage({
   }, [selectedOnly, selected]);
 
   useEffect(() => {
+    if (!pageResetReadyRef.current) {
+      pageResetReadyRef.current = true;
+      return;
+    }
     setPage(1);
     setBatchFailed([]);
   }, [sort, perPage]);
@@ -724,8 +812,9 @@ export default function ZonesPage({
   const pageEnd = Math.min(filtered.length, currentPage * perPage);
 
   useEffect(() => {
+    if (!directory) return;
     if (page > pageCount) setPage(pageCount);
-  }, [page, pageCount]);
+  }, [directory, page, pageCount]);
 
   const selectedZones = useMemo(
     () =>
@@ -1294,14 +1383,23 @@ export default function ZonesPage({
     const key = selectionKeyFor(zone, allScope);
     return (
       <div className="zone-actions">
-        <button
-          type="button"
+        <Link
           className="table-action"
-          onClick={() => onOpenZone(zone.account, zone.name)}
+          to={zoneDetailPath(zone.account, zone.name)}
+          state={{
+            zoneMeta: {
+              status: zone.status,
+              zoneId: zone.id,
+              nameservers: zone.nameservers,
+            },
+            zonesView: viewSnapshot,
+          }}
+          data-open-zone-detail={zone.name}
+          aria-label={`详情：${zone.account} / ${zone.name}`}
         >
           <ArrowUpRight size={13} aria-hidden="true" />
-          打开
-        </button>
+          详情
+        </Link>
         <button
           type="button"
           className="table-action"
@@ -2209,9 +2307,19 @@ export default function ZonesPage({
           accounts={accounts}
           runtime={runtime}
           onClose={() => setFindDialogOpen(false)}
-          onOpenWorkspace={(nextAccount, nextZone) => {
+          onOpenDetail={(hit) => {
             setFindDialogOpen(false);
-            onOpenZone(nextAccount, nextZone);
+            if (!hit.account || !hit.zone) return;
+            navigate(zoneDetailPath(hit.account, hit.zone), {
+              state: {
+                zoneMeta: {
+                  status: hit.status,
+                  zoneId: hit.zone_id,
+                  nameservers: hit.nameservers,
+                },
+                zonesView: viewSnapshot,
+              },
+            });
           }}
           onNotify={onNotify}
         />

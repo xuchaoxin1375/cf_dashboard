@@ -3,7 +3,6 @@ import {
   ChevronDown,
   Globe2,
   Layers,
-  ListTree,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -28,7 +27,6 @@ type Props = {
   onAddZone: () => void;
   tasksActive: boolean;
   runningJobs: number;
-  recordCount?: number;
   zoneCount?: number;
   pendingZoneCount?: number;
   configPath?: string;
@@ -72,7 +70,6 @@ export default function Sidebar({
   onAddZone,
   tasksActive,
   runningJobs,
-  recordCount,
   zoneCount,
   pendingZoneCount,
   configPath,
@@ -409,22 +406,6 @@ export default function Sidebar({
         <div className="sidebar-inner">
           <nav aria-label="主要导航">
             <div className="nav-group">
-              <NavLink
-                to="/"
-                end
-                className={({ isActive }) =>
-                  `nav-link ${isActive ? "active" : ""}`
-                }
-                aria-label="DNS 记录"
-                title="DNS 记录"
-                onClick={handleNavigate}
-              >
-                <ListTree size={18} className="nav-icon" aria-hidden="true" />
-                <span className="nav-label">DNS 记录</span>
-                {typeof recordCount === "number" && recordCount > 0 && (
-                  <span className="nav-badge">{recordCount}</span>
-                )}
-              </NavLink>
               <div className="nav-submenu">
                 <button
                   type="button"

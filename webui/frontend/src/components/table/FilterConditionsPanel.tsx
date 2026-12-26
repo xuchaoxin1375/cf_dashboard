@@ -57,6 +57,7 @@ export function FilterConditionsPanel<Field extends string>({
   onApply,
   onClearAll,
   onClose,
+  elevated = false,
 }: {
   anchorRef: { readonly current: HTMLElement | null };
   spec: FilterConditionSpec<Field>;
@@ -70,6 +71,7 @@ export function FilterConditionsPanel<Field extends string>({
   onApply: (next: FilterConditionState<Field>) => void;
   onClearAll: () => void;
   onClose: (reason?: FilterConditionsPanelCloseReason) => void;
+  elevated?: boolean;
 }) {
   const formRef = useRef<HTMLFormElement>(null);
   const composingRef = useRef(false);
@@ -209,6 +211,7 @@ export function FilterConditionsPanel<Field extends string>({
       labelledBy={titleId}
       anchorRef={anchorRef}
       maxWidth={FILTER_CONDITIONS_PANEL_WIDTH}
+      elevated={elevated}
       onDismiss={(reason) => onClose(reason)}
     >
       <form

@@ -1,7 +1,8 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -9,41 +10,29 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import type {
   ActionDraft,
+  ApiProxyUpdate,
   Attachments,
-  DnsRecord,
-  InspectorTab,
-  RecordCreateValues,
-  RecordFilters,
-  RecordPatchValues,
   RuntimeSettings,
 } from "./types";
-import type { ApiProxyUpdate } from "./types";
 import { buildJobPayload } from "./shared/actions";
 import { loadRuntime, saveRuntime } from "./shared/runtime";
 import { readStoredZoneBatchId } from "./shared/zoneBatch";
+import { zoneDetailPath } from "./shared/zoneDetail";
 import {
   downloadAnomaliesCsv,
   downloadFailuresCsv,
-  downloadRecordsJson,
   useAccounts,
-  useBulkDeleteRecords,
-  useBulkUpdateRecords,
   useCancelJob,
   useChangePassword,
-  useCreateRecord,
   useExecuteJob,
   useJob,
   useJobs,
   useMeta,
-  usePatchRecord,
   useProxySettings,
-  useRecordsBootstrap,
-  useRecordsServerPage,
   useRerunJob,
   useSubmitJob,
   useUpdateProxySettings,
   useZones,
-  refreshRecordsCache,
 } from "./api/hooks";
 import { proxyModeLabel } from "./shared/proxy";
 import { AUTH_REQUIRED_EVENT, ApiError, setAuthToken } from "./api/client";
@@ -51,34 +40,30 @@ import AuthGate from "./components/AuthGate";
 import AppChrome from "./app/AppChrome";
 import AppOverlays from "./app/AppOverlays";
 import AppRoutes from "./app/AppRoutes";
-import { DEFAULT_FILTERS, messageOf } from "./app/constants";
-import {
-  normalizeFilterConditionState,
-  serializeFilterCondition,
-} from "./components/table/filter-condition-model";
-import { RECORD_CONDITION_SPEC } from "./shared/recordFilterSpec";
+import { messageOf } from "./app/constants";
 import { useSidebarPinned, useThemePreference } from "./app/preferences";
-import { useRecordPage } from "./app/useRecordPage";
+
+const TaskDrawer = lazy(() => import("./components/TaskDrawer"));
 
 export default function App() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
-  const workspaceActive = location.pathname === "/";
+  const isDetailRoute = /^\/zones\/[^/]+\/[^/]+/.test(location.pathname);
+  const locationState = location.state as { zonesView?: unknown } | null;
+  const locationZonesView = locationState?.zonesView;
   const [theme, setTheme] = useThemePreference();
   const [navOpen, setNavOpen] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [taskDrawerOpen, setTaskDrawerOpen] = useState(false);
+  const [taskDrawerMounted, setTaskDrawerMounted] = useState(false);
   const [sidebarPinned, setSidebarPinned] = useSidebarPinned();
   const [account, setAccount] = useState("");
   const [zone, setZone] = useState("");
   const [zonesWanted, setZonesWanted] = useState(false);
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [addZonesOpen, setAddZonesOpen] = useState(() =>
     Boolean(readStoredZoneBatchId()),
   );
-  const [filters, setFilters] = useState<RecordFilters>(DEFAULT_FILTERS);
-  const [selected, setSelected] = useState<Map<string, DnsRecord>>(new Map());
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("action");
-  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<Attachments>({
     whitelist: null,
     resume: null,
@@ -101,52 +86,26 @@ export default function App() {
   const changePassword = useChangePassword();
   const accountsQuery = useAccounts();
   const zonesQuery = useZones(account, zonesWanted);
-  const bootstrapQuery = useRecordsBootstrap(account, zone, workspaceActive);
-  const recordsMode = bootstrapQuery.data?.mode ?? "local";
-  const serverRecordsQuery = useRecordsServerPage(
-    account,
-    zone,
-    filters,
-    workspaceActive && recordsMode === "server",
-  );
   const jobsQuery = useJobs();
   const jobQuery = useJob(
     selectedJobId,
-    drawerOpen && inspectorTab === "tasks",
+    taskDrawerOpen && Boolean(selectedJobId),
   );
   const submitJob = useSubmitJob();
   const executeJob = useExecuteJob();
   const rerunJob = useRerunJob();
   const cancelJob = useCancelJob();
-  const bulkUpdateRecords = useBulkUpdateRecords();
-  const bulkDeleteRecords = useBulkDeleteRecords();
-  const patchRecord = usePatchRecord();
-  const createRecord = useCreateRecord();
 
   const accounts = accountsQuery.data ?? [];
   const zones = zonesQuery.data ?? [];
-  const allRecords =
-    bootstrapQuery.data?.mode === "local" ? bootstrapQuery.data.items : [];
-  const { bootstrapPage, pageCount, recordPage } = useRecordPage({
-    allRecords,
-    filters,
-    recordsMode,
-    bootstrapData: bootstrapQuery.data,
-    serverData: serverRecordsQuery.data,
-  });
   const jobs = jobsQuery.data ?? [];
-  const selectedIds = useMemo(() => new Set(selected.keys()), [selected]);
-  const selectedRecords = useMemo(() => [...selected.values()], [selected]);
   const selectedJob = selectedJobId
     ? jobQuery.data ?? jobs.find((job) => job.id === selectedJobId) ?? null
     : null;
 
-  const accountsError = accountsQuery.error ? messageOf(accountsQuery.error) : null;
-  const zonesError = zonesQuery.error ? messageOf(zonesQuery.error) : null;
-  const recordsErrorSource =
-    bootstrapQuery.error ??
-    (recordsMode === "server" ? serverRecordsQuery.error : null);
-  const recordsError = recordsErrorSource ? messageOf(recordsErrorSource) : null;
+  const accountsError = accountsQuery.error
+    ? messageOf(accountsQuery.error)
+    : null;
   const jobsError = jobsQuery.error ? messageOf(jobsQuery.error) : null;
   const seenJobs = useRef<Set<string> | null>(null);
 
@@ -185,11 +144,6 @@ export default function App() {
   }, [jobs, account, zone, queryClient]);
 
   useEffect(() => {
-    setNavOpen(false);
-    if (!workspaceActive) setDrawerOpen(false);
-  }, [location.pathname, workspaceActive]);
-
-  useEffect(() => {
     saveRuntime(runtime);
   }, [runtime]);
 
@@ -208,107 +162,94 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!account) return;
+    if (!account || !accountsQuery.isSuccess) return;
     if (!accounts.some((item) => item.name === account)) {
       setAccount("");
       setZone("");
       setZonesWanted(false);
+      if (isDetailRoute) {
+        navigate("/zones", {
+          replace: true,
+          state: locationZonesView
+            ? { zonesView: locationZonesView }
+            : undefined,
+        });
+      }
     }
-  }, [accounts, account]);
+  }, [
+    accounts,
+    accountsQuery.isSuccess,
+    account,
+    isDetailRoute,
+    locationZonesView,
+    navigate,
+  ]);
 
-  useEffect(() => {
-    setSelected(new Map());
-    setFilters(DEFAULT_FILTERS);
-    setInspectorTab("action");
-    setDrawerOpen(false);
-  }, [account, zone]);
+  const syncDetailScope = useCallback(
+    (nextAccount: string, nextZone: string) => {
+      setAccount((current) => (current === nextAccount ? current : nextAccount));
+      setZone((current) => (current === nextZone ? current : nextZone));
+      setZonesWanted(true);
+    },
+    [],
+  );
 
-  useEffect(() => {
-    if (!workspaceActive) return;
-    if (filters.page > pageCount) {
-      setFilters((current) => ({ ...current, page: pageCount }));
-    }
-  }, [workspaceActive, filters.page, pageCount]);
+  const navigateToDetail = useCallback(
+    (nextAccount: string, nextZone: string) => {
+      if (!nextAccount || !nextZone) return;
+      setNavOpen(false);
+      navigate(zoneDetailPath(nextAccount, nextZone));
+    },
+    [navigate],
+  );
 
   function notify(message: string) {
     setToast(message);
   }
 
-  const updateFilters = useCallback((patch: Partial<RecordFilters>) => {
-    setFilters((current) => ({
-      ...current,
-      ...patch,
-      page: patch.page ?? 1,
-    }));
-  }, []);
-
   function chooseAccount(name: string) {
     setAccount(name);
     setZone("");
     setZonesWanted(false);
-    setSelected(new Map());
-    setFilters(DEFAULT_FILTERS);
     setNavOpen(false);
-    setDrawerOpen(false);
+    if (isDetailRoute) {
+      // 切换账号后回到域名管理，按新账号默认范围展示，不沿用旧账号的列表视图。
+      navigate("/zones");
+    }
   }
 
   function chooseScope(nextAccount: string, nextZone: string) {
     setAccount(nextAccount);
     setZone(nextZone);
     setZonesWanted(Boolean(nextZone));
-    setSelected(new Map());
-    setFilters(DEFAULT_FILTERS);
     setNavOpen(false);
-    setDrawerOpen(false);
-  }
-
-  function toggleRecord(record: DnsRecord) {
-    setSelected((current) => {
-      const next = new Map(current);
-      if (next.has(record.id)) next.delete(record.id);
-      else next.set(record.id, record);
-      return next;
+    if (!isDetailRoute) return;
+    if (!nextAccount || !nextZone) {
+      navigate("/zones");
+      return;
+    }
+    navigate(zoneDetailPath(nextAccount, nextZone), {
+      state: locationZonesView ? { zonesView: locationZonesView } : undefined,
     });
   }
 
-  function toggleAll(items: DnsRecord[]) {
-    setSelected((current) => {
-      const next = new Map(current);
-      const allSelected =
-        items.length > 0 && items.every((item) => current.has(item.id));
-      if (allSelected) {
-        items.forEach((item) => next.delete(item.id));
-      } else {
-        items.forEach((item) => next.set(item.id, item));
-      }
-      return next;
-    });
-  }
-
-  function clearSelection() {
-    setSelected(new Map());
-  }
-
-  function openDrawer(tab?: InspectorTab) {
-    if (tab) setInspectorTab(tab);
-    setDrawerOpen(true);
+  function openTasks(jobId?: string) {
+    setTaskDrawerMounted(true);
+    setTaskDrawerOpen(true);
+    setSelectedJobId(jobId ?? null);
     setNavOpen(false);
   }
 
-  function closeDrawer() {
-    setDrawerOpen(false);
-  }
+  const closeTaskDrawer = useCallback(() => {
+    setTaskDrawerOpen(false);
+  }, []);
 
-  function openTasks() {
-    setInspectorTab("tasks");
-    setSelectedJobId(null);
-    setDrawerOpen(true);
-    setNavOpen(false);
-    if (!workspaceActive) navigate("/");
+  function openJob(jobId: string) {
+    openTasks(jobId);
   }
 
   function openProxySettings() {
-    setDrawerOpen(false);
+    setTaskDrawerOpen(false);
     setProxyOpen(true);
   }
 
@@ -336,30 +277,10 @@ export default function App() {
     }
   }
 
-  function openScope(nextAccount: string, nextZone: string) {
-    setAccount(nextAccount);
-    setZone(nextZone);
-    setSelected(new Map());
-    setFilters(DEFAULT_FILTERS);
-    setInspectorTab("action");
-    setSelectedJobId(null);
-    setNavOpen(false);
-    setDrawerOpen(false);
-    navigate("/");
-  }
-
   function openAddZones() {
     setNavOpen(false);
-    setDrawerOpen(false);
+    setTaskDrawerOpen(false);
     setAddZonesOpen(true);
-  }
-
-  function openJob(jobId: string) {
-    setSelectedJobId(jobId);
-    setInspectorTab("tasks");
-    setDrawerOpen(true);
-    setNavOpen(false);
-    navigate("/");
   }
 
   async function handlePreview(draft: ActionDraft): Promise<string | null> {
@@ -375,26 +296,25 @@ export default function App() {
     }
   }
 
-  async function handleExecutePreview(jobId: string): Promise<boolean> {
+  async function executePreviewJob(jobId: string): Promise<string | null> {
     try {
       const result = await executeJob.mutateAsync(jobId);
-      setSelectedJobId(result.job_id);
-      setInspectorTab("tasks");
-      setDrawerOpen(true);
-      notify("已提交执行任务：" + result.job_id);
-      return true;
+      notify(
+        "已提交执行任务：" + result.job_id + "（可在任务与日志查看）",
+      );
+      return result.job_id;
     } catch (error) {
       notify("执行失败：" + messageOf(error));
-      return false;
+      return null;
     }
   }
 
   async function handleRerun(jobId: string) {
     try {
       const result = await rerunJob.mutateAsync({ jobId, failedOnly: true });
+      setTaskDrawerMounted(true);
+      setTaskDrawerOpen(true);
       setSelectedJobId(result.job_id);
-      setInspectorTab("tasks");
-      setDrawerOpen(true);
       notify("已提交失败域重跑：" + result.job_id);
     } catch (error) {
       notify("重跑失败：" + messageOf(error));
@@ -417,121 +337,6 @@ export default function App() {
       notify(kind === "failures" ? "已下载失败清单" : "已下载请求异常 CSV");
     } catch (error) {
       notify("下载失败：" + messageOf(error));
-    }
-  }
-
-  async function handleBulkProxy(proxied: boolean) {
-    const ids = [...selectedIds];
-    if (!ids.length) return;
-    if (ids.length > 200) {
-      notify("单次批量更新至多 200 条，请减少选择");
-      return;
-    }
-    try {
-      await bulkUpdateRecords.mutateAsync({ account, zone, ids, proxied });
-      notify(`已设置 ${ids.length} 条记录为${proxied ? "已代理" : "仅 DNS"}`);
-      clearSelection();
-    } catch (error) {
-      notify("批量设置失败：" + messageOf(error));
-    }
-  }
-
-  async function handleBulkContent(
-    ids: string[],
-    content: string,
-  ): Promise<boolean> {
-    if (!ids.length) return false;
-    if (ids.length > 200) {
-      notify("单次批量更新至多 200 条，请减少选择");
-      return false;
-    }
-    try {
-      const result = await bulkUpdateRecords.mutateAsync({
-        account,
-        zone,
-        ids,
-        content,
-      });
-      const failed = result.failed?.length ?? 0;
-      notify(
-        failed
-          ? `已更新 ${result.updated?.length ?? 0} 条，失败 ${failed} 条`
-          : `已更新 ${result.updated?.length ?? 0} 条记录内容`,
-      );
-      clearSelection();
-      return true;
-    } catch (error) {
-      notify("批量更新失败：" + messageOf(error));
-      return false;
-    }
-  }
-
-  async function handleBulkDelete(ids: string[]): Promise<boolean> {
-    if (!ids.length) return false;
-    if (ids.length > 200) {
-      notify("单次批量删除至多 200 条，请减少选择");
-      return false;
-    }
-    try {
-      const result = await bulkDeleteRecords.mutateAsync({ account, zone, ids });
-      const failed = result.failed?.length ?? 0;
-      notify(
-        failed
-          ? `已删除 ${result.deleted?.length ?? 0} 条，失败 ${failed} 条`
-          : `已删除 ${result.deleted?.length ?? 0} 条记录`,
-      );
-      clearSelection();
-      return true;
-    } catch (error) {
-      notify("批量删除失败：" + messageOf(error));
-      return false;
-    }
-  }
-
-  async function handleCreateRecord(
-    values: RecordCreateValues,
-  ): Promise<boolean> {
-    try {
-      const result = await createRecord.mutateAsync({
-        account,
-        zone,
-        ...values,
-      });
-      notify(
-        result.status === "unchanged"
-          ? "记录已存在且内容一致"
-          : result.status === "updated"
-            ? "记录已更新"
-            : "记录已创建",
-      );
-      return true;
-    } catch (error) {
-      notify("新增失败：" + messageOf(error));
-      return false;
-    }
-  }
-
-  async function handleSaveRecord(
-    recordId: string,
-    patch: RecordPatchValues,
-  ): Promise<boolean> {
-    try {
-      await patchRecord.mutateAsync({
-        account,
-        zone,
-        id: recordId,
-        ...patch,
-      });
-      setSelected((current) => {
-        const next = new Map(current);
-        next.delete(recordId);
-        return next;
-      });
-      notify("记录已保存");
-      return true;
-    } catch (error) {
-      notify("保存失败：" + messageOf(error));
-      return false;
     }
   }
 
@@ -587,61 +392,9 @@ export default function App() {
     }
   }
 
-  async function handleRefresh() {
-    if (!account || !zone) {
-      notify("先选择账号与域名");
-      return;
-    }
-    try {
-      await refreshRecordsCache(account, zone);
-    } catch (error) {
-      notify("刷新缓存失败：" + messageOf(error));
-      return;
-    }
-    await Promise.all([
-      queryClient.invalidateQueries({
-        queryKey: ["records-bootstrap", account, zone],
-      }),
-      queryClient.invalidateQueries({
-        queryKey: ["records-page", account, zone],
-      }),
-      queryClient.invalidateQueries({ queryKey: ["zones", account] }),
-    ]);
-    notify("已刷新当前范围");
-  }
-
-  function handleExportRecords() {
-    if (!account || !zone) {
-      notify("先选择账号与域名");
-      return;
-    }
-    const ids = [...selectedIds];
-    const conditions = ids.length
-      ? { match: "all" as const, conditions: [] }
-      : normalizeFilterConditionState(
-          filters.conditions,
-          RECORD_CONDITION_SPEC,
-        );
-    downloadRecordsJson({
-      account,
-      zone,
-      ids: ids.length ? ids : undefined,
-      type: ids.length ? "ALL" : filters.type,
-      search: ids.length ? "" : filters.search,
-      proxied: ids.length ? "all" : filters.proxied,
-      conditions: conditions.conditions.map(serializeFilterCondition),
-      match: conditions.match,
-    })
-      .then(() =>
-        notify(ids.length ? `已导出 ${ids.length} 条选中记录` : "已导出当前筛选范围"),
-      )
-      .catch((error) => notify("导出失败：" + messageOf(error)));
-  }
-
   const runningJobs = jobs.filter(
     (job) => job.status === "running" || job.status === "pending",
   ).length;
-  const zoneStatus = zones.find((item) => item.name === zone)?.status;
 
   if (needsAuth) {
     return (
@@ -657,8 +410,8 @@ export default function App() {
     <div
       className={`app ${sidebarPinned ? "" : "rail"} ${
         navOpen ? "nav-open" : ""
-      } ${drawerOpen ? "drawer-open" : ""} ${
-        selected.size > 0 ? "has-bulk" : ""
+      } ${taskDrawerOpen ? "drawer-open" : ""} ${
+        isDetailRoute ? "zone-detail-route" : ""
       }`}
     >
       <AppChrome
@@ -666,15 +419,14 @@ export default function App() {
         setTheme={setTheme}
         navOpen={navOpen}
         setNavOpen={setNavOpen}
-        drawerOpen={drawerOpen}
-        setDrawerOpen={setDrawerOpen}
         sidebarPinned={sidebarPinned}
         setSidebarPinned={setSidebarPinned}
         canChangePassword={canChangePassword}
         setPasswordOpen={setPasswordOpen}
         runningJobs={runningJobs}
         metaQuery={metaQuery}
-        openTasks={openTasks}
+        tasksOpen={taskDrawerOpen}
+        openTasks={() => openTasks()}
         openProxySettings={openProxySettings}
         accounts={accounts}
         zones={zones}
@@ -688,67 +440,30 @@ export default function App() {
         openAddZones={openAddZones}
         onManageZones={() => {
           setNavOpen(false);
-          setDrawerOpen(false);
           navigate("/zones");
         }}
-        inspectorTab={inspectorTab}
-        workspaceActive={workspaceActive}
-        recordTotal={recordPage.total}
       />
 
       <main className="main" id="main" tabIndex={-1}>
         <AppRoutes
           account={account}
           zone={zone}
-          zoneStatus={zoneStatus}
           accounts={accounts}
           runtime={runtime}
-          recordPage={recordPage}
-          recordsMode={recordsMode}
-          workspaceActive={workspaceActive}
-          bootstrapQuery={bootstrapQuery}
-          serverRecordsQuery={serverRecordsQuery}
-          zonesQuery={zonesQuery}
-          bootstrapPage={bootstrapPage}
-          recordsError={recordsError}
-          filters={filters}
-          selectedIds={selectedIds}
-          selectedRecords={selectedRecords}
-          selectedJob={selectedJob}
-          jobs={jobs}
-          jobsQuery={jobsQuery}
-          jobsError={jobsError}
-          inspectorTab={inspectorTab}
           attachments={attachments}
-          metaQuery={metaQuery}
-          drawerOpen={drawerOpen}
-          setSelectedJobId={setSelectedJobId}
-          setInspectorTab={setInspectorTab}
-          setDrawerOpen={setDrawerOpen}
+          taskDrawerOpen={taskDrawerOpen}
+          onDetailScope={syncDetailScope}
+          onOpenDetail={navigateToDetail}
+          onCloseTasks={closeTaskDrawer}
+          onPreview={handlePreview}
+          onExecutePreview={async (jobId) =>
+            Boolean(await executePreviewJob(jobId))
+          }
+          onAddZone={openAddZones}
+          onOpenJob={openJob}
           setAttachments={setAttachments}
           setRuntime={setRuntime}
-          openDrawer={openDrawer}
-          closeDrawer={closeDrawer}
-          toggleRecord={toggleRecord}
-          toggleAll={toggleAll}
-          clearSelection={clearSelection}
-          updateFilters={updateFilters}
-          handleRefresh={handleRefresh}
-          openAddZones={openAddZones}
-          openScope={openScope}
-          openJob={openJob}
           notify={notify}
-          handlePreview={handlePreview}
-          handleExecutePreview={handleExecutePreview}
-          handleRerun={handleRerun}
-          handleCancel={handleCancel}
-          handleDownload={handleDownload}
-          handleBulkProxy={handleBulkProxy}
-          handleBulkDelete={handleBulkDelete}
-          handleBulkContent={handleBulkContent}
-          handleSaveRecord={handleSaveRecord}
-          handleCreateRecord={handleCreateRecord}
-          handleExportRecords={handleExportRecords}
         />
       </main>
 
@@ -768,6 +483,30 @@ export default function App() {
         handlePasswordChange={handlePasswordChange}
         setPasswordOpen={setPasswordOpen}
       />
+
+      {taskDrawerMounted && (
+        <Suspense fallback={null}>
+          <TaskDrawer
+            open={taskDrawerOpen}
+            onClose={closeTaskDrawer}
+            jobs={jobs}
+            jobsLoading={jobsQuery.isPending}
+            jobsError={jobsError}
+            selectedJob={selectedJob}
+            onSelectJob={(job) => setSelectedJobId(job?.id ?? null)}
+            onRerun={handleRerun}
+            onCancel={handleCancel}
+            onDownload={handleDownload}
+            onExecutePreview={async (jobId) => {
+              const nextId = await executePreviewJob(jobId);
+              if (!nextId) return false;
+              setSelectedJobId(nextId);
+              return true;
+            }}
+            onRetryJobs={() => void jobsQuery.refetch()}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

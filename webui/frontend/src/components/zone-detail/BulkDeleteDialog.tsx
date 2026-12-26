@@ -4,7 +4,6 @@ import type { DnsRecord } from "../../types";
 import { useDialogFocus } from "../../shared/useDialogFocus";
 import { shortName } from "../../shared/names";
 
-
 export default function BulkDeleteDialog({
   records,
   zone,
@@ -88,7 +87,8 @@ export default function BulkDeleteDialog({
               </div>
             )}
             <p className="modal-copy">
-              将永久删除 {records.length} 条记录（{zone}），无法撤销。
+              将永久删除 {records.length} 条记录（{zone}
+              ），同时影响这些名称的解析，且无法撤销。
             </p>
             <div className="dialog-list">
               {records.slice(0, 6).map((record) => (

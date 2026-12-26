@@ -200,11 +200,9 @@ export function FindDomainSummaryTable({
 export function FindHitTable({
   rows,
   onOpenDetail,
-  onOpenWorkspace,
 }: {
   rows: FindHitRow[];
   onOpenDetail: (hit: ApiFindHit) => void;
-  onOpenWorkspace: (account: string, zone: string) => void;
 }) {
   return (
     <div
@@ -249,7 +247,7 @@ export function FindHitTable({
               <tr
                 key={`${row.domain}-${hit.account}-${hit.zone_id || zone}-${index}`}
                 className="find-result-row"
-                title="点击查看域名详情"
+                title="点击打开域名详情"
                 data-find-hit={`${row.domain}/${hit.account}`}
                 onClick={(event) => {
                   if (event.defaultPrevented) return;
@@ -262,7 +260,7 @@ export function FindHitTable({
                   <button
                     type="button"
                     className="find-domain-link"
-                    aria-label={`查看详情：${hit.account} / ${zone}`}
+                    aria-label={`打开域名详情：${hit.account} / ${zone}`}
                     onClick={(event) => {
                       event.stopPropagation();
                       onOpenDetail(hit);
@@ -290,14 +288,14 @@ export function FindHitTable({
                   <button
                     type="button"
                     className="table-action"
-                    aria-label={`打开工作台：${hit.account} / ${zone}`}
+                    aria-label={`管理 DNS：${hit.account} / ${zone}`}
                     onClick={(event) => {
                       event.stopPropagation();
-                      onOpenWorkspace(hit.account, zone);
+                      onOpenDetail(hit);
                     }}
                   >
                     <ArrowUpRight size={13} aria-hidden="true" />
-                    打开工作台
+                    管理 DNS
                   </button>
                 </td>
               </tr>

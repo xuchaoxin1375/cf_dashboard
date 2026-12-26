@@ -290,16 +290,14 @@
   }
 
   .drawer {
-    right: auto;
-    left: 0;
-    width: 100vw;
+    width: min(var(--drawer-w), 100vw);
   }
 
   .drawer-head {
     padding: 14px 14px 0;
   }
 
-  .drawer .inspector-body {
+  .task-drawer-body {
     padding: 12px 14px 24px;
   }
 

@@ -1,0 +1,2318 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>域名详情弹窗 · 交互原型</title>
+<style>
+:root {
+  --bg: #f3f5f7;
+  --surface: #ffffff;
+  --surface-2: #f8fafb;
+  --surface-3: #eef2f5;
+  --ink: #17202a;
+  --muted: #5d6977;
+  --muted-2: #68737f;
+  --line: #d7dee5;
+  --line-strong: #c4ced8;
+  --accent: #0f6e8c;
+  --accent-strong: #0a5269;
+  --accent-soft: #e6f3f7;
+  --success: #0f7a3d;
+  --success-soft: #e3f3e8;
+  --warning: #946200;
+  --warning-soft: #fbf0d9;
+  --danger: #b42318;
+  --danger-soft: #fbe9e7;
+  --danger-on-bulk: #ffb4ab;
+  --bulk-bg: #17202a;
+  --bulk-ink: #f7fafc;
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.05);
+  --shadow-2: 0 10px 28px rgba(16, 24, 40, 0.12);
+  --radius-sm: 5px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  --font-mono: "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --topbar-h: 56px;
+  --sidebar-w: 264px;
+  --drawer-w: 400px;
+  --zd-inner-w: 400px;
+  --zd-w: min(1280px, calc(100vw - 48px));
+  --zd-w-expanded: calc(100vw - 16px);
+  --proto-h: 44px;
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  --bg: #0b1015;
+  --surface: #111820;
+  --surface-2: #16202a;
+  --surface-3: #1d2935;
+  --ink: #e6edf3;
+  --muted: #9aa8b6;
+  --muted-2: #7f8d9b;
+  --line: #26323d;
+  --line-strong: #344454;
+  --accent: #5cc8e6;
+  --accent-strong: #8ad8ee;
+  --accent-soft: #0f2b36;
+  --success: #5dcc86;
+  --success-soft: #123323;
+  --warning: #e3b341;
+  --warning-soft: #342810;
+  --danger: #ff8a80;
+  --danger-soft: #3a1a1d;
+  --danger-on-bulk: #b42318;
+  --bulk-bg: #e6edf3;
+  --bulk-ink: #0b1015;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-2: 0 10px 28px rgba(0, 0, 0, 0.4);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 13px/1.55 var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+code { font-family: var(--font-mono); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+svg.i { width: 15px; height: 15px; flex: none; display: inline-block; vertical-align: -0.15em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
+
+/* ---------- prototype control bar ---------- */
+.proto-bar {
+  position: fixed; inset: 0 0 auto; z-index: 300;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+  padding: 6px 12px; border-bottom: 1px dashed var(--line-strong);
+  background: var(--surface-2); color: var(--muted); font-size: 11.5px;
+}
+.proto-title { display: inline-flex; align-items: baseline; gap: 6px; color: var(--ink); }
+.proto-title strong { font-size: 12px; }
+.proto-title span { color: var(--muted); font-size: 11px; }
+.proto-bar label { display: inline-flex; align-items: center; gap: 4px; }
+.proto-bar select, .proto-bar button {
+  min-height: 26px; padding: 0 7px; border: 1px solid var(--line-strong);
+  border-radius: 6px; background: var(--surface); color: var(--ink); font-size: 11px;
+}
+.proto-bar button:hover { border-color: var(--accent); color: var(--accent-strong); }
+.proto-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.proto-note { margin-left: auto; color: var(--muted-2); font-size: 11px; }
+
+/* ---------- app stage ---------- */
+.proto-stage { position: fixed; inset: var(--proto-h) 0 0 0; overflow: hidden; background: var(--bg); }
+.topbar {
+  position: absolute; inset: 0 0 auto; z-index: 60; display: flex; align-items: center; gap: 10px;
+  height: var(--topbar-h); padding: 0 16px; background: var(--surface); border-bottom: 1px solid var(--line);
+}
+.brand { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); text-decoration: none; font-weight: 700; font-size: 13px; white-space: nowrap; }
+.brand-mark { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: var(--bulk-bg); color: var(--bulk-ink); font-family: var(--font-mono); font-size: 12px; font-weight: 700; }
+.topbar-sep { width: 1px; height: 22px; background: var(--line); }
+.topbar-select {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 9px;
+  border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-2);
+  color: var(--ink); font-size: 12px; white-space: nowrap; max-width: 240px; overflow: hidden;
+}
+.topbar-select .label { color: var(--muted); }
+.topbar-select strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.topbar-spacer { flex: 1; }
+.env-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--success); flex: none; }
+.icon-button {
+  display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0;
+  border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: var(--muted);
+}
+.icon-button:hover { border-color: var(--line); background: var(--surface-2); color: var(--ink); }
+.menu-button { display: none; }
+.topbar .count-badge {
+  position: absolute; margin: -14px 0 0 14px; min-width: 15px; height: 15px; padding: 0 4px;
+  border-radius: 999px; background: var(--accent); color: var(--surface); font-size: 9px; font-weight: 700; line-height: 15px; text-align: center;
+}
+
+.sidebar {
+  position: absolute; top: var(--topbar-h); bottom: 0; left: 0; z-index: 50;
+  display: flex; flex-direction: column; width: var(--sidebar-w); padding: 12px 10px;
+  overflow-y: auto; background: var(--surface); border-right: 1px solid var(--line);
+}
+.nav-group { display: flex; flex-direction: column; gap: 2px; }
+.nav-group + .nav-group { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.nav-group-title { padding: 0 10px 4px; color: var(--muted-2); font-size: 10px; font-weight: 700; letter-spacing: 0.08em; }
+.nav-link {
+  display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 0 10px;
+  border: 0; border-radius: var(--radius-md); background: transparent; color: var(--ink);
+  font-size: 12.5px; font-weight: 500; text-align: left; text-decoration: none;
+}
+.nav-link:hover { background: var(--surface-2); }
+.nav-link.active { background: var(--accent-soft); color: var(--accent-strong); font-weight: 700; }
+.nav-link .nav-icon { color: var(--muted); }
+.nav-link.active .nav-icon { color: var(--accent); }
+.nav-badge { margin-left: auto; padding: 0 6px; border-radius: 999px; background: var(--surface-3); color: var(--muted); font-size: 10px; font-weight: 700; }
+.nav-sublink {
+  display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 10px 0 30px;
+  border: 0; border-radius: var(--radius-md); background: transparent; color: var(--muted);
+  font-size: 12px; text-align: left; text-decoration: none;
+}
+.nav-sublink:hover { background: var(--surface-2); color: var(--ink); }
+.nav-sublink.active { color: var(--accent-strong); font-weight: 700; background: var(--surface-2); }
+.sidebar-footer { margin-top: auto; padding: 10px; border-top: 1px solid var(--line); color: var(--muted-2); font-size: 10.5px; line-height: 1.6; }
+.sidebar-footer code { color: var(--muted); overflow-wrap: anywhere; }
+.sidebar-footer button { margin-top: 4px; padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 10.5px; text-align: left; }
+.sidebar-footer button:hover { color: var(--accent-strong); }
+
+.main { position: absolute; top: var(--topbar-h); bottom: 0; left: var(--sidebar-w); right: 0; overflow-y: auto; padding: 22px 26px 40px; transition: right 180ms ease; }
+.proto-stage.drawer-open .main { right: var(--drawer-w); }
+.page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin: 2px 0 14px; }
+.eyebrow { display: inline-block; margin-bottom: 4px; color: var(--accent); font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: 0.14em; }
+.page-head h1 { margin: 0 0 4px; font-size: 24px; line-height: 1.18; letter-spacing: -0.02em; }
+.page-head p { margin: 0; color: var(--muted); font-size: 12px; }
+.page-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--surface); color: var(--ink); font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+.button:hover { border-color: var(--line-strong); background: var(--surface-2); }
+.button.ghost { border-color: transparent; background: transparent; color: var(--muted); }
+.button.ghost:hover { background: var(--surface-2); color: var(--ink); }
+.button.primary { border-color: var(--accent); background: var(--accent); color: var(--surface); }
+.button.primary:hover { background: var(--accent-strong); border-color: var(--accent-strong); }
+.button.danger { border-color: var(--danger); background: var(--danger); color: var(--surface); }
+.button.danger-text { color: var(--danger); }
+.button.small { min-height: 28px; padding: 0 8px; font-size: 11px; }
+.button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.scope-strip {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--muted); font-size: 11.5px;
+}
+.scope-tab { padding: 2px 8px; border-radius: 999px; font-weight: 600; }
+.scope-tab.active { background: var(--accent-soft); color: var(--accent-strong); }
+.proto-hint {
+  display: flex; align-items: flex-start; gap: 8px; margin-bottom: 12px; padding: 9px 11px;
+  border: 1px dashed var(--line-strong); border-radius: 9px; background: var(--surface-2); color: var(--muted); font-size: 11.5px;
+}
+.proto-hint strong { color: var(--ink); }
+.zones-panel { border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); overflow: hidden; }
+.zones-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 10px; border-bottom: 1px solid var(--line); }
+.zones-table-wrap { overflow: auto; }
+.zones-table { width: 100%; min-width: 860px; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 13px; }
+.zones-table th { position: sticky; top: 0; z-index: 2; height: 40px; padding: 0 12px; border-bottom: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 500; text-align: left; }
+.zones-table td { height: 44px; padding: 0 12px; border-bottom: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zones-table tr:last-child td { border-bottom: 0; }
+.zones-table .zone-name { font-family: var(--font-mono); font-weight: 600; }
+.zones-table .zone-id { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); }
+.zones-table .ns-list { display: flex; flex-wrap: wrap; gap: 4px; overflow: hidden; }
+.zones-table .ns-list code { padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-2); font-size: 10.5px; }
+.status-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.status-pill.active { background: var(--success-soft); color: var(--success); }
+.status-pill.pending, .status-pill.moved { background: var(--warning-soft); color: var(--warning); }
+.status-pill.muted { background: var(--surface-3); color: var(--muted); }
+.row-actions { display: flex; align-items: center; gap: 4px; }
+.table-action {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px; border: 0; border-radius: 5px;
+  background: transparent; color: var(--accent-strong); font-size: 11.5px; font-weight: 600; white-space: nowrap;
+}
+.table-action:hover { background: var(--accent-soft); }
+.table-action.danger { color: var(--danger); }
+.table-action.danger:hover { background: var(--danger-soft); }
+
+/* ---------- zone detail dialog (centered modal) ---------- */
+.zd-layer { position: fixed; inset: var(--proto-h) 0 0 0; z-index: 200; display: flex; align-items: center; justify-content: center; }
+.zd-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; padding: 0; background: rgba(8, 12, 16, 0.5); cursor: pointer; }
+.zone-dialog {
+  position: relative; z-index: 1; display: flex; flex-direction: column; flex: none;
+  width: var(--zd-w); height: min(880px, calc(100dvh - var(--proto-h) - 40px)); max-width: 100%;
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-2); overflow: hidden;
+  transition: width 180ms ease, height 180ms ease;
+  animation: zd-in 160ms ease-out both;
+}
+@keyframes zd-in { from { transform: translateY(8px) scale(0.992); opacity: 0; } to { transform: none; opacity: 1; } }
+.zone-dialog.expanded { width: var(--zd-w-expanded); height: calc(100dvh - var(--proto-h) - 16px); }
+.zd-head { flex: none; padding: 14px 18px 12px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.zd-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.zd-identity { min-width: 0; }
+.zd-title-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.zd-eyebrow { color: var(--accent); font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: 0.12em; }
+.zd-title-line h2 { margin: 0; font-family: var(--font-mono); font-size: 17px; line-height: 1.3; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.zd-meta { display: flex; flex-wrap: wrap; gap: 3px 14px; margin: 4px 0 0; color: var(--muted); font-size: 11.5px; }
+.zd-meta-item { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.zd-meta code { padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-2); color: var(--ink); font-size: 10.5px; overflow-wrap: anywhere; }
+.zd-head-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.zd-body { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); overflow: hidden; }
+.zd-workspace { position: relative; flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.zd-panel { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.zd-dns-panel { padding: 12px 16px 14px; gap: 10px; }
+.zd-actionbar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.zd-mode { color: var(--muted); font-size: 11px; }
+.zd-mode strong { color: var(--ink); font-family: var(--font-mono); font-weight: 600; }
+.zd-actionbar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+
+/* inner action drawer: pushes DNS panel left on desktop, overlays on <=1024px */
+.zd-inner-backdrop { display: none; }
+.zd-inner-drawer {
+  position: relative; z-index: 3; flex: none; width: 0; min-height: 0; overflow: hidden;
+  visibility: hidden; opacity: 0; pointer-events: none;
+  transition: width 200ms ease, opacity 160ms ease, visibility 0s linear 200ms;
+}
+.zone-dialog.action-open .zd-inner-drawer {
+  width: var(--zd-inner-w); visibility: visible; opacity: 1; pointer-events: auto;
+  transition: width 200ms ease, opacity 160ms ease, visibility 0s linear 0s;
+}
+.zd-drawer-shell {
+  display: flex; flex-direction: column; width: var(--zd-inner-w); height: 100%; min-height: 0;
+  background: var(--surface); border-left: 1px solid var(--line-strong);
+  box-shadow: -14px 0 28px rgba(16, 24, 40, 0.12);
+}
+[data-theme="dark"] .zd-drawer-shell { box-shadow: -14px 0 28px rgba(0, 0, 0, 0.35); }
+.zd-drawer-head { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
+.zd-drawer-eyebrow { display: block; margin-bottom: 2px; color: var(--accent); font-family: var(--font-mono); font-size: 9.5px; font-weight: 700; letter-spacing: 0.12em; }
+.zd-drawer-title-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.zd-drawer-title-line h3 { margin: 0; font-size: 15px; line-height: 1.3; outline: none; }
+.zd-drawer-subtitle { margin: 3px 0 0; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.zd-drawer-step { padding: 1px 7px; font-size: 10px; }
+.zd-drawer-scope { flex: none; display: grid; gap: 5px; padding: 9px 14px; border-bottom: 1px solid var(--line); background: var(--surface-2); font-size: 11px; color: var(--muted); }
+.zd-drawer-scope-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; color: var(--ink); }
+.zd-drawer-scope-line .label { color: var(--muted); }
+.zd-drawer-scope-line strong { font-family: var(--font-mono); font-size: 11px; overflow-wrap: anywhere; }
+.zd-drawer-selected { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; }
+.zd-drawer-selected strong { color: var(--ink); }
+.zd-drawer-chip { padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--ink); font-family: var(--font-mono); font-size: 10px; }
+.zd-drawer-scope-note { color: var(--muted-2); line-height: 1.45; }
+.zd-drawer-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 12px 14px 16px; }
+.zd-drawer-form { display: grid; gap: 10px; }
+.zd-drawer-foot { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; padding: 10px 14px 12px; border-top: 1px solid var(--line); background: var(--surface); }
+.zd-drawer-lead { margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+.zd-drawer-lead strong { color: var(--ink); }
+.zd-subcard { display: grid; gap: 6px; padding: 9px 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-2); }
+.zd-subcard strong.sub-title { font-size: 11.5px; }
+.zd-subcard p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.preview-summary-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.preview-count { color: var(--muted); font-size: 11px; }
+.chip-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.chip-button { padding: 2px 7px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); color: var(--accent-strong); font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; }
+.chip-button:hover { border-color: var(--accent); background: var(--accent-soft); }
+.selected-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 11px; }
+.selected-list li { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-2); }
+.selected-list li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.selected-list li code { flex: 1 1 auto; color: var(--muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* while an action drawer is open the DNS table stays as a read-only reference */
+.zone-dialog.action-open .bulk-zone { display: none !important; }
+.zone-dialog.action-open .zd-dns-panel .zd-actionbar,
+.zone-dialog.action-open .zd-dns-panel .records-toolbar,
+.zone-dialog.action-open .zd-dns-panel .table-footer,
+.zone-dialog.action-open .zd-dns-panel .row-actions,
+.zone-dialog.action-open .zd-dns-panel .check-cell { opacity: 0.55; }
+.zone-dialog.action-open .zd-dns-panel button { cursor: default; }
+.zone-dialog.action-open #recordsTbody tr,
+.zone-dialog.action-open .record-card { cursor: default; }
+.zone-dialog.action-open .records-table tbody tr:hover td { background: transparent; }
+.zone-dialog.action-open .records-table tbody tr.selected:hover td { background: var(--accent-soft); }
+
+/* records panel inside dialog */
+.zd-dns-panel .records-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.records-panel { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); overflow: hidden; }
+.records-toolbar { flex: none; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.search-field {
+  display: flex; align-items: center; gap: 6px; flex: 1; min-width: 150px; max-width: 360px;
+  min-height: 32px; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--surface-2); color: var(--muted);
+}
+.search-field:focus-within { border-color: var(--accent); }
+.search-field input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 12px; }
+.compact-select select {
+  min-height: 32px; padding: 0 7px; border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--surface); color: var(--ink); font-size: 12px;
+}
+.fetch-state { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.error-inline {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 8px 10px 0; padding: 7px 9px;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--line)); border-radius: var(--radius-md);
+  background: var(--danger-soft); color: var(--danger); font-size: 11.5px;
+}
+.link-button { padding: 0; border: 0; background: transparent; color: var(--accent-strong); font-size: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+.table-wrap { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.records-table { width: 100%; min-width: 840px; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 13.5px; }
+.records-table th {
+  position: sticky; top: 0; z-index: 2; height: 40px; padding: 0 12px; border-bottom: 1px solid var(--line);
+  background: var(--surface); color: var(--ink); font-size: 13.5px; font-weight: 500; text-align: left; white-space: nowrap;
+}
+.records-table th .sort { display: inline-flex; align-items: center; gap: 3px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; }
+.records-table th .sort svg { color: var(--muted-2); }
+.records-table td { height: 44px; padding: 0 12px; border-bottom: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.records-table tbody tr { cursor: pointer; }
+.records-table tbody tr:hover td { background: var(--surface-2); }
+.records-table tbody tr.selected td { background: var(--accent-soft); }
+.records-table tbody tr:last-child td { border-bottom: 0; }
+.check-cell { width: 40px; padding: 0 0 0 12px !important; text-overflow: clip !important; }
+.check-cell input { width: 14px; height: 14px; accent-color: var(--accent); margin: 0; vertical-align: middle; }
+.records-table .name-cell { font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; }
+.records-table .content-cell code { font-size: 11.5px; color: var(--ink); }
+.records-table .actions-cell { overflow: visible !important; text-overflow: clip !important; }
+.records-table .comment-cell { color: var(--muted); font-size: 12px; }
+.type-pill { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px; font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; background: var(--surface-3); color: var(--muted); }
+.type-pill.A, .type-pill.AAAA { background: var(--accent-soft); color: var(--accent-strong); }
+.type-pill.CNAME { background: var(--success-soft); color: var(--success); }
+.type-pill.MX { background: var(--warning-soft); color: var(--warning); }
+.type-pill.TXT { background: var(--surface-3); color: var(--muted); }
+.type-pill.CAA { background: var(--danger-soft); color: var(--danger); }
+.proxy-on, .proxy-off { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; white-space: nowrap; }
+.proxy-on { color: var(--success); }
+.proxy-off { color: var(--muted); }
+.proxy-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.record-cards { display: none; }
+.empty-state { display: grid; flex: 1; align-content: center; justify-items: center; gap: 6px; padding: 42px 18px; text-align: center; }
+.empty-icon { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: var(--surface-3); color: var(--muted); }
+.empty-title { margin: 0; font-size: 13.5px; font-weight: 700; }
+.empty-copy { margin: 0 0 4px; max-width: 360px; color: var(--muted); font-size: 12px; }
+.zd-table-state { flex: 1; padding: 10px 12px; display: grid; align-content: start; gap: 8px; }
+.skeleton-row { display: flex; align-items: center; gap: 10px; height: 34px; }
+.skeleton-line { display: block; height: 10px; border-radius: 5px; background: linear-gradient(90deg, var(--surface-3), var(--surface-2), var(--surface-3)); background-size: 200% 100%; animation: shimmer 1.3s linear infinite; }
+.skeleton-w-20 { width: 20%; } .skeleton-w-35 { width: 35%; } .skeleton-w-50 { width: 50%; } .skeleton-w-70 { width: 70%; } .skeleton-dot { width: 14px; height: 14px; border-radius: 4px; flex: none; }
+@keyframes shimmer { to { background-position: -200% 0; } }
+
+/* contextual bulk mode zone inside dialog */
+.bulk-zone { flex: none; display: grid; gap: 7px; padding: 8px 10px 8px; border-top: 1px solid var(--line); background: var(--surface); max-height: min(42%, 300px); overflow-y: auto; }
+.scope-attachments { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
+.scope-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); }
+.scope-chip button { display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted); }
+.scope-chip button:hover { background: var(--surface-3); color: var(--ink); }
+.bulk-bar {
+  display: flex; align-items: center; gap: 5px; flex-wrap: wrap; padding: 7px 9px;
+  border-radius: var(--radius-md); background: var(--bulk-bg); color: var(--bulk-ink); box-shadow: var(--shadow-1);
+}
+.bulk-count { padding: 4px 4px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.bulk-divider { width: 1px; height: 18px; background: color-mix(in srgb, var(--bulk-ink) 25%, transparent); }
+.bulk-bar .button.ghost { color: var(--bulk-ink); min-height: 28px; padding: 0 7px; font-size: 11.5px; }
+.bulk-bar .button.ghost:hover { background: color-mix(in srgb, var(--bulk-ink) 14%, transparent); }
+.bulk-bar .button.ghost.danger-text { color: var(--danger-on-bulk); }
+.bulk-actions-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 11px; }
+.bulk-actions-head strong { color: var(--ink); font-size: 11.5px; }
+.bulk-actions-note { margin-right: auto; }
+.bulk-toggle {
+  display: none; align-items: center; gap: 4px; min-height: 28px; padding: 0 8px;
+  border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface);
+  color: var(--ink); font-size: 11px; font-weight: 600;
+}
+.bulk-toggle:hover { border-color: var(--accent); color: var(--accent-strong); }
+.bulk-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; max-height: min(20dvh, 190px); overflow-y: auto; }
+.bulk-action-card {
+  display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 44px; padding: 6px 7px;
+  border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-2);
+  color: var(--ink); text-align: left;
+}
+.bulk-action-card:hover { border-color: var(--accent); background: var(--surface); }
+.bulk-action-card .action-icon { display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 7px; background: var(--accent-soft); color: var(--accent-strong); }
+.bulk-action-card.danger .action-icon { background: var(--danger-soft); color: var(--danger); }
+.bulk-action-card .copy-wrap { min-width: 0; }
+.bulk-action-card strong { display: block; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bulk-action-card span.copy { display: block; margin-top: 1px; color: var(--muted); font-size: 10px; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.table-footer {
+  flex: none; margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap;
+  padding: 8px 10px; border-top: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: 11px;
+}
+.table-footer-summary { min-width: 0; }
+.table-footer-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.page-size { display: inline-flex; align-items: center; gap: 4px; }
+.page-size select { min-height: 26px; padding: 0 4px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); font-size: 11px; }
+.pager { display: inline-flex; align-items: center; gap: 2px; }
+.pager button { min-width: 26px; min-height: 26px; padding: 0 6px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--muted); font-size: 11px; }
+.pager button:hover { border-color: var(--line); color: var(--ink); }
+.pager button[aria-current="page"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); font-weight: 700; }
+.pager button:disabled { opacity: 0.45; cursor: not-allowed; }
+.jump-form { display: inline-flex; align-items: center; gap: 4px; }
+.jump-form input { width: 38px; min-height: 26px; padding: 0 4px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); font-size: 11px; text-align: center; }
+
+/* shared cards & forms (action drawer, preview, task detail) */
+.zd-card {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; width: 100%; min-width: 0; padding: 14px;
+  border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface);
+}
+.zd-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.zd-card-head h3 { margin: 6px 0 2px; font-size: 15px; }
+.zd-card-head p { margin: 0; color: var(--muted); font-size: 11.5px; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+.field { display: grid; gap: 4px; min-width: 0; }
+.field.wide { grid-column: 1 / -1; }
+.field-label { color: var(--muted); font-size: 11.5px; font-weight: 600; }
+.field input[type="text"], .field input[type="number"], .field select, .field textarea {
+  width: 100%; min-height: 32px; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--surface); color: var(--ink); font-size: 12px;
+}
+.form-hint { margin: 0; color: var(--muted); font-size: 11px; }
+.form-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.selected-summary { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; padding: 7px 9px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-2); font-size: 11.5px; }
+.selected-summary strong { font-family: var(--font-mono); }
+.selected-chip { padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); font-family: var(--font-mono); font-size: 10.5px; color: var(--ink); }
+.preview-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-md); }
+.preview-table { width: 100%; min-width: 0; border-collapse: collapse; font-size: 11.5px; }
+.preview-table th { padding: 6px 8px; background: var(--surface-2); border-bottom: 1px solid var(--line); text-align: left; font-weight: 600; white-space: nowrap; }
+.preview-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.preview-table tr:last-child td { border-bottom: 0; }
+.preview-table code { font-size: 11px; }
+.change-new { color: var(--success); font-weight: 600; }
+.change-old { color: var(--muted); text-decoration: line-through; }
+.change-delete { color: var(--danger); font-weight: 600; }
+.field-error { margin: 0; padding: 7px 9px; border-radius: var(--radius-md); background: var(--danger-soft); color: var(--danger); font-size: 11.5px; }
+
+/* ---------- global task drawer ---------- */
+.side-drawer-layer { position: fixed; inset: calc(var(--proto-h) + var(--topbar-h)) 0 0 0; z-index: 190; pointer-events: none; }
+.side-drawer-backdrop { display: none; }
+.side-drawer {
+  position: absolute; top: 0; right: 0; bottom: 0; z-index: 1; display: flex; flex-direction: column;
+  width: min(var(--drawer-w), 100vw); background: var(--surface); border-left: 1px solid var(--line);
+  box-shadow: var(--shadow-2); animation: sd-in 180ms ease-out both; pointer-events: auto;
+}
+@keyframes sd-in { from { transform: translateX(24px); opacity: 0.4; } to { transform: none; opacity: 1; } }
+.side-drawer-head { flex: none; padding: 14px 16px 10px; border-bottom: 1px solid var(--line); display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.side-drawer-head h2 { margin: 0; font-size: 15px; }
+.side-drawer-head p { margin: 2px 0 0; color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
+.side-drawer-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 12px 12px 18px; overscroll-behavior: contain; }
+.side-drawer-body > .view-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+.panel-intro h3 { margin: 2px 0 3px; font-size: 15px; }
+.panel-intro p { margin: 0; color: var(--muted); font-size: 11.5px; }
+.task-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; min-width: 0; }
+.task-row {
+  display: flex; align-items: center; gap: 9px; width: 100%; min-width: 0; padding: 9px 10px;
+  border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); color: var(--ink); text-align: left;
+}
+.task-row:hover { border-color: var(--line-strong); background: var(--surface-2); }
+.task-status { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--muted-2); }
+.task-status.done { background: var(--success); }
+.task-status.running { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.task-status.failed { background: var(--danger); }
+.task-status.cancelled { background: var(--muted-2); }
+.task-copy { flex: 1 1 0; min-width: 0; }
+.task-copy strong { display: block; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-copy span { display: block; margin-top: 1px; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-row .status-pill { flex: none; padding: 1px 6px; font-size: 10px; }
+.task-id { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.task-id h3 { margin: 0; font-size: 14px; }
+.task-id code { padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-2); font-size: 11px; }
+.fact-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.fact { padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-2); min-width: 0; }
+.fact span { display: block; color: var(--muted); font-size: 10.5px; }
+.fact strong { display: block; margin-top: 2px; font-size: 12px; overflow-wrap: anywhere; }
+.progress-track { height: 6px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
+.progress-fill { height: 100%; border-radius: inherit; background: var(--accent); }
+.timeline { display: grid; gap: 0; border: 1px solid var(--line); border-radius: var(--radius-md); overflow: hidden; }
+.timeline-row { display: grid; grid-template-columns: 58px 16px minmax(0, 1fr); gap: 6px; align-items: start; padding: 8px 9px; border-bottom: 1px solid var(--line); font-size: 11.5px; background: var(--surface); }
+.timeline-row:last-child { border-bottom: 0; }
+.timeline-time { color: var(--muted-2); font-family: var(--font-mono); font-size: 10.5px; }
+.timeline-row.success .t-ico { color: var(--success); }
+.timeline-row.error .t-ico { color: var(--danger); }
+.timeline-row.warning .t-ico { color: var(--warning); }
+.timeline-row.info .t-ico { color: var(--muted); }
+.log-fold { border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); overflow: hidden; }
+.log-fold summary { padding: 8px 10px; cursor: pointer; color: var(--muted); font-size: 11.5px; font-weight: 600; }
+.log-fold pre { margin: 0; padding: 9px 10px; border-top: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: 10.5px; line-height: 1.6; overflow: auto; }
+
+/* ---------- record/content modals & toast ---------- */
+.overlay-layer { position: fixed; inset: var(--proto-h) 0 0 0; z-index: 250; display: flex; align-items: center; justify-content: center; padding: 14px; background: rgba(8, 12, 16, 0.5); }
+.modal {
+  display: flex; flex-direction: column; width: min(600px, 100%); max-height: min(88dvh, 760px);
+  border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-2); overflow: hidden;
+}
+.modal.compact { width: min(460px, 100%); }
+.modal-head { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 14px 16px 10px; border-bottom: 1px solid var(--line); }
+.modal-head h2 { margin: 0; font-size: 15px; }
+.modal-subtitle { margin: 2px 0 0; color: var(--muted); font-size: 11.5px; }
+.modal-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px; display: grid; gap: 12px; }
+.record-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+.record-form-grid .record-wide { grid-column: 1 / -1; }
+@media (max-width: 600px) { .record-form-grid { grid-template-columns: 1fr; } }
+.modal-actions { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; padding: 10px 16px 12px; border-top: 1px solid var(--line); }
+.inline-warning { display: flex; align-items: flex-start; gap: 8px; padding: 9px 10px; border-radius: var(--radius-md); background: var(--danger-soft); color: var(--danger); font-size: 11.5px; }
+.inline-warning strong { display: block; }
+.inline-warning p { margin: 2px 0 0; color: var(--muted); }
+.toast {
+  position: fixed; right: 16px; bottom: 16px; z-index: 280; max-width: 360px; padding: 9px 12px;
+  border-radius: var(--radius-md); background: var(--bulk-bg); color: var(--bulk-ink);
+  box-shadow: var(--shadow-2); font-size: 12px;
+}
+.sidebar-backdrop { display: none; }
+
+/* ---------- responsive ---------- */
+@media (max-width: 1180px) {
+  .proto-stage.drawer-open .main { right: 0; }
+  .side-drawer-layer { top: var(--proto-h); pointer-events: auto; }
+  .zone-dialog, .zone-dialog.expanded { --zd-inner-w: 360px; width: calc(100vw - 32px); height: calc(100dvh - var(--proto-h) - 32px); }
+  .zd-expand { display: none; }
+  .side-drawer-backdrop { position: absolute; inset: 0; display: block; width: 100%; height: 100%; border: 0; background: rgba(8, 12, 16, 0.48); }
+  .side-drawer { z-index: 2; width: min(var(--drawer-w), 100vw); }
+}
+@media (max-width: 1024px) {
+  .zd-workspace { display: block; }
+  .zd-dns-panel { height: 100%; }
+  .zd-inner-backdrop { display: none; position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; padding: 0; border: 0; background: rgba(8, 12, 16, 0.42); cursor: pointer; }
+  .zone-dialog.action-open .zd-inner-backdrop { display: block; }
+  .zd-inner-drawer, .zone-dialog.action-open .zd-inner-drawer {
+    position: absolute; top: 0; right: 0; bottom: 0; width: min(var(--zd-inner-w), 100%);
+    transition: transform 200ms ease, opacity 160ms ease, visibility 0s linear 200ms;
+  }
+  .zone-dialog.action-open .zd-inner-drawer { transition: transform 200ms ease, opacity 160ms ease, visibility 0s linear 0s; }
+  .zd-inner-drawer { visibility: hidden; opacity: 0; transform: translateX(28px); pointer-events: none; }
+  .zone-dialog.action-open .zd-inner-drawer { visibility: visible; opacity: 1; transform: none; pointer-events: auto; }
+  .zd-drawer-shell { width: 100%; }
+  .menu-button { display: inline-grid; }
+  .sidebar { top: 0; bottom: 0; z-index: 95; width: 280px !important; transform: translateX(-100%); visibility: hidden; transition: transform 180ms ease, visibility 0s linear 180ms; box-shadow: var(--shadow-2); }
+  .proto-stage.nav-open .sidebar { visibility: visible; transform: none; transition: transform 180ms ease; }
+  .proto-stage.nav-open .sidebar-backdrop { display: block; position: absolute; inset: 0; z-index: 90; width: 100%; border: 0; background: rgba(8, 12, 16, 0.45); }
+  .main { left: 0; padding: 18px 16px 28px; }
+  .records-table, .records-table thead, .records-table tbody { display: none; }
+  .table-wrap { overflow-y: auto; overflow-x: hidden; background: var(--surface-2); }
+  .record-cards { display: grid; gap: 8px; padding: 10px; }
+  .record-card { display: grid; gap: 7px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
+  .record-card.selected { border-color: var(--accent); background: var(--accent-soft); }
+  .record-card-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .record-card-head .check-cell { width: auto; padding: 0 !important; flex: none; }
+  .record-card-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; }
+  .record-card-content { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 6px 8px; border-radius: 5px; background: var(--surface-2); font-family: var(--font-mono); font-size: 11px; }
+  .record-card-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 11px; }
+  .record-card-actions { display: flex; justify-content: flex-end; gap: 4px; padding-top: 6px; border-top: 1px solid var(--line); }
+  .bulk-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 768px) {
+  .proto-bar { gap: 4px 8px; padding: 5px 8px; }
+  .proto-note { display: none; }
+  .topbar { gap: 6px; padding: 0 10px; }
+  .brand-name { display: none; }
+  .topbar-select.zone { display: none; }
+  .topbar .env-badge.proxy { display: none; }
+  .page-head { flex-direction: column; align-items: flex-start; }
+  .page-actions { justify-content: flex-start; }
+  .zone-dialog, .zone-dialog.expanded { width: calc(100vw - 12px); height: calc(100dvh - var(--proto-h) - 12px); border-radius: 10px; }
+  .zd-head { padding: 12px 12px 10px; }
+  .zd-dns-panel { padding: 10px 10px 12px; gap: 8px; }
+  .records-toolbar { padding: 8px; }
+  .search-field { max-width: none; flex-basis: 100%; }
+  .compact-select select { min-height: 36px; }
+  .fetch-state { margin-left: 0; }
+  .button { min-height: 36px; }
+  .icon-button { width: 36px; height: 36px; }
+  .side-drawer { width: min(var(--drawer-w), 100vw); }
+  .bulk-zone { padding: 6px 8px; gap: 5px; max-height: min(48%, 240px); }
+  .bulk-zone.mobile-collapsed { max-height: none; overflow: visible; }
+  .bulk-zone.mobile-collapsed .bulk-actions { display: none; }
+  .bulk-zone .scope-attachments { display: none; }
+  .bulk-actions-note { display: none; }
+  .bulk-toggle { display: inline-flex; }
+  .bulk-bar { padding: 6px 7px; gap: 4px; }
+  .bulk-bar .button.ghost { min-height: 26px; padding: 0 6px; }
+  .bulk-action-card { min-height: 34px; padding: 4px 6px; gap: 5px; }
+  .bulk-action-card .action-icon { width: 22px; height: 22px; }
+  .bulk-action-card span.copy { display: none; }
+  .bulk-actions { gap: 5px; max-height: none; }
+  .zd-scroll { padding: 12px; }
+  .zd-inner-drawer, .zone-dialog.action-open .zd-inner-drawer { width: 100%; }
+  .zd-drawer-head { padding: 10px 12px 8px; }
+  .zd-drawer-scope { padding: 8px 12px; }
+  .zd-drawer-scroll { padding: 10px 12px 14px; }
+  .zd-drawer-foot { padding: 9px 12px 10px; }
+  .form-grid { grid-template-columns: 1fr; }
+  .fact-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 480px) {
+  .zd-actionbar-actions { width: 100%; }
+  .zd-actionbar-actions .button { flex: 1 1 auto; }
+  .zd-drawer-foot .button { flex: 1 1 auto; }
+  .zd-meta { font-size: 11px; }
+  .zd-title-line h2 { font-size: 15px; }
+  .table-footer { align-items: flex-start; }
+  .table-footer-actions { margin-left: 0; }
+  .topbar .env-badge:not(.keep) { display: none; }
+  .side-drawer { width: min(var(--drawer-w), 100vw); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+</style>
+</head>
+<body>
+<svg style="display:none" aria-hidden="true">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2 10 5-10 5L2 7l10-5Z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-radar" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/></symbol>
+  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M3.34 19a10 10 0 1 1 17.32 0"/><path d="m12 14 4-4"/><circle cx="12" cy="14" r="1"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
+  <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3Z"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="7" cy="18" r="2"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24"><path d="m7 15 5 5 5-5M7 9l5-5 5 5"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4M12 17h.01"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m5 3 14 9-14 9V3Z"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14 21 3"/></symbol>
+  <symbol id="i-wand" viewBox="0 0 24 24"><path d="m3 21 12-12M14 4l1 2 2 1-2 1-1 2-1-2-2-1 2-1 1-2ZM19 12l.7 1.3L21 14l-1.3.7L19 16l-.7-1.3L17 14l1.3-.7L19 12Z"/></symbol>
+</svg>
+
+<div class="proto-bar" id="protoBar" role="region" aria-label="原型控制">
+  <div class="proto-title"><strong>可交互原型</strong><span>域名详情弹窗（勾选进入批量模式）+ 全局任务抽屉 · 非生产界面</span></div>
+  <label>记录状态
+    <select id="scenarioSelect" aria-label="原型记录状态">
+      <option value="normal">正常 · 12 条</option>
+      <option value="loading">加载中</option>
+      <option value="empty">空记录</option>
+      <option value="error">加载失败</option>
+      <option value="stale">刷新失败 · 保留旧数据</option>
+    </select>
+  </label>
+  <label>弹窗尺寸
+    <select id="widthSelect" aria-label="原型弹窗尺寸">
+      <option value="standard">标准 1280</option>
+      <option value="expanded">全屏</option>
+    </select>
+  </label>
+  <label>主题
+    <select id="themeSelect" aria-label="原型主题">
+      <option value="light">浅色</option>
+      <option value="dark">深色</option>
+    </select>
+  </label>
+  <div class="proto-actions">
+    <button type="button" data-proto="open-dialog">打开详情</button>
+    <button type="button" data-proto="close-dialog">关闭弹窗</button>
+    <button type="button" data-proto="open-tasks">任务抽屉</button>
+  </div>
+  <span class="proto-note">勾选记录进入批量模式 · 任务与日志互斥 · 缩窄查看 1180 / 1023 / 390</span>
+</div>
+
+<div class="proto-stage" id="protoStage">
+  <header class="topbar" id="appTopbar">
+    <button type="button" class="icon-button menu-button" data-action="toggle-sidebar" aria-label="打开导航" title="打开导航">
+      <svg class="i" aria-hidden="true"><use href="#i-menu"></use></svg>
+    </button>
+    <a class="brand" href="#" onclick="return false" aria-label="Cloudflare DNS 控制台，返回域名管理" title="返回域名管理">
+      <span class="brand-mark" aria-hidden="true">C</span>
+      <span class="brand-name">Cloudflare DNS 控制台</span>
+    </a>
+    <span class="topbar-sep" aria-hidden="true"></span>
+    <span class="topbar-select" title="账号选择器"><span class="label">账号</span><strong id="topbarAccount">production</strong><svg class="i" aria-hidden="true"><use href="#i-chevron-down"></use></svg></span>
+    <span class="topbar-select zone" title="域名选择器"><span class="label">域名</span><strong id="topbarZone">example.com</strong><svg class="i" aria-hidden="true"><use href="#i-chevron-down"></use></svg></span>
+    <span class="topbar-spacer"></span>
+    <span class="env-badge"><span class="dot" aria-hidden="true"></span>本机</span>
+    <span class="env-badge proxy"><svg class="i" aria-hidden="true"><use href="#i-shield"></use></svg>代理 0</span>
+    <button type="button" class="icon-button" data-action="toggle-theme" aria-label="切换深浅主题" title="切换深浅主题">
+      <svg class="i" aria-hidden="true"><use href="#i-globe"></use></svg>
+    </button>
+    <button type="button" class="icon-button" data-action="open-tasks" aria-label="任务与日志，1 个运行中" title="任务与日志" style="position:relative">
+      <svg class="i" aria-hidden="true"><use href="#i-activity"></use></svg>
+      <span class="count-badge" aria-hidden="true">1</span>
+    </button>
+  </header>
+
+  <button type="button" class="sidebar-backdrop" data-action="close-sidebar" aria-label="关闭导航遮罩" tabindex="-1"></button>
+  <aside class="sidebar" id="appSidebar" aria-label="主导航">
+    <div class="nav-group">
+      <button type="button" class="nav-link" aria-expanded="true" aria-controls="navDomains" aria-label="域名，当前账号 3 个域名" title="域名 · 当前账号 3 个域名">
+        <svg class="i nav-icon" aria-hidden="true"><use href="#i-globe"></use></svg>
+        <span>域名</span>
+        <span class="nav-badge">3</span>
+        <svg class="i" aria-hidden="true" style="margin-left:auto"><use href="#i-chevron-down"></use></svg>
+      </button>
+      <div id="navDomains">
+        <button type="button" class="nav-sublink" data-action="noop">
+          <svg class="i" aria-hidden="true"><use href="#i-plus"></use></svg>添加域名
+        </button>
+        <a class="nav-sublink active" href="#" onclick="return false" aria-current="page">
+          <svg class="i" aria-hidden="true"><use href="#i-layers"></use></svg>域名管理
+        </a>
+      </div>
+      <button type="button" class="nav-link" data-action="noop">
+        <svg class="i nav-icon" aria-hidden="true"><use href="#i-radar"></use></svg>网站拨测
+      </button>
+    </div>
+    <div class="nav-group">
+      <div class="nav-group-title">高级工具</div>
+      <button type="button" class="nav-link" data-action="noop"><svg class="i nav-icon" aria-hidden="true"><use href="#i-wand"></use></svg>配置向导</button>
+      <button type="button" class="nav-link" data-action="noop"><svg class="i nav-icon" aria-hidden="true"><use href="#i-mail"></use></svg>邮箱转发</button>
+      <button type="button" class="nav-link" data-action="noop"><svg class="i nav-icon" aria-hidden="true"><use href="#i-download"></use></svg>导入 / 导出</button>
+      <button type="button" class="nav-link" data-action="noop"><svg class="i nav-icon" aria-hidden="true"><use href="#i-upload"></use></svg>范围附件</button>
+      <button type="button" class="nav-link" data-action="noop"><svg class="i nav-icon" aria-hidden="true"><use href="#i-history"></use></svg>历史与审计</button>
+      <button type="button" class="nav-link" data-action="noop"><svg class="i nav-icon" aria-hidden="true"><use href="#i-gauge"></use></svg>运行参数</button>
+    </div>
+    <div class="nav-group">
+      <div class="nav-group-title">任务</div>
+      <button type="button" class="nav-link" data-action="open-tasks" aria-label="任务与日志，1 个运行中" title="任务与日志">
+        <svg class="i nav-icon" aria-hidden="true"><use href="#i-activity"></use></svg>任务与日志
+        <span class="nav-badge">1</span>
+      </button>
+    </div>
+    <div class="nav-group">
+      <div class="nav-group-title">系统</div>
+      <button type="button" class="nav-link" data-action="noop"><svg class="i nav-icon" aria-hidden="true"><use href="#i-settings"></use></svg>设置</button>
+    </div>
+    <div class="sidebar-footer">
+      配置 <code>/path/to/cf_config.json</code><br>
+      <button type="button" data-action="noop">代理 0 · 本机模式</button>
+    </div>
+  </aside>
+
+  <main class="main" id="appMain">
+    <div class="zones-page">
+      <header class="page-head">
+        <div class="page-head-copy">
+          <div class="eyebrow">DOMAINS</div>
+          <h1>域名管理</h1>
+          <p>统一查看全部账号或单个账号的 zone；打开域名详情弹窗可查看 Zone 信息并编辑 DNS 记录。</p>
+        </div>
+        <div class="page-actions">
+          <button type="button" class="button" data-action="noop"><svg class="i" aria-hidden="true"><use href="#i-search"></use></svg>跨账号查找</button>
+          <button type="button" class="button" data-action="noop"><svg class="i" aria-hidden="true"><use href="#i-trash"></use></svg>移除待迁移</button>
+          <button type="button" class="button" data-action="noop"><svg class="i" aria-hidden="true"><use href="#i-file"></use></svg>按清单移除</button>
+          <button type="button" class="button" data-action="noop"><svg class="i" aria-hidden="true"><use href="#i-download"></use></svg>导出全部<svg class="i" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
+          <button type="button" class="button primary" data-action="noop"><svg class="i" aria-hidden="true"><use href="#i-plus"></use></svg>添加域名</button>
+        </div>
+      </header>
+      <div class="scope-strip">
+        <span class="scope-tab active">全部账号 (3)</span>
+        <span class="scope-tab">当前账号</span>
+        <span>共 3 个域名 · 最近同步 14:20</span>
+      </div>
+      <div class="proto-hint" role="note">
+        <svg class="i" aria-hidden="true"><use href="#i-info"></use></svg>
+        <span><strong>原型说明：</strong>侧栏不再有“DNS 记录”，也没有单独的“批量操作”按钮；域名行“详情”打开居中大弹窗，勾选记录后直接在弹窗内出现快捷批量条与 4 个记录级动作（新建 zone、导出备份、配置向导、删除域名沿用既有入口，不混入勾选批量区）。复杂动作从弹窗右侧展开内嵌抽屉（自右向左推开记录区，不替换弹窗），按步骤填写、预览与执行。任务与日志仍是独立右侧抽屉，与弹窗互斥。</span>
+      </div>
+      <section class="zones-panel" aria-label="域名列表">
+        <div class="zones-toolbar">
+          <label class="search-field">
+            <svg class="i" aria-hidden="true"><use href="#i-search"></use></svg>
+            <input type="search" placeholder="搜索域名、账号或 Zone ID" aria-label="搜索域名">
+          </label>
+          <button type="button" class="button ghost" data-action="noop"><svg class="i" aria-hidden="true"><use href="#i-refresh"></use></svg>刷新</button>
+          <span class="fetch-state">共 3 个域名</span>
+          <button type="button" class="button ghost" data-action="noop"><svg class="i" aria-hidden="true"><use href="#i-sliders"></use></svg>显示选项</button>
+        </div>
+        <div class="zones-table-wrap">
+          <table class="zones-table" style="width:100%">
+            <colgroup><col style="width:200px"><col style="width:120px"><col style="width:92px"><col style="width:200px"><col><col style="width:164px"></colgroup>
+            <thead>
+              <tr><th>域名</th><th>账号</th><th>状态</th><th>Zone ID</th><th>Nameservers</th><th>操作</th></tr>
+            </thead>
+            <tbody>
+              <tr data-zone-row="example.com">
+                <td class="zone-name">example.com</td><td>production</td>
+                <td><span class="status-pill active">Active</span></td>
+                <td class="zone-id" title="023e105f4ecef8ad9ca31a8372d0c353">023e105f4ecef8ad9ca31a8372d0c353</td>
+                <td><span class="ns-list"><code>alex.ns.cloudflare.com</code><code>beth.ns.cloudflare.com</code></span></td>
+                <td><div class="row-actions">
+                  <button type="button" class="table-action" data-open-zone="example.com"><svg class="i" aria-hidden="true"><use href="#i-external"></use></svg>详情</button>
+                  <button type="button" class="table-action" data-action="noop"><svg class="i" aria-hidden="true"><use href="#i-copy"></use></svg>复制 NS</button>
+                </div></td>
+              </tr>
+              <tr data-zone-row="shop.example.net">
+                <td class="zone-name">shop.example.net</td><td>production</td>
+                <td><span class="status-pill active">Active</span></td>
+                <td class="zone-id" title="7b1f0c9d2a4e5f608192a3b4c5d6e7f8">7b1f0c9d2a4e5f608192a3b4c5d6e7f8</td>
+                <td><span class="ns-list"><code>dana.ns.cloudflare.com</code><code>evan.ns.cloudflare.com</code></span></td>
+                <td><div class="row-actions">
+                  <button type="button" class="table-action" data-open-zone="shop.example.net"><svg class="i" aria-hidden="true"><use href="#i-external"></use></svg>详情</button>
+                  <button type="button" class="table-action" data-action="noop"><svg class="i" aria-hidden="true"><use href="#i-copy"></use></svg>复制 NS</button>
+                </div></td>
+              </tr>
+              <tr data-zone-row="new.example.org">
+                <td class="zone-name">new.example.org</td><td>staging</td>
+                <td><span class="status-pill pending">Pending</span></td>
+                <td class="zone-id" title="9c8b7a6d5e4f3a2b1c0d9e8f7a6b5c4d">9c8b7a6d5e4f3a2b1c0d9e8f7a6b5c4d</td>
+                <td><span class="ns-list"><code>kim.ns.cloudflare.com</code><code>lee.ns.cloudflare.com</code></span></td>
+                <td><div class="row-actions">
+                  <button type="button" class="table-action" data-open-zone="new.example.org"><svg class="i" aria-hidden="true"><use href="#i-external"></use></svg>详情</button>
+                  <button type="button" class="table-action" data-action="noop"><svg class="i" aria-hidden="true"><use href="#i-copy"></use></svg>复制 NS</button>
+                </div></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- ================= Zone detail dialog ================= -->
+<div class="zd-layer" id="zoneDialogLayer" hidden>
+  <button type="button" class="zd-backdrop" id="zdBackdrop" aria-label="关闭域名详情遮罩" tabindex="-1"></button>
+  <aside class="zone-dialog" id="zoneDialog" role="dialog" aria-modal="true" aria-labelledby="zdTitle" aria-describedby="zdSubtitle">
+    <header class="zd-head">
+      <div class="zd-head-row">
+        <div class="zd-identity">
+          <div class="zd-title-line">
+            <span class="zd-eyebrow">ZONE DETAIL</span>
+            <h2 id="zdTitle">example.com</h2>
+            <span class="status-pill active" id="zdStatus">Active</span>
+          </div>
+          <p class="zd-meta" id="zdSubtitle">
+            <span class="zd-meta-item">账号 <code id="zdAccount">production</code></span>
+            <span class="zd-meta-item">Zone ID <code id="zdZoneId">023e105f4ecef8ad9ca31a8372d0c353</code></span>
+            <span class="zd-meta-item">Nameservers <code id="zdNs1">alex.ns.cloudflare.com</code> <code id="zdNs2">beth.ns.cloudflare.com</code></span>
+          </p>
+        </div>
+        <div class="zd-head-actions">
+          <button type="button" class="icon-button zd-expand" id="zdExpand" aria-label="展开到全屏" title="展开到全屏" aria-pressed="false">
+            <svg class="i" id="zdExpandIcon" aria-hidden="true"><use href="#i-maximize"></use></svg>
+          </button>
+          <button type="button" class="icon-button" id="zdClose" aria-label="关闭域名详情" title="关闭域名详情">
+            <svg class="i" aria-hidden="true"><use href="#i-x"></use></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="zd-body">
+      <div class="zd-workspace" id="zdWorkspace">
+      <!-- DNS records + contextual batch mode -->
+      <section class="zd-panel zd-dns-panel" id="dnsView" aria-label="DNS 记录">
+        <div class="zd-actionbar">
+          <span class="zd-mode" id="zdMode">本地已加载 · <strong>example.com</strong></span>
+          <div class="zd-actionbar-actions">
+            <button type="button" class="button ghost" id="zdRefresh"><svg class="i" aria-hidden="true"><use href="#i-refresh"></use></svg>刷新</button>
+            <button type="button" class="button primary" id="zdAddRecord" data-open-record="add"><svg class="i" aria-hidden="true"><use href="#i-plus"></use></svg>新增记录</button>
+          </div>
+        </div>
+
+        <div class="records-panel">
+          <div class="records-toolbar">
+            <label class="search-field">
+              <svg class="i" aria-hidden="true"><use href="#i-search"></use></svg>
+              <input type="search" id="recSearch" placeholder="搜索名称或内容" aria-label="搜索记录">
+            </label>
+            <label class="compact-select">
+              <span class="sr-only">记录类型</span>
+              <select id="recType" aria-label="记录类型">
+                <option value="ALL">全部类型</option>
+                <option value="A">A</option><option value="AAAA">AAAA</option><option value="CNAME">CNAME</option>
+                <option value="MX">MX</option><option value="TXT">TXT</option><option value="CAA">CAA</option>
+              </select>
+            </label>
+            <label class="compact-select">
+              <span class="sr-only">代理状态</span>
+              <select id="recProxy" aria-label="代理状态">
+                <option value="all">全部代理</option>
+                <option value="proxied">已代理</option>
+                <option value="dnsonly">仅 DNS</option>
+              </select>
+            </label>
+            <button type="button" class="button ghost" data-action="filter-stub"><svg class="i" aria-hidden="true"><use href="#i-filter"></use></svg>条件筛选</button>
+            <button type="button" class="button ghost" data-action="display-stub"><svg class="i" aria-hidden="true"><use href="#i-sliders"></use></svg>显示选项</button>
+            <span class="fetch-state" id="recFetchState" aria-live="polite">12 条</span>
+            <button type="button" class="button ghost small" data-action="export-stub"><svg class="i" aria-hidden="true"><use href="#i-download"></use></svg>导出</button>
+          </div>
+
+          <div class="error-inline" id="staleBanner" role="alert" hidden>
+            <svg class="i" aria-hidden="true"><use href="#i-alert"></use></svg>
+            刷新失败，显示上次结果：读取记录超时（30s）。
+            <button type="button" class="link-button" id="staleRetry">重试</button>
+          </div>
+
+          <div class="zd-table-state" id="loadingState" aria-busy="true" hidden>
+            <p class="form-hint" role="status" style="margin:0">正在读取 DNS 记录…</p>
+            <div class="skeleton-row"><span class="skeleton-line skeleton-dot"></span><span class="skeleton-line skeleton-w-20"></span><span class="skeleton-line skeleton-w-35"></span><span class="skeleton-line skeleton-w-50"></span></div>
+            <div class="skeleton-row"><span class="skeleton-line skeleton-dot"></span><span class="skeleton-line skeleton-w-20"></span><span class="skeleton-line skeleton-w-35"></span><span class="skeleton-line skeleton-w-50"></span></div>
+            <div class="skeleton-row"><span class="skeleton-line skeleton-dot"></span><span class="skeleton-line skeleton-w-20"></span><span class="skeleton-line skeleton-w-35"></span><span class="skeleton-line skeleton-w-50"></span></div>
+            <div class="skeleton-row"><span class="skeleton-line skeleton-dot"></span><span class="skeleton-line skeleton-w-20"></span><span class="skeleton-line skeleton-w-35"></span><span class="skeleton-line skeleton-w-50"></span></div>
+            <div class="skeleton-row"><span class="skeleton-line skeleton-dot"></span><span class="skeleton-line skeleton-w-20"></span><span class="skeleton-line skeleton-w-35"></span><span class="skeleton-line skeleton-w-50"></span></div>
+          </div>
+
+          <div class="empty-state" id="errorState" hidden>
+            <span class="empty-icon" aria-hidden="true"><svg class="i"><use href="#i-alert"></use></svg></span>
+            <p class="empty-title">记录加载失败</p>
+            <p class="empty-copy">读取记录超时（30s），请检查网络或账号权限后重试。</p>
+            <button type="button" class="button" id="errorRetry">重试</button>
+          </div>
+
+          <div class="empty-state" id="emptyState" hidden>
+            <span class="empty-icon" aria-hidden="true"><svg class="i"><use href="#i-layers"></use></svg></span>
+            <p class="empty-title">该域名暂无记录</p>
+            <p class="empty-copy">点击上方“新增记录”为该域名添加解析记录，或刷新后重试。</p>
+            <button type="button" class="button primary" data-open-record="add"><svg class="i" aria-hidden="true"><use href="#i-plus"></use></svg>新增记录</button>
+          </div>
+
+          <div class="table-wrap" id="recordsView" role="region" aria-label="DNS 记录列表" tabindex="0" hidden>
+            <table class="records-table">
+              <caption class="sr-only">DNS 记录列表。勾选记录进入批量操作模式；单条记录可编辑或删除。</caption>
+              <colgroup>
+                <col style="width:40px"><col style="width:170px"><col style="width:78px"><col>
+                <col style="width:88px"><col style="width:54px"><col style="width:96px"><col style="width:124px">
+              </colgroup>
+              <thead>
+                <tr>
+                  <th class="check-cell"><input type="checkbox" id="selectAll" aria-label="全选当前页记录"></th>
+                  <th><button type="button" class="sort" data-action="sort-stub">名称<svg class="i" aria-hidden="true"><use href="#i-sort"></use></svg></button></th>
+                  <th><button type="button" class="sort" data-action="sort-stub">类型<svg class="i" aria-hidden="true"><use href="#i-sort"></use></svg></button></th>
+                  <th><button type="button" class="sort" data-action="sort-stub">内容<svg class="i" aria-hidden="true"><use href="#i-sort"></use></svg></button></th>
+                  <th>代理</th><th>TTL</th><th>备注</th><th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="recordsTbody"></tbody>
+            </table>
+            <div class="record-cards" id="recordCards"></div>
+          </div>
+
+          <div class="empty-state" id="filterEmptyState" hidden>
+            <p class="empty-title">没有匹配记录</p>
+            <p class="empty-copy">调整搜索或筛选条件，或清除过滤后重试。</p>
+            <button type="button" class="button" id="clearFilters">清除过滤</button>
+          </div>
+
+          <!-- contextual bulk operation mode: appears whenever records are checked -->
+          <div class="bulk-zone" id="bulkZone" role="region" aria-label="批量操作模式" hidden>
+            <div class="scope-attachments">
+              范围附件：
+              <span class="scope-chip">白名单 3 域 <button type="button" aria-label="移除白名单" data-scope-stub>×</button></span>
+              <span class="scope-chip">重跑清单 12 行 <button type="button" aria-label="移除重跑清单" data-scope-stub>×</button></span>
+              <span>只随下一次任务使用</span>
+            </div>
+            <div class="bulk-bar" role="toolbar" aria-label="快捷批量操作">
+              <span class="bulk-count" id="bulkCount">已选 0 条</span>
+              <span class="bulk-divider" aria-hidden="true"></span>
+              <button type="button" class="button ghost" data-quick-bulk="proxied">设为已代理</button>
+              <button type="button" class="button ghost" data-quick-bulk="dnsonly">设为仅 DNS</button>
+              <button type="button" class="button ghost" data-quick-bulk="content">改选中内容</button>
+              <button type="button" class="button ghost danger-text" data-quick-bulk="delete"><svg class="i" aria-hidden="true"><use href="#i-trash"></use></svg>删除所选</button>
+              <button type="button" class="button ghost" data-quick-bulk="clear"><svg class="i" aria-hidden="true"><use href="#i-x"></use></svg>清除</button>
+            </div>
+            <div class="bulk-actions-head">
+              <strong>记录级批量动作</strong>
+              <span class="bulk-actions-note">按当前域名匹配 · 先生成预览，确认后执行</span>
+              <button type="button" class="bulk-toggle" id="bulkToggle" data-bulk-toggle aria-expanded="false">展开动作（4）</button>
+            </div>
+            <div class="bulk-actions" id="bulkActions"></div>
+          </div>
+
+          <div class="table-footer">
+            <span class="table-footer-summary" id="footerSummary">第 1–12 条，共 12 条 · example.com</span>
+            <div class="table-footer-actions">
+              <label class="page-size">每页
+                <select aria-label="每页条数"><option>50</option><option>100</option><option>200</option></select>
+              </label>
+              <div class="pager" role="navigation" aria-label="DNS 记录分页">
+                <button type="button" disabled aria-label="上一页">‹</button>
+                <button type="button" aria-current="page">1</button>
+                <button type="button" disabled aria-label="下一页">›</button>
+              </div>
+              <form class="jump-form" onsubmit="return false">跳至 <input type="text" inputmode="numeric" value="1" aria-label="跳至页码"> 页</form>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- inner action drawer: slides in from the right and pushes the records panel left on desktop -->
+      <button type="button" class="zd-inner-backdrop" id="actionScrim" aria-label="关闭动作抽屉遮罩" tabindex="-1"></button>
+      <aside class="zd-inner-drawer" id="actionDrawer" role="region" aria-labelledby="actionDrawerTitle">
+        <div class="zd-drawer-shell">
+          <header class="zd-drawer-head">
+            <div>
+              <span class="zd-drawer-eyebrow">RECORD ACTION</span>
+              <div class="zd-drawer-title-line">
+                <h3 id="actionDrawerTitle" tabindex="-1">更新记录内容</h3>
+                <span class="status-pill muted zd-drawer-step" id="actionDrawerStep">1 / 2 填写参数</span>
+              </div>
+              <p class="zd-drawer-subtitle" id="actionDrawerSubtitle">production / example.com</p>
+            </div>
+            <button type="button" class="icon-button" id="actionDrawerClose" aria-label="关闭动作抽屉（保留已选）" title="关闭（保留已选）">
+              <svg class="i" aria-hidden="true"><use href="#i-x"></use></svg>
+            </button>
+          </header>
+          <div class="zd-drawer-scope" id="drawerScope"></div>
+          <div class="zd-drawer-scroll" id="actionDrawerScroll"></div>
+          <footer class="zd-drawer-foot" id="actionDrawerFoot"></footer>
+        </div>
+      </aside>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<!-- ================= Global task drawer ================= -->
+<div class="side-drawer-layer" id="taskDrawerLayer" hidden>
+  <button type="button" class="side-drawer-backdrop" id="taskDrawerBackdrop" aria-label="关闭任务抽屉遮罩" tabindex="-1"></button>
+  <aside class="side-drawer" id="taskDrawer" role="dialog" aria-modal="true" aria-labelledby="taskDrawerTitle">
+    <header class="side-drawer-head">
+      <div>
+        <h2 id="taskDrawerTitle">任务与日志</h2>
+        <p>预览、执行与失败重跑 · 任意页面可打开</p>
+      </div>
+      <button type="button" class="icon-button" id="taskDrawerClose" aria-label="关闭任务抽屉" title="关闭">
+        <svg class="i" aria-hidden="true"><use href="#i-x"></use></svg>
+      </button>
+    </header>
+    <div class="side-drawer-body">
+      <div class="view-stack" id="globalTasksInner"></div>
+    </div>
+  </aside>
+</div>
+
+<div class="overlay-layer" id="recordModalLayer" hidden></div>
+<div class="overlay-layer" id="confirmModalLayer" hidden></div>
+<div class="overlay-layer" id="contentModalLayer" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script>
+(function () {
+  "use strict";
+
+  var $ = function (sel, root) { return (root || document).querySelector(sel); };
+  var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
+  var esc = function (value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  };
+  var icon = function (name, cls) {
+    return '<svg class="i ' + (cls || "") + '" aria-hidden="true"><use href="#i-' + name + '"></use></svg>';
+  };
+
+  /* ---------- mock data ---------- */
+  var ZONES = {
+    "example.com": {
+      account: "production", status: "active", statusLabel: "Active",
+      zoneId: "023e105f4ecef8ad9ca31a8372d0c353",
+      ns: ["alex.ns.cloudflare.com", "beth.ns.cloudflare.com"]
+    },
+    "shop.example.net": {
+      account: "production", status: "active", statusLabel: "Active",
+      zoneId: "7b1f0c9d2a4e5f608192a3b4c5d6e7f8",
+      ns: ["dana.ns.cloudflare.com", "evan.ns.cloudflare.com"]
+    },
+    "new.example.org": {
+      account: "staging", status: "pending", statusLabel: "Pending",
+      zoneId: "9c8b7a6d5e4f3a2b1c0d9e8f7a6b5c4d",
+      ns: ["kim.ns.cloudflare.com", "lee.ns.cloudflare.com"]
+    }
+  };
+
+  function baseRecords() {
+    return [
+      { id: "r01", name: "@", type: "A", content: "203.0.113.10", proxied: true, ttl: 1, comment: "主站" },
+      { id: "r02", name: "www", type: "CNAME", content: "example.com", proxied: true, ttl: 1, comment: "主站别名" },
+      { id: "r03", name: "api", type: "A", content: "203.0.113.24", proxied: false, ttl: 300, comment: "API" },
+      { id: "r04", name: "mail", type: "MX", content: "10 mx1.example.net", proxied: false, ttl: 3600, comment: "邮箱" },
+      { id: "r05", name: "_dmarc", type: "TXT", content: '"v=DMARC1; p=none; rua=mailto:dmarc@example.com"', proxied: false, ttl: 3600, comment: "邮件策略" },
+      { id: "r06", name: "blog", type: "CNAME", content: "example.com", proxied: true, ttl: 1, comment: "博客" },
+      { id: "r07", name: "staging", type: "A", content: "198.51.100.8", proxied: false, ttl: 120, comment: "测试环境" },
+      { id: "r08", name: "_acme-challenge", type: "TXT", content: '"acme-token-2026-8f3a9c"', proxied: false, ttl: 120, comment: "证书验证" },
+      { id: "r09", name: "vpn", type: "AAAA", content: "2001:db8:4::10", proxied: false, ttl: 300, comment: "办公 VPN" },
+      { id: "r10", name: "status", type: "CNAME", content: "statuspage.example.net", proxied: false, ttl: 300, comment: "状态页" },
+      { id: "r11", name: "dev", type: "A", content: "198.51.100.21", proxied: false, ttl: 300, comment: "开发环境" },
+      { id: "r12", name: "@", type: "CAA", content: '0 issue "letsencrypt.org"', proxied: false, ttl: 3600, comment: "证书颁发" },
+      { id: "r13", name: "*.dev", type: "A", content: "198.51.100.21", proxied: false, ttl: 300, comment: "通配开发" },
+      { id: "r14", name: "*.old", type: "A", content: "203.0.113.24", proxied: false, ttl: 300, comment: "待清理通配" }
+    ];
+  }
+
+  var TASKS = [
+    {
+      id: "job-0043", mode: "delete_wildcard", title: "执行任务 · 删除通配符记录", zone: "example.com",
+      status: "running", statusLabel: "运行中", elapsed: "00:18", progress: 46,
+      summary: "清理名称以 * 开头的记录", created: "刚刚",
+      events: [
+        { time: "14:32:01", level: "info", text: "任务开始：example.com / delete_wildcard" },
+        { time: "14:32:06", level: "success", text: "匹配 6 条通配符记录" },
+        { time: "14:32:12", level: "info", text: "已提交第 2 批删除请求（3 条）" }
+      ],
+      log: "14:32:01 INFO  start job-0043 zone=example.com mode=delete_wildcard\n14:32:06 INFO  matched=6\n14:32:12 INFO  batch 1/2 submitted"
+    },
+    {
+      id: "job-0042", mode: "set_attrs", title: "执行任务 · 设置代理 / TTL", zone: "example.com",
+      status: "done", statusLabel: "已完成", elapsed: "00:04", progress: 100,
+      summary: "3 条记录设为已代理，TTL 自动", created: "12 分钟前",
+      events: [
+        { time: "14:19:42", level: "info", text: "任务开始：example.com / set_attrs" },
+        { time: "14:19:44", level: "success", text: "api.example.com：已代理，TTL 自动" },
+        { time: "14:19:45", level: "success", text: "dev.example.com：已代理，TTL 自动" },
+        { time: "14:19:46", level: "success", text: "任务完成：成功 3 条，失败 0 条" }
+      ],
+      log: "14:19:42 INFO  start job-0042\n14:19:46 INFO  done ok=3 failed=0"
+    },
+    {
+      id: "job-0041", mode: "update", title: "预览任务 · 更新记录内容", zone: "shop.example.net",
+      status: "done", statusLabel: "待执行", elapsed: "00:02", progress: 100,
+      summary: "将 2 条 A 记录指向 198.51.100.40", created: "34 分钟前",
+      events: [
+        { time: "13:58:10", level: "info", text: "生成预览：shop.example.net / update" },
+        { time: "13:58:12", level: "success", text: "2 项变更等待执行" }
+      ],
+      log: "13:58:10 INFO  preview job-0041 rows=2"
+    },
+    {
+      id: "job-0040", mode: "add", title: "执行任务 · 添加记录", zone: "new.example.org",
+      status: "failed", statusLabel: "部分失败", elapsed: "00:07", progress: 100,
+      summary: "成功 1 条，失败 2 条（记录已存在）", created: "1 小时前",
+      events: [
+        { time: "13:21:04", level: "info", text: "任务开始：new.example.org / add" },
+        { time: "13:21:08", level: "success", text: "添加 www CNAME → new.example.org" },
+        { time: "13:21:10", level: "error", text: "添加 @ A 失败：记录已存在" },
+        { time: "13:21:11", level: "error", text: "添加 api A 失败：记录已存在" }
+      ],
+      log: "13:21:04 INFO  start job-0040\n13:21:10 ERROR code=81058 record already exists"
+    }
+  ];
+
+  var ACTION_CARDS = [
+    { mode: "update", title: "更新记录内容", copy: "按类型或旧内容匹配，先预览再执行", icon: "refresh" },
+    { mode: "set_attrs", title: "设置代理 / TTL", copy: "按类型批量改代理与 TTL，先预览", icon: "sliders" },
+    { mode: "delete_wildcard", title: "删除通配符记录", copy: "清理当前域名下 * 开头的记录", icon: "alert", danger: true },
+    { mode: "delete_ip", title: "删除指向指定 IP", copy: "清理当前域名下指向指定 IP 的 A / AAAA", icon: "trash", danger: true }
+  ];
+
+  var state = {
+    zoneName: "example.com",
+    records: baseRecords(),
+    selected: new Set(),
+    scenario: "normal",
+    query: "",
+    type: "ALL",
+    proxy: "all",
+    expanded: false,
+    bulkExpanded: false,
+    actionMode: null,
+    actionView: "form",
+    actionDraft: null,
+    actionTrigger: null,
+    taskDetailId: null,
+    modal: null,
+    lastTrigger: null,
+    refreshing: false,
+    dialogOpen: false,
+    tasksOpen: false
+  };
+
+  /* ---------- helpers ---------- */
+  var toastTimer = null;
+  function toast(message) {
+    var el = $("#toast");
+    el.textContent = message;
+    el.hidden = false;
+    if (toastTimer) window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () { el.hidden = true; }, 2600);
+  }
+
+  function zoneMeta() { return ZONES[state.zoneName] || ZONES["example.com"]; }
+  function currentScopeText() {
+    var meta = zoneMeta();
+    return meta.account + " / " + state.zoneName;
+  }
+  function selectedRecords() {
+    return state.records.filter(function (r) { return state.selected.has(r.id); });
+  }
+
+  function filteredRecords() {
+    var q = state.query.trim().toLowerCase();
+    return state.records.filter(function (r) {
+      if (state.type !== "ALL" && r.type !== state.type) return false;
+      if (state.proxy === "proxied" && !r.proxied) return false;
+      if (state.proxy === "dnsonly" && r.proxied) return false;
+      if (q && !(r.name + " " + r.content + " " + (r.comment || "") + " " + r.type).toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }
+
+  /* ---------- render records + bulk mode ---------- */
+  function renderRecords() {
+    var meta = zoneMeta();
+    var rows = filteredRecords();
+    var visible = state.scenario === "normal" || state.scenario === "stale";
+    var hasFilter = state.query.trim() !== "" || state.type !== "ALL" || state.proxy !== "all";
+
+    $("#zdTitle").textContent = state.zoneName;
+    var st = $("#zdStatus");
+    st.textContent = meta.statusLabel;
+    st.className = "status-pill " + meta.status;
+    $("#zdAccount").textContent = meta.account;
+    $("#zdZoneId").textContent = meta.zoneId;
+    $("#zdNs1").textContent = meta.ns[0] || "";
+    $("#zdNs2").textContent = meta.ns[1] || "";
+    $("#zdNs2").hidden = !meta.ns[1];
+    $("#zdMode").innerHTML = "本地已加载 · <strong>" + esc(state.zoneName) + "</strong>";
+
+    $("#loadingState").hidden = state.scenario !== "loading" && !state.refreshing;
+    $("#errorState").hidden = state.scenario !== "error";
+    $("#emptyState").hidden = state.scenario !== "empty";
+    $("#staleBanner").hidden = state.scenario !== "stale";
+    $("#recordsView").hidden = !visible || rows.length === 0;
+    $("#filterEmptyState").hidden = !(visible && rows.length === 0);
+    if (visible && rows.length === 0) {
+      $("#filterEmptyState .empty-title").textContent = hasFilter ? "没有匹配记录" : "该域名暂无记录";
+      $("#filterEmptyState .empty-copy").textContent = hasFilter ? "调整搜索或筛选条件，或清除过滤后重试。" : "点击上方“新增记录”为该域名添加解析记录，或刷新后重试。";
+      $("#clearFilters").hidden = !hasFilter;
+      $("#clearFilters").textContent = hasFilter ? "清除过滤" : "刷新";
+    }
+
+    var allChecked = rows.length > 0 && rows.every(function (r) { return state.selected.has(r.id); });
+    var someChecked = rows.some(function (r) { return state.selected.has(r.id); });
+    var selectAll = $("#selectAll");
+    selectAll.checked = allChecked;
+    selectAll.indeterminate = someChecked && !allChecked;
+    selectAll.disabled = !visible || rows.length === 0;
+
+    $("#recordsTbody").innerHTML = rows.map(function (r) {
+      var checked = state.selected.has(r.id);
+      return '<tr data-id="' + esc(r.id) + '" class="' + (checked ? "selected" : "") + '">' +
+        '<td class="check-cell"><input type="checkbox" data-check="' + esc(r.id) + '" ' + (checked ? "checked" : "") + ' aria-label="选择 ' + esc(r.name) + ' ' + esc(r.type) + '"></td>' +
+        '<td class="name-cell"><span title="' + esc(r.name + "." + state.zoneName) + '">' + esc(r.name) + '</span></td>' +
+        '<td><span class="type-pill ' + esc(r.type) + '">' + esc(r.type) + '</span></td>' +
+        '<td class="content-cell" title="' + esc(r.content) + '"><code>' + esc(r.content) + '</code></td>' +
+        '<td>' + (r.proxied ? '<span class="proxy-on"><span class="proxy-dot"></span>已代理</span>' : '<span class="proxy-off"><span class="proxy-dot"></span>仅 DNS</span>') + '</td>' +
+        '<td>' + (r.ttl === 1 ? "自动" : esc(r.ttl)) + '</td>' +
+        '<td class="comment-cell">' + (r.comment ? esc(r.comment) : '<span style="color:var(--muted-2)">—</span>') + '</td>' +
+        '<td class="actions-cell"><div class="row-actions">' +
+          '<button type="button" class="table-action" data-edit="' + esc(r.id) + '">' + icon("edit") + '编辑</button>' +
+          '<button type="button" class="table-action danger" data-delete="' + esc(r.id) + '">' + icon("trash") + '删除</button>' +
+        '</div></td>' +
+      '</tr>';
+    }).join("");
+
+    $("#recordCards").innerHTML = rows.map(function (r) {
+      var checked = state.selected.has(r.id);
+      return '<article class="record-card ' + (checked ? "selected" : "") + '" data-id="' + esc(r.id) + '">' +
+        '<div class="record-card-head">' +
+          '<label class="check-cell"><input type="checkbox" data-check="' + esc(r.id) + '" ' + (checked ? "checked" : "") + ' aria-label="选择 ' + esc(r.name) + ' ' + esc(r.type) + '"></label>' +
+          '<span class="record-card-name" title="' + esc(r.name + "." + state.zoneName) + '">' + esc(r.name) + '</span>' +
+          '<span class="type-pill ' + esc(r.type) + '">' + esc(r.type) + '</span>' +
+          (r.proxied ? '<span class="proxy-on"><span class="proxy-dot"></span>已代理</span>' : '<span class="proxy-off"><span class="proxy-dot"></span>仅 DNS</span>') +
+        '</div>' +
+        '<div class="record-card-content" title="' + esc(r.content) + '">' + esc(r.content) + '</div>' +
+        '<div class="record-card-meta"><span>TTL ' + (r.ttl === 1 ? "自动" : esc(r.ttl)) + '</span>' + (r.comment ? '<span>备注 ' + esc(r.comment) + '</span>' : '') + '</div>' +
+        '<div class="record-card-actions">' +
+          '<button type="button" class="table-action" data-edit="' + esc(r.id) + '">' + icon("edit") + '编辑</button>' +
+          '<button type="button" class="table-action danger" data-delete="' + esc(r.id) + '">' + icon("trash") + '删除</button>' +
+        '</div>' +
+      '</article>';
+    }).join("");
+
+    var countText = state.scenario === "loading" || state.refreshing ? "读取中…"
+      : state.scenario === "error" ? "读取失败"
+      : state.scenario === "empty" ? "0 条"
+      : rows.length + " 条";
+    $("#recFetchState").textContent = countText;
+    $("#footerSummary").textContent = state.scenario === "loading" || state.refreshing ? "正在读取记录…"
+      : state.scenario === "error" ? "读取失败 · " + state.zoneName
+      : state.scenario === "empty" ? "共 0 条 · " + state.zoneName
+      : (rows.length === 0 ? "共 0 条 · " + state.zoneName : "第 1–" + rows.length + " 条，共 " + rows.length + " 条 · " + state.zoneName);
+    $("#dnsView").setAttribute("data-scenario", state.scenario);
+    renderBulk();
+  }
+
+  function renderBulk() {
+    var visible = state.scenario === "normal" || state.scenario === "stale";
+    var show = visible && state.selected.size > 0;
+    var zone = $("#bulkZone");
+    zone.hidden = !show;
+    if (!show) return;
+    var mobile = window.matchMedia("(max-width: 768px)").matches;
+    zone.classList.toggle("mobile-collapsed", mobile && !state.bulkExpanded);
+    var toggle = $("#bulkToggle");
+    toggle.setAttribute("aria-expanded", state.bulkExpanded ? "true" : "false");
+    toggle.textContent = state.bulkExpanded ? "收起动作" : "展开动作（4）";
+    $("#bulkCount").textContent = "已选 " + state.selected.size + " 条";
+    var proxiable = selectedRecords().filter(isProxiable).length;
+    $$('[data-quick-bulk="proxied"], [data-quick-bulk="dnsonly"]').forEach(function (btn) {
+      btn.disabled = proxiable === 0;
+      btn.title = proxiable === 0 ? "所选记录没有可代理类型（仅 A / AAAA / CNAME 支持代理）" : "直接写入所选记录，不生成预览任务";
+    });
+    $$('[data-quick-bulk="content"], [data-quick-bulk="delete"]').forEach(function (btn) {
+      btn.title = "直接写入所选记录，不生成预览任务";
+    });
+    $("#bulkActions").innerHTML = ACTION_CARDS.map(function (card) {
+      return '<button type="button" class="bulk-action-card ' + (card.danger ? "danger" : "") + '" data-bulk-action="' + esc(card.mode) + '">' +
+        '<span class="action-icon">' + icon(card.icon) + '</span>' +
+        '<span class="copy-wrap"><strong>' + esc(card.title) + '</strong><span class="copy">' + esc(card.copy) + '</span></span>' +
+      '</button>';
+    }).join("");
+  }
+
+  /* ---------- action drawer inside dialog (form -> preview -> execute) ---------- */
+  var jobCounter = 51;
+  function nextJobId() { return "job-00" + jobCounter; }
+  function isProxiable(r) { return r.type === "A" || r.type === "AAAA" || r.type === "CNAME"; }
+  function uniqueValues(list) {
+    var seen = {};
+    return list.filter(function (value) {
+      if (seen[value]) return false;
+      seen[value] = true;
+      return true;
+    });
+  }
+  function selectOptions(options, value) {
+    return options.map(function (option) {
+      return '<option value="' + esc(option[0]) + '"' + (option[0] === value ? " selected" : "") + '>' + esc(option[1]) + '</option>';
+    }).join("");
+  }
+  function isValidIpv4(value) {
+    var parts = value.split(".");
+    if (parts.length !== 4) return false;
+    return parts.every(function (part) {
+      return /^\d{1,3}$/.test(part) && Number(part) <= 255 && (part.length === 1 || part[0] !== "0");
+    });
+  }
+  function isValidIp(value) {
+    if (isValidIpv4(value)) return true;
+    if (value.indexOf(":") === -1) return false;
+    return /^[0-9a-fA-F:]+$/.test(value) && value.indexOf("::") === value.lastIndexOf("::");
+  }
+  function inferUpdateType(value) {
+    var v = value.trim();
+    if (v.indexOf(":") !== -1) return "AAAA";
+    if (isValidIpv4(v)) return "A";
+    return "CNAME";
+  }
+
+  function drawerScopeHtml() {
+    var items = selectedRecords();
+    var chips = items.slice(0, 3).map(function (r) {
+      return '<span class="zd-drawer-chip">' + esc(r.name + " " + r.type) + '</span>';
+    }).join("");
+    var more = items.length > 3 ? '<span class="zd-drawer-chip">+' + (items.length - 3) + '</span>' : "";
+    return '<div class="zd-drawer-scope-line"><span class="label">作用域</span><strong>' + esc(currentScopeText()) + '</strong></div>' +
+      '<div class="zd-drawer-selected"><span>已选 <strong>' + items.length + '</strong> 条</span>' + chips + more + '</div>' +
+      '<span class="zd-drawer-scope-note">已选记录仅用于预填与核对；动作按当前域名匹配执行，先生成预览再确认。</span>';
+  }
+
+  function initialDraftFor(mode) {
+    var items = selectedRecords();
+    var types = uniqueValues(items.map(function (r) { return r.type; }));
+    var sharedType = items.length > 0 && types.length === 1 && isProxiable(items[0]) ? items[0].type : "auto";
+    var sharedContent = items.length > 0 && items.every(function (r) { return r.content === items[0].content; }) ? items[0].content : "";
+    return {
+      newContent: "",
+      oldContent: sharedContent,
+      recordType: sharedType,
+      attrType: sharedType,
+      proxy: "keep",
+      ttl: "keep",
+      ttlCustom: "",
+      deleteIp: ""
+    };
+  }
+
+  function readDraftFromDom() {
+    var d = state.actionDraft;
+    if (!d) return;
+    var map = {
+      updContent: "newContent", updOldContent: "oldContent", updType: "recordType",
+      attrType: "attrType", attrProxy: "proxy", attrTtl: "ttl", attrTtlCustom: "ttlCustom", delIp: "deleteIp"
+    };
+    Object.keys(map).forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el && !el.disabled) d[map[id]] = el.value;
+    });
+  }
+
+  function syncAttrTtlUi() {
+    var proxyEl = $("#attrProxy");
+    var ttlEl = $("#attrTtl");
+    var wrap = $("#attrTtlCustomWrap");
+    var custom = $("#attrTtlCustom");
+    if (!proxyEl || !ttlEl || !state.actionDraft) return;
+    var proxyOn = proxyEl.value === "on";
+    ttlEl.disabled = proxyOn;
+    if (proxyOn) ttlEl.value = "1";
+    else ttlEl.value = state.actionDraft.ttl;
+    var customShown = !proxyOn && ttlEl.value === "custom";
+    if (wrap) wrap.hidden = !customShown;
+    if (custom) custom.disabled = !customShown;
+  }
+
+  function updateFormHtml(d) {
+    var items = selectedRecords();
+    var sharedContent = items.length > 0 && items.every(function (r) { return r.content === items[0].content; });
+    var nonProxiable = items.filter(function (r) { return !isProxiable(r); }).length;
+    var contentHint = items.length === 0
+      ? "请手动填写旧内容或留空按类型匹配。"
+      : sharedContent && items[0].content
+        ? "已用所选记录的共同内容预填旧内容；清空表示不按旧内容过滤。"
+        : "所选记录内容不一致，未自动预填旧内容；留空表示只按类型匹配。";
+    var warning = nonProxiable > 0
+      ? '<div class="inline-warning">' + icon("alert") + '<span>已选记录含 ' + nonProxiable + ' 条非 A / AAAA / CNAME 类型（如 MX / TXT / CAA），本次更新会跳过这些类型；确切命中以预览为准。</span></div>'
+      : "";
+    return '<div class="zd-drawer-form">' +
+      '<p class="zd-drawer-lead">把当前域名下匹配的 <strong>A / AAAA / CNAME</strong> 记录指向新内容；不改名称与代理状态，先生成预览再执行。</p>' +
+      '<label class="field"><span class="field-label">新内容（必填）</span><input type="text" id="updContent" value="' + esc(d.newContent) + '" placeholder="198.51.100.10 或 target.example.net" autocomplete="off" spellcheck="false" data-drawer-initial></label>' +
+      '<p class="form-hint">A / AAAA 填 IP；CNAME 填目标域名。自动检测：IPv4 → A，IPv6 → AAAA，其他 → CNAME。</p>' +
+      '<div class="form-grid">' +
+        '<label class="field"><span class="field-label">记录类型</span><select id="updType">' +
+          selectOptions([["auto", "自动检测"], ["A", "A"], ["AAAA", "AAAA"], ["CNAME", "CNAME"]], d.recordType) +
+        '</select></label>' +
+        '<label class="field"><span class="field-label">旧内容过滤（可选）</span><input type="text" id="updOldContent" value="' + esc(d.oldContent) + '" placeholder="留空则不过滤" autocomplete="off" spellcheck="false"></label>' +
+      '</div>' +
+      '<p class="form-hint">' + esc(contentHint) + '</p>' +
+      warning +
+    '</div>';
+  }
+
+  function setAttrsFormHtml(d) {
+    var items = selectedRecords();
+    var proxiableCount = items.filter(isProxiable).length;
+    var proxiedCount = items.filter(function (r) { return r.proxied; }).length;
+    return '<div class="zd-drawer-form">' +
+      '<p class="zd-drawer-lead">批量修改当前域名的<strong>代理状态与 TTL</strong>，不改记录内容；仅支持 A / AAAA / CNAME 记录。</p>' +
+      '<div class="form-grid">' +
+        '<label class="field"><span class="field-label">记录类型范围</span><select id="attrType">' +
+          selectOptions([["auto", "A / AAAA / CNAME"], ["A", "仅 A"], ["AAAA", "仅 AAAA"], ["CNAME", "仅 CNAME"]], d.attrType) +
+        '</select></label>' +
+        '<label class="field"><span class="field-label">代理状态</span><select id="attrProxy" data-drawer-initial>' +
+          selectOptions([["keep", "不改"], ["on", "启用代理"], ["off", "仅 DNS"]], d.proxy) +
+        '</select></label>' +
+      '</div>' +
+      '<div class="form-grid">' +
+        '<label class="field"><span class="field-label">TTL</span><select id="attrTtl">' +
+          selectOptions([["keep", "不改"], ["1", "自动（1）"], ["120", "120 秒"], ["300", "300 秒"], ["600", "600 秒"], ["3600", "3600 秒"], ["custom", "自定义…"]], d.ttl) +
+        '</select></label>' +
+        '<label class="field" id="attrTtlCustomWrap" hidden><span class="field-label">自定义 TTL（秒）</span><input type="number" id="attrTtlCustom" min="1" max="86400" value="' + esc(d.ttlCustom) + '" placeholder="1 或 60–86400"></label>' +
+      '</div>' +
+      '<p class="form-hint">至少修改代理状态或 TTL 中的一项；启用代理时 TTL 固定为自动（1）。TTL 仅允许 1（自动）或 60–86400 秒。</p>' +
+      '<div class="zd-subcard"><strong class="sub-title">已选 ' + items.length + ' 条对照</strong>' +
+        '<p>其中 ' + proxiableCount + ' 条属于可设置类型（A / AAAA / CNAME），当前 ' + proxiedCount + ' 条已代理。已选仅用于核对，不限制执行范围。</p></div>' +
+    '</div>';
+  }
+
+  function deleteWildcardFormHtml() {
+    return '<div class="zd-drawer-form">' +
+      '<div class="inline-warning">' + icon("alert") + '<div><strong>删除后无法恢复</strong><p>将删除当前域名下名称以 * 开头的全部记录，不限于已选记录。请先生成预览核对命中列表。</p></div></div>' +
+      '<div class="zd-subcard"><strong class="sub-title">匹配规则</strong><p>名称以 <code>*</code> 开头，例如 <code>*.dev</code> 或 <code>*.old</code>；普通子域名与根域名不受影响。</p></div>' +
+      '<p class="form-hint">已选 ' + selectedRecords().length + ' 条仅用于核对；实际匹配以当前域名记录为准，预览会逐条列出将删除的记录。</p>' +
+    '</div>';
+  }
+
+  function deleteIpFormHtml(d) {
+    var items = selectedRecords();
+    var candidates = uniqueValues(items.filter(function (r) { return r.type === "A" || r.type === "AAAA"; }).map(function (r) { return r.content; }));
+    var chips = candidates.length
+      ? '<div class="chip-row"><span class="form-hint">从已选中的 A / AAAA 记录快速填入：</span>' + candidates.slice(0, 4).map(function (ip) {
+          return '<button type="button" class="chip-button" data-fill-ip="' + esc(ip) + '">' + esc(ip) + '</button>';
+        }).join("") + '</div>'
+      : "";
+    return '<div class="zd-drawer-form">' +
+      '<p class="zd-drawer-lead">删除当前域名下<strong>内容完全等于该 IP</strong> 的 A / AAAA 记录；不限于已选记录。</p>' +
+      '<label class="field"><span class="field-label">要删除的 IP（必填）</span><input type="text" id="delIp" value="' + esc(d.deleteIp) + '" placeholder="203.0.113.10 或 2001:db8::10" autocomplete="off" spellcheck="false" data-drawer-initial></label>' +
+      '<p class="form-hint">IPv4 扫描 A 记录，IPv6 扫描 AAAA 记录。</p>' +
+      chips +
+      '<div class="zd-subcard"><strong class="sub-title">已选 ' + items.length + ' 条对照</strong><p>' +
+        (candidates.length ? '已选记录中有 ' + candidates.length + ' 个不同的 A / AAAA 内容，可点击上方快速填入。' : '已选中没有 A / AAAA 记录；如需从已选预填，请先勾选对应记录。') +
+      '</p></div>' +
+    '</div>';
+  }
+
+  function validateDraft() {
+    var d = state.actionDraft;
+    if (state.actionMode === "update") {
+      if (!d.newContent.trim()) return "请填写新内容，例如 198.51.100.10 或 target.example.net";
+    }
+    if (state.actionMode === "set_attrs") {
+      if (d.proxy === "keep" && d.ttl === "keep") return "至少修改代理状态或 TTL 中的一项";
+      if (d.proxy !== "on" && d.ttl === "custom") {
+        var ttl = Number(d.ttlCustom);
+        if (!d.ttlCustom.trim() || !isFinite(ttl) || Math.floor(ttl) !== ttl) return "请输入有效的 TTL（1 表示自动，或 60–86400 秒）";
+        if (ttl !== 1 && (ttl < 60 || ttl > 86400)) return "TTL 仅允许 1（自动）或 60–86400 秒";
+      }
+    }
+    if (state.actionMode === "delete_ip") {
+      if (!d.deleteIp.trim()) return "请填写要删除的 IP";
+      if (!isValidIp(d.deleteIp.trim())) return "请填写有效的 IPv4 或 IPv6 地址";
+    }
+    return "";
+  }
+
+  function deleteRowHtml(r) {
+    return '<tr><td><code>' + esc(r.name) + '</code></td><td>' + esc(r.type) + '</td><td><code>' + esc(r.content) + '</code></td><td><span class="change-delete">删除</span></td></tr>';
+  }
+
+  function computePreview(d) {
+    if (state.actionMode === "update") {
+      var type = d.recordType === "auto" ? inferUpdateType(d.newContent) : d.recordType;
+      var oldValue = d.oldContent.trim();
+      var newValue = d.newContent.trim();
+      var matches = state.records.filter(function (r) {
+        return isProxiable(r) && r.type === type && (!oldValue || r.content === oldValue);
+      });
+      var skipped = selectedRecords().filter(function (r) { return !isProxiable(r); }).length;
+      return {
+        rows: matches.map(function (r) {
+          return '<tr><td><code>' + esc(r.name) + '</code></td><td>' + esc(r.type) + '</td><td><span class="change-old">' + esc(r.content) + '</span></td><td><span class="change-new">' + esc(newValue) + '</span></td></tr>';
+        }),
+        total: matches.length,
+        columns: ["名称", "类型", "当前内容", "变更后"],
+        summary: type + (oldValue ? " · 旧内容 " + oldValue : " · 不限旧内容"),
+        empty: "按当前类型与旧内容条件没有匹配到记录，请返回调整条件。",
+        warning: skipped > 0 ? "已选中另有 " + skipped + " 条非 A / AAAA / CNAME 类型记录，按规则不参与更新。" : ""
+      };
+    }
+    if (state.actionMode === "set_attrs") {
+      var proxyOn = d.proxy === "on";
+      var proxyValue = proxyOn ? true : d.proxy === "off" ? false : null;
+      var ttlValue = proxyOn ? 1 : d.ttl === "keep" ? null : d.ttl === "custom" ? Number(d.ttlCustom) : Number(d.ttl);
+      var changed = [];
+      state.records.forEach(function (r) {
+        var typeOk = d.attrType === "auto" ? isProxiable(r) : r.type === d.attrType;
+        if (!typeOk) return;
+        var nextProxied = proxyValue === null ? r.proxied : proxyValue;
+        var nextTtl = ttlValue === null ? r.ttl : ttlValue;
+        if (nextProxied === r.proxied && nextTtl === r.ttl) return;
+        var before = (r.proxied ? "已代理" : "仅 DNS") + " · " + (r.ttl === 1 ? "自动" : r.ttl + " 秒");
+        var after = (nextProxied ? "已代理" : "仅 DNS") + " · " + (nextTtl === 1 ? "自动" : nextTtl + " 秒");
+        changed.push('<tr><td><code>' + esc(r.name) + '</code></td><td>' + esc(r.type) + '</td><td><span class="change-old">' + esc(before) + '</span></td><td><span class="change-new">' + esc(after) + '</span></td></tr>');
+      });
+      var scopeLabel = d.attrType === "auto" ? "A / AAAA / CNAME" : d.attrType;
+      var proxyLabel = proxyOn ? "已代理" : d.proxy === "off" ? "仅 DNS" : "不改";
+      var ttlLabel = proxyOn ? "自动" : d.ttl === "keep" ? "不改" : d.ttl === "custom" ? d.ttlCustom + " 秒" : d.ttl === "1" ? "自动" : d.ttl + " 秒";
+      return {
+        rows: changed,
+        total: changed.length,
+        columns: ["名称", "类型", "当前", "变更后"],
+        summary: scopeLabel + " · 代理 " + proxyLabel + " · TTL " + ttlLabel,
+        empty: "按当前设置没有记录会发生变化，请返回调整代理状态、TTL 或类型范围。",
+        warning: proxyOn ? "启用代理时 TTL 固定为自动（1）。" : ""
+      };
+    }
+    if (state.actionMode === "delete_wildcard") {
+      var wild = state.records.filter(function (r) { return r.name.indexOf("*") === 0; });
+      return {
+        rows: wild.map(deleteRowHtml),
+        total: wild.length,
+        columns: ["名称", "类型", "内容", "动作"],
+        summary: "名称以 * 开头的记录",
+        empty: "当前域名没有名称以 * 开头的记录。",
+        warning: "删除不可恢复；执行后可在任务与日志查看结果与失败清单。"
+      };
+    }
+    var ip = d.deleteIp.trim();
+    var ipMatches = state.records.filter(function (r) { return (r.type === "A" || r.type === "AAAA") && r.content === ip; });
+    return {
+      rows: ipMatches.map(deleteRowHtml),
+      total: ipMatches.length,
+      columns: ["名称", "类型", "内容", "动作"],
+      summary: "指向 " + ip + " 的 A / AAAA",
+      empty: "当前域名没有指向该 IP 的 A / AAAA 记录。",
+      warning: "删除不可恢复；执行后可在任务与日志查看结果与失败清单。"
+    };
+  }
+
+  function showDrawerError(message) {
+    var el = $("#drawerFormError");
+    if (!el) { if (message) toast(message); return; }
+    el.textContent = message;
+    el.hidden = !message;
+    if (message && el.scrollIntoView) el.scrollIntoView({ block: "nearest" });
+  }
+
+  function renderActionDrawer() {
+    var card = ACTION_CARDS.find(function (item) { return item.mode === state.actionMode; });
+    var d = state.actionDraft;
+    if (!card || !d) return;
+    $("#actionDrawerTitle").textContent = card.title;
+    var preview = state.actionView === "preview";
+    var step = $("#actionDrawerStep");
+    step.textContent = preview ? "2 / 2 预览确认" : "1 / 2 填写参数";
+    step.className = "status-pill zd-drawer-step " + (preview ? "pending" : "muted");
+    $("#actionDrawerSubtitle").textContent = currentScopeText() + " · 先预览后写入";
+    $("#drawerScope").innerHTML = drawerScopeHtml();
+    var scroll = $("#actionDrawerScroll");
+    var foot = $("#actionDrawerFoot");
+
+    if (preview) {
+      var pv = computePreview(d);
+      var tableHtml = pv.total
+        ? '<div class="preview-table-wrap"><table class="preview-table"><thead><tr>' + pv.columns.map(function (col) { return '<th>' + esc(col) + '</th>'; }).join("") + '</tr></thead><tbody>' + pv.rows.slice(0, 8).join("") + '</tbody></table></div>' +
+          (pv.total > 8 ? '<p class="form-hint">仅显示前 8 条，共 ' + pv.total + ' 条；执行时处理全部匹配记录。</p>' : '')
+        : '<div class="zd-subcard"><strong class="sub-title">没有可变更的记录</strong><p>' + esc(pv.empty) + '</p></div>';
+      scroll.innerHTML = '<div class="zd-drawer-form">' +
+        '<div class="preview-summary-line"><strong>预览结果 · ' + esc(card.title) + '</strong><span class="status-pill muted">待执行</span></div>' +
+        '<p class="zd-drawer-lead"><code>' + esc(nextJobId()) + '</code> · ' + esc(pv.summary) + ' · 预计变更 <strong>' + pv.total + '</strong> 条</p>' +
+        tableHtml +
+        (pv.warning ? '<div class="inline-warning">' + icon("alert") + '<span>' + esc(pv.warning) + '</span></div>' : '') +
+        '<p class="form-hint">执行进度与日志在独立“任务与日志”抽屉查看；执行成功后关闭抽屉、清空已选并回到 DNS 记录。</p>' +
+      '</div>';
+      foot.innerHTML =
+        '<button type="button" class="button ghost" data-drawer-action="back">返回修改</button>' +
+        '<button type="button" class="button ' + (card.danger ? "danger" : "primary") + '" data-drawer-action="execute"' + (pv.total === 0 ? ' disabled title="没有可执行的变更"' : '') + '>' + icon("play") + '执行任务</button>';
+      return;
+    }
+
+    var formHtml = "";
+    if (state.actionMode === "update") formHtml = updateFormHtml(d);
+    else if (state.actionMode === "set_attrs") formHtml = setAttrsFormHtml(d);
+    else if (state.actionMode === "delete_wildcard") formHtml = deleteWildcardFormHtml();
+    else formHtml = deleteIpFormHtml(d);
+    scroll.innerHTML = formHtml + '<p class="field-error" id="drawerFormError" role="alert" hidden></p>';
+    if (state.actionMode === "set_attrs") syncAttrTtlUi();
+    foot.innerHTML =
+      '<button type="button" class="button ghost" data-drawer-action="cancel">取消</button>' +
+      '<button type="button" class="button ' + (card.danger ? "danger" : "primary") + '" data-drawer-action="preview">生成预览</button>';
+  }
+
+  function openActionDrawer(mode, trigger) {
+    state.actionMode = mode;
+    state.actionView = "form";
+    state.actionDraft = initialDraftFor(mode);
+    state.actionTrigger = trigger || null;
+    renderActionDrawer();
+    dialog.classList.add("action-open");
+    $("#actionDrawerScroll").scrollTop = 0;
+    var first = $("#actionDrawerScroll [data-drawer-initial]");
+    if (first) first.focus();
+    else $("#actionDrawerTitle").focus();
+  }
+
+  function closeActionDrawer(restoreFocus) {
+    if (!state.actionMode && !dialog.classList.contains("action-open")) return;
+    var trigger = state.actionTrigger;
+    dialog.classList.remove("action-open");
+    state.actionMode = null;
+    state.actionView = "form";
+    state.actionDraft = null;
+    state.actionTrigger = null;
+    $("#actionDrawerScroll").innerHTML = "";
+    $("#actionDrawerFoot").innerHTML = "";
+    $("#drawerScope").innerHTML = "";
+    if (restoreFocus !== false) {
+      if (trigger && document.contains(trigger) && trigger.getClientRects().length) trigger.focus();
+      else $("#zdRefresh").focus();
+    }
+  }
+
+  function executeAction() {
+    var card = ACTION_CARDS.find(function (item) { return item.mode === state.actionMode; });
+    if (!card) return;
+    var jobId = nextJobId();
+    jobCounter += 1;
+    TASKS.unshift({
+      id: jobId, mode: state.actionMode, title: "执行任务 · " + card.title, zone: state.zoneName,
+      status: "running", statusLabel: "运行中", elapsed: "00:01", progress: 12,
+      summary: "由域名详情弹窗提交 · " + card.title, created: "刚刚",
+      events: [
+        { time: "14:35:00", level: "info", text: "任务开始：" + state.zoneName + " / " + state.actionMode },
+        { time: "14:35:01", level: "info", text: "正在按预览条件执行变更…" }
+      ],
+      log: "14:35:00 INFO  start " + jobId + " zone=" + state.zoneName + " mode=" + state.actionMode
+    });
+    closeActionDrawer(false);
+    clearSelection();
+    $("#zdRefresh").focus();
+    toast("已提交执行任务：" + jobId + "（可在任务与日志查看）");
+  }
+
+  /* ---------- tasks (global drawer only) ---------- */
+  function taskById(id) { return TASKS.find(function (t) { return t.id === id; }); }
+
+  function renderTasks() {
+    var root = $("#globalTasksInner");
+    if (state.taskDetailId) {
+      var task = taskById(state.taskDetailId);
+      if (task) { root.innerHTML = taskDetailHtml(task); return; }
+    }
+    root.innerHTML =
+      '<div class="panel-intro"><div class="eyebrow">TASKS</div><h3>任务与日志</h3>' +
+      '<p>全部域名的预览、执行与历史任务；运行中任务自动刷新，终态可重跑失败项、取消或下载结果。</p></div>' +
+      '<div class="task-list">' + TASKS.map(function (t) {
+        return '<button type="button" class="task-row" data-task="' + esc(t.id) + '">' +
+          '<span class="task-status ' + esc(t.status) + '" aria-hidden="true"></span>' +
+          '<span class="task-copy"><strong>' + esc(t.id + " · " + t.title) + '</strong><span>' + esc(t.zone + " · " + t.summary + " · " + t.created) + '</span></span>' +
+          '<span class="status-pill ' + (t.status === "done" ? "active" : t.status === "failed" ? "moved" : "muted") + '">' + esc(t.statusLabel) + '</span>' +
+          icon("chevron-right") +
+        '</button>';
+      }).join("") + '</div>';
+  }
+
+  function taskDetailHtml(t) {
+    var actions = "";
+    if (t.status === "running") {
+      actions += '<button type="button" class="button danger-text" data-task-action="cancel">取消任务</button>';
+    } else if (t.status === "failed") {
+      actions += '<button type="button" class="button" data-task-action="retry">' + icon("refresh") + '重试失败项</button>' +
+        '<button type="button" class="button ghost" data-task-action="download">' + icon("download") + '下载失败清单 CSV</button>';
+    } else if (t.status === "done" && t.mode === "update") {
+      actions += '<button type="button" class="button primary" data-task-action="execute">' + icon("play") + '执行此预览</button>';
+    } else if (t.status === "done") {
+      actions += '<button type="button" class="button ghost" data-task-action="download">' + icon("download") + '下载请求异常 CSV</button>';
+    }
+    return '<div class="zd-card">' +
+      '<div class="zd-card-head"><div>' +
+        '<button type="button" class="button ghost small" data-task-back>‹ 返回任务列表</button>' +
+        '<div class="task-id" style="margin-top:6px"><h3>' + esc(t.title) + '</h3><code>' + esc(t.id) + '</code><span class="status-pill ' + (t.status === "done" ? "active" : t.status === "failed" ? "moved" : "muted") + '">' + esc(t.statusLabel) + '</span></div>' +
+        '<p>' + esc(t.zone + " · " + t.summary) + '</p>' +
+      '</div></div>' +
+      '<div class="fact-grid">' +
+        '<div class="fact"><span>对象</span><strong>' + esc(t.zone) + '</strong></div>' +
+        '<div class="fact"><span>模式</span><strong>' + esc(t.mode) + '</strong></div>' +
+        '<div class="fact"><span>耗时</span><strong>' + esc(t.elapsed) + '</strong></div>' +
+        '<div class="fact"><span>创建时间</span><strong>' + esc(t.created) + '</strong></div>' +
+      '</div>' +
+      (t.status === "running" ? '<div><div class="progress-track" role="progressbar" aria-valuenow="' + t.progress + '" aria-valuemin="0" aria-valuemax="100" aria-label="任务进度"><div class="progress-fill" style="width:' + t.progress + '%"></div></div><p class="form-hint" style="margin-top:4px">正在处理第 2 / 3 批（并发 4 槽位）</p></div>' : '') +
+      '<div><div class="field-label" style="margin-bottom:5px">执行时间线</div><div class="timeline">' + t.events.map(function (e) {
+        return '<div class="timeline-row ' + esc(e.level) + '"><span class="timeline-time">' + esc(e.time) + '</span><span class="t-ico">' + icon(e.level === "success" ? "check" : e.level === "error" ? "x" : e.level === "warning" ? "alert" : "info") + '</span><span>' + esc(e.text) + '</span></div>';
+      }).join("") + '</div></div>' +
+      '<details class="log-fold"><summary>排障用原始日志</summary><pre>' + esc(t.log) + '</pre></details>' +
+      (actions ? '<div class="form-actions" style="justify-content:flex-start">' + actions + '</div>' : '') +
+    '</div>';
+  }
+
+  /* ---------- record / content / confirm modals ---------- */
+  var recordModalLayer = $("#recordModalLayer");
+  var confirmModalLayer = $("#confirmModalLayer");
+  var contentModalLayer = $("#contentModalLayer");
+  var pendingDelete = null;
+
+  function openRecordModal(mode, record) {
+    state.modal = "record";
+    var isEdit = mode === "edit";
+    recordModalLayer.innerHTML =
+      '<div class="modal record-modal" role="dialog" aria-modal="true" aria-labelledby="recordModalTitle">' +
+        '<header class="modal-head"><div><h2 id="recordModalTitle">' + (isEdit ? "编辑记录" : "新增记录") + '</h2>' +
+          '<p class="modal-subtitle">' + esc(state.zoneName) + ' · 保存后直接写入 Cloudflare</p></div>' +
+          '<button type="button" class="icon-button" data-modal-close aria-label="关闭">' + icon("x") + '</button></header>' +
+        '<div class="modal-body">' +
+          '<div class="record-form-grid">' +
+            '<label class="field"><span class="field-label">类型</span><select id="recordFormType">' +
+              ["A", "AAAA", "CNAME", "TXT", "MX", "CAA"].map(function (t) {
+                return '<option value="' + t + '" ' + ((record && record.type === t) || (!record && t === "A") ? "selected" : "") + '>' + t + '</option>';
+              }).join("") + '</select></label>' +
+            '<label class="field"><span class="field-label">名称</span><input type="text" id="recordFormName" value="' + esc(record ? record.name : "") + '" placeholder="例如 @ 或 www" autocomplete="off" spellcheck="false" data-modal-initial></label>' +
+            '<label class="field record-wide"><span class="field-label">内容</span><input type="text" id="recordFormContent" value="' + esc(record ? record.content : "") + '" placeholder="例如 203.0.113.10" autocomplete="off" spellcheck="false"></label>' +
+            '<label class="field"><span class="field-label">代理状态</span><select id="recordFormProxy"><option value="off" ' + (!record || !record.proxied ? "selected" : "") + '>仅 DNS</option><option value="on" ' + (record && record.proxied ? "selected" : "") + '>已代理</option></select><span class="form-hint">仅 A / AAAA / CNAME 支持代理，代理时 TTL 固定为自动。</span></label>' +
+            '<label class="field"><span class="field-label">TTL</span><select id="recordFormTtl"><option value="1" ' + (!record || record.ttl === 1 ? "selected" : "") + '>自动</option><option value="120" ' + (record && record.ttl === 120 ? "selected" : "") + '>120 秒</option><option value="300" ' + (record && record.ttl === 300 ? "selected" : "") + '>300 秒</option><option value="3600" ' + (record && record.ttl === 3600 ? "selected" : "") + '>3600 秒</option></select></label>' +
+            '<label class="field record-wide"><span class="field-label">备注（可选）</span><input type="text" id="recordFormComment" value="' + esc(record && record.comment ? record.comment : "") + '" placeholder="说明这条记录的用途"></label>' +
+          '</div>' +
+        '</div>' +
+        '<footer class="modal-actions">' +
+          '<button type="button" class="button ghost" data-modal-close>取消</button>' +
+          '<button type="button" class="button primary" id="recordFormSave" data-record-id="' + esc(record ? record.id : "") + '" data-record-mode="' + mode + '">保存记录</button>' +
+        '</footer>' +
+      '</div>';
+    recordModalLayer.hidden = false;
+    var initial = $("[data-modal-initial]", recordModalLayer);
+    if (initial) initial.focus();
+  }
+
+  function closeRecordModal() {
+    recordModalLayer.hidden = true;
+    recordModalLayer.innerHTML = "";
+    if (state.modal === "record") state.modal = null;
+  }
+
+  function saveRecord() {
+    var mode = $("#recordFormSave").dataset.recordMode;
+    var id = $("#recordFormSave").dataset.recordId;
+    var type = $("#recordFormType").value;
+    var name = $("#recordFormName").value.trim();
+    var content = $("#recordFormContent").value.trim();
+    var proxied = $("#recordFormProxy").value === "on";
+    var ttl = Number($("#recordFormTtl").value);
+    var comment = $("#recordFormComment").value.trim();
+    if (!name || !content) { toast("请填写名称与内容"); return; }
+    if (mode === "edit") {
+      var target = state.records.find(function (r) { return r.id === id; });
+      if (target) { target.type = type; target.name = name; target.content = content; target.proxied = proxied; target.ttl = proxied ? 1 : ttl; target.comment = comment; }
+      toast("记录已保存");
+    } else {
+      state.records.unshift({ id: "r" + Date.now(), name: name, type: type, content: content, proxied: proxied, ttl: proxied ? 1 : ttl, comment: comment });
+      toast("已新增记录");
+    }
+    closeRecordModal();
+    renderRecords();
+  }
+
+  function openContentModal() {
+    state.modal = "content";
+    var items = selectedRecords();
+    var types = uniqueValues(items.map(function (r) { return r.type; }));
+    var mixed = types.length > 1;
+    var listHtml = '<ul class="selected-list">' + items.slice(0, 4).map(function (r) {
+      return '<li><span>' + esc(r.name) + '</span><span class="type-pill ' + esc(r.type) + '">' + esc(r.type) + '</span><code>' + esc(r.content) + '</code></li>';
+    }).join("") + '</ul>' + (items.length > 4 ? '<p class="form-hint">另有 ' + (items.length - 4) + ' 条已选记录</p>' : "");
+    contentModalLayer.innerHTML =
+      '<div class="modal compact" role="dialog" aria-modal="true" aria-labelledby="contentModalTitle">' +
+        '<header class="modal-head"><div><h2 id="contentModalTitle">改选中记录内容</h2>' +
+          '<p class="modal-subtitle">已选 ' + items.length + ' 条 · ' + esc(state.zoneName) + ' · 直接写入 Cloudflare</p></div>' +
+          '<button type="button" class="icon-button" data-content-close aria-label="关闭">' + icon("x") + '</button></header>' +
+        '<div class="modal-body">' +
+          '<div class="zd-subcard"><strong class="sub-title">将修改以下已选记录的内容（保留类型、名称、代理与 TTL）</strong>' + listHtml + '</div>' +
+          (mixed
+            ? '<div class="inline-warning">' + icon("alert") + '<span>所选记录包含多种类型（' + esc(types.join(" / ")) + '），同一新内容可能不适用于所有类型；Cloudflare 校验失败的记录会跳过并计入失败。</span></div>'
+            : '') +
+          '<label class="field"><span class="field-label">新内容（必填）</span><input type="text" id="contentFormValue" placeholder="例如 198.51.100.40 或 target.example.net" autocomplete="off" spellcheck="false" data-modal-initial></label>' +
+          '<p class="form-hint">仅修改已选记录的内容，不经过预览任务；任一条校验失败会跳过并计入失败。</p>' +
+        '</div>' +
+        '<footer class="modal-actions">' +
+          '<button type="button" class="button ghost" data-content-close>取消</button>' +
+          '<button type="button" class="button primary" id="contentFormSave">确认写入</button>' +
+        '</footer>' +
+      '</div>';
+    contentModalLayer.hidden = false;
+    $("[data-modal-initial]", contentModalLayer)?.focus();
+  }
+
+  function closeContentModal() {
+    contentModalLayer.hidden = true;
+    contentModalLayer.innerHTML = "";
+    if (state.modal === "content") state.modal = null;
+  }
+
+  function saveContent() {
+    var value = $("#contentFormValue").value.trim();
+    if (!value) { toast("请填写新内容"); return; }
+    var count = 0;
+    selectedRecords().forEach(function (r) { r.content = value; count += 1; });
+    closeContentModal();
+    clearSelection();
+    toast("已更新 " + count + " 条记录内容");
+  }
+
+  function openConfirm(records) {
+    pendingDelete = records || [];
+    state.modal = "confirm";
+    var count = pendingDelete.length;
+    var single = count === 1 ? pendingDelete[0] : null;
+    var deleteList = count > 1
+      ? '<ul class="selected-list">' + pendingDelete.slice(0, 4).map(function (r) {
+          return '<li><span>' + esc(r.name) + '</span><span class="type-pill ' + esc(r.type) + '">' + esc(r.type) + '</span><code>' + esc(r.content) + '</code></li>';
+        }).join("") + '</ul>' + (count > 4 ? '<p class="form-hint">另有 ' + (count - 4) + ' 条已选记录</p>' : '')
+      : "";
+    confirmModalLayer.innerHTML =
+      '<div class="modal compact" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle">' +
+        '<header class="modal-head"><div><h2 id="confirmTitle">' + (single ? "确认删除记录" : "确认删除所选记录") + '</h2>' +
+          '<p class="modal-subtitle">' + esc(state.zoneName) + '</p></div>' +
+          '<button type="button" class="icon-button" data-confirm-close aria-label="关闭">' + icon("x") + '</button></header>' +
+        '<div class="modal-body">' +
+          '<div class="inline-warning">' + icon("alert") + '<div><strong>删除后无法恢复</strong>' +
+            '<p>' + (single ? '将删除记录 ' + esc(single.name + " " + single.type + " → " + single.content) + '。' : '将删除已选的 ' + count + ' 条记录，同时影响这些名称的解析。') + '</p></div></div>' +
+          deleteList +
+        '</div>' +
+        '<footer class="modal-actions">' +
+          '<button type="button" class="button ghost" data-confirm-close data-modal-initial>取消</button>' +
+          '<button type="button" class="button danger" id="confirmDelete">' + icon("trash") + '删除' + (single ? "记录" : " " + count + " 条") + '</button>' +
+        '</footer>' +
+      '</div>';
+    confirmModalLayer.hidden = false;
+    $("[data-modal-initial]", confirmModalLayer)?.focus();
+  }
+
+  function closeConfirm() {
+    confirmModalLayer.hidden = true;
+    confirmModalLayer.innerHTML = "";
+    if (state.modal === "confirm") state.modal = null;
+    pendingDelete = null;
+  }
+
+  /* ---------- dialog & task drawer coordination ---------- */
+  var dialogLayer = $("#zoneDialogLayer");
+  var dialog = $("#zoneDialog");
+  var taskLayer = $("#taskDrawerLayer");
+
+  function syncDrawerPush() {
+    $("#protoStage").classList.toggle("drawer-open", state.tasksOpen && !state.dialogOpen);
+  }
+
+  function setBackgroundInert(on) {
+    [$("#appTopbar"), $("#appSidebar"), $("#appMain")].forEach(function (el) {
+      if (!el) return;
+      if (on) { el.setAttribute("inert", ""); el.setAttribute("aria-hidden", "true"); }
+      else { el.removeAttribute("inert"); el.removeAttribute("aria-hidden"); }
+    });
+  }
+
+  function syncScopeUI() {
+    var meta = zoneMeta();
+    $("#topbarAccount").textContent = meta.account;
+    $("#topbarZone").textContent = state.zoneName;
+  }
+
+  function openDialog(zoneName, trigger) {
+    state.zoneName = zoneName in ZONES ? zoneName : "example.com";
+    state.records = baseRecords();
+    state.selected = new Set();
+    state.scenario = "normal";
+    state.query = ""; state.type = "ALL"; state.proxy = "all";
+    state.expanded = false;
+    state.bulkExpanded = false;
+    state.actionMode = null;
+    state.actionView = "form";
+    state.actionDraft = null;
+    state.actionTrigger = null;
+    state.refreshing = false;
+    state.lastTrigger = trigger || null;
+    state.dialogOpen = true;
+    $("#zoneDialog").classList.remove("action-open");
+    $("#actionDrawerScroll").innerHTML = "";
+    $("#actionDrawerFoot").innerHTML = "";
+    $("#drawerScope").innerHTML = "";
+    closeRecordModal(); closeConfirm(); closeContentModal();
+    closeTaskDrawer(false);
+    syncScopeUI();
+    $("#recSearch").value = ""; $("#recType").value = "ALL"; $("#recProxy").value = "all";
+    $("#scenarioSelect").value = "normal";
+    syncWidthUI();
+    renderRecords();
+    dialogLayer.hidden = false;
+    setBackgroundInert(true);
+    syncDrawerPush();
+    $("#zdRefresh").focus();
+  }
+
+  function closeDialog(restoreFocus) {
+    if (!state.dialogOpen) return;
+    closeActionDrawer(false);
+    closeRecordModal(); closeConfirm(); closeContentModal();
+    state.dialogOpen = false;
+    dialogLayer.hidden = true;
+    setBackgroundInert(false);
+    if (restoreFocus !== false) {
+      var trigger = state.lastTrigger;
+      if (trigger && document.contains(trigger) && trigger.getClientRects().length) trigger.focus();
+      else {
+        var fallback = document.querySelector('[data-zone-row="' + state.zoneName + '"] [data-open-zone]') || $("#appMain h1");
+        if (fallback) { if (!fallback.matches("button,a,input,select,textarea,[tabindex]")) fallback.setAttribute("tabindex", "-1"); fallback.focus(); }
+      }
+    }
+  }
+
+  function syncWidthUI() {
+    dialog.classList.toggle("expanded", state.expanded);
+    var btn = $("#zdExpand");
+    var label = state.expanded ? "还原大小" : "展开到全屏";
+    btn.setAttribute("aria-label", label);
+    btn.setAttribute("title", label);
+    btn.setAttribute("aria-pressed", state.expanded ? "true" : "false");
+    $("#zdExpandIcon").innerHTML = '<use href="#i-' + (state.expanded ? "minimize" : "maximize") + '"></use>';
+    $("#widthSelect").value = state.expanded ? "expanded" : "standard";
+  }
+
+  function toggleExpand(force) {
+    state.expanded = typeof force === "boolean" ? force : !state.expanded;
+    syncWidthUI();
+  }
+
+  function openTaskDrawer() {
+    state.taskDetailId = null;
+    state.tasksOpen = true;
+    if (state.dialogOpen) closeDialog(false);
+    renderTasks();
+    taskLayer.hidden = false;
+    syncDrawerPush();
+    $("#taskDrawerClose").focus();
+  }
+
+  function closeTaskDrawer(restoreFocus) {
+    if (!state.tasksOpen) return;
+    state.tasksOpen = false;
+    taskLayer.hidden = true;
+    syncDrawerPush();
+    if (restoreFocus !== false) document.querySelector('.topbar [data-action="open-tasks"]')?.focus();
+  }
+
+  /* ---------- proto bar & theme ---------- */
+  var protoBar = $("#protoBar");
+  function syncProtoHeight() {
+    document.documentElement.style.setProperty("--proto-h", protoBar.offsetHeight + "px");
+  }
+  if (window.ResizeObserver) new ResizeObserver(syncProtoHeight).observe(protoBar);
+  window.addEventListener("resize", syncProtoHeight);
+  syncProtoHeight();
+
+  function setTheme(theme) {
+    if (theme === "dark") document.documentElement.setAttribute("data-theme", "dark");
+    else document.documentElement.removeAttribute("data-theme");
+    $("#themeSelect").value = theme;
+  }
+
+  /* ---------- selection & bulk actions ---------- */
+  function toggleRecord(id) {
+    if (!id) return;
+    if (state.selected.has(id)) state.selected.delete(id); else state.selected.add(id);
+    renderRecords();
+  }
+
+  function clearSelection() {
+    state.selected = new Set();
+    renderRecords();
+  }
+
+  function runQuickBulk(kind) {
+    var items = selectedRecords();
+    if (kind === "clear") { clearSelection(); return; }
+    if (kind === "delete") { openConfirm(items); return; }
+    if (kind === "content") { openContentModal(); return; }
+    if (kind === "proxied" || kind === "dnsonly") {
+      var eligible = items.filter(isProxiable);
+      if (!eligible.length) {
+        toast("所选记录没有可代理类型（仅 A / AAAA / CNAME 支持代理）");
+        return;
+      }
+      eligible.forEach(function (r) {
+        r.proxied = kind === "proxied";
+        if (r.proxied) r.ttl = 1;
+      });
+      var skipped = items.length - eligible.length;
+      clearSelection();
+      toast("已将 " + eligible.length + " 条记录设为" + (kind === "proxied" ? "已代理（TTL 自动）" : "仅 DNS") + (skipped ? "，跳过 " + skipped + " 条不支持代理的类型" : ""));
+    }
+  }
+
+  /* ---------- events ---------- */
+  document.addEventListener("click", function (event) {
+    if (state.actionMode && event.target.closest("#dnsView")) return;
+    if (!event.target.closest("button, a, input, select, textarea, label, summary")) {
+      var tr = event.target.closest("#recordsTbody tr");
+      if (tr) toggleRecord(tr.getAttribute("data-id"));
+      return;
+    }
+    var target = event.target.closest("button, a, [data-close]");
+    if (!target) return;
+
+    if (target.matches("[data-open-zone]")) {
+      openDialog(target.getAttribute("data-open-zone"), target);
+      return;
+    }
+    if (target.matches("#zdExpand")) { toggleExpand(); return; }
+    if (target.matches("#zdClose")) { closeDialog(true); return; }
+    if (target.matches("#zdBackdrop")) { closeDialog(true); return; }
+    if (target.matches("#zdRefresh") || target.matches("#staleRetry") || target.matches("#errorRetry")) {
+      if (state.scenario === "error" || state.scenario === "stale") state.scenario = "normal";
+      if (state.refreshing) return;
+      state.refreshing = true;
+      renderRecords();
+      window.setTimeout(function () { state.refreshing = false; renderRecords(); toast("已刷新当前域名"); }, 600);
+      return;
+    }
+    if (target.matches("[data-open-record]")) { openRecordModal("add", null); return; }
+    if (target.matches("[data-edit]")) {
+      event.stopPropagation();
+      var editId = target.getAttribute("data-edit");
+      openRecordModal("edit", state.records.find(function (r) { return r.id === editId; }));
+      return;
+    }
+    if (target.matches("[data-delete]")) {
+      event.stopPropagation();
+      var delId = target.getAttribute("data-delete");
+      openConfirm([state.records.find(function (r) { return r.id === delId; })].filter(Boolean));
+      return;
+    }
+    if (target.matches("#clearFilters")) {
+      if (!state.query && state.type === "ALL" && state.proxy === "all") state.scenario = "normal";
+      state.query = ""; state.type = "ALL"; state.proxy = "all";
+      $("#recSearch").value = ""; $("#recType").value = "ALL"; $("#recProxy").value = "all";
+      renderRecords();
+      return;
+    }
+    if (target.closest("[data-modal-close]")) { closeRecordModal(); return; }
+    if (target.matches("#recordFormSave")) { saveRecord(); return; }
+    if (target.closest("[data-content-close]")) { closeContentModal(); return; }
+    if (target.matches("#contentFormSave")) { saveContent(); return; }
+    if (target.closest("[data-confirm-close]")) { closeConfirm(); return; }
+    if (target.matches("#confirmDelete")) return;
+    if (target.closest("[data-quick-bulk]")) {
+      runQuickBulk(target.closest("[data-quick-bulk]").getAttribute("data-quick-bulk"));
+      return;
+    }
+    if (target.closest("[data-bulk-toggle]")) {
+      state.bulkExpanded = !state.bulkExpanded;
+      renderBulk();
+      return;
+    }
+    if (target.closest("[data-bulk-action]")) {
+      openActionDrawer(target.closest("[data-bulk-action]").getAttribute("data-bulk-action"), target.closest("[data-bulk-action]"));
+      return;
+    }
+    if (target.closest("[data-scope-stub]")) {
+      toast("原型略：清除范围附件（真实实现复用附件状态）");
+      return;
+    }
+    if (target.closest("#actionDrawerClose") || target.matches("#actionScrim")) {
+      closeActionDrawer(true);
+      return;
+    }
+    if (target.closest("[data-fill-ip]")) {
+      var fillIp = target.closest("[data-fill-ip]").getAttribute("data-fill-ip");
+      var delIpInput = $("#delIp");
+      if (delIpInput) {
+        delIpInput.value = fillIp;
+        readDraftFromDom();
+        showDrawerError("");
+        delIpInput.focus();
+      }
+      return;
+    }
+    if (target.closest("[data-drawer-action]")) {
+      var drawerAction = target.closest("[data-drawer-action]").getAttribute("data-drawer-action");
+      if (drawerAction === "cancel") { closeActionDrawer(true); return; }
+      if (drawerAction === "back") {
+        readDraftFromDom();
+        state.actionView = "form";
+        renderActionDrawer();
+        $("#actionDrawerScroll").scrollTop = 0;
+        var backFirst = $("#actionDrawerScroll [data-drawer-initial]");
+        if (backFirst) backFirst.focus();
+        else $("#actionDrawerTitle").focus();
+        return;
+      }
+      if (drawerAction === "preview") {
+        readDraftFromDom();
+        var draftError = validateDraft();
+        if (draftError) {
+          showDrawerError(draftError);
+          var focusSelector = state.actionMode === "update"
+            ? "#updContent"
+            : state.actionMode === "set_attrs"
+              ? (state.actionDraft.ttl === "custom" && state.actionDraft.proxy !== "on" ? "#attrTtlCustom" : "#attrProxy")
+              : "#delIp";
+          var invalidField = $(focusSelector);
+          if (invalidField) invalidField.focus();
+          return;
+        }
+        state.actionView = "preview";
+        renderActionDrawer();
+        $("#actionDrawerScroll").scrollTop = 0;
+        $("#actionDrawerTitle").focus();
+        return;
+      }
+      if (drawerAction === "execute") { executeAction(); return; }
+      return;
+    }
+    if (target.closest("[data-task]")) {
+      state.taskDetailId = target.closest("[data-task]").getAttribute("data-task");
+      renderTasks();
+      return;
+    }
+    if (target.closest("[data-task-back]")) { state.taskDetailId = null; renderTasks(); return; }
+    if (target.matches("[data-task-action]")) {
+      var act = target.getAttribute("data-task-action");
+      if (act === "cancel") toast("已请求取消任务");
+      else if (act === "retry") toast("已提交失败项重试");
+      else if (act === "download") toast("已下载 CSV（原型略）");
+      else if (act === "execute") toast("已提交执行预览任务 job-0041");
+      return;
+    }
+    if (target.matches("#taskDrawerClose") || target.matches("#taskDrawerBackdrop")) { closeTaskDrawer(true); return; }
+    if (target.closest("[data-proto]")) {
+      var p = target.closest("[data-proto]").getAttribute("data-proto");
+      if (p === "open-dialog") openDialog(state.zoneName, $('[data-open-zone="' + state.zoneName + '"]'));
+      if (p === "close-dialog") closeDialog(true);
+      if (p === "open-tasks") openTaskDrawer();
+      return;
+    }
+    if (target.closest("[data-action='open-tasks']")) { openTaskDrawer(); return; }
+    if (target.closest("[data-action='toggle-theme']")) { setTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark"); return; }
+    if (target.closest("[data-action='toggle-sidebar']")) { $("#protoStage").classList.toggle("nav-open"); return; }
+    if (target.closest("[data-action='close-sidebar']")) { $("#protoStage").classList.remove("nav-open"); return; }
+    if (target.matches("[data-action]")) {
+      var a = target.getAttribute("data-action");
+      if (a === "display-stub") toast("原型略：显示选项复用三页签锚定面板（弹窗内气泡位于弹窗之上）");
+      else if (a === "filter-stub") toast("原型略：条件筛选复用 560px 锚定面板");
+      else if (a === "export-stub") toast("原型略：导出当前筛选或所选记录");
+      else if (a === "sort-stub") toast("原型略：表头两态排序");
+      return;
+    }
+  });
+
+  document.addEventListener("change", function (event) {
+    var el = event.target;
+    if (state.actionMode && el.closest && el.closest("#dnsView")) return;
+    if (el.closest && el.closest("#actionDrawer")) {
+      readDraftFromDom();
+      if (el.id === "attrProxy" || el.id === "attrTtl" || el.id === "attrTtlCustom") syncAttrTtlUi();
+      showDrawerError("");
+      return;
+    }
+    if (el.matches("[data-check]")) {
+      toggleRecord(el.getAttribute("data-check"));
+      return;
+    }
+    if (el.matches("#selectAll")) {
+      var rows = filteredRecords();
+      if (el.checked) rows.forEach(function (r) { state.selected.add(r.id); });
+      else rows.forEach(function (r) { state.selected.delete(r.id); });
+      renderRecords();
+      return;
+    }
+    if (el.id === "scenarioSelect") {
+      state.scenario = el.value;
+      if (el.value !== "normal" && el.value !== "stale") { state.selected = new Set(); }
+      if (state.actionMode) closeActionDrawer(false);
+      renderRecords();
+      return;
+    }
+    if (el.id === "widthSelect") { toggleExpand(el.value === "expanded"); return; }
+    if (el.id === "themeSelect") { setTheme(el.value); return; }
+    if (el.id === "recType") { state.type = el.value; renderRecords(); return; }
+    if (el.id === "recProxy") { state.proxy = el.value; renderRecords(); return; }
+  });
+
+  document.addEventListener("input", function (event) {
+    if (state.actionMode && event.target.closest && event.target.closest("#dnsView")) return;
+    if (event.target.closest && event.target.closest("#actionDrawer")) {
+      readDraftFromDom();
+      showDrawerError("");
+      return;
+    }
+    if (event.target.id === "recSearch") {
+      state.query = event.target.value;
+      renderRecords();
+    }
+  });
+
+  document.addEventListener("click", function (event) {
+    var btn = event.target.closest("#confirmDelete");
+    if (!btn) return;
+    event.stopImmediatePropagation();
+    if (!pendingDelete) return;
+    var ids = pendingDelete.map(function (r) { return r.id; });
+    state.records = state.records.filter(function (r) { return ids.indexOf(r.id) === -1; });
+    ids.forEach(function (id) { state.selected.delete(id); });
+    closeConfirm();
+    renderRecords();
+    toast(ids.length > 1 ? "已删除 " + ids.length + " 条记录" : "已删除记录");
+  }, true);
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") {
+      if (!recordModalLayer.hidden) { closeRecordModal(); return; }
+      if (!contentModalLayer.hidden) { closeContentModal(); return; }
+      if (!confirmModalLayer.hidden) { closeConfirm(); return; }
+      if (state.tasksOpen) { closeTaskDrawer(true); return; }
+      if (state.dialogOpen && state.actionMode) { closeActionDrawer(true); return; }
+      if (state.dialogOpen) { closeDialog(true); return; }
+    }
+    if (event.key === "Tab" && state.dialogOpen && recordModalLayer.hidden && contentModalLayer.hidden && confirmModalLayer.hidden) {
+      var root = state.actionMode ? $("#actionDrawer") : $("#zoneDialog");
+      var items = $$('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])', root).filter(function (el) {
+        return el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
+      });
+      if (!items.length) return;
+      var first = items[0], last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    }
+  });
+
+  /* initial state: detail dialog open on example.com */
+  openDialog("example.com", $('[data-open-zone="example.com"]'));
+})();
+</script>
+</body>
+</html>

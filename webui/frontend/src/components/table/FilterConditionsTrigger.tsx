@@ -9,12 +9,14 @@ export function FilterConditionsTrigger({
   count,
   onClick,
   className = "button ghost",
+  disabled = false,
 }: {
   buttonRef: RefObject<HTMLButtonElement | null>;
   open: boolean;
   count: number;
   onClick: () => void;
   className?: string;
+  disabled?: boolean;
 }) {
   return (
     <button
@@ -28,6 +30,7 @@ export function FilterConditionsTrigger({
         count > 0 ? `条件筛选，${count} 项已生效` : "条件筛选"
       }
       title="按字段、操作符和值组合筛选当前列表"
+      disabled={disabled}
       onClick={onClick}
     >
       <Filter size={14} aria-hidden="true" />

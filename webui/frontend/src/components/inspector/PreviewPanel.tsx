@@ -15,6 +15,7 @@ export default function PreviewPanel({
   onPage,
   onBack,
   onExecute,
+  danger = false,
 }: {
   rows: PreviewRow[];
   offerCount: number;
@@ -29,12 +30,14 @@ export default function PreviewPanel({
   onPage: (page: number) => void;
   onBack: () => void;
   onExecute: () => void;
+  danger?: boolean;
 }) {
   const running = job ? ["pending", "running"].includes(job.status) : false;
   const waiting = !error && (!job || running);
   const failed = job ? job.status === "failed" || job.failures > 0 : false;
   const ready = job ? job.status === "done" && job.failures === 0 : false;
   const total = job?.records ?? offerCount;
+  const executable = ready && total > 0;
   const progress = job?.progress ?? 0;
   const hasProgress = Boolean(job) && progress > 0;
   return (
@@ -221,13 +224,15 @@ export default function PreviewPanel({
         <AlertTriangle size={16} />
         预览任务不会写入 Cloudflare。Diff 来自预览任务结果；执行后会生成新的任务记录。
       </div>
-      {(error || (job && !ready)) && (
+      {(error || (job && !ready) || (ready && total === 0)) && (
         <p className="form-hint">
           {error
             ? "预览任务读取失败，请返回修改后重试。"
             : running
               ? "预览任务仍在运行，完成后才能执行。"
-              : "预览任务有失败项或未完成，请先处理失败或重新预览。"}
+              : ready && total === 0
+                ? "没有匹配到需要变更的记录，无需执行；可返回修改条件。"
+                : "预览任务有失败项或未完成，请先处理失败或重新预览。"}
         </p>
       )}
       <div className="form-actions">
@@ -235,10 +240,13 @@ export default function PreviewPanel({
           返回修改
         </button>
         <button
-          className="button primary"
+          className={`button ${danger ? "danger-solid" : "primary"}`}
           onClick={onExecute}
-          disabled={!ready || loading || executing || Boolean(error)}
+          disabled={!executable || loading || executing || Boolean(error)}
           aria-busy={executing || waiting || undefined}
+          title={
+            ready && total === 0 ? "没有匹配到需要变更的记录" : undefined
+          }
         >
           {executing ? (
             <>

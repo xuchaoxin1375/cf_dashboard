@@ -4,7 +4,7 @@
 
 ### 目标与非目标
 
-- **目标**：把原高级页的单域名“跨账号查找”移入域名管理页，保留命中详情（Zone 信息、nameservers、DNS 记录）与“打开工作台”能力，并支持一次指定多个域名，后台逐个域名扫描全部已配置账号，按域名汇总命中、未找到、读取失败与未检查账号。
+- **目标**：把原高级页的单域名“跨账号查找”移入域名管理页，保留命中详情（Zone 信息、nameservers、DNS 记录）与进入域名详情页的能力，并支持一次指定多个域名，后台逐个域名扫描全部已配置账号，按域名汇总命中、未找到、读取失败与未检查账号。
 - **入口**：域名管理页页头新增“跨账号查找”按钮，打开独立弹窗 `FindDialog`；高级页移除“跨账号查找”分区，`/advanced` 默认进入“配置向导”，旧 `/advanced/find` 路由重定向到 `/zones`。单域名与多域名共用同一清单输入。
 - **首期范围**：多行域名清单粘贴或 `.txt`/`.csv` 文件导入、清单解析与去重、无效行提示、批量扫描、按域名汇总、命中明细、命中详情、取消、继续查询剩余账号、正在进行的任务刷新恢复与 `404` 失效提示。扫描范围固定为全部已配置账号；默认“找到第一个就停止”，可切换“扫描全部账号”。
 - **非目标**：不基于目录快照离线匹配、不限制/选择部分账号扫描、不提供批量删除/激活/修改 DNS、不持久化扫描任务或事件历史到 SQLite、不新增后台定时扫描、不修改原有单域名扫描接口行为。
@@ -63,11 +63,11 @@ sequenceDiagram
 
 #### 入口与弹窗结构
 
-- `ZonesPage` 页头在现有操作前新增“跨账号查找”按钮（`data-find-trigger`），打开 `FindDialog`；`FindDialog` 记录任务标识到 `sessionStorage` 的 `cf-find-batch-scan`，页面刷新后自动恢复弹窗与活动轮询，`404` 时保留最后可见快照、清理标识并提示重新查找。
+- `ZonesPage` 页头在现有操作前新增“跨账号查找”按钮（`data-find-trigger`），打开 `FindDialog`；`FindDialog` 记录任务标识到 `sessionStorage` 的 `cf-find-batch-scan`，页面刷新后自动恢复弹窗与活动轮询；活跃任务保留标识，终态打开域名详情或关闭弹窗后清理标识；`404` 时保留最后可见快照、清理标识并提示重新查找。
 - 弹窗使用现有 modal 三段式：固定头部标题/说明与关闭按钮，正文独立滚动，固定底栏操作。进行中禁止关闭（Esc、遮罩、关闭按钮给出提示），终态自动聚焦关闭/继续按钮。
 - 设置阶段：域名清单 `textarea`（自动聚焦）、`.txt`/`.csv` 文件选择、`解析清单` 按钮与解析结果摘要（有效、重复、无效数量及无效行折叠明细）、命中即停复选框（默认勾选，持久化到 `cf-find-stop-on-first`）、运行参数与全部账号数量说明。点击底栏“开始查找”时若当前清单尚未解析，先调用预览解析；无有效域名则只展示错误与解析结果，不创建任务。存在有效域名时提交 `text` 原文，扫描参数取当前运行参数的 `speed` 与 `maxRetries`。
 - 任务阶段：摘要区展示状态标题、真实域名完成进度（`domains_completed / domains_total`）、进度条、并发槽位（`params.account_workers`，活跃槽位取 `in_flight` 的 `domain/account`）、已检查项数、命中/未找到/失败计数与已用时；下方展示域名汇总紧凑表与命中明细紧凑表。
-- 域名汇总表列：序号、域名、状态、已检查 x/y、命中/未找到/失败计数、说明（提前停止/未检查/读取失败概览）。命中明细表列：序号、域名、账号、Zone 状态、Zone ID、耗时、操作；命中行可单击、点击域名按钮或键盘 Enter 打开 `FindDetailDialog` 查看 Zone 信息与 DNS 记录，操作列提供“打开工作台”。详情弹窗复用工作台记录分档加载与缓存，不提供编辑，关闭后焦点回到触发按钮。
+- 域名汇总表列：序号、域名、状态、已检查 x/y、命中/未找到/失败计数、说明（提前停止/未检查/读取失败概览）。命中明细表列：序号、域名、账号、Zone 状态、Zone ID、耗时、操作；命中行可单击、点击域名按钮、键盘 Enter 或操作列“管理 DNS”关闭查找弹窗并导航到统一可编辑域名详情页（`ZoneDetailPage`，路由 `/zones/:account/:zone`，展示 Zone 信息与 DNS 记录，复用记录分档加载与缓存）。移除只读 `FindDetailDialog`，不再保留“打开工作台”入口；进入详情页时同步顶栏账号与域名。
 - 结果区下方展示结构化查找日志（复用 `ProgressLog`/`EventRows`，扩展显示域名标签）、失败账号摘要（展开查看各域名失败账号与原因）及未检查账号/域名摘要。终态底栏根据状态提供“继续查询剩余”（`can_continue`）、“重新查找”与关闭；活跃状态提供“取消查找”，取消中禁用重复取消。
 - 空态与失败恢复：无可用账号时禁用开始并提示检查账号配置；解析无有效域名时展示无效原因；读取失败账号不等同于未找到，域名状态与汇总文案明确区分；任务记录 `404` 时提示服务可能已重启并保留最后进度供核对；网络错误保留表单与重试入口。
 
@@ -82,4 +82,4 @@ sequenceDiagram
 - `webui/backend/routers/find.py`：保留既有单域名扫描路由，新增 `POST /api/v1/find/domains-preview`、`POST /api/v1/find/batch-scans`、`GET /api/v1/find/batch-scans/{scan_id}`、`POST .../cancel`、`POST .../continue`。
 - `webui/backend/deps.py`：`get_find_batch_manager` 单例与测试重置入口；`reset_find_manager` 同时释放批量任务管理器。
 - `tests/test_find_batch_scan.py`：覆盖清单解析（纯文本、URL、通配符、注释、CSV `domain`/`zone` 表头、重复、无效行、200 上限、2MB、空清单）、任务进度与不变量（混合命中/未找到/失败、全部失败、按域名命中即停、取消、继续仅补查未检查账号、账号限速器复用与并发上限、事件与日志截断、终态与淘汰）、路由契约（预览与创建错误码、404、409、422 字符串 `detail`、单域名旧接口回归）。
-- 前端：`src/components/FindDialog.tsx`、`src/components/FindDetailDialog.tsx`、`src/shared/findScan.ts`、`src/api/hooks/find.ts`、`src/pages/ZonesPage.tsx`、`src/app/AppRoutes.tsx`；移除 `FindPanel` 与高级页 `find` 分区，`/advanced/find` 重定向 `/zones`；更新前端路径检查与 `browser_accept.py` 验证入口迁移、批量清单与解析、扫描进度/槽位/汇总表/命中明细、详情弹窗、继续查询、取消、刷新恢复、`404`/离线错误与 390 响应式。
+- 前端：`src/components/FindDialog.tsx`、`src/components/FindResultTables.tsx`、`src/shared/findScan.ts`、`src/api/hooks/find.ts`、`src/pages/ZonesPage.tsx`、`src/pages/ZoneDetailPage.tsx`、`src/app/AppRoutes.tsx`；移除只读 `FindDetailDialog`、`FindPanel` 与高级页 `find` 分区，`/advanced/find` 重定向 `/zones`；更新前端路径检查与 `browser_accept.py` 验证入口迁移、批量清单与解析、扫描进度/槽位/汇总表/命中明细、命中导航到统一详情页与标识清理、继续查询、取消、刷新恢复、`404`/离线错误与 390 响应式。

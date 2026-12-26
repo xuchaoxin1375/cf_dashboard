@@ -1,0 +1,90 @@
+# -*- coding: utf-8 -*-
+"""浏览器验收共享页面操作辅助。"""
+
+from __future__ import annotations
+
+
+def pick_account(target, account_name: str = "t1") -> None:
+    """打开账号选择器并显式选中账号。"""
+    target.locator("[data-account-picker]").click()
+    target.wait_for_selector("[data-account-menu]", timeout=10_000)
+    option = target.locator(
+        '[data-resource-kind="account"]', has_text=account_name
+    ).first
+    option.wait_for(timeout=10_000)
+    option.click()
+    target.wait_for_selector(
+        "[data-account-menu]", state="detached", timeout=5_000
+    )
+
+def pick_zone(
+    target,
+    zone_name: str = "example.com",
+    selector: str | None = None,
+) -> None:
+    """打开域名选择器并按需读取域名列表，选中指定域名。"""
+    target.locator("[data-zone-picker]").click()
+    target.wait_for_selector("[data-zone-menu]", timeout=10_000)
+    option = target.locator(
+        '[data-resource-kind="zone"]', has_text=zone_name
+    ).first
+    option.wait_for(timeout=10_000)
+    option.click()
+    if selector:
+        target.wait_for_selector(selector, timeout=10_000)
+    target.wait_for_selector(
+        "[data-zone-menu]", state="detached", timeout=5_000
+    )
+
+def assert_table_baseline(target, table_selector: str) -> None:
+    """量测 40/44/14px 表头与行基线、10px 把手热区与 2×20px 短分隔线。"""
+    info = target.evaluate(
+        """(selector) => {
+          const table = document.querySelector(selector);
+          if (!table) return { error: 'missing-table' };
+          const thead = table.querySelector('thead');
+          const dataTh = [...(thead?.querySelectorAll('th') || [])].find(
+            (th) => Boolean(th.querySelector('.col-resizer')),
+          );
+          const row = table.querySelector('tbody tr:not(.skeleton-row)');
+          const dataTd = row
+            ? [...row.querySelectorAll('td')].find(
+                (td) =>
+                  !td.classList.contains('check-cell') &&
+                  !td.classList.contains('filler-cell') &&
+                  !td.classList.contains('sticky-action'),
+              )
+            : null;
+          const resizer = dataTh?.querySelector('.col-resizer');
+          const before = resizer
+            ? getComputedStyle(resizer, '::before')
+            : null;
+          return {
+            tableFont: getComputedStyle(table).fontSize,
+            headerHeight: dataTh ? dataTh.getBoundingClientRect().height : null,
+            headerFont: dataTh ? getComputedStyle(dataTh).fontSize : null,
+            headerWeight: dataTh ? getComputedStyle(dataTh).fontWeight : null,
+            rowHeight: dataTd ? dataTd.getBoundingClientRect().height : null,
+            resizerWidth: resizer ? resizer.getBoundingClientRect().width : null,
+            handleWidth: before ? before.width : null,
+            handleHeight: before ? before.height : null,
+          };
+        }""",
+        table_selector,
+    )
+    if info.get("error"):
+        raise AssertionError(f"表头基线检查失败: {table_selector} {info}")
+    if info.get("tableFont") != "14px":
+        raise AssertionError(f"{table_selector} 表格正文字号应为 14px: {info}")
+    if abs((info.get("headerHeight") or 0) - 40) > 1.5:
+        raise AssertionError(f"{table_selector} 表头高度应为 40px: {info}")
+    if info.get("headerFont") != "14px" or info.get("headerWeight") != "500":
+        raise AssertionError(f"{table_selector} 表头字号/字重异常: {info}")
+    if abs((info.get("rowHeight") or 0) - 44) > 1.5:
+        raise AssertionError(f"{table_selector} 行高应为 44px: {info}")
+    if abs((info.get("resizerWidth") or 0) - 10) > 0.5:
+        raise AssertionError(f"{table_selector} 列宽把手热区应为 10px: {info}")
+    if info.get("handleWidth") != "2px" or info.get("handleHeight") != "20px":
+        raise AssertionError(
+            f"{table_selector} 列宽短分隔线应为 2×20px: {info}"
+        )

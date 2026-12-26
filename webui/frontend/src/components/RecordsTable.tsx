@@ -7,6 +7,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import type { DnsRecord, RecordFilters } from "../types";
 import { shortName, zoneSuffix } from "../shared/names";
 import { recordTypeClass as typeClass } from "../shared/recordTypes";
@@ -54,6 +55,12 @@ type Props = {
   onExport: () => void;
   onRetry: () => void;
   onStickyFooterHeight?: (height: number) => void;
+  /** 表格与分页表尾之间按需插入的上下文区域（域名详情弹窗内批量模式）。 */
+  bulkSlot?: ReactNode;
+  /** 动作抽屉打开时锁定记录表交互，仅保留滚动对照。 */
+  locked?: boolean;
+  footerSticky?: boolean;
+  elevatedPopovers?: boolean;
 };
 
 type SortKey = "name" | "type" | "content";
@@ -182,6 +189,10 @@ export default function RecordsTable({
   onExport,
   onRetry,
   onStickyFooterHeight,
+  bulkSlot,
+  locked = false,
+  footerSticky = true,
+  elevatedPopovers = false,
 }: Props) {
   const [query, setQuery] = useState(filters.search);
   const [setFooterRef, stickyFooterHeight] = useStickyFooterHeight();
@@ -211,6 +222,9 @@ export default function RecordsTable({
   useEffect(() => {
     onStickyFooterHeight?.(stickyFooterHeight);
   }, [onStickyFooterHeight, stickyFooterHeight]);
+  useEffect(() => {
+    if (locked && conditionFilter.open) conditionFilter.closePanel("close");
+  }, [locked, conditionFilter.open, conditionFilter.closePanel]);
   const prefs = useTablePreferences({
     storageKey: RECORDS_COLS_STORAGE_KEY,
     columns: RECORD_COLUMNS,
@@ -296,8 +310,10 @@ export default function RecordsTable({
       className="records-panel"
       aria-label="DNS 记录"
       aria-busy={loading}
+      aria-disabled={locked || undefined}
       tabIndex={-1}
       data-focus-fallback
+      data-locked={locked ? "true" : undefined}
     >
       <div className="records-toolbar">
         <label className="search-field">
@@ -307,12 +323,14 @@ export default function RecordsTable({
             onChange={(event) => setQuery(event.target.value)}
             placeholder="搜索名称或内容"
             aria-label="搜索记录"
+            disabled={locked}
           />
         </label>
         <label className="compact-select">
           <span className="sr-only">记录类型</span>
           <select
             value={filters.type}
+            disabled={locked}
             onChange={(event) => onFilters({ type: event.target.value })}
           >
             <option value="ALL">全部类型</option>
@@ -327,6 +345,7 @@ export default function RecordsTable({
           <span className="sr-only">代理状态</span>
           <select
             value={filters.proxied}
+            disabled={locked}
             onChange={(event) => onFilters({ proxied: event.target.value })}
           >
             <option value="all">全部代理</option>
@@ -338,12 +357,14 @@ export default function RecordsTable({
           buttonRef={conditionFilter.triggerRef}
           open={conditionFilter.open}
           count={conditionCount}
+          disabled={locked}
           onClick={conditionFilter.toggle}
         />
         <label className="compact-select sort-select">
           <span className="sr-only">排序</span>
           <select
             value={sortKey ? rawSort : ""}
+            disabled={locked}
             onChange={(event) => onFilters({ sort: event.target.value })}
           >
             {SORT_OPTIONS.map((option) => (
@@ -358,6 +379,7 @@ export default function RecordsTable({
             type="button"
             className="button ghost sort-reset"
             onClick={() => onFilters({ sort: "" })}
+            disabled={locked}
           >
             <RotateCcw size={14} aria-hidden="true" /> 重置排序
           </button>
@@ -366,6 +388,8 @@ export default function RecordsTable({
           prefs={prefs}
           columns={RECORD_COLUMNS}
           optionalColumns={OPTIONAL_RECORD_COLUMNS}
+          disabled={locked}
+          elevated={elevatedPopovers}
         />
         <span className="fetch-state" aria-live="polite">
           {fetching ? (
@@ -379,7 +403,7 @@ export default function RecordsTable({
         <button
           className="button ghost"
           onClick={onExport}
-          disabled={total === 0 && selectedIds.size === 0}
+          disabled={locked || (total === 0 && selectedIds.size === 0)}
         >
           <Download size={15} /> 导出
         </button>
@@ -401,7 +425,7 @@ export default function RecordsTable({
         </div>
       )}
 
-      {conditionFilter.open && (
+      {conditionFilter.open && !locked && (
         <FilterConditionsPanel
           anchorRef={conditionFilter.triggerRef}
           spec={RECORD_CONDITION_SPEC}
@@ -409,6 +433,7 @@ export default function RecordsTable({
           appliedCount={conditionCount}
           focusConditionId={conditionFilter.focusConditionId}
           notice={conditionOverlapNotice}
+          elevated={elevatedPopovers}
           onChange={conditionFilter.setDraft}
           onApply={conditionFilter.apply}
           onClearAll={conditionFilter.clearAll}
@@ -467,7 +492,7 @@ export default function RecordsTable({
                   <tr
                     key={record.id}
                     className={selected ? "selected" : ""}
-                    onClick={() => onToggle(record)}
+                    onClick={locked ? undefined : () => onToggle(record)}
                   >
                     <td
                       className="check-cell"
@@ -477,6 +502,7 @@ export default function RecordsTable({
                         <input
                           type="checkbox"
                           checked={selected}
+                          disabled={locked}
                           onChange={() => onToggle(record)}
                           aria-label={`选择 ${shortName(record.name, zone)}`}
                         />
@@ -562,6 +588,7 @@ export default function RecordsTable({
                         <button
                           type="button"
                           className="row-action"
+                          disabled={locked}
                           onClick={() => onEdit(record)}
                         >
                           <Pencil size={13} aria-hidden="true" /> 编辑
@@ -569,6 +596,7 @@ export default function RecordsTable({
                         <button
                           type="button"
                           className="row-action danger"
+                          disabled={locked}
                           onClick={() => onDelete(record)}
                         >
                           <Trash2 size={13} aria-hidden="true" /> 删除
@@ -586,12 +614,16 @@ export default function RecordsTable({
             <p className="empty-title">{emptyTitle}</p>
             <p className="empty-copy">{emptyCopy}</p>
             {error ? (
-              <button className="button" onClick={onRetry}>
+              <button className="button" onClick={onRetry} disabled={locked}>
                 重试
               </button>
             ) : (
               hasFilters && (
-                <button className="button" onClick={clearFilters}>
+                <button
+                  className="button"
+                  onClick={clearFilters}
+                  disabled={locked}
+                >
                   清除过滤
                 </button>
               )
@@ -619,7 +651,7 @@ export default function RecordsTable({
               <article
                 key={record.id}
                 className={`record-card ${selected ? "selected" : ""}`}
-                onClick={() => onToggle(record)}
+                onClick={locked ? undefined : () => onToggle(record)}
               >
                 <div className="record-card-head">
                   <label
@@ -629,6 +661,7 @@ export default function RecordsTable({
                     <input
                       type="checkbox"
                       checked={selected}
+                      disabled={locked}
                       onChange={() => onToggle(record)}
                       aria-label={`选择 ${shortName(record.name, zone)}`}
                     />
@@ -662,6 +695,7 @@ export default function RecordsTable({
                   <button
                     type="button"
                     className="row-action"
+                    disabled={locked}
                     onClick={(event) => {
                       event.stopPropagation();
                       onEdit(record);
@@ -672,6 +706,7 @@ export default function RecordsTable({
                   <button
                     type="button"
                     className="row-action danger"
+                    disabled={locked}
                     onClick={(event) => {
                       event.stopPropagation();
                       onDelete(record);
@@ -688,12 +723,16 @@ export default function RecordsTable({
             <p className="empty-title">{emptyTitle}</p>
             <p className="empty-copy">{emptyCopy}</p>
             {error ? (
-              <button className="button" onClick={onRetry}>
+              <button className="button" onClick={onRetry} disabled={locked}>
                 重试
               </button>
             ) : (
               hasFilters && (
-                <button className="button" onClick={clearFilters}>
+                <button
+                  className="button"
+                  onClick={clearFilters}
+                  disabled={locked}
+                >
                   清除过滤
                 </button>
               )
@@ -702,9 +741,12 @@ export default function RecordsTable({
         )}
       </div>
 
+      {bulkSlot}
+
       <TableFooter
         className="records-footer"
         footerRef={setFooterRef}
+        sticky={footerSticky}
         summary={
           <>
             {total === 0
@@ -717,7 +759,7 @@ export default function RecordsTable({
           value: perPage,
           options: TABLE_PAGE_SIZES,
           onChange: (size) => onFilters({ perPage: size }),
-          disabled: loading,
+          disabled: loading || locked,
         }}
         pagination={
           <TablePagination
@@ -725,7 +767,7 @@ export default function RecordsTable({
             totalPages={pageCount}
             onPageChange={(next) => onPage(next)}
             label="DNS 记录分页"
-            disabled={loading}
+            disabled={loading || locked}
           />
         }
       />

@@ -1,438 +1,445 @@
-import { AlertTriangle, ArrowLeft, Loader2, ShieldAlert } from "lucide-react";
-import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
-import type { ActionDraft, ActionMode, DnsRecord } from "../../types";
-import { useEmailRoutingAddresses } from "../../api/hooks";
-import EmailRoutingNotes from "../EmailRoutingNotes";
+import { AlertTriangle, Asterisk, Loader2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import type { ActionDraft, DnsRecord, RecordActionMode } from "../../types";
 import { ACTION_CARDS } from "./actionConfig";
 import Field from "./Field";
 
+const PROXIABLE = new Set(["A", "AAAA", "CNAME"]);
+const TTL_OPTIONS = [
+  { value: "keep", label: "不改" },
+  { value: "1", label: "自动（1）" },
+  { value: "120", label: "120 秒" },
+  { value: "300", label: "300 秒" },
+  { value: "600", label: "600 秒" },
+  { value: "3600", label: "3600 秒" },
+  { value: "custom", label: "自定义…" },
+];
+
+function isProxiableType(type: string): boolean {
+  return PROXIABLE.has(type.toUpperCase());
+}
+
+function isValidIpv4(value: string): boolean {
+  const parts = value.split(".");
+  if (parts.length !== 4) return false;
+  return parts.every(
+    (part) =>
+      /^\d{1,3}$/.test(part) &&
+      Number(part) <= 255 &&
+      (part.length === 1 || !part.startsWith("0")),
+  );
+}
+
+function isValidIp(value: string): boolean {
+  if (isValidIpv4(value)) return true;
+  if (!value.includes(":")) return false;
+  return (
+    /^[0-9a-fA-F:]+$/.test(value) &&
+    value.indexOf("::") === value.lastIndexOf("::")
+  );
+}
+
+function focusField(id: string) {
+  window.requestAnimationFrame(() => {
+    const element = document.getElementById(id);
+    if (element instanceof HTMLElement) element.focus();
+  });
+}
+
 export default function ActionForm({
   mode,
-  account,
-  zone,
   selectedCount,
   selectedRecords,
   submitting,
-  defaultBackupDir,
-  defaultExportDir,
   onBack,
   onPreview,
 }: {
-  mode: ActionMode;
+  mode: RecordActionMode;
   account: string;
   zone: string;
   selectedCount: number;
   selectedRecords: DnsRecord[];
   submitting: boolean;
-  defaultBackupDir: string;
-  defaultExportDir: string;
   onBack: () => void;
   onPreview: (draft: ActionDraft) => void;
 }) {
   const sharedType =
     selectedRecords.length > 0 &&
-    selectedRecords.every((record) => record.type === selectedRecords[0].type)
+    selectedRecords.every(
+      (record) => record.type === selectedRecords[0].type,
+    ) &&
+    isProxiableType(selectedRecords[0].type)
       ? selectedRecords[0].type
       : "auto";
   const sharedContent =
     selectedRecords.length > 0 &&
-    selectedRecords.every((record) => record.content === selectedRecords[0].content)
+    selectedRecords.every(
+      (record) => record.content === selectedRecords[0].content,
+    )
       ? selectedRecords[0].content
       : "";
   const [newContent, setNewContent] = useState("");
   const [oldContent, setOldContent] = useState(sharedContent);
   const [recordType, setRecordType] = useState(sharedType);
-  const [deleteIp, setDeleteIp] = useState("");
-  const [deleteZoneMode, setDeleteZoneMode] = useState("dns");
-  const [confirm, setConfirm] = useState("");
-  const [backupDir, setBackupDir] = useState(
-    defaultBackupDir || "./cf_backup",
-  );
+  const [attrType, setAttrType] = useState(sharedType);
   const [proxy, setProxy] = useState("keep");
-  const [ttl, setTtl] = useState("");
-  const [domain, setDomain] = useState("");
-  const [recordsText, setRecordsText] = useState("");
-  const [addProxied, setAddProxied] = useState("on");
-  const [addTtl, setAddTtl] = useState("1");
-  const [exportDir, setExportDir] = useState(
-    defaultExportDir || "./cf_export",
-  );
-  const [exportFormat, setExportFormat] = useState("json");
-  const [serverIp, setServerIp] = useState("");
-  const [forwardEmail, setForwardEmail] = useState("");
-  const [sslMode, setSslMode] = useState("");
+  const [ttl, setTtl] = useState("keep");
+  const [ttlCustom, setTtlCustom] = useState("");
+  const [deleteIp, setDeleteIp] = useState("");
   const [formError, setFormError] = useState("");
-  const addressesQuery = useEmailRoutingAddresses(account, mode === "provision");
-  const verifiedAddresses = (addressesQuery.data?.items ?? []).filter(
-    (item) => item.verified,
-  );
-  const forwardTarget =
-    verifiedAddresses.find(
-      (item) => item.email.toLowerCase() === forwardEmail.trim().toLowerCase(),
-    ) ?? null;
-  const provisionEmailBlocked = Boolean(
-    mode === "provision" &&
-      forwardEmail.trim() &&
-      (addressesQuery.isLoading ||
-        addressesQuery.isError ||
-        !forwardTarget?.verified),
-  );
-
-  useEffect(() => {
-    setForwardEmail("");
-    setFormError("");
-  }, [account]);
 
   const card = ACTION_CARDS.find((item) => item.mode === mode);
   const title = card?.title ?? "批量操作";
   const isDanger = card?.tone === "danger";
-  const scopeText = "当前域名下匹配记录";
-  const addTarget = mode === "add" ? domain.trim() : "";
-  const hasAddRecords = recordsText.trim().length > 0;
-  const displayScope = addTarget ? `新建域名 ${addTarget}` : scopeText;
+  const nonProxiableCount = useMemo(
+    () =>
+      selectedRecords.filter((record) => !isProxiableType(record.type)).length,
+    [selectedRecords],
+  );
+  const ipCandidates = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          selectedRecords
+            .filter((record) =>
+              ["A", "AAAA"].includes(record.type.toUpperCase()),
+            )
+            .map((record) => record.content),
+        ),
+      ).slice(0, 4),
+    [selectedRecords],
+  );
+
+  useEffect(() => {
+    setFormError("");
+  }, [mode]);
+
+  function validate(): { message: string; focusId: string } | null {
+    if (mode === "update" && !newContent.trim()) {
+      return {
+        message: "请填写新内容，例如 198.51.100.10 或 target.example.net",
+        focusId: "action-update-content",
+      };
+    }
+    if (mode === "set_attrs") {
+      if (proxy === "keep" && ttl === "keep") {
+        return {
+          message: "至少修改代理状态或 TTL 中的一项",
+          focusId: "action-attrs-proxy",
+        };
+      }
+      if (proxy !== "on" && ttl === "custom") {
+        const value = ttlCustom.trim();
+        const seconds = Number(value);
+        if (!value || !Number.isFinite(seconds) || !Number.isInteger(seconds)) {
+          return {
+            message: "请输入有效的 TTL（1 表示自动，或 60–86400 秒）",
+            focusId: "action-attrs-ttl-custom",
+          };
+        }
+        if (seconds !== 1 && (seconds < 60 || seconds > 86400)) {
+          return {
+            message: "TTL 仅允许 1（自动）或 60–86400 秒",
+            focusId: "action-attrs-ttl-custom",
+          };
+        }
+      }
+    }
+    if (mode === "delete_ip") {
+      const value = deleteIp.trim();
+      if (!value) {
+        return {
+          message: "请填写要删除的 IP",
+          focusId: "action-delete-ip",
+        };
+      }
+      if (!isValidIp(value)) {
+        return {
+          message: "请填写有效的 IPv4 或 IPv6 地址",
+          focusId: "action-delete-ip",
+        };
+      }
+    }
+    return null;
+  }
 
   function submitPreview() {
-    if (mode === "update" && !newContent.trim()) {
-      setFormError("请填写新内容，例如 198.51.100.10 或目标域名");
-      return;
-    }
-    if (mode === "delete_ip" && !deleteIp.trim()) {
-      setFormError("请填写要删除的 IP");
-      return;
-    }
-    if (mode === "add" && !domain.trim() && !recordsText.trim()) {
-      setFormError("请填写新域名，或至少一条要添加的记录");
-      return;
-    }
-    if (mode === "delete_zone" && confirm.trim() !== "DELETE") {
-      setFormError("删除域名需输入 DELETE 确认");
-      return;
-    }
-    if (mode === "set_attrs" && proxy === "keep" && !ttl.trim()) {
-      setFormError("属性设置至少改一项：代理或 TTL");
-      return;
-    }
-    if (mode === "delete_zone" && !backupDir.trim()) {
-      setFormError("删域名必须填写快照目录");
-      return;
-    }
-    if (mode === "export" && !exportDir.trim()) {
-      setFormError("导出模式必须填写导出目录");
-      return;
-    }
-    if (mode === "provision" && forwardEmail.trim() && !forwardTarget) {
-      setFormError("目标邮箱未验证或已失效；请重新选择已验证地址");
+    if (submitting) return;
+    const failure = validate();
+    if (failure) {
+      setFormError(failure.message);
+      focusField(failure.focusId);
       return;
     }
     setFormError("");
-    onPreview({
+    const draft: ActionDraft = {
       mode,
-      newContent,
-      oldContent,
-      recordType,
-      deleteIp,
-      deleteZoneMode,
-      backupDir,
-      confirm,
-      setProxied: proxy,
-      setTtl: ttl,
-      addDomain: domain,
-      addRecords: recordsText,
-      proxied: addProxied === "on",
-      ttl: Number(addTtl) || 1,
-      exportDir,
-      exportFormat,
-      serverIp,
-      forwardEmail,
-      sslMode,
-    });
+      recordType:
+        mode === "update"
+          ? recordType
+          : mode === "set_attrs"
+            ? attrType
+            : sharedType,
+    };
+    if (mode === "update") {
+      draft.newContent = newContent.trim();
+      draft.oldContent = oldContent.trim();
+    }
+    if (mode === "set_attrs") {
+      draft.setProxied = proxy;
+      draft.setTtl =
+        proxy === "on"
+          ? "1"
+          : ttl === "keep"
+            ? ""
+            : ttl === "custom"
+              ? ttlCustom.trim()
+              : ttl;
+    }
+    if (mode === "delete_ip") {
+      draft.deleteIp = deleteIp.trim();
+    }
+    onPreview(draft);
   }
 
   return (
-    <div className="action-form">
-      <button className="back-link" onClick={onBack}>
-        <ArrowLeft size={15} /> 返回动作列表
-      </button>
-      <div className="inspector-intro">
-        <span className="eyebrow">ACTION</span>
-        <h2>{title}</h2>
-        <p>
-          {account} / {addTarget || zone} · {displayScope}
-        </p>
-      </div>
-
-      <div className={`scope-note ${isDanger ? "danger" : ""}`}>
-        <span className="scope-note-title">本次范围</span>
-        <strong>
-          {account} / {addTarget || zone}
-        </strong>
-        <span>
-          {addTarget ? (
-            <>
-              将在账号 {account} 下新建域名 {addTarget}；不会向当前域名 {zone}{" "}
-              写入记录
-              {hasAddRecords ? "，下方记录会写入新域名" : "，留空记录则只创建 zone"}。
-            </>
-          ) : (
-            <>
-              {scopeText}，不会超出当前账号与域名。
-              {selectedCount > 0
-                ? ` 已选 ${selectedCount} 条仅用于预填/核对，实际按域名范围执行。`
-                : ""}
-            </>
-          )}
-        </span>
-      </div>
-
+    <form
+      className="action-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        submitPreview();
+      }}
+      noValidate
+      aria-label={title}
+    >
       {mode === "update" && (
         <>
-          <Field label="新内容" hint="A/AAAA 填 IP；CNAME 填目标域名">
+          <p className="form-hint">
+            把当前域名下匹配的 <strong>A / AAAA / CNAME</strong> 记录指向新内容；不改名称与代理状态。
+          </p>
+          <Field label="新内容（必填）" hint="A / AAAA 填 IP；CNAME 填目标域名。">
             <input
+              id="action-update-content"
               value={newContent}
-              onChange={(event) => setNewContent(event.target.value)}
+              onChange={(event) => {
+                setNewContent(event.target.value);
+                if (formError) setFormError("");
+              }}
               placeholder="198.51.100.10 或 target.example.net"
-            />
-          </Field>
-          <Field label="旧内容过滤（可选）" hint="只更新内容匹配的记录">
-            <input
-              value={oldContent}
-              onChange={(event) => setOldContent(event.target.value)}
-              placeholder="203.0.113.10"
-            />
-          </Field>
-          {selectedCount > 0 && (
-            <p className="form-hint">
-              {sharedContent
-                ? `已用所选记录预填旧内容：${sharedContent}`
-                : "所选记录内容不一致，未自动预填旧内容；请手动填写或留空按类型匹配。"}
-            </p>
-          )}
-          <Field label="记录类型">
-            <select value={recordType} onChange={(event) => setRecordType(event.target.value)}>
-              <option value="auto">auto（按 IP 推断）</option>
-              <option value="A">A</option>
-              <option value="AAAA">AAAA</option>
-              <option value="CNAME">CNAME</option>
-            </select>
-          </Field>
-        </>
-      )}
-
-      {mode === "delete_wildcard" && (
-        <div className="inline-warning">
-          <AlertTriangle size={16} />
-          将删除名称以 <code>*</code> 开头的记录。先预览，再执行；执行后可在任务页下载失败清单。
-        </div>
-      )}
-
-      {mode === "delete_ip" && (
-        <Field label="要删除的 IP" hint="IPv4 扫描 A，IPv6 扫描 AAAA">
-          <input
-            value={deleteIp}
-            onChange={(event) => setDeleteIp(event.target.value)}
-            placeholder="203.0.113.10"
-          />
-        </Field>
-      )}
-
-      {mode === "delete_zone" && (
-        <div className="danger-box">
-          <div className="inline-warning">
-            <ShieldAlert size={16} />
-            删除域名不可恢复。必须先写快照，再输入 DELETE 确认。
-          </div>
-          <Field label="删除方式">
-            <select
-              value={deleteZoneMode}
-              onChange={(event) => setDeleteZoneMode(event.target.value)}
-            >
-              <option value="dns">dns：仅清空解析，保留域名</option>
-              <option value="full">full：清空后彻底删除域名</option>
-            </select>
-          </Field>
-          <Field label="快照目录">
-            <input value={backupDir} onChange={(event) => setBackupDir(event.target.value)} />
-          </Field>
-          <Field label="二次确认" hint="输入 DELETE">
-            <input
-              value={confirm}
-              onChange={(event) => setConfirm(event.target.value)}
-              placeholder="DELETE"
-            />
-          </Field>
-        </div>
-      )}
-
-      {mode === "set_attrs" && (
-        <div className="form-grid">
-          <Field label="代理状态">
-            <select value={proxy} onChange={(event) => setProxy(event.target.value)}>
-              <option value="on">启用代理</option>
-              <option value="off">仅 DNS</option>
-              <option value="keep">不改</option>
-            </select>
-          </Field>
-          <Field label="TTL" hint="空=不改；1=自动">
-            <input
-              type="number"
-              min={1}
-              value={ttl}
-              onChange={(event) => setTtl(event.target.value)}
-              placeholder="不改"
-            />
-          </Field>
-        </div>
-      )}
-
-      {mode === "add" && (
-        <>
-          <Field label="新域名（可选）" hint="留空则向当前域名添加记录">
-            <input
-              value={domain}
-              onChange={(event) => setDomain(event.target.value)}
-              placeholder="example.com"
-            />
-          </Field>
-          <Field
-            label="记录（可选）"
-            hint="每行 name:type:content；留空则只创建 zone"
-          >
-            <textarea
-              rows={4}
-              value={recordsText}
-              onChange={(event) => setRecordsText(event.target.value)}
-              placeholder="www:A:198.51.100.10"
+              autoComplete="off"
+              spellCheck={false}
+              data-dialog-initial
             />
           </Field>
           <div className="form-grid">
-            <Field label="代理" hint="仅对填写的记录生效">
+            <Field
+              label="记录类型"
+              hint="自动检测：IPv4 → A，IPv6 → AAAA，其他 → CNAME。"
+            >
               <select
-                value={addProxied}
-                onChange={(event) => setAddProxied(event.target.value)}
-                disabled={!hasAddRecords}
+                value={recordType}
+                onChange={(event) => setRecordType(event.target.value)}
               >
+                <option value="auto">自动检测</option>
+                <option value="A">A</option>
+                <option value="AAAA">AAAA</option>
+                <option value="CNAME">CNAME</option>
+              </select>
+            </Field>
+            <Field label="旧内容过滤（可选）">
+              <input
+                value={oldContent}
+                onChange={(event) => setOldContent(event.target.value)}
+                placeholder="留空则不过滤"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </Field>
+          </div>
+          <p className="form-hint">
+            {selectedCount === 0
+              ? "未勾选记录；可按类型与旧内容匹配当前域名记录。"
+              : sharedContent
+                ? "已用所选记录的共同内容预填旧内容；清空表示不按旧内容过滤。"
+                : "所选记录内容不一致，未自动预填旧内容；留空表示只按类型匹配。"}
+          </p>
+          {nonProxiableCount > 0 && (
+            <div className="inline-warning" role="note">
+              <AlertTriangle size={15} aria-hidden="true" />
+              <span>
+                已选记录含 {nonProxiableCount} 条非 A / AAAA / CNAME 类型，按规则跳过；确切命中以预览为准。
+              </span>
+            </div>
+          )}
+        </>
+      )}
+
+      {mode === "set_attrs" && (
+        <>
+          <p className="form-hint">
+            批量修改当前域名的<strong>代理状态与 TTL</strong>，不改记录内容；仅支持 A / AAAA / CNAME。
+          </p>
+          <div className="form-grid">
+            <Field label="记录类型范围">
+              <select
+                value={attrType}
+                onChange={(event) => setAttrType(event.target.value)}
+              >
+                <option value="auto">A / AAAA / CNAME</option>
+                <option value="A">仅 A</option>
+                <option value="AAAA">仅 AAAA</option>
+                <option value="CNAME">仅 CNAME</option>
+              </select>
+            </Field>
+            <Field label="代理状态">
+              <select
+                id="action-attrs-proxy"
+                value={proxy}
+                onChange={(event) => {
+                  setProxy(event.target.value);
+                  if (formError) setFormError("");
+                }}
+              >
+                <option value="keep">不改</option>
                 <option value="on">启用代理</option>
                 <option value="off">仅 DNS</option>
               </select>
             </Field>
-            <Field label="TTL" hint="仅对填写的记录生效">
-              <input
-                type="number"
-                value={addTtl}
-                min={1}
-                onChange={(event) => setAddTtl(event.target.value)}
-                disabled={!hasAddRecords}
-              />
+          </div>
+          <div className="form-grid">
+            <Field label="TTL">
+              <select
+                value={proxy === "on" ? "1" : ttl}
+                disabled={proxy === "on"}
+                onChange={(event) => {
+                  setTtl(event.target.value);
+                  if (formError) setFormError("");
+                }}
+              >
+                {TTL_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
             </Field>
+            {proxy !== "on" && ttl === "custom" && (
+              <Field label="自定义 TTL（秒）" hint="1 或 60–86400">
+                <input
+                  id="action-attrs-ttl-custom"
+                  type="number"
+                  min={1}
+                  max={86400}
+                  value={ttlCustom}
+                  onChange={(event) => {
+                    setTtlCustom(event.target.value);
+                    if (formError) setFormError("");
+                  }}
+                  placeholder="300"
+                />
+              </Field>
+            )}
+          </div>
+          <p className="form-hint">
+            至少修改代理状态或 TTL 中的一项；启用代理时 TTL 固定为自动（1）；TTL 仅允许 1（自动）或 60–86400 秒。
+          </p>
+          <div className="scope-note compact">
+            <span className="scope-note-title">已选对照</span>
+            <span>
+              已选 {selectedCount} 条，其中{" "}
+              {selectedRecords.filter((record) => isProxiableType(record.type)).length}{" "}
+              条属于可设置类型（A / AAAA / CNAME）。已选仅用于核对，不限制执行范围。
+            </span>
           </div>
         </>
       )}
 
-      {mode === "export" && (
-        <>
-          <Field label="导出目录">
-            <input
-              value={exportDir}
-              onChange={(event) => setExportDir(event.target.value)}
-            />
-          </Field>
-          <Field label="格式">
-            <select value={exportFormat} onChange={(event) => setExportFormat(event.target.value)}>
-              <option value="json">json（可读、可审计）</option>
-              <option value="bind">bind（简化记录）</option>
-            </select>
-          </Field>
-        </>
+      {mode === "delete_wildcard" && (
+        <div className="danger-box">
+          <div className="inline-warning" role="note">
+            <Asterisk size={15} aria-hidden="true" />
+            <span>
+              将删除当前域名下名称以 <code>*</code> 开头的全部记录，不限于已选记录；请先生成预览核对命中列表。
+            </span>
+          </div>
+          <p className="form-hint">
+            名称以 <code>*</code> 开头（例如 <code>*.dev</code>、<code>*.old</code>）的记录会被匹配；普通子域名与根域名不受影响。
+          </p>
+          <p className="form-hint">
+            已选 {selectedCount} 条仅用于核对，实际匹配以当前域名记录为准。
+          </p>
+        </div>
       )}
 
-      {mode === "provision" && (
+      {mode === "delete_ip" && (
         <>
-          <Field label="默认服务器 IP" hint="无记录配置时生成 @ 与 www">
+          <p className="form-hint">
+            删除当前域名下<strong>内容完全等于该 IP</strong> 的 A / AAAA 记录；不限于已选记录。
+          </p>
+          <Field label="要删除的 IP（必填）" hint="IPv4 扫描 A 记录，IPv6 扫描 AAAA 记录。">
             <input
-              value={serverIp}
-              onChange={(event) => setServerIp(event.target.value)}
-              placeholder="198.51.100.10"
+              id="action-delete-ip"
+              value={deleteIp}
+              onChange={(event) => {
+                setDeleteIp(event.target.value);
+                if (formError) setFormError("");
+              }}
+              placeholder="203.0.113.10 或 2001:db8::10"
+              autoComplete="off"
+              spellCheck={false}
+              data-dialog-initial
             />
           </Field>
-          <Field label="邮箱转发目标">
-            <select
-              value={forwardEmail}
-              onChange={(event) => setForwardEmail(event.target.value)}
-              disabled={addressesQuery.isLoading}
-            >
-              <option value="">不配置邮箱转发</option>
-              {verifiedAddresses.map((item) => (
-                <option key={item.id || item.email} value={item.email}>
-                  {item.email}
-                </option>
+          {ipCandidates.length > 0 && (
+            <div className="chip-row">
+              <span className="form-hint">从已选中填入：</span>
+              {ipCandidates.map((ip) => (
+                <button
+                  key={ip}
+                  type="button"
+                  className="chip-button"
+                  onClick={() => {
+                    setDeleteIp(ip);
+                    if (formError) setFormError("");
+                  }}
+                >
+                  {ip}
+                </button>
               ))}
-            </select>
-            <span className="field-hint">
-              {addressesQuery.isLoading
-                ? "正在读取账号级目标地址…"
-                : addressesQuery.isError
-                  ? "无法读取目标地址验证状态；请先在邮箱转发面板处理。"
-                  : verifiedAddresses.length === 0
-                    ? (
-                        <>
-                          账号内没有已验证目标地址。先到{" "}
-                          <Link to="/advanced/email-routing">邮箱转发</Link>{" "}
-                          添加并验证。
-                        </>
-                      )
-                    : "只列出已验证地址；留空则跳过邮箱步骤。"}
-            </span>
-          </Field>
-          <Field label="SSL 模式">
-            <select
-              value={sslMode}
-              onChange={(event) => setSslMode(event.target.value)}
-            >
-              <option value="">不改 SSL</option>
-              <option value="flexible">flexible</option>
-              <option value="full">full</option>
-              <option value="strict">strict</option>
-              <option value="off">off</option>
-            </select>
-          </Field>
-          <Field label="步骤">
-            <div className="step-chips">
-              {["DNS", "等激活", "邮箱（可选）", "SSL", "安全", "加速"].map((step) => (
-                <span key={step} className="step-chip">
-                  {step}
-                </span>
-              ))}
-            </div>
-          </Field>
-          <p className="form-hint">
-            provision 只对当前域名执行；邮箱留空则跳过邮箱步骤；完整流程在高级页配置。
-          </p>
-          {provisionEmailBlocked && (
-            <div className="inline-warning">
-              所选目标邮箱未验证或已失效；请重新选择已验证地址。
             </div>
           )}
-          <EmailRoutingNotes />
+          <div className="scope-note compact">
+            <span className="scope-note-title">已选对照</span>
+            <span>
+              {ipCandidates.length > 0
+                ? `已选记录中有 ${ipCandidates.length} 个不同的 A / AAAA 内容，可快速填入。`
+                : "已选中没有 A / AAAA 记录；如需从已选预填，请先勾选对应记录。"}
+            </span>
+          </div>
         </>
       )}
 
-      {formError && <div className="inline-warning">{formError}</div>}
+      {formError && (
+        <div className="inline-warning" role="alert">
+          <AlertTriangle size={15} aria-hidden="true" />
+          <span>{formError}</span>
+        </div>
+      )}
 
       <div className="form-actions">
-        <button className="button ghost" onClick={onBack}>
+        <button
+          type="button"
+          className="button ghost"
+          onClick={onBack}
+          disabled={submitting}
+        >
           取消
         </button>
         <button
+          type="submit"
           className={`button ${isDanger ? "danger" : "primary"}`}
-          onClick={submitPreview}
-          disabled={submitting || provisionEmailBlocked}
+          disabled={submitting}
           aria-busy={submitting || undefined}
-          title={
-            provisionEmailBlocked
-              ? "所选目标邮箱未验证或已失效"
-              : undefined
-          }
         >
           {submitting ? (
             <>
@@ -444,6 +451,6 @@ export default function ActionForm({
           )}
         </button>
       </div>
-    </div>
+    </form>
   );
 }

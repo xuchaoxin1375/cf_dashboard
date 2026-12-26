@@ -4,7 +4,7 @@
   position: fixed;
   right: 16px;
   bottom: 16px;
-  z-index: 100;
+  z-index: 300;
   max-width: 360px;
   padding: 9px 12px;
   border-radius: var(--radius-md);

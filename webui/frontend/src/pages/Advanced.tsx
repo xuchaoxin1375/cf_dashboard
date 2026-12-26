@@ -1,4 +1,4 @@
-import { ArrowLeft } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import { useEffect } from "react";
 import { Navigate, useParams } from "react-router-dom";
 import { ADVANCED_SECTIONS } from "../shared/advancedSections";
@@ -23,7 +23,7 @@ export default function Advanced({
   zone,
   attachments,
   runtime,
-  onOpenScope,
+  onOpenDetail,
   onOpenJob,
   onAttachmentChange,
   onRuntimeChange,
@@ -57,10 +57,11 @@ export default function Advanced({
           <button
             className="button ghost"
             disabled={!account || !zone}
-            onClick={() => onOpenScope(account, zone)}
+            onClick={() => onOpenDetail(account, zone)}
+            data-open-zone-detail
           >
-            <ArrowLeft size={15} aria-hidden="true" />
-            回到工作台
+            <ArrowUpRight size={15} aria-hidden="true" />
+            打开域名详情
           </button>
         </div>
       )}

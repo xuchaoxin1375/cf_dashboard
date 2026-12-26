@@ -12,7 +12,7 @@ export type AdvancedProps = {
   zone: string;
   attachments: Attachments;
   runtime: RuntimeSettings;
-  onOpenScope: (account: string, zone: string) => void;
+  onOpenDetail: (account: string, zone: string) => void;
   onOpenJob: (jobId: string) => void;
   onAttachmentChange: (
     kind: "whitelist" | "resume",

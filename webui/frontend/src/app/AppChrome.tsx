@@ -1,10 +1,5 @@
 import type { Dispatch, SetStateAction } from "react";
-import type {
-  Account,
-  ApiMeta,
-  InspectorTab,
-  Zone,
-} from "../types";
+import type { Account, ApiMeta, Zone } from "../types";
 import type { Theme } from "./constants";
 import ResourceSwitcher from "../components/ResourceSwitcher";
 import Sidebar from "../components/Sidebar";
@@ -21,14 +16,13 @@ type Props = {
   setTheme: Dispatch<SetStateAction<Theme>>;
   navOpen: boolean;
   setNavOpen: Dispatch<SetStateAction<boolean>>;
-  drawerOpen: boolean;
-  setDrawerOpen: Dispatch<SetStateAction<boolean>>;
   sidebarPinned: boolean;
   setSidebarPinned: Dispatch<SetStateAction<boolean>>;
   canChangePassword: boolean;
   setPasswordOpen: Dispatch<SetStateAction<boolean>>;
   runningJobs: number;
   metaQuery: { data?: ApiMeta | null };
+  tasksOpen: boolean;
   openTasks: () => void;
   openProxySettings: () => void;
   accounts: Account[];
@@ -42,9 +36,6 @@ type Props = {
   chooseScope: (account: string, zone: string) => void;
   openAddZones: () => void;
   onManageZones: () => void;
-  inspectorTab: InspectorTab;
-  workspaceActive: boolean;
-  recordTotal: number;
 };
 
 export default function AppChrome({
@@ -52,14 +43,13 @@ export default function AppChrome({
   setTheme,
   navOpen,
   setNavOpen,
-  drawerOpen,
-  setDrawerOpen,
   sidebarPinned,
   setSidebarPinned,
   canChangePassword,
   setPasswordOpen,
   runningJobs,
   metaQuery,
+  tasksOpen,
   openTasks,
   openProxySettings,
   accounts,
@@ -73,9 +63,6 @@ export default function AppChrome({
   chooseScope,
   openAddZones,
   onManageZones,
-  inspectorTab,
-  workspaceActive,
-  recordTotal,
 }: Props) {
   return (
     <>
@@ -93,10 +80,7 @@ export default function AppChrome({
       <Topbar
         theme={theme}
         onToggleTheme={() => setTheme(theme === "light" ? "dark" : "light")}
-        onMenu={() => {
-          setNavOpen((open) => !open);
-          setDrawerOpen(false);
-        }}
+        onMenu={() => setNavOpen((open) => !open)}
         onTasks={openTasks}
         onProxy={openProxySettings}
         onPassword={
@@ -128,9 +112,8 @@ export default function AppChrome({
         onClose={() => setNavOpen(false)}
         onTasks={openTasks}
         onProxy={openProxySettings}
-        tasksActive={drawerOpen && inspectorTab === "tasks"}
+        tasksActive={tasksOpen}
         runningJobs={runningJobs}
-        recordCount={workspaceActive ? recordTotal : undefined}
         zoneCount={zonesQuery.data ? zones.length : undefined}
         pendingZoneCount={
           zonesQuery.data

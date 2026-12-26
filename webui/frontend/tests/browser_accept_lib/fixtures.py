@@ -1,0 +1,4107 @@
+# -*- coding: utf-8 -*-
+"""浏览器验收共享 mock 状态、固定样本与 API 路由。"""
+
+from __future__ import annotations
+
+import copy
+import csv
+import io
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlparse
+
+from . import fixtures_data as data
+
+
+def build_fixtures() -> SimpleNamespace:
+    ACCOUNTS = copy.deepcopy(data.ACCOUNTS)
+    ZONES = copy.deepcopy(data.ZONES)
+    RECORDS = copy.deepcopy(data.RECORDS)
+    JOB = copy.deepcopy(data.JOB)
+    PREVIEW_JOB = copy.deepcopy(data.PREVIEW_JOB)
+    PREVIEW_RESULTS = copy.deepcopy(data.PREVIEW_RESULTS)
+    HISTORY = copy.deepcopy(data.HISTORY)
+    AUDIT = copy.deepcopy(data.AUDIT)
+    META = copy.deepcopy(data.META)
+    EMAIL_ADDRESSES = copy.deepcopy(data.EMAIL_ADDRESSES)
+    EMAIL_STATUS = copy.deepcopy(data.EMAIL_STATUS)
+    DETAIL_CSV_FIELDNAMES = list(data.DETAIL_CSV_FIELDNAMES)
+    OFFLINE_EMAIL_NOTE = data.OFFLINE_EMAIL_NOTE
+    DETAIL_EXPORTED_AT = data.DETAIL_EXPORTED_AT
+    errors: list[str] = []
+    expected_resource_errors = {"remaining": 0}
+    email_addresses = [dict(item) for item in EMAIL_ADDRESSES]
+    email_status = {
+        **EMAIL_STATUS,
+        "catch_all": {
+            **EMAIL_STATUS["catch_all"],
+            "forward_to": list(EMAIL_STATUS["catch_all"]["forward_to"]),
+        },
+    }
+    data_requests: list[tuple[str, str]] = []
+    hold_paths: set[str] = set()
+    held_routes: dict[str, list] = {}
+
+    def release_held(path: str, body: dict) -> None:
+        """放行被挂起的路由并返回固定 JSON，用于验证加载中界面。"""
+        hold_paths.discard(path)
+        for held in held_routes.pop(path, []):
+            held.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(body),
+            )
+
+    job_posts: list[dict] = []
+    extra_jobs: list[dict] = []
+    record_posts: list[dict] = []
+    bulk_update_posts: list[dict] = []
+    find_batch_posts: list[dict] = []
+    find_batch_preview_posts: list[str] = []
+    find_batch_continue_posts: list[int] = []
+    find_batch_cancel_posts: list[int] = []
+    find_batch_state = {
+        "scenario": "normal",
+        "next_scenario": "normal",
+        "polls": 0,
+        "domains": ["example.com"],
+        "duplicate_total": 0,
+        "invalid_total": 0,
+        "stop_on_first": True,
+        "continued": False,
+        "scan_id": "fb-9001",
+    }
+    records_failures = {"remaining": 0}
+    activation_requests: list[dict] = []
+    activation_failures = {"remaining": 0}
+    zone_delete_requests: list[dict] = []
+    zone_delete_fail_zones: set[str] = set()
+    directory_requests: list[tuple[str, str, dict]] = []
+    directory_state = {
+        "revision": 4,
+        "sync": None,
+        "counter": 0,
+        "zone_map": {},
+        "mode": "normal",
+        "account_state": {},
+    }
+    directory_match_state: dict = {
+        "requests": [],
+        "mode": "ok",
+        "response": None,
+    }
+    zone_directory_settings = {
+        "auto_sync_enabled": False,
+        "auto_sync_interval_minutes": 60,
+        "updated_at": "",
+        "get_failures": 0,
+        "put_failures": 0,
+        "requests": [],
+    }
+    meta_state = json.loads(json.dumps(META))
+    proxy_state = {
+        "enabled": False,
+        "mode": "round-robin",
+        "proxies": [],
+        "count": 0,
+        "total": 0,
+        "enabled_count": 0,
+        "active": False,
+        "persisted": False,
+    }
+    proxy_seq = {"n": 0}
+
+    def find_preview_body(text: str) -> dict:
+        domains: list[str] = []
+        seen: set[str] = set()
+        duplicate_total = 0
+        invalid_total = 0
+        invalid_items: list[dict] = []
+        source = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+        lines = source.split("\n")
+        first_idx = next(
+            (index for index, line in enumerate(lines) if line.strip()), None
+        )
+        column = -1
+        if first_idx is not None:
+            header = [cell.strip().lower() for cell in lines[first_idx].split(",")]
+            if "domain" in header:
+                column = header.index("domain")
+            elif "zone" in header:
+                column = header.index("zone")
+        entries: list[tuple[int, str, str]] = []
+        if column >= 0 and first_idx is not None:
+            for offset, row in enumerate(
+                lines[first_idx + 1 :], start=first_idx + 2
+            ):
+                if not row.strip():
+                    continue
+                cells = row.split(",")
+                entries.append(
+                    (
+                        offset,
+                        row,
+                        cells[column] if column < len(cells) else "",
+                    )
+                )
+        else:
+            for line_no, raw_line in enumerate(lines, start=1):
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                entries.append((line_no, line, line))
+        for line_no, raw_line, raw_value in entries:
+            value = str(raw_value or "").strip()
+            md_link = re.search(r"\((https?://[^)]+)\)", value)
+            if md_link:
+                value = md_link.group(1)
+            value = value.strip("[]()<>\"'")
+            value = re.sub(
+                r"^[a-z][a-z0-9+.-]*://", "", value, flags=re.IGNORECASE
+            )
+            value = (
+                value.split("/")[0]
+                .split("?")[0]
+                .split("#")[0]
+                .lower()
+                .strip(".")
+            )
+            if value.startswith("www."):
+                value = value[4:]
+            if value.startswith("*."):
+                value = value[2:]
+            if not re.fullmatch(
+                r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+                r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?",
+                value,
+            ):
+                invalid_total += 1
+                if len(invalid_items) < 200:
+                    invalid_items.append(
+                        {
+                            "line": line_no,
+                            "raw": raw_line[:200],
+                            "reason": "缺少域名"
+                            if not str(raw_value or "").strip()
+                            else "域名格式无效",
+                        }
+                    )
+                continue
+            if value in seen:
+                duplicate_total += 1
+                continue
+            seen.add(value)
+            domains.append(value)
+        return {
+            "domains_total": len(domains),
+            "duplicate_total": duplicate_total,
+            "invalid_total": invalid_total,
+            "invalid_items": invalid_items,
+            "preview_domains": domains[:200],
+            "_domains": domains[:200],
+        }
+
+    def find_hit_row(account: str, domain: str) -> dict:
+        return {
+            "account": account,
+            "zone": domain,
+            "zone_id": "z1" if domain == "example.com" else "z2",
+            "status": "active",
+            "elapsed_ms": 1400,
+            "nameservers": ["ns1.example.com", "ns2.example.com"],
+        }
+
+    def find_domain_snapshot(
+        index: int,
+        domain: str,
+        *,
+        status: str = "pending",
+        checked: int = 0,
+        hits: int = 0,
+        misses: int = 0,
+        failed: int = 0,
+        stopped_early: bool = False,
+        results: list | None = None,
+        errors: list | None = None,
+        missed_accounts: list | None = None,
+        unchecked_accounts: list | None = None,
+        in_flight: list | None = None,
+        accounts_total: int = 2,
+    ) -> dict:
+        result_rows = list(results or [])
+        error_rows = list(errors or [])
+        missed = list(missed_accounts or [])
+        if unchecked_accounts is None:
+            checked_names = (
+                {row["account"] for row in result_rows}
+                | set(missed)
+                | {row["account"] for row in error_rows}
+            )
+            unchecked_accounts = [
+                f"t{account_index}"
+                for account_index in range(1, accounts_total + 1)
+                if f"t{account_index}" not in checked_names
+            ]
+        return {
+            "index": index,
+            "domain": domain,
+            "status": status,
+            "stopped_early": stopped_early,
+            "stop_reason": "first_hit"
+            if stopped_early
+            else ("cancelled" if status == "cancelled" else ""),
+            "total": accounts_total,
+            "checked": checked,
+            "unchecked": max(0, accounts_total - checked),
+            "hits": hits,
+            "misses": misses,
+            "failed": failed,
+            "results": result_rows,
+            "errors": error_rows,
+            "missed_accounts": missed,
+            "unchecked_accounts": list(unchecked_accounts),
+            "in_flight": list(in_flight or []),
+            "started_at": "2026-11-16T10:00:00+00:00"
+            if status != "pending"
+            else "",
+            "finished_at": "2026-11-16T10:00:02+00:00"
+            if status in {"done", "partial", "failed", "cancelled"}
+            else "",
+            "elapsed_ms": 2000 if status != "pending" else 0,
+            "complete": accounts_total > 0
+            and checked >= accounts_total
+            and not stopped_early
+            and status in {"done", "partial", "failed"},
+        }
+
+    def find_batch_body(
+        status: str,
+        *,
+        domains: list[str] | None = None,
+        domains_rows: list[dict] | None = None,
+    ) -> dict:
+        state = find_batch_state
+        domain_names = list(domains or state["domains"] or ["example.com"])
+        rows = (
+            list(domains_rows)
+            if domains_rows is not None
+            else [
+                find_domain_snapshot(index, domain)
+                for index, domain in enumerate(domain_names)
+            ]
+        )
+        accounts_total = 2
+        total = len(rows) * accounts_total
+        checked = sum(row["checked"] for row in rows)
+        hits = sum(row["hits"] for row in rows)
+        misses = sum(row["misses"] for row in rows)
+        failed = sum(row["failed"] for row in rows)
+        unchecked = max(0, total - checked)
+        stopped_early = any(row["stopped_early"] for row in rows)
+        in_flight = [
+            {"domain": row["domain"], "account": account}
+            for row in rows
+            for account in row["in_flight"]
+        ]
+        events = [
+            {
+                "ts": "2026-11-16T10:00:00+00:00",
+                "level": "info",
+                "account": "",
+                "domain": "",
+                "message": f"开始查找 {len(rows)} 个域名 × {accounts_total} 个账号（找到第一个就停止）",
+            },
+            {
+                "ts": "2026-11-16T10:00:01+00:00",
+                "level": "success",
+                "account": "t1",
+                "domain": domain_names[0],
+                "message": f"找到 {domain_names[0]}（active）",
+            },
+            {
+                "ts": "2026-11-16T10:00:02+00:00",
+                "level": "warning" if status == "cancelled" else "success",
+                "account": "",
+                "domain": "",
+                "message": "查找已取消"
+                if status == "cancelled"
+                else "查找结束：命中 1 个域名（1 个账号）",
+            },
+        ]
+        return {
+            "scan_id": state.get("scan_id", "fb-9001"),
+            "status": status,
+            "stop_on_first": bool(state.get("stop_on_first", True)),
+            "stopped_early": stopped_early,
+            "stop_reason": "cancelled"
+            if status == "cancelled"
+            else ("first_hit" if stopped_early else ""),
+            "domains_total": len(rows),
+            "domains_completed": sum(
+                1
+                for row in rows
+                if row["status"] in {"done", "partial", "failed", "cancelled"}
+            ),
+            "accounts_total": accounts_total,
+            "total": total,
+            "checked": checked,
+            "unchecked": unchecked,
+            "hits": hits,
+            "misses": misses,
+            "failed": failed,
+            "domains": rows,
+            "events": events,
+            "in_flight": in_flight,
+            "duplicate_total": state.get("duplicate_total", 0),
+            "invalid_total": state.get("invalid_total", 0),
+            "params": {
+                "speed": "eco",
+                "account_workers": 2,
+                "request_interval": 0.5,
+                "max_retries": 5,
+            },
+            "can_cancel": status in {"pending", "running"},
+            "can_continue": status in {"done", "partial", "failed", "cancelled"}
+            and unchecked > 0,
+            "started_at": "2026-11-16T10:00:00+00:00",
+            "finished_at": ""
+            if status in {"pending", "running", "cancelling"}
+            else "2026-11-16T10:00:02+00:00",
+            "elapsed_ms": 2000,
+            "complete": total > 0
+            and checked >= total
+            and not stopped_early
+            and status in {"done", "partial", "failed"},
+        }
+
+    def find_running_snapshot() -> dict:
+        domains = list(find_batch_state["domains"])
+        rows: list[dict] = []
+        for index, domain in enumerate(domains):
+            if index == 0:
+                rows.append(
+                    find_domain_snapshot(
+                        index,
+                        domain,
+                        status="running",
+                        checked=0,
+                        in_flight=["t1"],
+                    )
+                )
+            else:
+                rows.append(
+                    find_domain_snapshot(index, domain, status="pending")
+                )
+        return find_batch_body("running", domains=domains, domains_rows=rows)
+
+    def find_final_snapshot() -> dict:
+        domains = list(find_batch_state["domains"])
+        rows: list[dict] = []
+        for index, domain in enumerate(domains):
+            if domain == "example.com":
+                rows.append(
+                    find_domain_snapshot(
+                        index,
+                        domain,
+                        status="done",
+                        checked=1,
+                        hits=1,
+                        missed_accounts=[],
+                        stopped_early=True,
+                        results=[find_hit_row("t1", domain)],
+                        unchecked_accounts=["t2"],
+                    )
+                )
+            else:
+                rows.append(
+                    find_domain_snapshot(
+                        index,
+                        domain,
+                        status="done",
+                        checked=2,
+                        misses=2,
+                        missed_accounts=["t1", "t2"],
+                        unchecked_accounts=[],
+                    )
+                )
+        return find_batch_body("done", domains=domains, domains_rows=rows)
+
+    def find_continued_snapshot() -> dict:
+        domains = list(find_batch_state["domains"])
+        rows: list[dict] = []
+        for index, domain in enumerate(domains):
+            if domain == "example.com":
+                rows.append(
+                    find_domain_snapshot(
+                        index,
+                        domain,
+                        status="done",
+                        checked=2,
+                        hits=1,
+                        misses=1,
+                        results=[find_hit_row("t1", domain)],
+                        missed_accounts=["t2"],
+                        unchecked_accounts=[],
+                    )
+                )
+            else:
+                rows.append(
+                    find_domain_snapshot(
+                        index,
+                        domain,
+                        status="done",
+                        checked=2,
+                        misses=2,
+                        missed_accounts=["t1", "t2"],
+                        unchecked_accounts=[],
+                    )
+                )
+        body = find_batch_body("done", domains=domains, domains_rows=rows)
+        body["stop_on_first"] = False
+        body["complete"] = True
+        return body
+
+    def find_cancelled_snapshot() -> dict:
+        domains = list(find_batch_state["domains"])
+        rows: list[dict] = []
+        for index, domain in enumerate(domains):
+            if index == 0:
+                rows.append(
+                    find_domain_snapshot(
+                        index,
+                        domain,
+                        status="cancelled",
+                        checked=1,
+                        misses=1,
+                        missed_accounts=["t1"],
+                        unchecked_accounts=["t2"],
+                    )
+                )
+            else:
+                rows.append(
+                    find_domain_snapshot(
+                        index,
+                        domain,
+                        status="cancelled",
+                        checked=0,
+                        unchecked_accounts=["t1", "t2"],
+                    )
+                )
+        return find_batch_body("cancelled", domains=domains, domains_rows=rows)
+
+    zone_batch_state = {
+        "seq": 0,
+        "tasks": {},
+        "scenario": "normal",
+        "missing": set(),
+        "actions": [],
+    }
+    moved_state = {
+        "seq": 0,
+        "tasks": {},
+        "missing": set(),
+        "actions": [],
+        "confirm_payloads": [],
+        "cancels": [],
+        "scenario": "normal",
+    }
+    list_state = {
+        "seq": 0,
+        "tasks": {},
+        "missing": set(),
+        "actions": [],
+        "confirm_payloads": [],
+        "cancels": [],
+        "previews": [],
+    }
+
+    def zb_iso(offset: float = 0.0) -> str:
+        return (datetime.now(timezone.utc) + timedelta(seconds=offset)).isoformat(
+            timespec="milliseconds"
+        )
+
+    def zb_item(index: int, domain: str, **patch) -> dict:
+        item = {
+            "index": index,
+            "domain": domain,
+            "status": "queued",
+            "message": "",
+            "zone_id": "",
+            "zone_status": "",
+            "nameservers": [],
+            "retryable": False,
+            "error_kind": "",
+            "attempts": 0,
+            "retry_delay": 0.0,
+            "retry_until": "",
+            "retry_kind": "",
+            "started_at": "",
+            "finished_at": "",
+            "elapsed_ms": 0,
+        }
+        item.update(patch)
+        return item
+
+    def zb_event(task: dict, level: str, message: str, domain: str = "") -> None:
+        task["events"].append(
+            {"ts": zb_iso(), "level": level, "domain": domain, "message": message}
+        )
+
+    def zb_counts(items: list[dict]) -> dict:
+        return {
+            "created": sum(1 for it in items if it["status"] == "created"),
+            "skipped": sum(1 for it in items if it["status"] == "skipped"),
+            "failed": sum(1 for it in items if it["status"] == "error"),
+            "cancelled": sum(1 for it in items if it["status"] == "cancelled"),
+            "queued": sum(1 for it in items if it["status"] == "queued"),
+            "retrying": sum(1 for it in items if it["status"] == "retrying"),
+            "retryable_failed": sum(
+                1 for it in items if it["status"] == "error" and it["retryable"]
+            ),
+            "processed": sum(
+                1
+                for it in items
+                if it["status"] in {"created", "skipped", "error", "cancelled"}
+            ),
+        }
+
+    def zb_assign_zone(item: dict, *, create: bool = False) -> None:
+        domain = item["domain"]
+        zone = next((z for z in ZONES["items"] if z["name"] == domain), None)
+        if zone is None and create:
+            zone = {
+                "name": domain,
+                "status": "pending",
+                "id": f"z{len(ZONES['items']) + 1}",
+                "name_servers": [f"ns1.{domain}", f"ns2.{domain}"],
+            }
+            ZONES["items"].append(zone)
+            ZONES["total"] = len(ZONES["items"])
+        if zone is not None:
+            item["zone_id"] = zone["id"]
+            item["zone_status"] = zone["status"]
+            item["nameservers"] = list(zone.get("name_servers") or [])
+
+    def zb_snapshot(task: dict) -> dict:
+        items = task["items"]
+        counts = zb_counts(items)
+        status = task["status"]
+        terminal = status in {"done", "partial", "failed", "cancelled"}
+        return {
+            "batch_id": task["batch_id"],
+            "account": task["account"],
+            "status": status,
+            "phase": task["phase"],
+            "params": dict(task["params"]),
+            "skip_existing": task["skip_existing"],
+            "total": len(items),
+            **counts,
+            "in_flight": [
+                it["domain"]
+                for it in items
+                if it["status"] in {"in_flight", "retrying"}
+            ],
+            "can_cancel": status in {"pending", "running"},
+            "can_continue": terminal
+            and any(it["status"] in {"queued", "cancelled"} for it in items),
+            "can_retry": terminal
+            and any(it["status"] == "error" and it["retryable"] for it in items),
+            "items": [
+                {**it, "nameservers": list(it["nameservers"])} for it in items
+            ],
+            "events": [dict(event) for event in task["events"]],
+            "error": task["error"],
+            "started_at": task["started_at"],
+            "finished_at": task["finished_at"],
+            "elapsed_ms": task["elapsed_ms"],
+            "run_seq": task["run_seq"],
+            "create_total": task["create_total"],
+            "create_done": task["create_done"],
+            "create_elapsed_ms": task["create_elapsed_ms"],
+        }
+
+    def zb_reset_item(item: dict) -> None:
+        item.update(
+            status="queued",
+            message="",
+            zone_id="",
+            zone_status="",
+            nameservers=[],
+            retryable=False,
+            error_kind="",
+            attempts=0,
+            retry_delay=0.0,
+            retry_until="",
+            retry_kind="",
+            started_at="",
+            finished_at="",
+            elapsed_ms=0,
+        )
+
+    def zb_finish_task(task: dict, status: str, summary: str) -> None:
+        counts = zb_counts(task["items"])
+        task["status"] = status
+        task["phase"] = "finished"
+        task["finished_at"] = zb_iso()
+        level = (
+            "success"
+            if status == "done"
+            else ("error" if status == "failed" else "warning")
+        )
+        zb_event(task, level, summary)
+        task["_last_counts"] = counts
+
+    def zb_progress(task: dict) -> None:
+        if task["status"] in {"done", "partial", "failed", "cancelled"}:
+            return
+        items = task["items"]
+        scenario = task["_scenario"]
+        if task["_cancel_requested"]:
+            for it in items:
+                if it["status"] == "queued":
+                    it.update(
+                        status="cancelled",
+                        message="任务已取消，未执行",
+                        started_at="",
+                        finished_at=zb_iso(),
+                    )
+                elif it["status"] in {"in_flight", "retrying"}:
+                    it.update(
+                        status="cancelled",
+                        message="已取消：请求未完成",
+                        retryable=False,
+                        retry_delay=0.0,
+                        retry_until="",
+                        retry_kind="",
+                        finished_at=zb_iso(),
+                    )
+            counts = zb_counts(items)
+            task["create_done"] = task["create_total"]
+            zb_finish_task(
+                task,
+                "cancelled",
+                f"任务已取消：创建 {counts['created']}，跳过 {counts['skipped']}，"
+                f"失败 {counts['failed']}，已取消 {counts['cancelled']}；已创建的域名保留在账号中",
+            )
+            return
+
+        if scenario == "hold":
+            if task["_continued"]:
+                for it in items:
+                    if it["status"] == "queued":
+                        zb_assign_zone(it, create=True)
+                        it.update(
+                            status="created",
+                            message="已创建；请在注册商把 NS 改为下方地址",
+                            started_at=zb_iso(),
+                            finished_at=zb_iso(),
+                            elapsed_ms=800,
+                        )
+                        zb_event(
+                            task,
+                            "success",
+                            f"已创建（Zone {it['zone_id']}，状态 pending）",
+                            it["domain"],
+                        )
+                counts = zb_counts(items)
+                task["run_seq"] += 1
+                task["elapsed_ms"] += 900
+                task["create_total"] = 1
+                task["create_done"] = 1
+                task["create_elapsed_ms"] = 800
+                zb_finish_task(
+                    task,
+                    "done" if counts["failed"] == 0 else "partial",
+                    f"建域完成：创建 {counts['created']}，跳过 {counts['skipped']}，失败 0",
+                )
+                return
+            if not task["_started"]:
+                task["_started"] = True
+                task["status"] = "running"
+                task["phase"] = "creating"
+                task["run_seq"] = 1
+                task["started_at"] = zb_iso()
+                params = task["params"]
+                zb_event(
+                    task,
+                    "info",
+                    f"开始创建 {len(items)} 个域名（并发 {params['workers']}，"
+                    f"间隔 {params['interval']:g} 秒，最大重试 {params['max_retries']} 次）",
+                )
+                zb_event(task, "info", "正在读取账号已有域名，预判已存在项…")
+                first_done = False
+                for it in items:
+                    if it["status"] != "queued":
+                        continue
+                    if not first_done:
+                        first_done = True
+                        zb_assign_zone(it, create=True)
+                        it.update(
+                            status="created",
+                            message="已创建；请在注册商把 NS 改为下方地址",
+                            started_at=zb_iso(),
+                            finished_at=zb_iso(),
+                            elapsed_ms=1100,
+                        )
+                        zb_event(
+                            task,
+                            "success",
+                            f"已创建（Zone {it['zone_id']}，状态 pending）",
+                            it["domain"],
+                        )
+                    else:
+                        it.update(
+                            status="retrying",
+                            message="触发 Cloudflare 限流：2 秒后重试（第 1/5 次）",
+                            retryable=True,
+                            attempts=1,
+                            retry_delay=2.0,
+                            retry_until=zb_iso(2),
+                            retry_kind="rate_limit",
+                            started_at=zb_iso(),
+                            elapsed_ms=1400,
+                        )
+                        zb_event(
+                            task,
+                            "warning",
+                            "触发 Cloudflare 限流，2 秒后重试（第 1/5 次）",
+                            it["domain"],
+                        )
+                task["create_total"] = 2
+                task["create_done"] = 1
+                task["create_elapsed_ms"] = 1400
+                task["elapsed_ms"] = 2400
+            return
+
+        if scenario == "retry":
+            if task["_retry_requested"]:
+                task["_retry_requested"] = False
+                for it in items:
+                    if it["status"] == "queued":
+                        if it["domain"].startswith("rate"):
+                            zb_assign_zone(it, create=True)
+                            it.update(
+                                status="created",
+                                message="已创建；请在注册商把 NS 改为下方地址",
+                                started_at=zb_iso(),
+                                finished_at=zb_iso(),
+                                elapsed_ms=900,
+                            )
+                            zb_event(
+                                task,
+                                "success",
+                                f"已创建（Zone {it['zone_id']}，状态 pending）",
+                                it["domain"],
+                            )
+                        else:
+                            it.update(
+                                status="error",
+                                message="HTTP 400, API 请求失败: invalid domain request",
+                                error_kind="manual",
+                                retryable=False,
+                                started_at=zb_iso(),
+                                finished_at=zb_iso(),
+                                elapsed_ms=400,
+                            )
+                counts = zb_counts(items)
+                task["run_seq"] += 1
+                task["elapsed_ms"] = task["elapsed_ms"] + 700
+                task["create_total"] = counts["created"] + counts["failed"]
+                task["create_done"] = task["create_total"]
+                task["create_elapsed_ms"] = 700
+                status = (
+                    "done"
+                    if counts["failed"] == 0
+                    else ("partial" if counts["created"] + counts["skipped"] > 0 else "failed")
+                )
+                zb_finish_task(
+                    task,
+                    status,
+                    f"建域部分完成：创建 {counts['created']}，跳过 {counts['skipped']}，"
+                    f"失败 {counts['failed']}；其中 {counts['retryable_failed']} 项可重试",
+                )
+                return
+            if not task["_started"]:
+                task["_started"] = True
+                task["status"] = "running"
+                task["phase"] = "creating"
+                task["run_seq"] = 1
+                task["started_at"] = zb_iso()
+                for index, it in enumerate(items):
+                    if index == 0:
+                        it.update(
+                            status="error",
+                            message="HTTP 429: rate limit exceeded",
+                            retryable=True,
+                            error_kind="rate_limit",
+                            attempts=5,
+                            started_at=zb_iso(),
+                            finished_at=zb_iso(),
+                            elapsed_ms=4200,
+                        )
+                        zb_event(
+                            task,
+                            "warning",
+                            "触发 Cloudflare 限流，2.0 秒后重试（第 1/5 次）",
+                            it["domain"],
+                        )
+                    else:
+                        it.update(
+                            status="error",
+                            message="HTTP 400, API 请求失败: invalid domain request",
+                            error_kind="manual",
+                            retryable=False,
+                            started_at=zb_iso(),
+                            finished_at=zb_iso(),
+                            elapsed_ms=400,
+                        )
+                counts = zb_counts(items)
+                task["elapsed_ms"] = 4600
+                task["create_total"] = len(items)
+                task["create_done"] = len(items)
+                task["create_elapsed_ms"] = 4500
+                zb_finish_task(
+                    task,
+                    "failed",
+                    f"建域失败：创建 {counts['created']}，跳过 {counts['skipped']}，失败 {counts['failed']}",
+                )
+            return
+
+        # normal 场景：预检并创建，直接收敛到终态供结果页断言。
+        if not task["_started"]:
+            task["_started"] = True
+            task["status"] = "running"
+            task["phase"] = "checking_existing"
+            task["run_seq"] = 1
+            task["started_at"] = zb_iso()
+            params = task["params"]
+            zb_event(
+                task,
+                "info",
+                f"开始创建 {len(items)} 个域名（并发 {params['workers']}，"
+                f"间隔 {params['interval']:g} 秒，最大重试 {params['max_retries']} 次）",
+            )
+            existing = {z["name"]: z for z in ZONES["items"]}
+            created_count = 0
+            for it in items:
+                if it["status"] != "queued":
+                    continue
+                if it["domain"] in existing:
+                    zone = existing[it["domain"]]
+                    if task["skip_existing"]:
+                        it.update(
+                            status="skipped",
+                            message="域名已在该账号中，已跳过",
+                            zone_id=zone["id"],
+                            zone_status=zone["status"],
+                            nameservers=list(zone.get("name_servers") or []),
+                            started_at="",
+                            finished_at=zb_iso(),
+                        )
+                        zb_event(task, "info", "已存在，已跳过", it["domain"])
+                    else:
+                        it.update(
+                            status="error",
+                            message="域名已在该账号中",
+                            error_kind="already_exists",
+                            retryable=False,
+                            zone_id=zone["id"],
+                            zone_status=zone["status"],
+                            nameservers=list(zone.get("name_servers") or []),
+                            started_at="",
+                            finished_at=zb_iso(),
+                        )
+                        zb_event(task, "error", "域名已在该账号中", it["domain"])
+                else:
+                    created_count += 1
+                    zb_assign_zone(it, create=True)
+                    it.update(
+                        status="created",
+                        message="已创建；请在注册商把 NS 改为下方地址",
+                        started_at=zb_iso(),
+                        finished_at=zb_iso(),
+                        elapsed_ms=1100,
+                    )
+                    zb_event(
+                        task,
+                        "success",
+                        f"已创建（Zone {it['zone_id']}，状态 pending）",
+                        it["domain"],
+                    )
+            counts = zb_counts(items)
+            if counts["failed"] > 0 and counts["created"] + counts["skipped"] == 0:
+                status = "failed"
+            elif counts["failed"] > 0:
+                status = "partial"
+            else:
+                status = "done"
+            task["elapsed_ms"] = 1400
+            task["create_total"] = created_count
+            task["create_done"] = created_count
+            task["create_elapsed_ms"] = 1100
+            summary = (
+                f"建域完成：创建 {counts['created']}，跳过 {counts['skipped']}，失败 0"
+                if status == "done"
+                else f"建域部分完成：创建 {counts['created']}，跳过 {counts['skipped']}，失败 {counts['failed']}"
+            )
+            zb_finish_task(task, status, summary)
+
+    def zb_api(method: str, path: str, request) -> tuple[int, dict]:
+        prefix = "/api/v1/zones/batch-tasks"
+        tail = path[len(prefix):].strip("/")
+        parts = [part for part in tail.split("/") if part]
+        batch_id = parts[0] if parts else ""
+        action = parts[1] if len(parts) > 1 else ""
+        if method == "POST" and not parts:
+            payload = json.loads(request.post_data or "{}")
+            scenario = zone_batch_state["scenario"]
+            zone_batch_state["scenario"] = "normal"
+            zone_batch_state["seq"] += 1
+            batch_id = f"zb-{zone_batch_state['seq']:04d}"
+            items: list[dict] = []
+            seen: set[str] = set()
+            for raw in payload.get("domains") or []:
+                domain = str(raw).strip().lower()
+                if not domain or domain in seen:
+                    continue
+                seen.add(domain)
+                items.append(zb_item(len(items), domain))
+            task = {
+                "batch_id": batch_id,
+                "account": str(payload.get("account") or "t1"),
+                "params": {
+                    "workers": int(payload.get("workers", 2)),
+                    "interval": float(payload.get("interval", 0.5)),
+                    "max_retries": int(payload.get("max_retries", 5)),
+                },
+                "skip_existing": bool(payload.get("skip_existing", True)),
+                "items": items,
+                "events": [],
+                "status": "pending",
+                "phase": "queued",
+                "error": "",
+                "started_at": "",
+                "finished_at": "",
+                "elapsed_ms": 0,
+                "run_seq": 0,
+                "create_total": 0,
+                "create_done": 0,
+                "create_elapsed_ms": 0,
+                "_scenario": scenario,
+                "_started": False,
+                "_cancel_requested": False,
+                "_retry_requested": False,
+                "_continued": False,
+            }
+            zb_event(task, "info", f"任务已创建，共 {len(items)} 个域名")
+            zone_batch_state["tasks"][batch_id] = task
+            return 200, zb_snapshot(task)
+        if not batch_id or batch_id in zone_batch_state["missing"]:
+            return 404, {"detail": f"批量建域任务不存在: {batch_id}"}
+        task = zone_batch_state["tasks"].get(batch_id)
+        if task is None:
+            return 404, {"detail": f"批量建域任务不存在: {batch_id}"}
+        if method == "GET" and not action:
+            zb_progress(task)
+            return 200, zb_snapshot(task)
+        if method == "POST" and action in {"cancel", "continue", "retry"}:
+            zone_batch_state["actions"].append((batch_id, action))
+            items = task["items"]
+            if action == "cancel":
+                if task["status"] not in {"pending", "running", "cancelling"}:
+                    return 409, {"detail": "任务已结束，不能取消"}
+                if task["status"] != "cancelling":
+                    task["_cancel_requested"] = True
+                    task["status"] = "cancelling"
+                    task["phase"] = "cancelling"
+                    zb_event(
+                        task,
+                        "warning",
+                        "已请求取消，等待进行中的请求返回；已创建的域名会保留",
+                    )
+                return 200, zb_snapshot(task)
+            if action == "continue":
+                if task["status"] in {"pending", "running", "cancelling"}:
+                    return 409, {"detail": "任务仍在运行，不能继续"}
+                targets = [
+                    it for it in items if it["status"] in {"queued", "cancelled"}
+                ]
+                if not targets:
+                    return 409, {"detail": "没有未处理的域名"}
+                for it in targets:
+                    zb_reset_item(it)
+                task.update(
+                    status="pending",
+                    phase="queued",
+                    error="",
+                    finished_at="",
+                    create_total=0,
+                    create_done=0,
+                    create_elapsed_ms=0,
+                    _cancel_requested=False,
+                    _retry_requested=False,
+                    _continued=True,
+                    _started=True,
+                )
+                params = task["params"]
+                zb_event(
+                    task,
+                    "info",
+                    f"继续处理剩余 {len(targets)} 个域名（并发 {params['workers']}，"
+                    f"间隔 {params['interval']:g} 秒，最大重试 {params['max_retries']} 次）",
+                )
+                return 200, zb_snapshot(task)
+            if task["status"] in {"pending", "running", "cancelling"}:
+                return 409, {"detail": "任务仍在运行，不能重试"}
+            targets = [
+                it
+                for it in items
+                if it["status"] == "error" and it["retryable"]
+            ]
+            if not targets:
+                return 409, {"detail": "没有可重试的失败项"}
+            for it in targets:
+                zb_reset_item(it)
+            task.update(
+                status="pending",
+                phase="queued",
+                error="",
+                finished_at="",
+                create_total=0,
+                create_done=0,
+                create_elapsed_ms=0,
+                _retry_requested=True,
+                _cancel_requested=False,
+            )
+            params = task["params"]
+            zb_event(
+                task,
+                "info",
+                f"重试 {len(targets)} 个可重试失败项（并发 {params['workers']}，"
+                f"间隔 {params['interval']:g} 秒，最大重试 {params['max_retries']} 次）",
+            )
+            return 200, zb_snapshot(task)
+        return 404, {"detail": f"not mocked: {method} {path}"}
+
+    def moved_item(
+        index: int, account: str, zone_name: str, zone_id: str, **patch
+    ) -> dict:
+        item = {
+            "index": index,
+            "account": account,
+            "zone": zone_name,
+            "zone_id": zone_id,
+            "zone_status": "moved",
+            "status": "available",
+            "message": "",
+            "retryable": False,
+            "error_kind": "",
+            "attempts": 0,
+            "retry_delay": 0.0,
+            "retry_until": "",
+            "retry_kind": "",
+            "started_at": "",
+            "finished_at": "",
+            "elapsed_ms": 0,
+        }
+        item.update(patch)
+        return item
+
+    def moved_event(
+        task: dict, level: str, message: str, account: str = "", zone_name: str = ""
+    ) -> None:
+        task["events"].append(
+            {
+                "ts": zb_iso(),
+                "level": level,
+                "account": account,
+                "zone": zone_name,
+                "message": message,
+            }
+        )
+
+    def moved_account_scan(account: str, status: str = "pending", **patch) -> dict:
+        row = {
+            "account": account,
+            "status": status,
+            "zones_total": 0,
+            "moved_total": 0,
+            "error": "",
+            "started_at": "",
+            "finished_at": "",
+            "elapsed_ms": 0,
+        }
+        row.update(patch)
+        return row
+
+    def moved_counts(items: list[dict]) -> dict:
+        in_flight = [
+            f"{it['account']}/{it['zone']}"
+            for it in items
+            if it["status"] in {"in_flight", "retrying"}
+        ]
+        return {
+            "available": sum(1 for it in items if it["status"] == "available"),
+            "queued": sum(1 for it in items if it["status"] == "queued"),
+            "removed": sum(1 for it in items if it["status"] == "removed"),
+            "skipped": sum(1 for it in items if it["status"] == "skipped"),
+            "failed": sum(1 for it in items if it["status"] == "error"),
+            "cancelled": sum(1 for it in items if it["status"] == "cancelled"),
+            "retryable_failed": sum(
+                1 for it in items if it["status"] == "error" and it["retryable"]
+            ),
+            "retrying": sum(1 for it in items if it["status"] == "retrying"),
+            "in_flight": in_flight,
+            "processed": sum(
+                1
+                for it in items
+                if it["status"] in {"removed", "skipped", "error", "cancelled"}
+            ),
+        }
+
+    def moved_snapshot(task: dict) -> dict:
+        items = [dict(it) for it in task["items"]]
+        counts = moved_counts(items)
+        terminal = task["status"] in {"done", "partial", "failed", "cancelled"}
+        return {
+            "task_id": task["task_id"],
+            "status": task["status"],
+            "scope": task["scope"],
+            "account": task["account"],
+            "params": dict(task["params"]),
+            "accounts_total": task["accounts_total"],
+            "accounts_scanned": task["accounts_scanned"],
+            "current_account": task["current_account"],
+            "total": len(items),
+            **counts,
+            "can_confirm": task["status"] == "awaiting_confirm"
+            and counts["available"] > 0,
+            "can_cancel": task["status"]
+            in {"pending", "scanning", "awaiting_confirm", "deleting"},
+            "can_retry": terminal
+            and any(it["status"] == "error" and it["retryable"] for it in items),
+            "items": items,
+            "account_scans": [dict(row) for row in task["account_scans"]],
+            "account_errors": [dict(row) for row in task["account_errors"]],
+            "events": [dict(row) for row in task["events"]],
+            "error": task["error"],
+            "started_at": task["started_at"],
+            "finished_at": task["finished_at"],
+            "elapsed_ms": task["elapsed_ms"],
+            "run_seq": task["run_seq"],
+        }
+
+    def moved_preview(task: dict) -> None:
+        if task.get("_scenario") == "stress":
+            task["items"] = [
+                moved_item(
+                    index,
+                    f"t{index % 3 + 1}",
+                    f"stress-{index + 1:02d}.example.com",
+                    f"zs{index + 1:02d}",
+                )
+                for index in range(30)
+            ]
+            task["status"] = "awaiting_confirm"
+            task["accounts_scanned"] = task["accounts_total"]
+            task["current_account"] = ""
+            task["account_scans"] = [
+                moved_account_scan(
+                    f"t{index + 1}",
+                    "done",
+                    zones_total=12,
+                    moved_total=10,
+                    started_at=zb_iso(-1),
+                    finished_at=zb_iso(),
+                    elapsed_ms=400,
+                )
+                for index in range(3)
+            ]
+            task["account_errors"] = []
+            task["elapsed_ms"] = 1200
+            moved_event(task, "success", "扫描完成：发现 30 个待迁移域名，等待确认")
+            return
+        if task.get("scope") == "account":
+            task["items"] = [
+                moved_item(0, "t1", "moved-a.example.com", "za1"),
+                moved_item(1, "t1", "flip-a.example.com", "za2"),
+            ]
+            task["status"] = "awaiting_confirm"
+            task["accounts_scanned"] = 1
+            task["current_account"] = ""
+            task["account_scans"] = [
+                moved_account_scan(
+                    "t1",
+                    "done",
+                    zones_total=5,
+                    moved_total=2,
+                    started_at=zb_iso(-1),
+                    finished_at=zb_iso(),
+                    elapsed_ms=500,
+                )
+            ]
+            task["account_errors"] = []
+            task["elapsed_ms"] = 900
+            moved_event(task, "success", "扫描完成：发现 2 个待迁移域名，等待确认")
+            return
+        task["items"] = [
+            moved_item(0, "t1", "moved-a.example.com", "za1"),
+            moved_item(1, "t1", "flip-a.example.com", "za2"),
+            moved_item(2, "t2", "moved-b.example.net", "zb1"),
+        ]
+        task["status"] = "awaiting_confirm"
+        task["accounts_scanned"] = 3
+        task["current_account"] = ""
+        task["account_scans"] = [
+            moved_account_scan(
+                "t1",
+                "done",
+                zones_total=4,
+                moved_total=2,
+                started_at=zb_iso(-1),
+                finished_at=zb_iso(),
+                elapsed_ms=420,
+            ),
+            moved_account_scan(
+                "t2",
+                "done",
+                zones_total=2,
+                moved_total=1,
+                started_at=zb_iso(-1),
+                finished_at=zb_iso(),
+                elapsed_ms=380,
+            ),
+            moved_account_scan(
+                "t3",
+                "error",
+                zones_total=0,
+                moved_total=0,
+                error="token invalid",
+                started_at=zb_iso(-1),
+                finished_at=zb_iso(),
+                elapsed_ms=160,
+            ),
+        ]
+        task["account_errors"] = [{"account": "t3", "error": "token invalid"}]
+        task["elapsed_ms"] = 1200
+        moved_event(
+            task,
+            "warning",
+            "扫描完成：发现 3 个待迁移域名，等待确认，另有 1 个账号读取失败",
+        )
+
+    def moved_finish_first(task: dict) -> None:
+        for item in task["items"]:
+            if item["status"] not in {"queued", "in_flight", "retrying"}:
+                continue
+            if item["zone_id"] == "za1":
+                item.update(
+                    status="removed",
+                    message="已移除",
+                    finished_at=zb_iso(),
+                    elapsed_ms=120,
+                )
+            elif item["zone_id"] == "za2":
+                item.update(
+                    status="skipped",
+                    message="状态已变为 active，未执行删除",
+                    zone_status="active",
+                    finished_at=zb_iso(),
+                    elapsed_ms=80,
+                )
+            else:
+                item.update(
+                    status="error",
+                    message="HTTP 429: rate limit exceeded",
+                    error_kind="rate_limit",
+                    retryable=True,
+                    attempts=1,
+                    finished_at=zb_iso(),
+                    elapsed_ms=200,
+                )
+        task["status"] = "partial"
+        task["finished_at"] = zb_iso()
+        task["elapsed_ms"] = 2400
+        task["current_account"] = ""
+        moved_event(
+            task,
+            "warning",
+            "移除部分完成：已移除 1，跳过 1，失败 1（其中 1 项可重试），另有 1 个账号扫描失败",
+        )
+
+    def moved_finish_retry(task: dict) -> None:
+        for item in task["items"]:
+            if item["status"] not in {"queued", "in_flight", "retrying"}:
+                continue
+            item.update(
+                status="removed",
+                message="已移除（重试 1 次后成功）",
+                attempts=1,
+                retryable=False,
+                error_kind="",
+                finished_at=zb_iso(),
+                elapsed_ms=120,
+            )
+        task["status"] = "partial"
+        task["finished_at"] = zb_iso()
+        task["elapsed_ms"] = 3000
+        task["current_account"] = ""
+        moved_event(
+            task,
+            "warning",
+            "移除部分完成：已移除 2，跳过 1，失败 0（其中 0 项可重试），另有 1 个账号扫描失败",
+        )
+
+    def moved_api(method: str, path: str, request) -> tuple[int, dict]:
+        prefix = "/api/v1/zones/moved-removal-tasks"
+        rest = path[len(prefix) :].strip("/")
+        parts = [part for part in rest.split("/") if part]
+        if not parts and method == "POST":
+            payload = json.loads(request.post_data or "{}")
+            scope = str(payload.get("scope") or "all")
+            account = str(payload.get("account") or "").strip()
+            if scope not in {"account", "all"}:
+                return 422, {"detail": "请求参数格式错误：scope"}
+            if scope == "account" and not account:
+                return 400, {"detail": "请选择目标账号"}
+            moved_state["seq"] += 1
+            task_id = f"zr-{moved_state['seq']:04d}"
+            scenario = moved_state["scenario"]
+            moved_state["scenario"] = "normal"
+            accounts_total = 1 if scope == "account" else 3
+            account_names = [account] if scope == "account" else ["t1", "t2", "t3"]
+            task = {
+                "task_id": task_id,
+                "status": "scanning",
+                "scope": scope,
+                "account": account if scope == "account" else "",
+                "params": {
+                    "scan_workers": 4,
+                    "workers": 4,
+                    "interval": 0.5,
+                    "max_retries": 5,
+                },
+                "accounts_total": accounts_total,
+                "accounts_scanned": 0,
+                "current_account": "t1",
+                "items": [],
+                "account_scans": [
+                    moved_account_scan(name) for name in account_names
+                ],
+                "account_errors": [],
+                "events": [],
+                "error": "",
+                "started_at": zb_iso(),
+                "finished_at": "",
+                "elapsed_ms": 300,
+                "run_seq": 1,
+                "_release_scan": False,
+                "_release_delete": False,
+                "_release_retry": False,
+                "_scan_live": False,
+                "_scenario": scenario,
+            }
+            if scope == "account":
+                moved_event(task, "info", f"任务已创建，准备扫描账号 {account}")
+            else:
+                moved_event(task, "info", "任务已创建，准备扫描 3 个账号")
+            moved_state["tasks"][task_id] = task
+            moved_state["latest_id"] = task_id
+            return 200, moved_snapshot(task)
+
+        task_id = parts[0] if parts else ""
+        action = parts[1] if len(parts) > 1 else ""
+        if not task_id or task_id in moved_state["missing"]:
+            return 404, {"detail": f"待迁移域名移除任务不存在: {task_id}"}
+        task = moved_state["tasks"].get(task_id)
+        if task is None:
+            return 404, {"detail": f"待迁移域名移除任务不存在: {task_id}"}
+        if method == "GET" and not action:
+            if task["status"] == "scanning":
+                if task["_release_scan"]:
+                    moved_preview(task)
+                elif not task["_scan_live"]:
+                    task["_scan_live"] = True
+                    if task["scope"] == "account":
+                        task["accounts_scanned"] = 0
+                        task["current_account"] = "t1"
+                        task["account_scans"] = [
+                            moved_account_scan(
+                                "t1",
+                                "scanning",
+                                moved_total=2,
+                                started_at=zb_iso(),
+                                elapsed_ms=400,
+                            )
+                        ]
+                        task["items"] = [
+                            moved_item(
+                                0, "t1", "moved-a.example.com", "za1"
+                            ),
+                            moved_item(
+                                1, "t1", "flip-a.example.com", "za2"
+                            ),
+                        ]
+                        moved_event(task, "info", "开始扫描账号 t1", account="t1")
+                        moved_event(
+                            task,
+                            "success",
+                            "发现待迁移域名：moved-a.example.com",
+                            account="t1",
+                            zone_name="moved-a.example.com",
+                        )
+                    else:
+                        task["accounts_scanned"] = 1
+                        task["current_account"] = "t3"
+                        task["account_scans"] = [
+                            moved_account_scan(
+                                "t1",
+                                "done",
+                                zones_total=3,
+                                moved_total=1,
+                                started_at=zb_iso(-1),
+                                finished_at=zb_iso(),
+                                elapsed_ms=420,
+                            ),
+                            moved_account_scan(
+                                "t2",
+                                "scanning",
+                                zones_total=0,
+                                moved_total=0,
+                                started_at=zb_iso(),
+                                elapsed_ms=380,
+                            ),
+                            moved_account_scan(
+                                "t3",
+                                "scanning",
+                                zones_total=0,
+                                moved_total=0,
+                                started_at=zb_iso(),
+                                elapsed_ms=200,
+                            ),
+                        ]
+                        task["items"] = [
+                            moved_item(
+                                0, "t1", "moved-a.example.com", "za1"
+                            )
+                        ]
+                        for name in ("t1", "t2", "t3"):
+                            moved_event(
+                                task,
+                                "info",
+                                f"开始扫描账号 {name}",
+                                account=name,
+                            )
+                        moved_event(
+                            task,
+                            "success",
+                            "发现待迁移域名：moved-a.example.com",
+                            account="t1",
+                            zone_name="moved-a.example.com",
+                        )
+                    task["elapsed_ms"] = 800
+                    moved_event(
+                        task,
+                        "success",
+                        f"扫描完成：发现 {len(task['items'])} 个待迁移域名",
+                        account="t1",
+                    )
+                return 200, moved_snapshot(task)
+            if task["status"] == "deleting":
+                if task["run_seq"] == 2 and task["_release_delete"]:
+                    moved_finish_first(task)
+                elif task["run_seq"] >= 3 and task["_release_retry"]:
+                    moved_finish_retry(task)
+                return 200, moved_snapshot(task)
+            return 200, moved_snapshot(task)
+        if method == "POST" and action == "confirm":
+            if task["status"] != "awaiting_confirm":
+                return 409, {"detail": "任务当前状态不能确认删除"}
+            payload = json.loads(request.post_data or "{}")
+            targets = payload.get("targets") or []
+            moved_state["confirm_payloads"].append(targets)
+            moved_state["actions"].append(("confirm", task_id))
+            if not targets:
+                return 400, {"detail": "请选择要移除的域名"}
+            keys = set()
+            for target in targets:
+                account = str((target or {}).get("account") or "").strip()
+                zone_id = str((target or {}).get("zone_id") or "").strip()
+                if not account and not zone_id:
+                    continue
+                keys.add((account, zone_id))
+            if not keys:
+                return 400, {"detail": "请选择要移除的域名"}
+            available = {
+                (item["account"], item["zone_id"])
+                for item in task["items"]
+                if item["status"] == "available"
+            }
+            for account, zone_id in keys:
+                if (account, zone_id) not in available:
+                    return 400, {
+                        "detail": f"目标不在本次移除列表中: {account}/{zone_id}"
+                    }
+            for item in task["items"]:
+                if item["status"] != "available":
+                    continue
+                key = (item["account"], item["zone_id"])
+                if key in keys:
+                    item.update(status="queued", message="", started_at=zb_iso())
+                else:
+                    item.update(
+                        status="skipped",
+                        message="未选择，不删除",
+                        finished_at=zb_iso(),
+                    )
+            first = next(
+                (item for item in task["items"] if item["status"] == "queued"), None
+            )
+            if first is not None:
+                first.update(status="in_flight", started_at=zb_iso())
+            task["status"] = "deleting"
+            task["run_seq"] = 2
+            task["current_account"] = first["account"] if first else ""
+            task["finished_at"] = ""
+            task["_release_delete"] = False
+            moved_event(
+                task,
+                "info",
+                f"已确认移除 {len(keys)} 个域名，开始删除前复核状态",
+            )
+            return 200, moved_snapshot(task)
+        if method == "POST" and action == "cancel":
+            moved_state["cancels"].append(task_id)
+            if task["status"] in {"done", "partial", "failed", "cancelled"}:
+                return 409, {"detail": "任务已结束，不能取消"}
+            now = zb_iso()
+            for item in task["items"]:
+                if item["status"] in {"available", "queued"}:
+                    item.update(
+                        status="cancelled",
+                        message="任务已取消，未执行",
+                        finished_at=now,
+                    )
+                elif item["status"] in {"in_flight", "retrying"}:
+                    item.update(
+                        status="cancelled",
+                        message="已取消：请求未完成",
+                        finished_at=now,
+                    )
+            for row in task["account_scans"]:
+                if row["status"] in {"pending", "scanning"}:
+                    row.update(status="cancelled", finished_at=now)
+            task["status"] = "cancelled"
+            task["finished_at"] = now
+            task["current_account"] = ""
+            moved_event(task, "warning", "任务已取消：未执行任何删除")
+            return 200, moved_snapshot(task)
+        if method == "POST" and action == "retry":
+            moved_state["actions"].append(("retry", task_id))
+            if task["status"] not in {"done", "partial", "failed", "cancelled"}:
+                return 409, {"detail": "任务当前状态不能重试"}
+            targets = [
+                item
+                for item in task["items"]
+                if item["status"] == "error" and item["retryable"]
+            ]
+            if not targets:
+                return 409, {"detail": "没有可重试的失败项"}
+            for item in targets:
+                item.update(
+                    status="queued",
+                    message="",
+                    retryable=False,
+                    error_kind="",
+                    attempts=0,
+                    retry_delay=0.0,
+                    retry_until="",
+                    retry_kind="",
+                    started_at=zb_iso(),
+                    finished_at="",
+                    elapsed_ms=0,
+                )
+            targets[0]["status"] = "in_flight"
+            task["run_seq"] += 1
+            task["status"] = "deleting"
+            task["finished_at"] = ""
+            task["current_account"] = targets[0]["account"]
+            task["_release_retry"] = False
+            moved_event(
+                task,
+                "info",
+                f"重试 {len(targets)} 个可重试失败项，开始删除前复核状态",
+            )
+            return 200, moved_snapshot(task)
+        return 404, {"detail": f"not mocked: {method} {path}"}
+
+    def list_event(
+        task: dict, level: str, message: str, account: str = "", zone_name: str = ""
+    ) -> None:
+        task["events"].append(
+            {
+                "ts": zb_iso(),
+                "level": level,
+                "account": account,
+                "zone": zone_name,
+                "message": message,
+            }
+        )
+
+    def list_item(
+        index: int, account: str, zone_name: str, zone_id: str, **patch
+    ) -> dict:
+        item = moved_item(index, account, zone_name, zone_id, **patch)
+        item["zone_status"] = patch.get("zone_status", "active")
+        return item
+
+    def list_account_scan(account: str, status: str = "pending", **patch) -> dict:
+        row = {
+            "account": account,
+            "status": status,
+            "zones_total": 0,
+            "matched_total": 0,
+            "error": "",
+            "started_at": "",
+            "finished_at": "",
+            "elapsed_ms": 0,
+        }
+        row.update(patch)
+        return row
+
+    def list_snapshot(task: dict) -> dict:
+        items = [dict(it) for it in task["items"]]
+        counts = moved_counts(items)
+        terminal = task["status"] in {"done", "partial", "failed", "cancelled"}
+        return {
+            "task_id": task["task_id"],
+            "status": task["status"],
+            "scope": task["scope"],
+            "account": task["account"],
+            "params": dict(task["params"]),
+            "accounts_total": task["accounts_total"],
+            "accounts_scanned": task["accounts_scanned"],
+            "current_account": task["current_account"],
+            "entries_total": task["entries_total"],
+            "duplicate_total": task["duplicate_total"],
+            "invalid_total": task["invalid_total"],
+            "unmatched_entries_total": task["unmatched_entries_total"],
+            "unmatched_entries": [dict(row) for row in task["unmatched_entries"]],
+            "total": len(items),
+            **counts,
+            "can_confirm": task["status"] == "awaiting_confirm"
+            and counts["available"] > 0,
+            "can_cancel": task["status"]
+            in {"pending", "scanning", "awaiting_confirm", "deleting"},
+            "can_retry": terminal
+            and any(it["status"] == "error" and it["retryable"] for it in items),
+            "items": items,
+            "account_scans": [dict(row) for row in task["account_scans"]],
+            "account_errors": [dict(row) for row in task["account_errors"]],
+            "events": [dict(row) for row in task["events"]],
+            "error": task["error"],
+            "started_at": task["started_at"],
+            "finished_at": task["finished_at"],
+            "elapsed_ms": task["elapsed_ms"],
+            "run_seq": task["run_seq"],
+        }
+
+    def list_preview(task: dict) -> None:
+        if task.get("scope") == "account":
+            task["items"] = [
+                list_item(0, "t1", "list-a.example.com", "za1"),
+                list_item(1, "t1", "flip.example.com", "za2", zone_status="pending"),
+            ]
+            task["accounts_scanned"] = 1
+            task["account_scans"] = [
+                list_account_scan(
+                    "t1",
+                    "done",
+                    zones_total=6,
+                    matched_total=2,
+                    started_at=zb_iso(-1),
+                    finished_at=zb_iso(),
+                    elapsed_ms=420,
+                )
+            ]
+            task["unmatched_entries"] = [
+                {"account": "t2", "zone": "two.example.net", "reason": "out_of_scope"}
+            ]
+            task["unmatched_entries_total"] = 1
+            task["account_errors"] = []
+            list_event(
+                task,
+                "success",
+                "扫描完成：匹配到 2 个清单域名，等待确认；未匹配清单条目 1 条",
+            )
+        else:
+            task["items"] = [
+                list_item(0, "t1", "list-a.example.com", "za1"),
+                list_item(1, "t1", "flip.example.com", "za2", zone_status="pending"),
+                list_item(2, "t1", "rate.example.com", "zr1", zone_status="moved"),
+                list_item(3, "t2", "unselected.example.org", "zu1"),
+            ]
+            task["accounts_scanned"] = 3
+            task["account_scans"] = [
+                list_account_scan(
+                    "t1",
+                    "done",
+                    zones_total=6,
+                    matched_total=3,
+                    started_at=zb_iso(-1),
+                    finished_at=zb_iso(),
+                    elapsed_ms=420,
+                ),
+                list_account_scan(
+                    "t2",
+                    "done",
+                    zones_total=4,
+                    matched_total=1,
+                    started_at=zb_iso(-1),
+                    finished_at=zb_iso(),
+                    elapsed_ms=380,
+                ),
+                list_account_scan(
+                    "t3",
+                    "error",
+                    zones_total=0,
+                    matched_total=0,
+                    error="token invalid",
+                    started_at=zb_iso(-1),
+                    finished_at=zb_iso(),
+                    elapsed_ms=160,
+                ),
+            ]
+            task["account_errors"] = [{"account": "t3", "error": "token invalid"}]
+            task["unmatched_entries"] = [
+                {"account": "", "zone": "missing.example.com", "reason": "not_found"},
+                {
+                    "account": "t3",
+                    "zone": "only-t3.example.net",
+                    "reason": "account_unverified",
+                },
+            ]
+            task["unmatched_entries_total"] = 2
+            list_event(
+                task,
+                "warning",
+                "扫描完成：匹配到 4 个清单域名，等待确认；未匹配清单条目 2 条，另有 1 个账号读取失败",
+            )
+        task["status"] = "awaiting_confirm"
+        task["current_account"] = ""
+        task["finished_at"] = ""
+        task["elapsed_ms"] = 1200
+
+    def list_finish_first(task: dict) -> None:
+        for item in task["items"]:
+            if item["status"] not in {"queued", "in_flight", "retrying"}:
+                continue
+            if item["zone_id"] == "za1":
+                item.update(
+                    status="removed",
+                    message="已移除",
+                    finished_at=zb_iso(),
+                    elapsed_ms=120,
+                )
+            elif item["zone_id"] == "za2":
+                item.update(
+                    status="skipped",
+                    message="域名信息已变化，未执行删除",
+                    finished_at=zb_iso(),
+                    elapsed_ms=80,
+                )
+            elif item["zone_id"] == "zr1":
+                item.update(
+                    status="error",
+                    message="HTTP 429: rate limit exceeded",
+                    error_kind="rate_limit",
+                    retryable=True,
+                    attempts=1,
+                    finished_at=zb_iso(),
+                    elapsed_ms=200,
+                )
+        task["status"] = "partial"
+        task["finished_at"] = zb_iso()
+        task["elapsed_ms"] = 2400
+        task["current_account"] = ""
+        list_event(
+            task,
+            "warning",
+            "移除部分完成：已移除 1，跳过 2，失败 1（其中 1 项可重试），另有 1 个账号扫描失败",
+        )
+
+    def list_finish_retry(task: dict) -> None:
+        for item in task["items"]:
+            if item["status"] not in {"queued", "in_flight", "retrying"}:
+                continue
+            item.update(
+                status="removed",
+                message="已移除（重试 1 次后成功）",
+                attempts=1,
+                retryable=False,
+                error_kind="",
+                finished_at=zb_iso(),
+                elapsed_ms=120,
+            )
+        task["status"] = "partial"
+        task["finished_at"] = zb_iso()
+        task["elapsed_ms"] = 3000
+        task["current_account"] = ""
+        list_event(
+            task,
+            "warning",
+            "移除部分完成：已移除 2，跳过 2，失败 0（其中 0 项可重试），另有 1 个账号扫描失败",
+        )
+
+    def list_api(method: str, path: str, request) -> tuple[int, dict]:
+        if path.endswith("/api/v1/zones/list-removal-preview") and method == "POST":
+            raw = str(request.post_data or "")
+            list_state["previews"].append(raw)
+            if not raw.strip():
+                return 400, {"detail": "请提供域名清单"}
+            if "list-a.example.com" not in raw:
+                return 200, {
+                    "entries_total": 0,
+                    "account_entries_total": 0,
+                    "duplicate_total": 0,
+                    "invalid_total": 1,
+                    "invalid_items": [
+                        {
+                            "line": 1,
+                            "raw": raw.strip()[:200],
+                            "reason": "域名格式无效",
+                        }
+                    ],
+                    "preview_items": [],
+                }
+            return 200, {
+                "entries_total": 6,
+                "account_entries_total": 1,
+                "duplicate_total": 1,
+                "invalid_total": 1,
+                "invalid_items": [
+                    {
+                        "line": 9,
+                        "raw": "bad,domain with space",
+                        "reason": "域名格式无效",
+                    }
+                ],
+                "preview_items": [
+                    {"account": "", "zone": "list-a.example.com"},
+                    {"account": "", "zone": "flip.example.com"},
+                    {"account": "", "zone": "rate.example.com"},
+                    {"account": "", "zone": "unselected.example.org"},
+                    {"account": "", "zone": "missing.example.com"},
+                    {"account": "t3", "zone": "only-t3.example.net"},
+                ],
+            }
+        prefix = "/api/v1/zones/list-removal-tasks"
+        if not path.startswith(prefix):
+            return 404, {"detail": f"not mocked: {method} {path}"}
+        rest = path[len(prefix) :].strip("/")
+        parts = [part for part in rest.split("/") if part]
+        if not parts and method == "POST":
+            payload = json.loads(request.post_data or "{}")
+            scope = str(payload.get("scope") or "all")
+            account = str(payload.get("account") or "").strip()
+            text = str(payload.get("text") or "")
+            if scope not in {"account", "all"}:
+                return 422, {"detail": "请求参数格式错误：scope"}
+            if scope == "account" and not account:
+                return 400, {"detail": "请选择目标账号"}
+            if "list-a.example.com" not in text:
+                return 400, {"detail": "清单中没有有效域名"}
+            list_state["seq"] += 1
+            task_id = f"zl-{list_state['seq']:04d}"
+            accounts_total = 1 if scope == "account" else 3
+            account_names = [account] if scope == "account" else ["t1", "t2", "t3"]
+            task = {
+                "task_id": task_id,
+                "status": "scanning",
+                "scope": scope,
+                "account": account if scope == "account" else "",
+                "params": {
+                    "scan_workers": 4,
+                    "workers": 4,
+                    "interval": 0.5,
+                    "max_retries": 5,
+                },
+                "accounts_total": accounts_total,
+                "accounts_scanned": 0,
+                "current_account": "t1",
+                "entries_total": 3 if scope == "account" else 6,
+                "duplicate_total": 0 if scope == "account" else 1,
+                "invalid_total": 0 if scope == "account" else 1,
+                "unmatched_entries_total": 0,
+                "unmatched_entries": [],
+                "items": [],
+                "account_scans": [list_account_scan(name) for name in account_names],
+                "account_errors": [],
+                "events": [],
+                "error": "",
+                "started_at": zb_iso(),
+                "finished_at": "",
+                "elapsed_ms": 300,
+                "run_seq": 1,
+                "_release_scan": False,
+                "_release_delete": False,
+                "_release_retry": False,
+                "_scan_live": False,
+            }
+            if scope == "account":
+                list_event(task, "info", f"任务已创建，准备扫描账号 {account}")
+            else:
+                list_event(task, "info", "任务已创建，准备扫描 3 个账号")
+            list_state["tasks"][task_id] = task
+            list_state["latest_id"] = task_id
+            return 200, list_snapshot(task)
+
+        task_id = parts[0] if parts else ""
+        action = parts[1] if len(parts) > 1 else ""
+        if not task_id or task_id in list_state["missing"]:
+            return 404, {"detail": f"按清单移除任务不存在: {task_id}"}
+        task = list_state["tasks"].get(task_id)
+        if task is None:
+            return 404, {"detail": f"按清单移除任务不存在: {task_id}"}
+        if method == "GET" and not action:
+            if task["status"] == "scanning":
+                if task["_release_scan"]:
+                    list_preview(task)
+                elif not task["_scan_live"]:
+                    task["_scan_live"] = True
+                    if task["scope"] == "account":
+                        task["accounts_scanned"] = 0
+                        task["current_account"] = "t1"
+                        task["account_scans"] = [
+                            list_account_scan(
+                                "t1",
+                                "scanning",
+                                matched_total=1,
+                                started_at=zb_iso(),
+                                elapsed_ms=200,
+                            )
+                        ]
+                        task["items"] = [
+                            list_item(0, "t1", "list-a.example.com", "za1")
+                        ]
+                        list_event(task, "info", "开始扫描账号 t1", account="t1")
+                        list_event(
+                            task,
+                            "success",
+                            "匹配到清单域名：list-a.example.com",
+                            account="t1",
+                            zone_name="list-a.example.com",
+                        )
+                    else:
+                        task["accounts_scanned"] = 1
+                        task["current_account"] = "t2"
+                        task["account_scans"] = [
+                            list_account_scan(
+                                "t1",
+                                "done",
+                                zones_total=6,
+                                matched_total=1,
+                                started_at=zb_iso(-1),
+                                finished_at=zb_iso(),
+                                elapsed_ms=420,
+                            ),
+                            list_account_scan(
+                                "t2",
+                                "scanning",
+                                started_at=zb_iso(),
+                                elapsed_ms=120,
+                            ),
+                            list_account_scan(
+                                "t3",
+                                "scanning",
+                                started_at=zb_iso(),
+                                elapsed_ms=80,
+                            ),
+                        ]
+                        task["items"] = [
+                            list_item(0, "t1", "list-a.example.com", "za1")
+                        ]
+                        for name in ("t1", "t2", "t3"):
+                            list_event(
+                                task,
+                                "info",
+                                f"开始扫描账号 {name}",
+                                account=name,
+                            )
+                        list_event(
+                            task,
+                            "success",
+                            "匹配到清单域名：list-a.example.com",
+                            account="t1",
+                            zone_name="list-a.example.com",
+                        )
+                        list_event(
+                            task,
+                            "success",
+                            "扫描完成：匹配到 1 个清单域名（共 6 个 zone）",
+                            account="t1",
+                        )
+                    task["elapsed_ms"] = 800
+                return 200, list_snapshot(task)
+            if task["status"] == "deleting":
+                if task["run_seq"] == 2 and task["_release_delete"]:
+                    list_finish_first(task)
+                elif task["run_seq"] >= 3 and task["_release_retry"]:
+                    list_finish_retry(task)
+                return 200, list_snapshot(task)
+            return 200, list_snapshot(task)
+        if method == "POST" and action == "confirm":
+            if task["status"] != "awaiting_confirm":
+                return 409, {"detail": "任务当前状态不能确认删除"}
+            payload = json.loads(request.post_data or "{}")
+            targets = payload.get("targets") or []
+            list_state["confirm_payloads"].append(targets)
+            list_state["actions"].append(("confirm", task_id))
+            if not targets:
+                return 400, {"detail": "请选择要移除的域名"}
+            keys = set()
+            for target in targets:
+                account = str((target or {}).get("account") or "").strip()
+                zone_id = str((target or {}).get("zone_id") or "").strip()
+                if not account and not zone_id:
+                    continue
+                keys.add((account, zone_id))
+            if not keys:
+                return 400, {"detail": "请选择要移除的域名"}
+            available = {
+                (item["account"], item["zone_id"])
+                for item in task["items"]
+                if item["status"] == "available"
+            }
+            for account, zone_id in keys:
+                if (account, zone_id) not in available:
+                    return 400, {
+                        "detail": f"目标不在本次移除列表中: {account}/{zone_id}"
+                    }
+            for item in task["items"]:
+                if item["status"] != "available":
+                    continue
+                key = (item["account"], item["zone_id"])
+                if key in keys:
+                    item.update(status="queued", message="", started_at=zb_iso())
+                else:
+                    item.update(
+                        status="skipped",
+                        message="未选择，不删除",
+                        finished_at=zb_iso(),
+                    )
+            first = next(
+                (item for item in task["items"] if item["status"] == "queued"), None
+            )
+            if first is not None:
+                first.update(status="in_flight", started_at=zb_iso())
+            task["status"] = "deleting"
+            task["run_seq"] = 2
+            task["current_account"] = first["account"] if first else ""
+            task["finished_at"] = ""
+            task["_release_delete"] = False
+            list_event(
+                task,
+                "info",
+                f"已确认移除 {len(keys)} 个域名，开始删除前复核状态",
+            )
+            return 200, list_snapshot(task)
+        if method == "POST" and action == "cancel":
+            list_state["cancels"].append(task_id)
+            if task["status"] in {"done", "partial", "failed", "cancelled"}:
+                return 409, {"detail": "任务已结束，不能取消"}
+            now = zb_iso()
+            for item in task["items"]:
+                if item["status"] in {"available", "queued"}:
+                    item.update(
+                        status="cancelled",
+                        message="任务已取消，未执行",
+                        finished_at=now,
+                    )
+                elif item["status"] in {"in_flight", "retrying"}:
+                    item.update(
+                        status="cancelled",
+                        message="已取消：请求未完成",
+                        finished_at=now,
+                    )
+            for row in task["account_scans"]:
+                if row["status"] in {"pending", "scanning"}:
+                    row.update(status="cancelled", finished_at=now)
+            task["status"] = "cancelled"
+            task["finished_at"] = now
+            task["current_account"] = ""
+            list_event(task, "warning", "任务已取消：未执行任何删除")
+            return 200, list_snapshot(task)
+        if method == "POST" and action == "retry":
+            list_state["actions"].append(("retry", task_id))
+            if task["status"] not in {"done", "partial", "failed", "cancelled"}:
+                return 409, {"detail": "任务当前状态不能重试"}
+            targets = [
+                item
+                for item in task["items"]
+                if item["status"] == "error" and item["retryable"]
+            ]
+            if not targets:
+                return 409, {"detail": "没有可重试的失败项"}
+            for item in targets:
+                item.update(
+                    status="queued",
+                    message="",
+                    retryable=False,
+                    error_kind="",
+                    attempts=0,
+                    retry_delay=0.0,
+                    retry_until="",
+                    retry_kind="",
+                    started_at=zb_iso(),
+                    finished_at="",
+                    elapsed_ms=0,
+                )
+            targets[0]["status"] = "in_flight"
+            task["run_seq"] += 1
+            task["status"] = "deleting"
+            task["finished_at"] = ""
+            task["current_account"] = targets[0]["account"]
+            task["_release_retry"] = False
+            list_event(
+                task,
+                "info",
+                f"重试 {len(targets)} 个可重试失败项，开始删除前复核状态",
+            )
+            return 200, list_snapshot(task)
+        return 404, {"detail": f"not mocked: {method} {path}"}
+
+    def directory_account_names() -> list[str]:
+        return [str(item.get("name") or "unknown") for item in ACCOUNTS["items"]]
+
+    def directory_synced_at() -> str:
+        return "2026-11-15T17:00:00+08:00"
+
+    def directory_zone_rows(account: str) -> list[dict]:
+        if account == "t1":
+            zones = ZONES["items"]
+        else:
+            zones = directory_state["zone_map"].get(account, [])
+        return [
+            {
+                "account": account,
+                "name": str(zone.get("name", "")),
+                "status": str(zone.get("status", "")),
+                "id": str(zone.get("id", "")),
+                "name_servers": list(zone.get("name_servers") or []),
+                "cf_account_id": f"cf-{account}",
+                "cf_account_name": f"CF {account}",
+                "plan_name": "Free",
+                "zone_type": "full",
+                "paused": False,
+                "development_mode": "off",
+                "created_on": "2024-01-01T00:00:00Z",
+                "activated_on": "2024-01-02T00:00:00Z",
+                "modified_on": "2024-01-03T00:00:00Z",
+                "original_name_servers": ["orig.example.com"],
+            }
+            for zone in sorted(
+                zones,
+                key=lambda item: (
+                    str(item.get("name", "")).lower(),
+                    str(item.get("id", "")),
+                ),
+            )
+        ]
+
+    def directory_snapshot_body() -> dict:
+        accounts: list[dict] = []
+        items: list[dict] = []
+        for account in directory_account_names():
+            rows = directory_zone_rows(account)
+            override = directory_state["account_state"].get(account, {})
+            synced_at = override.get("synced_at", directory_synced_at())
+            last_attempt_at = override.get("last_attempt_at", synced_at)
+            last_error = override.get("last_error", "")
+            stale = override.get("stale", False)
+            needs_sync = override.get("needs_sync", False)
+            if not synced_at and account in directory_state["account_state"]:
+                rows = []
+            accounts.append(
+                {
+                    "account": account,
+                    "zone_count": len(rows),
+                    "active_count": sum(
+                        1 for row in rows if row["status"] == "active"
+                    ),
+                    "pending_count": sum(
+                        1 for row in rows if row["status"] == "pending"
+                    ),
+                    "moved_count": sum(
+                        1 for row in rows if row["status"] == "moved"
+                    ),
+                    "synced_at": synced_at,
+                    "last_attempt_at": last_attempt_at,
+                    "last_error": last_error,
+                    "stale": stale,
+                    "needs_sync": needs_sync,
+                    "syncing": account
+                    in (
+                        directory_state["sync"] or {}
+                    ).get("in_flight", []),
+                }
+            )
+            items.extend(rows)
+        return {
+            "revision": directory_state["revision"],
+            "generated_at": "2026-11-15T17:00:05+08:00",
+            "ttl_seconds": 300,
+            "syncing": bool(
+                directory_state["sync"]
+                and directory_state["sync"].get("status")
+                in {"pending", "running", "cancelling"}
+            ),
+            "accounts": accounts,
+            "total": len(items),
+            "items": items,
+        }
+
+    def directory_idle_snapshot() -> dict:
+        return {
+            "sync_id": "",
+            "status": "idle",
+            "stale_only": False,
+            "params": {
+                "account_workers": 4,
+                "interval": 0.5,
+                "max_retries": 5,
+            },
+            "accounts_total": 0,
+            "accounts_finished": 0,
+            "accounts_done": 0,
+            "accounts_failed": 0,
+            "accounts_cancelled": 0,
+            "zones_total": 0,
+            "retryable_failed": 0,
+            "in_flight": [],
+            "can_cancel": False,
+            "can_retry": False,
+            "accounts": [],
+            "events": [],
+            "error": "",
+            "started_at": "",
+            "finished_at": "",
+            "elapsed_ms": 0,
+            "revision": directory_state["revision"],
+        }
+
+    def directory_sync_snapshot() -> dict:
+        snapshot = directory_state["sync"]
+        if snapshot is None:
+            return directory_idle_snapshot()
+        snapshot["revision"] = directory_state["revision"]
+        return snapshot
+
+    def directory_csv_response(route, query: dict) -> None:
+        body = directory_snapshot_body()
+        keyword = str(query.get("filter", [""])[0]).strip().lower()
+        want_status = str(query.get("status", ["all"])[0]).strip().lower()
+        buf = io.StringIO()
+        writer = csv.DictWriter(
+            buf,
+            fieldnames=["account", "name", "status", "zone_id", "nameservers"],
+        )
+        writer.writeheader()
+        for item in body["items"]:
+            if keyword and keyword not in item["name"].lower():
+                continue
+            if want_status != "all" and item["status"] != want_status:
+                continue
+            writer.writerow(
+                {
+                    "account": item["account"],
+                    "name": item["name"],
+                    "status": item["status"],
+                    "zone_id": item["id"],
+                    "nameservers": ";".join(item["name_servers"]),
+                }
+            )
+        covered = sum(
+            1 for row in body["accounts"] if bool(row["synced_at"])
+        )
+        missing = sum(
+            1 for row in body["accounts"] if not row["synced_at"]
+        )
+        stale = sum(
+            1
+            for row in body["accounts"]
+            if row["synced_at"] and row["stale"]
+        )
+        if covered == 0:
+            route.fulfill(
+                status=409,
+                content_type="application/json",
+                body=json.dumps(
+                    {"detail": "暂无可导出的域名快照，请先同步账号"}
+                ),
+            )
+            return
+        route.fulfill(
+            status=200,
+            headers={
+                "content-disposition": "attachment; filename=zones_all_20261115-170000.csv",
+                "x-zone-directory-revision": str(body["revision"]),
+                "x-zone-directory-covered-count": str(covered),
+                "x-zone-directory-missing-count": str(missing),
+                "x-zone-directory-stale-count": str(stale),
+            },
+            content_type="text/csv; charset=utf-8",
+            body="\ufeff" + buf.getvalue(),
+        )
+
+    def detail_offline_item_row(
+        item: dict, *, synced_at: str, exported_at: str = DETAIL_EXPORTED_AT
+    ) -> dict:
+        return {
+            "account": item.get("account", ""),
+            "account_email": "",
+            "name": item.get("name", ""),
+            "status": item.get("status", ""),
+            "zone_id": item.get("id", ""),
+            "nameservers": ";".join(item.get("name_servers") or []),
+            "cf_account_id": item.get("cf_account_id", ""),
+            "cf_account_name": item.get("cf_account_name", ""),
+            "plan_name": item.get("plan_name", ""),
+            "zone_type": item.get("zone_type", ""),
+            "paused": "true" if item.get("paused") is True else "false",
+            "development_mode": item.get("development_mode", ""),
+            "created_on": item.get("created_on", ""),
+            "activated_on": item.get("activated_on", ""),
+            "modified_on": item.get("modified_on", ""),
+            "original_name_servers": ";".join(
+                item.get("original_name_servers") or []
+            ),
+            "email_routing_enabled": "",
+            "catch_all_enabled": "",
+            "catch_all_forward_to": "",
+            "email_routing_error": OFFLINE_EMAIL_NOTE,
+            "source": "offline_cache",
+            "synced_at": synced_at,
+            "exported_at": exported_at,
+            "error": "",
+        }
+
+    def render_detail_csv(rows: list[dict]) -> str:
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=DETAIL_CSV_FIELDNAMES)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({name: row.get(name, "") for name in DETAIL_CSV_FIELDNAMES})
+        return "\ufeff" + buf.getvalue()
+
+    def directory_offline_csv_response(route, query: dict) -> None:
+        directory_requests.append(("GET", "/api/v1/zones/directory/export-offline.csv", {"query": query}))
+        body = directory_snapshot_body()
+        account_filter = str(query.get("account", [""])[0]).strip()
+        keyword = str(query.get("filter", [""])[0]).strip().lower()
+        want_status = str(query.get("status", ["all"])[0]).strip().lower()
+        account_rows = [
+            row
+            for row in body["accounts"]
+            if not account_filter or row["account"] == account_filter
+        ]
+        covered = sum(1 for row in account_rows if bool(row["synced_at"]))
+        missing = sum(1 for row in account_rows if not row["synced_at"])
+        stale = sum(
+            1 for row in account_rows if row["synced_at"] and row["stale"]
+        )
+        if covered == 0:
+            route.fulfill(
+                status=409,
+                content_type="application/json",
+                body=json.dumps(
+                    {"detail": "暂无可离线导出的域名快照，请先同步账号"}
+                ),
+            )
+            return
+        synced = {
+            row["account"]: str(row["synced_at"] or "")
+            for row in body["accounts"]
+        }
+        rows: list[dict] = []
+        for item in body["items"]:
+            if account_filter and item["account"] != account_filter:
+                continue
+            if keyword and keyword not in item["name"].lower():
+                continue
+            if want_status != "all" and item["status"] != want_status:
+                continue
+            rows.append(
+                detail_offline_item_row(
+                    item,
+                    synced_at=synced.get(item["account"], ""),
+                )
+            )
+        filename = (
+            f"zones_detail_offline_{account_filter or 'all'}_20261115-170000.csv"
+        )
+        route.fulfill(
+            status=200,
+            headers={
+                "content-disposition": f"attachment; filename={filename}",
+                "x-zone-directory-revision": str(body["revision"]),
+                "x-zone-directory-covered-count": str(covered),
+                "x-zone-directory-missing-count": str(missing),
+                "x-zone-directory-stale-count": str(stale),
+                "x-zone-export-rows": str(len(rows)),
+                "x-zone-export-errors": "0",
+            },
+            content_type="text/csv; charset=utf-8",
+            body=render_detail_csv(rows),
+        )
+
+    def directory_offline_selected_response(route, payload: dict) -> None:
+        body = directory_snapshot_body()
+        synced = {
+            row["account"]: str(row["synced_at"] or "")
+            for row in body["accounts"]
+        }
+        index = {
+            (str(item["account"]), str(item["id"])): item
+            for item in body["items"]
+        }
+        rows: list[dict] = []
+        errors = 0
+        for target in payload.get("items") or []:
+            account = str(target.get("account") or "")
+            zone_id = str(target.get("zone_id") or "")
+            item = index.get((account, zone_id))
+            if item is not None:
+                rows.append(
+                    detail_offline_item_row(
+                        item, synced_at=synced.get(account, "")
+                    )
+                )
+                continue
+            errors += 1
+            row = {name: "" for name in DETAIL_CSV_FIELDNAMES}
+            row.update(
+                {
+                    "account": account,
+                    "zone_id": zone_id,
+                    "email_routing_error": OFFLINE_EMAIL_NOTE,
+                    "source": "offline_cache",
+                    "synced_at": synced.get(account, ""),
+                    "exported_at": DETAIL_EXPORTED_AT,
+                    "error": "目录缓存中不存在该域名，请先同步或刷新",
+                }
+            )
+            rows.append(row)
+        route.fulfill(
+            status=200,
+            headers={
+                "content-disposition": "attachment; filename=zones_detail_offline_selected_20261115-170000.csv",
+                "x-zone-directory-revision": str(body["revision"]),
+                "x-zone-export-rows": str(len(rows)),
+                "x-zone-export-errors": str(errors),
+            },
+            content_type="text/csv; charset=utf-8",
+            body=render_detail_csv(rows),
+        )
+
+    # ---- 网站拨测 mock：内存状态覆盖 CRUD、轮次、取消、失效与定时设置 ----
+    site_probe_verdicts = (
+        "ok",
+        "suspected_suspended",
+        "dns_error",
+        "web_unreachable",
+        "probe_error",
+    )
+    site_probe_state = {
+        "seq": 0,
+        "items": [],
+        "settings": {
+            "schedule_enabled": False,
+            "schedule_interval_minutes": 60,
+            "egress_mode": "direct",
+            "doh_provider": "cloudflare",
+            "probe_mode": "head",
+            "updated_at": "2026-12-24T00:00:00.000+00:00",
+        },
+        "proxies": [],
+        "proxy_seq": 0,
+        "runs": {},
+        "active_run_id": None,
+        "latest_run": None,
+        "run_seq": 0,
+        "run_scenario": "normal",
+        "run_polls": 0,
+        "stale_runs": set(),
+        "histories": {},
+        "requests": [],
+    }
+
+    def site_probe_sanitize_proxy(raw: str) -> str:
+        text = str(raw or "").strip()
+        try:
+            parsed = urlparse(text)
+            host = parsed.hostname or ""
+            if not host:
+                return "***"
+            if ":" in host and not host.startswith("["):
+                host = f"[{host}]"
+            port = f":{parsed.port}" if parsed.port else ""
+            return f"{parsed.scheme or 'http'}://{host}{port}"
+        except ValueError:
+            return "***"
+
+    def site_probe_now(offset: float = 0.0) -> str:
+        return (
+            datetime.now(timezone.utc) + timedelta(seconds=offset)
+        ).isoformat(timespec="milliseconds")
+
+    def site_probe_proxy_view() -> dict:
+        entries = site_probe_state["proxies"]
+        enabled_count = sum(
+            1 for item in entries if item.get("enabled", True)
+        )
+        return {
+            "active": enabled_count > 0,
+            "enabled_count": enabled_count,
+            "total": len(entries),
+        }
+
+    def site_probe_proxy_config() -> dict:
+        entries = site_probe_state["proxies"]
+        enabled_count = sum(
+            1 for item in entries if item.get("enabled", True)
+        )
+        return {
+            "entries": [
+                {
+                    "id": item["id"],
+                    "url": site_probe_sanitize_proxy(item["url"]),
+                    "enabled": bool(item.get("enabled", True)),
+                }
+                for item in entries
+            ],
+            "enabled_count": enabled_count,
+            "total": len(entries),
+            "active": enabled_count > 0,
+        }
+
+    def site_probe_settings_view() -> dict:
+        settings = site_probe_state["settings"]
+        return {
+            **settings,
+            "next_run_at": (
+                "2026-12-24T01:00:00.000+00:00"
+                if settings["schedule_enabled"]
+                else ""
+            ),
+            "proxy": site_probe_proxy_view(),
+        }
+
+    def site_probe_empty_counts() -> dict:
+        return {key: 0 for key in site_probe_verdicts}
+
+    def site_probe_counts(items: list[dict]) -> dict:
+        counts = site_probe_empty_counts()
+        for item in items:
+            if item["status"] == "done" and item.get("result"):
+                verdict = item["result"]["verdict"]
+                if verdict in counts:
+                    counts[verdict] += 1
+        return counts
+
+    def site_probe_overview() -> dict:
+        items = site_probe_state["items"]
+        counts = {
+            "total": len(items),
+            "enabled": sum(1 for item in items if item["enabled"]),
+            "disabled": sum(1 for item in items if not item["enabled"]),
+            "untested": sum(
+                1 for item in items if item["latest_result"] is None
+            ),
+            "verdicts": site_probe_empty_counts(),
+        }
+        for item in items:
+            latest = item.get("latest_result")
+            if latest and latest["verdict"] in counts["verdicts"]:
+                counts["verdicts"][latest["verdict"]] += 1
+        active_snapshot = None
+        active_id = site_probe_state["active_run_id"]
+        if active_id and active_id in site_probe_state["runs"]:
+            active_snapshot = site_probe_state["runs"][active_id]["snapshot"]
+        return {
+            "items": items,
+            "counts": counts,
+            "active_run": active_snapshot,
+            "latest_run": site_probe_state["latest_run"],
+            "settings": site_probe_settings_view(),
+        }
+
+    def site_probe_summary(snapshot: dict) -> dict:
+        return {
+            "run_id": snapshot["run_id"],
+            "trigger": snapshot["trigger"],
+            "status": snapshot["status"],
+            "scope": snapshot["scope"],
+            "egress_mode": snapshot["egress_mode"],
+            "doh_provider": snapshot["doh_provider"],
+            "probe_mode": snapshot["probe_mode"],
+            "total": snapshot["total"],
+            "counts": dict(snapshot["counts"]),
+            "started_at": snapshot["started_at"],
+            "finished_at": snapshot["finished_at"],
+            "elapsed_ms": snapshot["elapsed_ms"],
+            "error": snapshot["error"],
+        }
+
+    def site_probe_normalize(raw: str) -> tuple[str, str]:
+        text = str(raw or "").strip().strip("\"'")
+        if "://" in text:
+            scheme, rest = text.split("://", 1)
+            if scheme.lower() not in {"http", "https"}:
+                return "", "仅支持 http 或 https 链接"
+            text = rest
+        text = text.split("/", 1)[0].strip().lower().rstrip(".")
+        if not text or any(ch.isspace() for ch in text) or "." not in text:
+            return "", "主机名格式错误"
+        if text.startswith("-") or text.endswith("-") or ".." in text:
+            return "", "主机名格式错误"
+        return text, ""
+
+    def site_probe_add_host(raw: str, note: str = "") -> tuple[dict | None, str]:
+        host, reason = site_probe_normalize(raw)
+        if not host:
+            return None, reason
+        if any(
+            item["host"] == host for item in site_probe_state["items"]
+        ):
+            return None, f"站点已存在: {host}"
+        site_probe_state["seq"] += 1
+        now = site_probe_now()
+        item = {
+            "id": site_probe_state["seq"],
+            "host": host,
+            "note": note.strip(),
+            "enabled": True,
+            "created_at": now,
+            "updated_at": now,
+            "latest_result": None,
+            "consecutive_failures": 0,
+            "first_failure_at": "",
+        }
+        site_probe_state["items"].append(item)
+        return item, ""
+
+    def site_probe_parse_bulk(content: str) -> tuple[list[str], list[dict]]:
+        hosts: list[str] = []
+        invalid: list[dict] = []
+        index = 0
+        header_checked = False
+        for line in content.splitlines():
+            if not line.strip():
+                continue
+            cells = [part.strip() for part in line.split(",")]
+            if not header_checked:
+                header_checked = True
+                if cells and cells[0].lower() in {
+                    "host",
+                    "domain",
+                    "site",
+                    "url",
+                    "域名",
+                }:
+                    continue
+            index += 1
+            raw = cells[0]
+            host, reason = site_probe_normalize(raw)
+            if not host:
+                invalid.append(
+                    {"index": index, "raw": raw[:120], "reason": reason}
+                )
+            else:
+                hosts.append(host)
+        return hosts, invalid
+
+    def site_probe_find(site_id: int) -> dict | None:
+        return next(
+            (item for item in site_probe_state["items"] if item["id"] == site_id),
+            None,
+        )
+
+    def site_probe_result(
+        site: dict,
+        *,
+        run: dict,
+        verdict: str,
+        checked_at: str,
+    ) -> dict:
+        host = site["host"]
+        probe_mode = str(run.get("probe_mode") or "standard")
+        http_method = "GET" if probe_mode == "standard" else "HEAD"
+        minimal = probe_mode == "minimal"
+        reason_map = {
+            "ok": (
+                [
+                    {
+                        "code": "home_skipped",
+                        "message": "极简模式跳过首页探测",
+                    }
+                ]
+                if minimal
+                else []
+            ),
+            "suspected_suspended": [
+                {
+                    "code": "parking_signature",
+                    "message": "DNS 正常，但检测到停放或投诉特征：首页 正文命中 domain is parked",
+                }
+            ],
+            "dns_error": [
+                {"code": "dns_servfail", "message": "DNS 返回 SERVFAIL"}
+            ],
+            "web_unreachable": [
+                {
+                    "code": "web_unreachable",
+                    "message": "robots.txt 在 HTTPS 与 HTTP 尝试后均无 HTTP 响应（连接失败）",
+                }
+            ],
+            "probe_error": [
+                {
+                    "code": "doh_unavailable",
+                    "message": "DoH 主备解析器均不可达：请求超时",
+                }
+            ],
+        }
+        dns_ok = verdict in {"ok", "suspected_suspended", "web_unreachable"}
+        dns = {
+            "status": (
+                "ok"
+                if dns_ok
+                else ("servfail" if verdict == "dns_error" else "unavailable")
+            ),
+            "rcode": (
+                "NOERROR"
+                if dns_ok
+                else ("SERVFAIL" if verdict == "dns_error" else "")
+            ),
+            "a": ["203.0.113.10"] if dns_ok else [],
+            "aaaa": ["2001:db8::10"] if dns_ok else [],
+            "cname": [],
+            "provider": run["doh_provider"],
+            "fallback_used": False,
+            "elapsed_ms": 42,
+            "error": "" if dns_ok else "请求超时",
+        }
+        robots_signatures = (
+            [
+                {
+                    "code": "parking_keyword",
+                    "label": "domain is parked",
+                    "source": "body",
+                }
+            ]
+            if verdict == "suspected_suspended"
+            else []
+        )
+        robots = {
+            "skipped": not dns_ok,
+            "reachable": dns_ok and verdict != "web_unreachable",
+            "protocol": "https" if dns_ok and verdict != "web_unreachable" else "",
+            "method": "" if not dns_ok else http_method,
+            "status_code": (
+                200 if dns_ok and verdict != "web_unreachable" else None
+            ),
+            "final_url": (
+                f"https://{host}/robots.txt"
+                if dns_ok and verdict != "web_unreachable"
+                else ""
+            ),
+            "elapsed_ms": 18 if dns_ok else 0,
+            "error_kind": (
+                "connection" if verdict == "web_unreachable" else ""
+            ),
+            "error": "连接失败" if verdict == "web_unreachable" else "",
+            "signatures": robots_signatures,
+        }
+        home_skipped = not dns_ok or verdict == "web_unreachable" or minimal
+        home = {
+            "skipped": home_skipped,
+            "reachable": not home_skipped,
+            "protocol": "https" if not home_skipped else "",
+            "method": "" if home_skipped else http_method,
+            "status_code": 200 if not home_skipped else None,
+            "final_url": f"https://{host}/" if not home_skipped else "",
+            "elapsed_ms": 120 if not home_skipped else 0,
+            "error_kind": "",
+            "error": "",
+            "signatures": (
+                [
+                    {
+                        "code": "parking_keyword",
+                        "label": "domain is parked",
+                        "source": "body",
+                    }
+                ]
+                if verdict == "suspected_suspended"
+                else []
+            ),
+        }
+        signatures = []
+        for hit in [*robots["signatures"], *home["signatures"]]:
+            if hit not in signatures:
+                signatures.append(hit)
+        return {
+            "site_id": site["id"],
+            "host": host,
+            "run_id": run["run_id"],
+            "trigger": run["trigger"],
+            "egress_mode": run["egress_mode"],
+            "probe_mode": probe_mode,
+            "checked_at": checked_at,
+            "verdict": verdict,
+            "reasons": reason_map[verdict],
+            "dns": dns,
+            "robots": robots,
+            "home": home,
+            "signatures": signatures,
+        }
+
+    def site_probe_verdict_for_host(host: str) -> str:
+        if "probe" in host:
+            return "probe_error"
+        if "dns" in host or "servfail" in host:
+            return "dns_error"
+        if "down" in host or "offline" in host:
+            return "web_unreachable"
+        if "shop" in host or "parked" in host:
+            return "suspected_suspended"
+        return "ok"
+
+    def site_probe_finalize_run(run: dict) -> None:
+        if run.get("finalized"):
+            return
+        run["finalized"] = True
+        snapshot = run["snapshot"]
+        now = site_probe_now()
+        for item in snapshot["items"]:
+            if item["status"] != "done" or not item.get("result"):
+                continue
+            result = item["result"]
+            site = site_probe_find(item["site_id"])
+            if site is not None:
+                previous = site.get("latest_result")
+                if result["verdict"] == "ok":
+                    site["consecutive_failures"] = 0
+                    site["first_failure_at"] = ""
+                elif previous and previous["verdict"] != "ok":
+                    site["consecutive_failures"] = (
+                        int(site["consecutive_failures"]) + 1
+                    )
+                else:
+                    site["consecutive_failures"] = 1
+                    site["first_failure_at"] = result["checked_at"]
+                site["latest_result"] = result
+                site["updated_at"] = result["checked_at"]
+                history = site_probe_state["histories"].setdefault(
+                    site["id"], []
+                )
+                history.insert(0, result)
+                del history[50:]
+        site_probe_state["latest_run"] = site_probe_summary(snapshot)
+        if site_probe_state["active_run_id"] == snapshot["run_id"]:
+            site_probe_state["active_run_id"] = None
+        run["finished_at_marker"] = now
+
+    def site_probe_progress(run_id: str) -> tuple[int, dict]:
+        if run_id in site_probe_state["stale_runs"]:
+            return 404, {"detail": f"拨测轮次不存在: {run_id}"}
+        run = site_probe_state["runs"].get(run_id)
+        if run is None:
+            return 404, {"detail": f"拨测轮次不存在: {run_id}"}
+        snapshot = run["snapshot"]
+        if snapshot["status"] in {"done", "cancelled", "failed"}:
+            return 200, snapshot
+        if snapshot["status"] == "cancelling":
+            snapshot["status"] = "cancelled"
+            snapshot["can_cancel"] = False
+            snapshot["finished_at"] = site_probe_now()
+            snapshot["elapsed_ms"] = 1200
+            for item in snapshot["items"]:
+                if item["status"] in {"pending", "running"}:
+                    item["status"] = "cancelled"
+                    item["verdict"] = ""
+                    item["result"] = None
+            snapshot["counts"] = site_probe_counts(snapshot["items"])
+            snapshot["processed"] = sum(
+                1 for item in snapshot["items"] if item["status"] == "done"
+            )
+            snapshot["current_hosts"] = []
+            site_probe_finalize_run(run)
+            return 200, snapshot
+        scenario = run["scenario"]
+        run["polls"] = int(run.get("polls", 0)) + 1
+        if scenario == "hold":
+            first = snapshot["items"][0] if snapshot["items"] else None
+            if first is not None and first["status"] == "pending":
+                checked = site_probe_now()
+                result = site_probe_result(
+                    site_probe_find(first["site_id"]) or {"id": first["site_id"], "host": first["host"]},
+                    run=run,
+                    verdict="ok",
+                    checked_at=checked,
+                )
+                first.update(status="done", verdict="ok", result=result)
+            for item in snapshot["items"][1:]:
+                if item["status"] == "pending":
+                    item["status"] = "running"
+            snapshot["status"] = "running"
+            snapshot["counts"] = site_probe_counts(snapshot["items"])
+            snapshot["processed"] = sum(
+                1 for item in snapshot["items"] if item["status"] == "done"
+            )
+            snapshot["current_hosts"] = [
+                item["host"]
+                for item in snapshot["items"]
+                if item["status"] == "running"
+            ]
+            snapshot["elapsed_ms"] = 900
+            return 200, snapshot
+        # normal：首次轮询直接收敛，便于稳定断言终态结果与页面刷新后的历史。
+        checked = site_probe_now()
+        for item in snapshot["items"]:
+            site = site_probe_find(item["site_id"]) or {
+                "id": item["site_id"],
+                "host": item["host"],
+            }
+            verdict = site_probe_verdict_for_host(item["host"])
+            result = site_probe_result(
+                site, run=run, verdict=verdict, checked_at=checked
+            )
+            item.update(status="done", verdict=verdict, result=result)
+        snapshot["status"] = "done"
+        snapshot["can_cancel"] = False
+        snapshot["finished_at"] = checked
+        snapshot["elapsed_ms"] = 2100
+        snapshot["counts"] = site_probe_counts(snapshot["items"])
+        snapshot["processed"] = snapshot["total"]
+        snapshot["current_hosts"] = []
+        site_probe_finalize_run(run)
+        return 200, snapshot
+
+    def site_probe_api(
+        method: str, path: str, request, query: dict
+    ) -> tuple[int, dict]:
+        prefix = "/api/v1/site-probes"
+        rest = path[len(prefix) :].strip("/")
+        parts = [part for part in rest.split("/") if part]
+        payload: dict = {}
+        if request.post_data:
+            try:
+                payload = json.loads(request.post_data)
+            except Exception:
+                payload = {}
+        site_probe_state["requests"].append((method, path, payload))
+        if parts == ["sites"] and method == "GET":
+            return 200, site_probe_overview()
+        if parts == ["sites"] and method == "POST":
+            item, reason = site_probe_add_host(
+                str(payload.get("host") or ""),
+                str(payload.get("note") or ""),
+            )
+            if item is None:
+                return (409 if reason.startswith("站点已存在") else 400), {
+                    "detail": reason
+                }
+            return 200, item
+        if parts == ["sites", "bulk"] and method == "POST":
+            hosts, invalid = site_probe_parse_bulk(
+                str(payload.get("content") or "")
+            )
+            added = 0
+            existing = 0
+            for host in hosts:
+                if any(item["host"] == host for item in site_probe_state["items"]):
+                    existing += 1
+                    continue
+                item, reason = site_probe_add_host(host, "")
+                if item is None:
+                    existing += 1
+                else:
+                    added += 1
+            return 200, {
+                "added": added,
+                "existing": existing,
+                "invalid": len(invalid),
+                "invalid_items": invalid,
+            }
+        if parts == ["sites", "bulk-status"] and method == "POST":
+            ids = [int(value) for value in payload.get("site_ids") or []]
+            enabled = bool(payload.get("enabled"))
+            updated = 0
+            for item in site_probe_state["items"]:
+                if item["id"] in ids:
+                    item["enabled"] = enabled
+                    item["updated_at"] = site_probe_now()
+                    updated += 1
+            return 200, {"updated": updated, "enabled": enabled}
+        if parts == ["sites", "bulk-delete"] and method == "POST":
+            ids = {int(value) for value in payload.get("site_ids") or []}
+            before = len(site_probe_state["items"])
+            removed_ids = [
+                item["id"]
+                for item in site_probe_state["items"]
+                if item["id"] in ids
+            ]
+            site_probe_state["items"] = [
+                item
+                for item in site_probe_state["items"]
+                if item["id"] not in ids
+            ]
+            for site_id in removed_ids:
+                site_probe_state["histories"].pop(site_id, None)
+            return 200, {"deleted": before - len(site_probe_state["items"])}
+        if parts == ["proxy"] and method == "GET":
+            return 200, site_probe_proxy_config()
+        if parts == ["proxy", "discover"] and method == "GET":
+            provider = str((query.get("doh_provider") or ["cloudflare"])[0])
+            if provider not in {"cloudflare", "google"}:
+                return 400, {"detail": f"不支持的 DoH 解析器: {provider}"}
+            return 200, {
+                "candidates": [
+                    {
+                        "url": "http://127.0.0.1:7897",
+                        "source": "mihomo_api",
+                        "label": "Clash Verge 运行时 API · mixed-port",
+                        "elapsed_ms": 18,
+                    },
+                    {
+                        "url": "http://127.0.0.1:10808",
+                        "source": "process",
+                        "label": "xray.exe · 本机监听端口",
+                        "elapsed_ms": 24,
+                    },
+                ],
+                "discovered": 4,
+                "skipped": 2,
+                "elapsed_ms": 42,
+            }
+        if parts == ["proxy"] and method == "PUT":
+            entries = payload.get("entries") or []
+            if len(entries) > 50:
+                return 400, {"detail": "代理数量最多 50 个"}
+            existing = {
+                item["id"]: item for item in site_probe_state["proxies"]
+            }
+            resolved: list[dict] = []
+            by_url: dict[str, dict] = {}
+            seen_ids: set[str] = set()
+            for item in entries:
+                item_id = str(item.get("id") or "").strip()
+                url_text = str(item.get("url") or "").strip()
+                enabled = bool(item.get("enabled", True))
+                if item_id:
+                    if item_id not in existing or item_id in seen_ids:
+                        return 400, {
+                            "detail": "代理条目不存在或重复，请刷新后重试"
+                        }
+                    seen_ids.add(item_id)
+                    current = existing[item_id]
+                    url = str(current["url"])
+                    if url_text:
+                        if not url_text.lower().startswith(("http://", "https://")):
+                            return 400, {
+                                "detail": "代理地址格式错误，需为 http(s)://[user:pass@]host:port"
+                            }
+                        url = url_text
+                    row = {
+                        "id": item_id,
+                        "url": url,
+                        "enabled": enabled,
+                    }
+                else:
+                    if not url_text:
+                        return 400, {"detail": "新增拨测代理必须提供地址"}
+                    if not url_text.lower().startswith(("http://", "https://")):
+                        return 400, {
+                            "detail": "代理地址格式错误，需为 http(s)://[user:pass@]host:port"
+                        }
+                    site_probe_state["proxy_seq"] += 1
+                    row = {
+                        "id": f"spp-{site_probe_state['proxy_seq']}",
+                        "url": url_text,
+                        "enabled": enabled,
+                    }
+                if row["url"] in by_url:
+                    if row["enabled"]:
+                        by_url[row["url"]]["enabled"] = True
+                    continue
+                by_url[row["url"]] = row
+                resolved.append(row)
+            if len(resolved) > 50:
+                return 400, {"detail": "代理数量最多 50 个"}
+            if site_probe_state["settings"]["egress_mode"] == "proxy" and not any(
+                row["enabled"] for row in resolved
+            ):
+                return 400, {
+                    "detail": "当前出口模式为走拨测代理，至少保留一个启用的拨测代理，或先切换为直连"
+                }
+            site_probe_state["proxies"] = resolved
+            return 200, site_probe_proxy_config()
+        if parts == ["proxy", "test"] and method == "POST":
+            entries = payload.get("entries") or []
+            if not entries or len(entries) > 50:
+                return 400, {"detail": "请提供 1 到 50 个要测试的代理"}
+            existing = {
+                item["id"]: item for item in site_probe_state["proxies"]
+            }
+            results: list[dict] = []
+            for index, item in enumerate(entries):
+                item_id = str(item.get("id") or "").strip()
+                url_text = str(item.get("url") or "").strip()
+                error = ""
+                if item_id:
+                    current = existing.get(item_id)
+                    if current is None:
+                        error = "代理条目不存在"
+                    else:
+                        url_text = url_text or str(current["url"])
+                if not error:
+                    if not url_text:
+                        error = "缺少代理地址"
+                    elif not url_text.lower().startswith(("http://", "https://")):
+                        error = "代理地址格式错误，需为 http(s)://[user:pass@]host:port"
+                    elif "9999" in url_text:
+                        error = "代理连接失败"
+                results.append(
+                    {
+                        "index": index,
+                        "id": item_id,
+                        "ok": not error,
+                        "elapsed_ms": 18 if not error else 30,
+                        "error": error,
+                    }
+                )
+            return 200, {"results": results}
+        if parts == ["settings"] and method == "GET":
+            return 200, site_probe_settings_view()
+        if parts == ["settings"] and method == "PUT":
+            interval = int(payload.get("schedule_interval_minutes", 0))
+            if interval < 5 or interval > 1440:
+                return 400, {"detail": "定时间隔需在 5 到 1440 分钟之间"}
+            egress_mode = str(payload.get("egress_mode") or "direct")
+            if egress_mode == "proxy" and not site_probe_proxy_view()["active"]:
+                return 400, {
+                    "detail": "走拨测代理需要至少一个启用的拨测代理，请先在拨测设置中添加并启用代理"
+                }
+            probe_mode = str(payload.get("probe_mode") or "head")
+            if probe_mode not in {"standard", "head", "minimal"}:
+                return 422, {"detail": "probe_mode 无效"}
+            site_probe_state["settings"].update(
+                {
+                    "schedule_enabled": bool(payload.get("schedule_enabled")),
+                    "schedule_interval_minutes": interval,
+                    "egress_mode": egress_mode,
+                    "doh_provider": str(
+                        payload.get("doh_provider") or "cloudflare"
+                    ),
+                    "probe_mode": probe_mode,
+                    "updated_at": site_probe_now(),
+                }
+            )
+            return 200, site_probe_settings_view()
+        if parts == ["runs"] and method == "POST":
+            active_id = site_probe_state["active_run_id"]
+            if active_id and active_id in site_probe_state["runs"]:
+                active_status = site_probe_state["runs"][active_id]["snapshot"][
+                    "status"
+                ]
+                if active_status in {"running", "cancelling"}:
+                    return 409, {"detail": "已有拨测轮次正在运行，请等待完成或先取消"}
+            scope = str(payload.get("scope") or "all")
+            requested = [int(value) for value in payload.get("site_ids") or []]
+            if scope == "selected":
+                targets = [
+                    item
+                    for item in site_probe_state["items"]
+                    if item["id"] in requested and item["enabled"]
+                ]
+            else:
+                targets = [
+                    item for item in site_probe_state["items"] if item["enabled"]
+                ]
+            if not targets:
+                return 400, {"detail": "没有启用的拨测站点"}
+            settings = site_probe_state["settings"]
+            if settings["egress_mode"] == "proxy" and not site_probe_proxy_view()["active"]:
+                return 400, {
+                    "detail": "走拨测代理需要至少一个启用的拨测代理，请先在拨测设置中添加并启用代理"
+                }
+            site_probe_state["run_seq"] += 1
+            run_id = f"sp-{site_probe_state['run_seq']:04d}"
+            now = site_probe_now()
+            snapshot = {
+                "run_id": run_id,
+                "trigger": "manual",
+                "status": "running",
+                "scope": scope,
+                "egress_mode": settings["egress_mode"],
+                "doh_provider": settings["doh_provider"],
+                "probe_mode": settings["probe_mode"],
+                "total": len(targets),
+                "processed": 0,
+                "counts": site_probe_empty_counts(),
+                "current_hosts": [],
+                "items": [
+                    {
+                        "site_id": item["id"],
+                        "host": item["host"],
+                        "status": "pending",
+                        "verdict": "",
+                        "result": None,
+                    }
+                    for item in targets
+                ],
+                "started_at": now,
+                "finished_at": "",
+                "elapsed_ms": 0,
+                "error": "",
+                "can_cancel": True,
+            }
+            scenario = site_probe_state["run_scenario"]
+            site_probe_state["run_scenario"] = "normal"
+            site_probe_state["runs"][run_id] = {
+                "snapshot": snapshot,
+                "polls": 0,
+                "scenario": scenario,
+                "finalized": False,
+                "run_id": run_id,
+                "trigger": "manual",
+                "egress_mode": settings["egress_mode"],
+                "doh_provider": settings["doh_provider"],
+                "probe_mode": settings["probe_mode"],
+            }
+            site_probe_state["active_run_id"] = run_id
+            return 200, snapshot
+        if parts and parts[0] == "runs" and len(parts) >= 2:
+            run_id = parts[1]
+            if len(parts) == 2 and method == "GET":
+                return site_probe_progress(run_id)
+            if len(parts) == 3 and parts[2] == "cancel" and method == "POST":
+                if run_id in site_probe_state["stale_runs"]:
+                    return 404, {"detail": f"拨测轮次不存在: {run_id}"}
+                run = site_probe_state["runs"].get(run_id)
+                if run is None:
+                    return 404, {"detail": f"拨测轮次不存在: {run_id}"}
+                snapshot = run["snapshot"]
+                if snapshot["status"] in {"done", "cancelled", "failed"}:
+                    return 409, {"detail": "拨测轮次已结束，不能取消"}
+                if snapshot["status"] != "cancelling":
+                    snapshot["status"] = "cancelling"
+                    snapshot["can_cancel"] = False
+                return 200, snapshot
+        if len(parts) == 3 and parts[0] == "sites" and parts[2] == "history" and method == "GET":
+            try:
+                site_id = int(parts[1])
+            except ValueError:
+                return 404, {"detail": "站点不存在"}
+            site = site_probe_find(site_id)
+            if site is None:
+                return 404, {"detail": f"站点不存在: {site_id}"}
+            return 200, {
+                "site_id": site_id,
+                "host": site["host"],
+                "limit": 50,
+                "items": list(site_probe_state["histories"].get(site_id, [])),
+            }
+        if len(parts) == 2 and parts[0] == "sites":
+            try:
+                site_id = int(parts[1])
+            except ValueError:
+                return 404, {"detail": "站点不存在"}
+            site = site_probe_find(site_id)
+            if site is None:
+                return 404, {"detail": f"站点不存在: {site_id}"}
+            if method == "PATCH":
+                if "note" in payload and payload["note"] is not None:
+                    site["note"] = str(payload["note"]).strip()
+                if "enabled" in payload and payload["enabled"] is not None:
+                    site["enabled"] = bool(payload["enabled"])
+                site["updated_at"] = site_probe_now()
+                return 200, site
+            if method == "DELETE":
+                site_probe_state["items"] = [
+                    item
+                    for item in site_probe_state["items"]
+                    if item["id"] != site_id
+                ]
+                site_probe_state["histories"].pop(site_id, None)
+                return 200, {"deleted": True}
+        return 404, {"detail": f"not mocked: {method} {path}"}
+
+    def api(route) -> None:
+        request = route.request
+        parsed = urlparse(request.url)
+        path = parsed.path
+        method = request.method
+        query = parse_qs(parsed.query)
+        data_requests.append((method, path))
+        if path in hold_paths:
+            held_routes.setdefault(path, []).append(route)
+            return
+        if path.endswith("/api/v1/proxy") and method == "GET":
+            body = proxy_state
+        elif path.endswith("/api/v1/proxy") and method == "PUT":
+            payload = json.loads(request.post_data or "{}")
+            enabled = bool(payload.get("enabled"))
+            mode = str(payload.get("mode") or "round-robin")
+            existing = {item["id"]: item for item in proxy_state["proxies"]}
+            proxies: list[dict] = []
+            for item in payload.get("proxies") or []:
+                item_id = str(item.get("id") or "").strip()
+                item_enabled = bool(item.get("enabled", True))
+                raw_url = item.get("url")
+                if item_id:
+                    current = existing.get(item_id)
+                    if current is None:
+                        errors.append(f"unknown proxy id: {item_id}")
+                        route.fulfill(
+                            status=400,
+                            content_type="application/json",
+                            body=json.dumps(
+                                {"detail": f"代理条目不存在: {item_id}"}
+                            ),
+                        )
+                        return
+                    url = (
+                        str(raw_url).strip()
+                        if raw_url and str(raw_url).strip()
+                        else str(current["url"])
+                    )
+                else:
+                    proxy_seq["n"] += 1
+                    item_id = f"p{proxy_seq['n']}"
+                    url = str(raw_url or "").strip()
+                proxies.append(
+                    {"id": item_id, "url": url, "enabled": item_enabled}
+                )
+            total = len(proxies)
+            enabled_count = sum(1 for item in proxies if item["enabled"])
+            count = enabled_count if enabled else 0
+            proxy_state.update(
+                {
+                    "enabled": enabled,
+                    "mode": mode,
+                    "proxies": proxies,
+                    "count": count,
+                    "total": total,
+                    "enabled_count": enabled_count,
+                    "active": count > 0,
+                    "persisted": False,
+                }
+            )
+            meta_state["proxy"] = {
+                "mode": proxy_state["mode"],
+                "count": proxy_state["count"],
+                "total": proxy_state["total"],
+                "enabled": proxy_state["enabled"],
+                "enabled_count": proxy_state["enabled_count"],
+            }
+            body = proxy_state
+        elif path.endswith("/api/v1/meta"):
+            body = meta_state
+        elif path.endswith("/api/v1/accounts"):
+            body = ACCOUNTS
+        elif path.startswith("/api/v1/site-probes/"):
+            status_code, body = site_probe_api(method, path, request, query)
+            if status_code != 200:
+                route.fulfill(
+                    status=status_code,
+                    content_type="application/json",
+                    body=json.dumps(body),
+                )
+                return
+        elif path.endswith("/api/v1/settings/zone-directory"):
+            payload = (
+                json.loads(request.post_data or "{}")
+                if method == "PUT"
+                else {}
+            )
+            zone_directory_settings["requests"].append((method, payload))
+            if method == "GET":
+                if zone_directory_settings["get_failures"] > 0:
+                    zone_directory_settings["get_failures"] -= 1
+                    route.fulfill(
+                        status=502,
+                        content_type="application/json",
+                        body=json.dumps({"detail": "模拟设置读取失败"}),
+                    )
+                    return
+                body = {
+                    "auto_sync_enabled": zone_directory_settings[
+                        "auto_sync_enabled"
+                    ],
+                    "auto_sync_interval_minutes": zone_directory_settings[
+                        "auto_sync_interval_minutes"
+                    ],
+                    "updated_at": zone_directory_settings["updated_at"],
+                }
+            elif method == "PUT":
+                if zone_directory_settings["put_failures"] > 0:
+                    zone_directory_settings["put_failures"] -= 1
+                    route.fulfill(
+                        status=502,
+                        content_type="application/json",
+                        body=json.dumps({"detail": "模拟设置保存失败"}),
+                    )
+                    return
+                if (
+                    "auto_sync_enabled" not in payload
+                    or "auto_sync_interval_minutes" not in payload
+                ):
+                    route.fulfill(
+                        status=422,
+                        content_type="application/json",
+                        body=json.dumps(
+                            {"detail": "请求参数格式错误：字段缺失"}
+                        ),
+                    )
+                    return
+                minutes = payload.get("auto_sync_interval_minutes")
+                if (
+                    isinstance(minutes, bool)
+                    or not isinstance(minutes, int)
+                    or minutes < 5
+                    or minutes > 1440
+                ):
+                    route.fulfill(
+                        status=400,
+                        content_type="application/json",
+                        body=json.dumps(
+                            {"detail": "自动拉取间隔需为 5~1440 分钟"}
+                        ),
+                    )
+                    return
+                zone_directory_settings["auto_sync_enabled"] = bool(
+                    payload.get("auto_sync_enabled")
+                )
+                zone_directory_settings["auto_sync_interval_minutes"] = minutes
+                zone_directory_settings["updated_at"] = (
+                    "2026-12-25T10:00:00.000+00:00"
+                )
+                body = {
+                    "auto_sync_enabled": zone_directory_settings[
+                        "auto_sync_enabled"
+                    ],
+                    "auto_sync_interval_minutes": zone_directory_settings[
+                        "auto_sync_interval_minutes"
+                    ],
+                    "updated_at": zone_directory_settings["updated_at"],
+                }
+            else:
+                route.fulfill(
+                    status=405,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "method not allowed"}),
+                )
+                return
+        elif path.endswith("/api/v1/zones/directory/export-offline.csv") and method == "GET":
+            directory_offline_csv_response(route, query)
+            return
+        elif path.endswith("/api/v1/zones/directory/export-offline-selected.csv") and method == "POST":
+            directory_requests.append(("POST", path, {}))
+            directory_offline_selected_response(
+                route, json.loads(request.post_data or "{}")
+            )
+            return
+        elif path.endswith("/api/v1/zones/directory.csv") and method == "GET":
+            directory_requests.append(("GET", path, {"query": query}))
+            directory_csv_response(route, query)
+            return
+        elif path.endswith("/api/v1/zones/directory/sync/cancel") and method == "POST":
+            directory_requests.append(("POST", path, {}))
+            current = directory_state["sync"]
+            if not current or current.get("status") not in {"pending", "running", "cancelling"}:
+                route.fulfill(
+                    status=409,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "当前没有可取消的同步任务"}),
+                )
+                return
+            if current["status"] != "cancelling":
+                current["status"] = "cancelling"
+                current["can_cancel"] = False
+                current.setdefault("events", []).append(
+                    {
+                        "ts": "2026-11-15T17:00:02+08:00",
+                        "level": "warning",
+                        "account": "",
+                        "message": "已请求取消，等待进行中的账号读取返回",
+                    }
+                )
+            body = current
+        elif path.endswith("/api/v1/zones/directory/sync") and method == "GET":
+            directory_requests.append(("GET", path, {}))
+            body = directory_sync_snapshot()
+        elif path.endswith("/api/v1/zones/directory/sync") and method == "POST":
+            payload = json.loads(request.post_data or "{}")
+            directory_requests.append(("POST", path, payload))
+            current = directory_state["sync"]
+            if current and current.get("status") in {"pending", "running", "cancelling"}:
+                body = current
+            else:
+                names = [
+                    str(item.get("name") or "unknown")
+                    for item in ACCOUNTS["items"]
+                ]
+                requested = [
+                    str(name).strip()
+                    for name in (payload.get("accounts") or [])
+                    if str(name).strip()
+                ]
+                targets = [
+                    name for name in names if not requested or name in requested
+                ]
+                if payload.get("stale_only"):
+                    targets = [
+                        name
+                        for name in targets
+                        if directory_state["account_state"]
+                        .get(name, {})
+                        .get("needs_sync", False)
+                    ]
+                    if not targets:
+                        body = directory_sync_snapshot()
+                        route.fulfill(
+                            status=200,
+                            content_type="application/json",
+                            body=json.dumps(body),
+                        )
+                        return
+                directory_state["counter"] += 1
+                sync_id = f"zs-{directory_state['counter']:04d}"
+                rows = []
+                for name in targets:
+                    zones = directory_zone_rows(name)
+                    rows.append(
+                        {
+                            "account": name,
+                            "status": "done",
+                            "zones_total": len(zones),
+                            "error": "",
+                            "error_kind": "",
+                            "retryable": False,
+                            "attempts": 0,
+                            "retry_delay": 0.0,
+                            "retry_until": "",
+                            "retry_kind": "",
+                            "started_at": "2026-11-15T17:00:01+08:00",
+                            "finished_at": "2026-11-15T17:00:02+08:00",
+                            "elapsed_ms": 1200,
+                        }
+                    )
+                directory_state["revision"] += 1
+                directory_state["account_state"] = {}
+                directory_state["sync"] = {
+                    "sync_id": sync_id,
+                    "status": "done",
+                    "stale_only": bool(payload.get("stale_only")),
+                    "params": {
+                        "account_workers": 4,
+                        "interval": 0.5,
+                        "max_retries": 5,
+                    },
+                    "accounts_total": len(rows),
+                    "accounts_finished": len(rows),
+                    "accounts_done": len(rows),
+                    "accounts_failed": 0,
+                    "accounts_cancelled": 0,
+                    "zones_total": sum(
+                        row["zones_total"] for row in rows
+                    ),
+                    "retryable_failed": 0,
+                    "in_flight": [],
+                    "can_cancel": False,
+                    "can_retry": False,
+                    "accounts": rows,
+                    "events": [
+                        {
+                            "ts": "2026-11-15T17:00:00+08:00",
+                            "level": "info",
+                            "account": "",
+                            "message": f"同步任务已创建，目标 {len(rows)} 个账号",
+                        },
+                        {
+                            "ts": "2026-11-15T17:00:02+08:00",
+                            "level": "success",
+                            "account": "",
+                            "message": f"同步完成：{len(rows)}/{len(rows)} 个账号，共 {sum(row['zones_total'] for row in rows)} 个域名",
+                        },
+                    ],
+                    "error": "",
+                    "started_at": "2026-11-15T17:00:01+08:00",
+                    "finished_at": "2026-11-15T17:00:02+08:00",
+                    "elapsed_ms": 1200,
+                    "revision": directory_state["revision"],
+                }
+                body = directory_state["sync"]
+        elif path.endswith("/api/v1/zones/directory/match") and method == "POST":
+            payload = json.loads(request.post_data or "{}")
+            directory_match_state["requests"].append(payload)
+            if directory_match_state["mode"] == "error":
+                route.fulfill(
+                    status=400,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "模拟匹配失败"}),
+                )
+                return
+            override = directory_match_state["response"]
+            if override is None:
+                override = {
+                    "revision": directory_state["revision"],
+                    "scope": "all",
+                    "account": "",
+                    "normalize": True,
+                    "accounts_total": 1,
+                    "accounts_cached_total": 1,
+                    "unsynced_accounts": [],
+                    "entries_total": 0,
+                    "account_entries_total": 0,
+                    "duplicate_total": 0,
+                    "invalid_total": 0,
+                    "invalid_items": [],
+                    "matched_entries_total": 0,
+                    "matched_total": 0,
+                    "items": [],
+                    "missing": [],
+                }
+            body = dict(override)
+            body["scope"] = "account" if payload.get("scope") == "account" else "all"
+            body["account"] = (
+                str(payload.get("account") or "")
+                if body["scope"] == "account"
+                else ""
+            )
+            body["normalize"] = bool(payload.get("normalize", True))
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(body),
+            )
+            return
+        elif path.endswith("/api/v1/zones/directory") and method == "GET":
+            directory_requests.append(("GET", path, {}))
+            body = directory_snapshot_body()
+        elif path.startswith("/api/v1/zones/list-removal"):
+            status_code, body = list_api(method, path, request)
+            if status_code != 200:
+                route.fulfill(
+                    status=status_code,
+                    content_type="application/json",
+                    body=json.dumps(body),
+                )
+                return
+        elif path.startswith("/api/v1/zones/moved-removal-tasks"):
+            status_code, body = moved_api(method, path, request)
+            if status_code != 200:
+                route.fulfill(
+                    status=status_code,
+                    content_type="application/json",
+                    body=json.dumps(body),
+                )
+                return
+        elif path.startswith("/api/v1/zones/batch-tasks"):
+            status_code, body = zb_api(method, path, request)
+            if status_code != 200:
+                route.fulfill(
+                    status=status_code,
+                    content_type="application/json",
+                    body=json.dumps(body),
+                )
+                return
+        elif path.endswith("/api/v1/zones/activation-check") and method == "POST":
+            payload = json.loads(request.post_data or "{}")
+            activation_requests.append(payload)
+            if activation_failures["remaining"] > 0:
+                activation_failures["remaining"] -= 1
+                route.fulfill(
+                    status=502,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "模拟催激活失败"}),
+                )
+                return
+            body = {
+                "account": payload.get("account"),
+                "zone": payload.get("zone"),
+                "triggered": True,
+            }
+        elif path.endswith("/api/v1/zones/delete") and method == "POST":
+            payload = json.loads(request.post_data or "{}")
+            zone_delete_requests.append(payload)
+            delete_name = str(payload.get("zone") or "")
+            existing_zone = next(
+                (z for z in ZONES["items"] if z["name"] == delete_name), None
+            )
+            if existing_zone is None:
+                route.fulfill(
+                    status=404,
+                    content_type="application/json",
+                    body=json.dumps({"detail": f"域名不在该账号中: {delete_name}"}),
+                )
+                return
+            if delete_name in zone_delete_fail_zones:
+                route.fulfill(
+                    status=502,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "模拟移除失败"}),
+                )
+                return
+            ZONES["items"] = [
+                z for z in ZONES["items"] if z["name"] != delete_name
+            ]
+            ZONES["total"] = len(ZONES["items"])
+            body = {
+                "account": payload.get("account"),
+                "zone": delete_name,
+                "zone_id": existing_zone.get("id", ""),
+                "deleted": True,
+            }
+        elif path.endswith("/api/v1/zones"):
+            body = ZONES
+        elif path.endswith("/api/v1/records/refresh") and method == "POST":
+            body = {"account": "t1", "zone": "example.com", "refreshed": True}
+        elif path.endswith("/api/v1/records") and method == "GET":
+            if records_failures["remaining"] > 0:
+                records_failures["remaining"] -= 1
+                route.fulfill(
+                    status=502,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "模拟读取失败"}),
+                )
+                return
+            records = RECORDS
+            wanted = query.get("type", ["ALL"])[0]
+            if wanted != "ALL":
+                records = {
+                    **RECORDS,
+                    "items": [r for r in RECORDS["items"] if r["type"] == wanted],
+                }
+            body = records
+        elif path.endswith("/api/v1/records") and method == "PATCH":
+            body = {"status": "updated", "message": "已更新"}
+        elif path.endswith("/api/v1/records") and method == "POST":
+            record_posts.append(json.loads(request.post_data or "{}"))
+            body = {"status": "added", "message": "已添加"}
+        elif path.endswith("/api/v1/records/bulk-update"):
+            bulk_update_posts.append(json.loads(request.post_data or "{}"))
+            body = {"updated": ["r1", "r2"], "failed": [], "total": 2}
+        elif path.endswith("/api/v1/records/bulk-delete"):
+            body = {"deleted": [{"id": "r1"}], "failed": [], "total": 1}
+        elif path.endswith("/api/v1/records/import"):
+            payload = json.loads(request.post_data or "{}")
+            body = (
+                {"checked": len(payload.get("records", [])), "errors": [], "failed": [], "total": 0}
+                if payload.get("dry_run")
+                else {
+                    "added": 1,
+                    "updated": 0,
+                    "unchanged": 0,
+                    "failed": [],
+                    "errors": [],
+                    "total": 1,
+                }
+            )
+        elif path.endswith("/api/v1/email-routing/addresses") and method == "GET":
+            account_name = query.get("account", [""])[0]
+            wanted = query.get("email", [""])[0].strip().lower()
+            target = next(
+                (
+                    item
+                    for item in email_addresses
+                    if item["email"].lower() == wanted
+                ),
+                None,
+            )
+            body = {
+                "account": account_name,
+                "total": len(email_addresses),
+                "items": email_addresses,
+                "target": target,
+            }
+        elif path.endswith("/api/v1/email-routing/status"):
+            body = {
+                **email_status,
+                "account": query.get("account", [""])[0],
+                "zone": query.get("zone", ["example.com"])[0],
+            }
+        elif path.endswith("/api/v1/email-routing/addresses") and method == "POST":
+            payload = json.loads(request.post_data or "{}")
+            account_name = str(payload.get("account", ""))
+            wanted = str(payload.get("email", "")).strip().lower()
+            existing = next(
+                (
+                    item
+                    for item in email_addresses
+                    if item["email"].lower() == wanted
+                ),
+                None,
+            )
+            if existing is not None:
+                body = {
+                    "account": account_name,
+                    "email": wanted,
+                    "found": True,
+                    "verified": bool(existing["verified"]),
+                    "created": False,
+                    "message": "目标邮箱已存在；请检查验证状态。",
+                }
+            else:
+                item = {
+                    "id": f"a{len(email_addresses) + 1}",
+                    "email": wanted,
+                    "verified": False,
+                    "created": "",
+                    "modified": "",
+                }
+                email_addresses.append(item)
+                body = {
+                    "account": account_name,
+                    "email": wanted,
+                    "found": True,
+                    "verified": False,
+                    "created": True,
+                    "message": "已添加目标邮箱，Cloudflare 已发送验证邮件。",
+                }
+        elif path.endswith("/api/v1/email-routing/complete"):
+            payload = json.loads(request.post_data or "{}")
+            target_email = str(payload.get("email", ""))
+            email_status["catch_all"] = {
+                "enabled": True,
+                "forward_to": [target_email],
+                "name": "catch-all",
+            }
+            body = {
+                "account": str(payload.get("account", "")),
+                "zone": str(payload.get("zone", "")),
+                "email": target_email,
+                "status": "ok",
+                "message": f"邮箱转发已配置到 {target_email}",
+                "records": ["MX example.com: ok"],
+            }
+        elif path.endswith("/api/v1/jobs") and method == "GET":
+            body = {"jobs": [*extra_jobs, JOB, PREVIEW_JOB]}
+        elif path.endswith("/api/v1/jobs") and method == "POST":
+            job_posts.append(json.loads(request.post_data or "{}"))
+            body = {"job_id": "job-9002"}
+        elif path.endswith("/api/v1/jobs/job-9002/execute") and method == "POST":
+            if not any(job.get("job_id") == "job-9003" for job in extra_jobs):
+                extra_jobs.insert(
+                    0,
+                    {
+                        **PREVIEW_JOB,
+                        "job_id": "job-9003",
+                        "id": "job-9003",
+                        "kind": "execute",
+                        "label": "执行 update",
+                        "dry_run": False,
+                        "verdict": ["[VERDICT] 执行完成：更新 3 条记录"],
+                    },
+                )
+            body = {"job_id": "job-9003"}
+        elif path.endswith("/api/v1/jobs/job-9003") and method == "GET":
+            body = next(
+                (job for job in extra_jobs if job.get("job_id") == "job-9003"),
+                {**PREVIEW_JOB, "job_id": "job-9003", "id": "job-9003", "kind": "execute"},
+            )
+        elif path.endswith("/api/v1/jobs/job-9003/logs"):
+            body = {
+                "job_id": "job-9003",
+                "total": 1,
+                "offset": 0,
+                "logs": ["[job] job-9003 执行完成"],
+                "events": [
+                    {
+                        "ts": "2026-11-16T10:00:03+00:00",
+                        "level": "success",
+                        "title": "任务完成",
+                        "detail": "更新 3 条记录",
+                        "account": "t1",
+                        "zone": "example.com",
+                        "meta": {},
+                    }
+                ],
+            }
+        elif path.endswith("/api/v1/jobs/job-9002/results"):
+            body = {
+                "total": len(PREVIEW_RESULTS),
+                "page": int(query.get("page", ["1"])[0]),
+                "per_page": int(query.get("per_page", ["50"])[0]),
+                "items": PREVIEW_RESULTS,
+            }
+        elif path.endswith("/api/v1/jobs/job-9002/logs"):
+            body = {
+                "job_id": "job-9002",
+                "total": 2,
+                "offset": 0,
+                "logs": ["[job] job-9002 已创建", "[progress] 3/3"],
+                "events": [
+                    {
+                        "ts": "2026-11-16T10:00:00+00:00",
+                        "level": "info",
+                        "title": "任务开始",
+                        "detail": "Cloudflare DNS 预览任务",
+                        "account": "t1",
+                        "zone": "example.com",
+                        "meta": {"dry_run": "True"},
+                    },
+                    {
+                        "ts": "2026-11-16T10:00:02+00:00",
+                        "level": "success",
+                        "title": "账号完成",
+                        "detail": "",
+                        "account": "t1",
+                        "zone": "example.com",
+                        "meta": {"updated": "3", "errors": "0"},
+                    },
+                ],
+            }
+        elif path.endswith("/api/v1/jobs/job-9002/exports"):
+            body = {"job_id": "job-9002", "total": 0, "items": []}
+        elif path.endswith("/api/v1/jobs/job-9002"):
+            body = PREVIEW_JOB
+        elif path.endswith("/api/v1/jobs/job-9001/logs"):
+            body = {
+                "job_id": "job-9001",
+                "total": 1,
+                "offset": 0,
+                "logs": ["[job] running"],
+                "events": [
+                    {
+                        "ts": "2026-11-16T10:00:00+00:00",
+                        "level": "info",
+                        "title": "任务开始",
+                        "detail": "执行任务运行中",
+                        "account": "t1",
+                        "zone": "example.com",
+                        "meta": {},
+                    }
+                ],
+            }
+        elif path.endswith("/api/v1/jobs/job-9001"):
+            body = JOB
+        elif path.endswith("/api/v1/jobs/job-9001/execute"):
+            body = {"job_id": "job-9003"}
+        elif path.endswith("/api/v1/jobs/job-9001/rerun"):
+            body = {"job_id": "job-9004"}
+        elif path.endswith("/api/v1/history"):
+            body = {"items": HISTORY, "total": len(HISTORY), "limit": 50, "offset": 0}
+        elif path.endswith("/api/v1/audit"):
+            body = {"items": AUDIT, "total": len(AUDIT), "limit": 50, "offset": 0}
+        elif path.endswith("/api/v1/find/domains-preview") and method == "POST":
+            raw_text = request.post_data or ""
+            find_batch_preview_posts.append(raw_text)
+            preview = find_preview_body(raw_text)
+            if preview["domains_total"] > 200:
+                route.fulfill(
+                    status=400,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {"detail": "域名数量超出上限（最多 200 个）"}
+                    ),
+                )
+                return
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(
+                    {
+                        key: value
+                        for key, value in preview.items()
+                        if not key.startswith("_")
+                    }
+                ),
+            )
+            return
+        elif (
+            path.endswith("/api/v1/find/batch-scans") and method == "POST"
+        ):
+            payload = json.loads(request.post_data or "{}")
+            find_batch_posts.append(payload)
+            parsed = find_preview_body(str(payload.get("text") or ""))
+            scenario = find_batch_state.get("next_scenario", "normal")
+            find_batch_state.update(
+                {
+                    "scenario": scenario,
+                    "next_scenario": "normal",
+                    "polls": 0,
+                    "domains": parsed["_domains"] or ["example.com"],
+                    "duplicate_total": parsed["duplicate_total"],
+                    "invalid_total": parsed["invalid_total"],
+                    "stop_on_first": bool(payload.get("stop_on_first", True)),
+                    "continued": False,
+                    "scan_id": "fb-9001",
+                }
+            )
+            body = find_running_snapshot()
+        elif (
+            path.endswith("/api/v1/find/batch-scans/fb-9001")
+            and method == "GET"
+        ):
+            find_batch_state["polls"] += 1
+            scenario = find_batch_state["scenario"]
+            if scenario == "cancel":
+                body = find_running_snapshot()
+            elif scenario == "cancelled":
+                body = find_cancelled_snapshot()
+            elif find_batch_state.get("continued"):
+                body = find_continued_snapshot()
+            elif find_batch_state["polls"] == 1:
+                body = find_running_snapshot()
+            else:
+                body = find_final_snapshot()
+        elif (
+            path.endswith("/api/v1/find/batch-scans/fb-9001/continue")
+            and method == "POST"
+        ):
+            find_batch_continue_posts.append(1)
+            find_batch_state["continued"] = True
+            find_batch_state["polls"] = 0
+            body = find_continued_snapshot()
+        elif (
+            path.endswith("/api/v1/find/batch-scans/fb-9001/cancel")
+            and method == "POST"
+        ):
+            find_batch_cancel_posts.append(1)
+            find_batch_state["scenario"] = "cancelled"
+            body = find_cancelled_snapshot()
+        elif path.endswith("/api/v1/find/batch-scans/fb-expired"):
+            route.fulfill(
+                status=404,
+                content_type="application/json",
+                body=json.dumps({"detail": "扫描不存在: fb-expired"}),
+            )
+            return
+        elif path.endswith("/api/v1/find/batch-scans/fb-offline"):
+            route.abort()
+            return
+        elif path.endswith("/api/v1/whitelist-upload"):
+            body = {
+                "path": "/tmp/w.txt",
+                "count": 2,
+                "domains": ["example.com", "shop.example.net"],
+            }
+        elif path.endswith("/api/v1/resume-upload"):
+            body = {"path": "/tmp/r.csv", "rows": 1, "zones": ["example.com"]}
+        else:
+            errors.append(f"not mocked: {method} {path}")
+            route.fulfill(
+                status=404,
+                content_type="application/json",
+                body=json.dumps({"detail": f"not mocked: {method} {path}"}),
+            )
+            return
+        route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(body)
+        )
+
+    return SimpleNamespace(**locals())

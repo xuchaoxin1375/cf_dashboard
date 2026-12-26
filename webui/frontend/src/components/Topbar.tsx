@@ -66,9 +66,9 @@ export default function Topbar({
 
       <Link
         className="brand"
-        to="/"
-        aria-label="Cloudflare DNS 控制台，返回 DNS 记录"
-        title="返回 DNS 记录"
+        to="/zones"
+        aria-label="Cloudflare DNS 控制台，返回域名管理"
+        title="返回域名管理"
       >
         <span className="brand-mark" aria-hidden="true">
           C

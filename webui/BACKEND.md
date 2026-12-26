@@ -93,4 +93,4 @@
 | `tests/test_webui_extra.py` | 增量端点回归、服务层领域异常类型、应用层 `400/404/409/502` 映射、日志监听 |
 | `tests/test_jobs_runner.py` | 任务执行器经适配层的 updater 构造、重跑过滤、失败汇总、provision 结果映射与后端模块不得直接导入 `cf_engine` 的守卫 |
 | `tests/test_webui_api_paths.py` | 前端源码中的 `/api/v1` 路径与后端 OpenAPI 路由表一致性、全 JSON 响应声明 schema |
-| `webui/frontend/tests/browser_accept.py` | 拦截 `/api/v1` 的真实 `dist` 界面流程、状态与窄屏验收，不访问 Cloudflare |
+| `webui/frontend/tests/browser_accept.py` | 浏览器验收入口与生命周期；固定样本/mock 在 `browser_accept_lib/fixtures*.py`，共享页面辅助在 `page_helpers.py`，按业务域用例在 `browser_accept_lib/suites/`；拦截 `/api/v1` 不访问 Cloudflare |

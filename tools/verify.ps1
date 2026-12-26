@@ -17,11 +17,20 @@
 .PARAMETER SkipVisual
   跳过 Playwright 浏览器验收；其余步骤照常执行。
 
+.PARAMETER VisualSuites
+  只运行指定浏览器验收组（传给 browser_accept.py --only），如 export 或 settings,export。
+
+.PARAMETER NoShots
+  浏览器验收跳过分段截图（传给 browser_accept.py --no-shots）。
+
 .PARAMETER LivePort
   常驻 WebUI 检查端口，默认 8600。只读检查，不重启或修改服务。
 
 .EXAMPLE
   powershell -File tools/verify.ps1 -SkipVisual
+
+.EXAMPLE
+  powershell -File tools/verify.ps1 -VisualSuites export -NoShots
 
 .EXAMPLE
   powershell -File tools/verify.ps1
@@ -33,6 +42,8 @@
 param(
   [string]$Level = 'L2',
   [switch]$SkipVisual,
+  [string]$VisualSuites = '',
+  [switch]$NoShots,
   [int]$LivePort = 8600
 )
 
@@ -137,7 +148,10 @@ try {
   }
   else {
     Invoke-Step 'visual-accept' {
-      & uv run --locked python -X utf8 (Join-Path $root 'webui/frontend/tests/browser_accept.py')
+      $visualArgs = @('-X', 'utf8', (Join-Path $root 'webui/frontend/tests/browser_accept.py'))
+      if ($VisualSuites) { $visualArgs += @('--only', $VisualSuites) }
+      if ($NoShots) { $visualArgs += '--no-shots' }
+      & uv run --locked python @visualArgs
     }
   }
 

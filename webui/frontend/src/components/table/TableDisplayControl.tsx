@@ -15,11 +15,15 @@ export function TableDisplayControl<
   columns,
   optionalColumns,
   className = "button ghost",
+  disabled = false,
+  elevated = false,
 }: {
   prefs: TablePrefsController<C, O>;
   columns: readonly C[];
   optionalColumns: readonly O[];
   className?: string;
+  disabled?: boolean;
+  elevated?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -32,19 +36,24 @@ export function TableDisplayControl<
         className={`${className} table-display-trigger`}
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => setOpen((current) => !current)}
+        disabled={disabled}
+        onClick={() => {
+          if (disabled) return;
+          setOpen((current) => !current);
+        }}
         title="显示选项：显示列、列顺序与列宽"
         data-table-display-trigger
       >
         <Columns3 size={14} aria-hidden="true" />
         显示选项
       </button>
-      {open && (
+      {open && !disabled && (
         <DisplayPanel
           prefs={prefs}
           columns={columns}
           optionalColumns={optionalColumns}
           anchorRef={buttonRef}
+          elevated={elevated}
           onClose={() => setOpen(false)}
         />
       )}

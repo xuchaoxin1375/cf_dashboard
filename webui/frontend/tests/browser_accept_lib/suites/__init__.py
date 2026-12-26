@@ -1,0 +1,30 @@
+# -*- coding: utf-8 -*-
+"""浏览器验收按业务域拆分的测试组。"""
+
+from __future__ import annotations
+
+from . import (
+    auth,
+    core,
+    directory,
+    export,
+    link,
+    probe,
+    removal,
+    responsive,
+    settings,
+    smoke,
+)
+
+SUITE_RUNNERS = {
+    "smoke": smoke.run,
+    "core": core.run,
+    "removal": removal.run,
+    "responsive": responsive.run,
+    "directory": directory.run,
+    "settings": settings.run,
+    "export": export.run,
+    "probe": probe.run,
+    "link": link.run,
+    "auth": auth.run,
+}

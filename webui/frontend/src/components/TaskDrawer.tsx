@@ -1,20 +1,7 @@
-import { Activity, SlidersHorizontal, X } from "lucide-react";
+import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { KeyboardEvent, ReactNode } from "react";
-import type { InspectorTab } from "../types";
-
-type Props = {
-  open: boolean;
-  tab: InspectorTab;
-  onTab: (tab: InspectorTab) => void;
-  onClose: () => void;
-  modalOpen: boolean;
-  account: string;
-  zone: string;
-  selectedCount: number;
-  runningJobs: number;
-  children: ReactNode;
-};
+import type { Job } from "../types";
+import TaskPanel from "./inspector/TaskPanel";
 
 const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -27,25 +14,38 @@ function focusableItems(root: HTMLElement): HTMLElement[] {
   );
 }
 
-export default function OperationsDrawer({
+export default function TaskDrawer({
   open,
-  tab,
-  onTab,
   onClose,
-  modalOpen,
-  account,
-  zone,
-  selectedCount,
-  runningJobs,
-  children,
-}: Props) {
+  jobs,
+  jobsLoading,
+  jobsError,
+  selectedJob,
+  onSelectJob,
+  onRerun,
+  onCancel,
+  onDownload,
+  onExecutePreview,
+  onRetryJobs,
+}: {
+  open: boolean;
+  onClose: () => void;
+  jobs: Job[];
+  jobsLoading: boolean;
+  jobsError: string | null;
+  selectedJob: Job | null;
+  onSelectJob: (job: Job | null) => void;
+  onRerun: (jobId: string) => Promise<void>;
+  onCancel: (jobId: string) => Promise<void>;
+  onDownload: (jobId: string, kind: "failures" | "anomalies") => Promise<void>;
+  onExecutePreview: (jobId: string) => Promise<boolean>;
+  onRetryJobs: () => void;
+}) {
   const drawerRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const previousRef = useRef<HTMLElement | null>(null);
   const closeCallback = useRef(onClose);
   closeCallback.current = onClose;
-  const modalOpenRef = useRef(modalOpen);
-  modalOpenRef.current = modalOpen;
   const [overlay, setOverlay] = useState(() =>
     window.matchMedia("(max-width: 1180px)").matches,
   );
@@ -67,19 +67,13 @@ export default function OperationsDrawer({
 
     function onKeyDown(event: globalThis.KeyboardEvent) {
       if (event.key === "Escape") {
-        if (modalOpenRef.current) return;
+        if (document.querySelector(".modal-backdrop")) return;
         event.preventDefault();
         event.stopPropagation();
         closeCallback.current();
         return;
       }
-      if (
-        event.key !== "Tab" ||
-        !overlayRef.current ||
-        modalOpenRef.current
-      ) {
-        return;
-      }
+      if (event.key !== "Tab" || !overlayRef.current) return;
       const root = drawerRef.current;
       if (!root) return;
       const items = focusableItems(root);
@@ -99,7 +93,7 @@ export default function OperationsDrawer({
     return () => {
       window.clearTimeout(timer);
       document.removeEventListener("keydown", onKeyDown);
-      if (document.querySelector(".modal-backdrop")) return;
+      if (document.querySelector(".zone-detail-layer")) return;
       const previous = previousRef.current;
       if (
         previous &&
@@ -123,100 +117,60 @@ export default function OperationsDrawer({
     };
   }, [open, overlay]);
 
-  function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    event.preventDefault();
-    const next: InspectorTab = tab === "action" ? "tasks" : "action";
-    onTab(next);
-    window.setTimeout(
-      () => document.getElementById(`drawer-tab-${next}`)?.focus(),
-      0,
-    );
-  }
-
   return (
     <>
       <aside
         ref={drawerRef}
-        className={`drawer ${open ? "open" : ""}`}
+        className={`drawer task-drawer ${open ? "open" : ""}`}
         role={overlay ? "dialog" : "region"}
         aria-modal={overlay && open ? true : undefined}
-        aria-labelledby="drawer-title"
+        aria-labelledby="task-drawer-title"
         aria-hidden={!open}
         inert={!open}
+        data-task-drawer
       >
         <header className="drawer-head">
           <div className="drawer-head-row">
             <div className="drawer-head-copy">
-              <h2 id="drawer-title">
-                {tab === "tasks" ? "任务与日志" : "批量操作"}
-              </h2>
-              <p>
-                {account || "未选择账号"} / {zone || "未选择域名"} ·{" "}
-                {tab === "tasks"
-                  ? "预览、执行与失败重跑"
-                  : selectedCount > 0
-                    ? `已选 ${selectedCount} 条记录`
-                    : "勾选记录或直接选择动作"}
-              </p>
+              <h2 id="task-drawer-title">任务与日志</h2>
+              <p>预览、执行与失败重跑 · 任意页面可打开</p>
             </div>
             <button
               type="button"
               className="icon-button"
               ref={closeRef}
               onClick={onClose}
-              aria-label="关闭面板"
-              data-drawer-initial
+              aria-label="关闭任务与日志"
+              title="关闭任务与日志"
+              data-task-drawer-close
             >
               <X size={18} aria-hidden="true" />
             </button>
           </div>
-          <div
-            className="drawer-tabs"
-            role="tablist"
-            aria-label="操作与任务"
-            onKeyDown={handleTabKeyDown}
-          >
-            <button
-              type="button"
-              id="drawer-tab-action"
-              role="tab"
-              aria-selected={tab === "action"}
-              aria-controls="drawer-panel-action"
-              tabIndex={tab === "action" ? 0 : -1}
-              className={`drawer-tab ${tab === "action" ? "active" : ""}`}
-              onClick={() => onTab("action")}
-            >
-              <SlidersHorizontal size={14} aria-hidden="true" />
-              操作
-            </button>
-            <button
-              type="button"
-              id="drawer-tab-tasks"
-              role="tab"
-              aria-selected={tab === "tasks"}
-              aria-controls="drawer-panel-tasks"
-              tabIndex={tab === "tasks" ? 0 : -1}
-              className={`drawer-tab ${tab === "tasks" ? "active" : ""}`}
-              onClick={() => onTab("tasks")}
-            >
-              <Activity size={14} aria-hidden="true" />
-              任务
-              {runningJobs > 0 && (
-                <span className="live-dot" aria-hidden="true" />
-              )}
-            </button>
-          </div>
         </header>
-
-        <div className="drawer-body">{children}</div>
+        <div className="drawer-body task-drawer-body">
+          {open && (
+            <TaskPanel
+              jobs={jobs}
+              jobsLoading={jobsLoading}
+              jobsError={jobsError}
+              selectedJob={selectedJob}
+              onSelectJob={onSelectJob}
+              onRerun={onRerun}
+              onCancel={onCancel}
+              onDownload={onDownload}
+              onExecutePreview={onExecutePreview}
+              onRetryJobs={onRetryJobs}
+            />
+          )}
+        </div>
       </aside>
 
       <button
         type="button"
         className="drawer-backdrop"
         onClick={onClose}
-        aria-label="关闭面板遮罩"
+        aria-label="关闭任务与日志遮罩"
         tabIndex={-1}
       />
     </>

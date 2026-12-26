@@ -20,6 +20,13 @@ export type DirectoryZone = Zone & {
   account: string;
 };
 
+/** DNS 记录级批量动作（详情页动作抽屉只承载这四类）。 */
+export type RecordActionMode =
+  | "update"
+  | "set_attrs"
+  | "delete_wildcard"
+  | "delete_ip";
+
 export type DnsRecord = {
   id: string;
   name: string;
@@ -30,8 +37,6 @@ export type DnsRecord = {
   comment: string;
   priority?: number | null;
 };
-
-export type InspectorTab = "action" | "tasks";
 
 export type RecordPatchValues = Omit<DnsRecord, "id">;
 

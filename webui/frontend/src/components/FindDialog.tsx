@@ -39,7 +39,6 @@ import {
 } from "../shared/findScan";
 import { formatElapsed } from "../shared/format";
 import { useDialogFocus } from "../shared/useDialogFocus";
-import FindDetailDialog from "./FindDetailDialog";
 import {
   FindDomainSummaryTable,
   FindErrorDetails,
@@ -148,13 +147,13 @@ export default function FindDialog({
   accounts,
   runtime,
   onClose,
-  onOpenWorkspace,
+  onOpenDetail,
   onNotify,
 }: {
   accounts: Account[];
   runtime: RuntimeSettings;
   onClose: () => void;
-  onOpenWorkspace: (account: string, zone: string) => void;
+  onOpenDetail: (hit: ApiFindHit) => void;
   onNotify: (message: string) => void;
 }) {
   const queryClient = useQueryClient();
@@ -169,7 +168,6 @@ export default function FindDialog({
   const [stopOnFirst, setStopOnFirst] = useState(readStopOnFirst);
   const [error, setError] = useState("");
   const [expired, setExpired] = useState(false);
-  const [detailHit, setDetailHit] = useState<ApiFindHit | null>(null);
   const [blockedNotice, setBlockedNotice] = useState("");
 
   const fileRef = useRef<HTMLInputElement>(null);
@@ -447,7 +445,6 @@ export default function FindDialog({
       setScan(data);
       setScanId(data.scan_id);
       setExpired(false);
-      setDetailHit(null);
       setBlockedNotice("");
       onNotify(
         `开始查找 ${data.domains_total} 个域名（${data.accounts_total} 个账号）`,
@@ -514,7 +511,6 @@ export default function FindDialog({
     setScan(null);
     setExpired(false);
     setError("");
-    setDetailHit(null);
     setPreview(null);
     setPreviewText("");
     setFileName("");
@@ -523,17 +519,12 @@ export default function FindDialog({
     if (fileRef.current) fileRef.current.value = "";
   }
 
-  function openDetail(hit: ApiFindHit) {
-    setDetailHit(hit);
-  }
-
-  function openWorkspaceFromFind(account: string, zone: string) {
-    // 终态结果在打开工作台后视为结束本次查找；活跃任务保留标识以便返回时恢复进度。
+  function openZoneDetailFromFind(hit: ApiFindHit) {
+    // 终态结果在打开域名详情后视为结束本次查找；活跃任务保留标识以便返回时恢复进度。
     if (currentTask && isFindBatchTerminalStatus(currentTask.status)) {
       clearStoredFindBatchId();
     }
-    setDetailHit(null);
-    onOpenWorkspace(account, zone);
+    onOpenDetail(hit);
   }
 
   function renderSetup() {
@@ -547,8 +538,8 @@ export default function FindDialog({
             </strong>
             <p>
               只读检查域名是否为某个账号下的 Cloudflare zone（不限制 zone
-              状态），不读取 DNS 记录，也不修改目录缓存。命中可在弹窗查看 Zone
-              信息与 DNS 记录，或打开工作台。
+              状态），不读取 DNS 记录，也不修改目录缓存。命中可打开域名详情页查看
+              Zone 信息与 DNS 记录。
             </p>
           </div>
         </div>
@@ -917,7 +908,7 @@ export default function FindDialog({
             <strong>命中明细</strong>
             <span>
               {hitRows.length > 0
-                ? `共 ${hitRows.length} 个账号命中，点击行查看详情`
+                ? `共 ${hitRows.length} 个账号命中，点击行打开域名详情`
                 : activeNow
                   ? "发现命中后会实时列出"
                   : "暂无命中"}
@@ -926,8 +917,7 @@ export default function FindDialog({
           {hitRows.length > 0 ? (
             <FindHitTable
               rows={hitRows}
-              onOpenDetail={openDetail}
-              onOpenWorkspace={openWorkspaceFromFind}
+              onOpenDetail={openZoneDetailFromFind}
             />
           ) : (
             <div className="moved-removal-live-empty" role="status">
@@ -1307,15 +1297,6 @@ export default function FindDialog({
         </div>
       </div>
 
-      {detailHit && (
-        <FindDetailDialog
-          hit={detailHit}
-          onClose={() => setDetailHit(null)}
-          onOpenWorkspace={(account, zone) => {
-            openWorkspaceFromFind(account, zone);
-          }}
-        />
-      )}
     </>
   );
 }

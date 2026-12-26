@@ -20,6 +20,8 @@ export default function BulkContentDialog({
   const [error, setError] = useState("");
   const busyRef = useRef(false);
   busyRef.current = busy;
+  const types = Array.from(new Set(records.map((record) => record.type)));
+  const mixedTypes = types.length > 1;
 
   function closeIfIdle() {
     if (!busyRef.current) onCancel();
@@ -59,7 +61,9 @@ export default function BulkContentDialog({
         <header className="modal-head">
           <div className="modal-head-copy">
             <h2 id="bulk-content-title">改选中记录内容</h2>
-            <p className="modal-subtitle">{zone} · 直接写入</p>
+            <p className="modal-subtitle">
+              {zone} · 已选 {records.length} 条 · 直接写入
+            </p>
           </div>
           <button
             type="button"
@@ -89,7 +93,8 @@ export default function BulkContentDialog({
               </div>
             )}
             <p className="modal-copy">
-              将直接写入 {records.length} 条记录（{zone}），不经过预览任务。
+              将直接写入以下 {records.length} 条已选记录（{zone}
+              ），不经过预览任务；保留类型、名称、代理与 TTL。
             </p>
             <div className="dialog-list">
               {records.slice(0, 6).map((record) => (
@@ -100,8 +105,17 @@ export default function BulkContentDialog({
               ))}
               {records.length > 6 && <span>… 另有 {records.length - 6} 条</span>}
             </div>
+            {mixedTypes && (
+              <div className="inline-warning" role="note">
+                <AlertTriangle size={16} aria-hidden="true" />
+                <span>
+                  所选记录包含多种类型（{types.join(" / ")}
+                  ），同一新内容可能不适用于所有类型；Cloudflare 校验失败的记录会跳过并计入失败。
+                </span>
+              </div>
+            )}
             <div className="field">
-              <label htmlFor="bulk-content-input">新内容</label>
+              <label htmlFor="bulk-content-input">新内容（必填）</label>
               <input
                 id="bulk-content-input"
                 value={content}
@@ -122,7 +136,7 @@ export default function BulkContentDialog({
                 <span>{error}</span>
               </div>
             )}
-            <div className="inline-warning">
+            <div className="inline-warning" role="note">
               <AlertTriangle size={16} aria-hidden="true" />
               <span>
                 仅改内容，保留类型、名称、代理与 TTL；任一条校验失败会跳过并计入失败。

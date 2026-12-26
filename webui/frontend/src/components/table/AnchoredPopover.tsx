@@ -17,6 +17,7 @@ export function AnchoredPopover({
   labelledBy,
   onDismiss,
   blockDismiss,
+  elevated = false,
   children,
 }: {
   id?: string;
@@ -28,6 +29,8 @@ export function AnchoredPopover({
   labelledBy?: string;
   onDismiss?: (reason: PopoverDismissReason) => void;
   blockDismiss?: () => boolean;
+  /** 在域名详情弹窗等模态层内使用时提升层级，使气泡位于弹窗之上。 */
+  elevated?: boolean;
   children: ReactNode;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -75,7 +78,9 @@ export function AnchoredPopover({
     <div
       id={id}
       ref={panelRef}
-      className={className ? `popover-panel ${className}` : "popover-panel"}
+      className={`popover-panel${elevated ? " popover-elevated" : ""}${
+        className ? ` ${className}` : ""
+      }`}
       role="dialog"
       aria-label={labelledBy ? undefined : label}
       aria-labelledby={labelledBy}
