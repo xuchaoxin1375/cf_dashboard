@@ -27,7 +27,7 @@ npm --prefix webui/frontend run dev
 
 - 路由页面 `ZonesPage`、`ZoneDetailPage`、`SiteProbesPage`、`SettingsPage`、`Advanced` 使用 `React.lazy` + `Suspense` 按路由加载；全局 `TaskDrawer` 在打开时按需懒加载；入口只保留应用壳、认证、顶栏、侧栏与公共弹窗。
 - 入口预算：≤450 kB minified / ≤140 kB gzip。`npm run build` 末尾由 `scripts/check-bundle.mjs` 检查，超限直接失败；不通过调高 `chunkSizeWarningLimit` 静音。
-- 当前基线：入口 363.95 kB / gzip 111.96 kB；`ZonesPage` 224.07 kB、`ZoneDetailPage` 51.84 kB、`SiteProbesPage` 65.58 kB、`Advanced` 52.25 kB、`SettingsPage` 22.36 kB、`TaskDrawer` 12.18 kB，以及共享 `PreviewPanel` chunk 22.96 kB 与 `useStickyFooterHeight` chunk 42.27 kB。新增顶层依赖、路由或重面板后重跑构建；超预算先拆首屏不需要的依赖或按需加载，再考虑调整预算并记录理由。
+- 当前基线：入口 325.70 kB / gzip 99.05 kB；`ZonesPage` 224.38 kB、`ZoneDetailPage` 54.27 kB、`SiteProbesPage` 65.59 kB、`Advanced` 25.53 kB、`SettingsPage` 22.32 kB、`TaskDrawer` 12.18 kB、`EmailRoutingWorkspace` 56.87 kB，以及共享 `PreviewPanel` chunk 22.96 kB 与 `useStickyFooterHeight` chunk 42.27 kB。新增顶层依赖、路由或重面板后重跑构建；超预算先拆首屏不需要的依赖或按需加载，再考虑调整预算并记录理由。
 
 ## 加载策略
 
@@ -49,6 +49,7 @@ npm --prefix webui/frontend run dev
 - 高级页按分区路由加载，只请求当前分区需要的数据；离开域名详情页后卸载记录 hooks，不再继续加载当前域名记录。
 - 账号默认不选中，需在顶栏账号选择器显式选择；域名目录默认不读取，打开顶栏域名选择器、进入 `/zones` 或邮箱转发面板时才按需加载。顶栏域名选择器不要求先选账号：未选账号时只展示“全部账号”标签，选中账号时提供“当前账号/全部账号”标签，搜索同时匹配域名与账号，选择后一次更新顶栏账号与域名但不自动打开详情。添加域名直接打开建域弹窗，不依赖已有域名列表，也不会自动选中第一个域名。
 - 域名详情页与任务抽屉：`/` 重定向 `/zones`，域名管理行“详情”使用 `Link` 导航到 `/zones/:account/:zone`，跨账号查找命中与高级页“打开域名详情”导航到同一路由并同步顶栏账号与域名；页面顶部为面包屑“域名管理 / 域名”，进入后滚动到顶部并聚焦 `h1`。从域名管理进入时把列表视图（范围/搜索/状态/条件/排序/页码/每页条数/仅看已选）写入 history state，面包屑/后退/刷新恢复；直接深链通过 `useZones(account)` 补全 Zone 元信息。记录表复用 `RecordsTable`（`bulkSlot`、`locked`、`footerSticky={false}`），勾选记录进入页面内批量模式（仅快捷条直接写入已选）；操作栏常驻“批量工具”菜单（`BulkToolsMenu`，更新/清理分组）打开页面内右侧 `RecordActionDrawer`，按表单→预览→执行；已勾选时默认作用域“已选记录”并提交 `record_ids`，可切换“当前域名全部记录”不提交 `record_ids`，未勾选时仅当前域名全部可用；范围附件在动作面板作用域区展示并可移除。执行预览不再自动打开任务抽屉，Toast 提示任务编号。`TaskDrawer` 为全局右侧抽屉（400px、宽屏推开主内容、`≤1180px` 覆盖带遮罩），侧栏“任务与日志”与顶栏活动按钮任意页面可开，高级页任务链接通过 `openJob(jobId)` 直接打开并选中；详情页与任务抽屉共存，打开任务抽屉收起动作面板，打开动作面板关闭任务抽屉。动作面板打开时记录表锁定交互仅可滚动；Esc 仅关闭动作面板并回焦“批量工具”触发按钮，桌面推挤模式不困住焦点，`≤1024px` 覆盖模式在面板内循环焦点；批量工具菜单支持方向键/Home/End/Esc/点击外部。快捷设为已代理/仅 DNS 只提交可代理类型并在启用代理时显式携带 `ttl: 1`。
+- 域名详情页邮箱设置面板：动作栏在“批量工具”与“刷新”之间提供“邮箱设置”（`data-email-settings-trigger`），打开页面内右侧 `EmailRoutingDrawer`（`#zone-detail-email-drawer[data-email-settings-panel]`），与 `RecordActionDrawer` 互斥，复用 `zone-detail-action-drawer` 外壳与推挤/覆盖/占满断点；记录表保持可见并锁定交互，批量条收起且关闭后恢复已选；打开邮箱面板关闭任务抽屉并收起动作面板；打开任务抽屉收起任意右侧面板；Esc/遮罩/关闭按钮关闭并回焦“邮箱设置”触发按钮，桌面推挤不困焦点，≤1024px 覆盖模式在面板内循环焦点。面板单列渲染共享 `EmailRoutingWorkspace`（账号级目标邮箱、域名设置与子地址开关、catch-all、按前缀规则、高级详情与注意事项），固定当前账号/域名并显示当前启用状态；域名管理行操作“邮箱”（`data-open-zone-email`）使用 `Link` 进入 `/zones/:account/:zone`，route state 携带 `zoneMeta`、`zonesView` 与 `openEmail: true`，详情页自动展开邮箱面板，面包屑返回仍恢复原列表筛选/分页；卡片视图同样提供“邮箱”。域名邮箱设置支持未启用时“启用并转发到 `<目标>`”、停用内联二次确认（失败保留启用）、子地址开关即时保存与失败回滚重试；启用/停用成功后失效 `records-bootstrap`/`records-page` 查询；转发设置支持账号注册邮箱候选行与默认选择、页面加载不自动创建目标、显式写入前确保账号邮箱经 Cloudflare `verified` 回读（仍待验证则停止且不改 DNS/MX/路由/规则）、catch-all 覆盖确认与停用保留动作、规则创建/编辑/启停/删除/只读原因展示与重复/校验错误内联保留输入。
 - 域名管理页跨域名批量工具：`ZonesPage` 页头“按清单移除”之后、“导出全部”之前放置共享 `BulkToolsMenu`（四类记录级动作、更新/清理分组、上下文提示与附件摘要、账号读取中/无账号时禁用并说明），无需勾选即可打开 `ZoneBulkActionDialog`（`min(760px, 100%)` 模态弹窗，复用 `useDialogFocus`、Esc/遮罩回焦触发按钮）。作用域三档：已选域名（精确 `(account, zone)`，单次上限 1000，单账号标签“已选域名（N 个）”、跨账号追加“，跨 M 个账号”）、当前账号全部域名（页面范围非全部账号且有可用账号时可用，否则真禁用并显示原因）、全部账号所有域名（按配置账号生成 `{account, zone: ""}`）；有勾选默认已选域名，无勾选按页面范围默认当前账号或全部账号。预览中/提交中/执行中锁定作用域，切换作用域清除旧预览与结果但保留草稿；搜索/状态/条件筛选不缩小全部域名范围。`buildZoneBulkJobPayload` 生成 `zone_targets` 与对应 `accounts` 载荷（不提交 `domains`/`record_ids`）并保留动作参数、runtime 与范围附件；`ActionForm` 支持 `domainScope` 跨域名范围文案与首焦适配，`PreviewPanel` 支持范围摘要、账号/域名上下文、分页与分页宽表容器内横滚；预览/执行复用现有任务 hooks 与 Toast，预览打开聚焦返回控件，返回表单恢复首字段/标题焦点，执行成功关闭弹窗并保留页面勾选；作用域区显示范围附件并支持移除，移除后把焦点移回当前作用域或关闭控件。
 - 域名列表加载态：顶栏账号/域名选择器与域名管理页使用骨架行/骨架卡片，加载中不显示误导性的 0 计数并显示读取中状态；刷新时保留当前列表并显示刷新中，刷新失败保留上次结果并可就地重试；邮箱转发域名下拉在加载中显示“正在读取域名…”。加载样式收在 `src/styles/loading.css`，复用 `.skeleton-line`、`.progress-track` 等现有原语。
 - 批量建域为后台任务：提交后弹窗进入执行/结果面板，按 1 秒轮询 `GET /api/v1/zones/batch-tasks/{id}`（页面进入后台时暂停轮询，恢复焦点时立即刷新），展示真实进度、已用时与估算剩余、本轮生效参数、“正在处理”域名（含限流退避倒计时与重试次数）、结构化执行记录与逐项明细表；支持需关注筛选、取消、继续未处理项、重试可重试失败项、复制 NS 与导出 CSV，执行中禁止关闭，终态聚焦完成。任务标识写入 `sessionStorage`（`cf-zone-batch`），刷新后自动恢复弹窗与轮询；服务重启导致任务 `404` 时保留最后快照并提示重新填写。上次参数写入 `cf-zone-batch-params`。
@@ -88,13 +89,13 @@ npm --prefix webui/frontend run dev
 - 记录 JSON 导出（`POST /api/v1/records/export`）与 zone CSV 导出。
 - 高级页：provision 预览/执行、JSON 导入预检/写入、服务器导出任务与文件下载、
   白名单/重跑清单上传、任务历史与审计分页、运行参数（`/advanced` 默认进入配置向导，旧 `/advanced/find` 重定向 `/zones`）。
-- 邮箱转发：账号级目标地址库（已验证默认选中、待验证折叠、添加与刷新）与域名级启用（域名、目标、状态、风险确认）双列分层；1024px 及以下堆叠。Provision 与记录级动作表单的邮箱目标只从账号内已验证地址中选择。
+- 邮箱设置与转发：域名详情页右侧 `EmailRoutingDrawer` 与高级页 `EmailRoutingPanel` 共用 `EmailRoutingWorkspace`；账号级目标地址库（已验证默认优先、待验证折叠、添加与刷新、账号注册邮箱候选行）与域名级邮箱设置（启用/停用确认、子地址即时保存与失败回滚重试、状态/MX/所需记录）及转发设置（catch-all 启停/覆盖确认、按前缀 literal 转发规则创建/编辑/启停/删除、只读原因）双列分层，1024px 及以下堆叠。启用/停用失效记录查询；配置向导默认预选账号注册邮箱，未验证时阻断并可添加/刷新状态；记录级动作表单邮箱目标仍只从账号内已验证地址中选择。
 - 出口代理：顶栏/侧栏打开设置，`GET/PUT /api/v1/proxy` 在当前进程保存 Cloudflare API 代理列表；总开关与单项开关分离，总开关关闭时只保存不启用。URL 脱敏回显，已有条目按 id 切换不会丢凭据，不落盘。拨测代理在拨测设置弹窗内通过 `/api/v1/site-probes/proxy` 独立维护并持久化到 SQLite，支持 `/api/v1/site-probes/proxy/test` 连通性测试与 `/api/v1/site-probes/proxy/discover` 本机代理只读发现。
 - 白名单/重跑清单上传后附加到下一次任务，不写入账号配置。
 
 ## 限制与未覆盖
 
-- 邮箱转发的真实 Cloudflare 写入（添加目标地址、邮箱验证、启用路由与 catch-all）尚未在真实账号验收；当前通过后端契约测试、假 updater 与浏览器路由拦截验收，首次真实使用需按 [USAGE.md](../USAGE.md) 走一遍。
+- 邮箱设置与转发的真实 Cloudflare 写入（添加目标地址、账号注册邮箱自动验证例外、邮箱验证、启用/停用路由、子地址、catch-all 与按前缀规则 CRUD）尚未在真实账号验收；当前通过后端契约/引擎测试、假 updater 与浏览器 `email` 路由拦截验收，首次真实使用需按 [USAGE.md](../USAGE.md) 走一遍。
 - 运行参数只保存本机浏览器，不写回账号配置文件。
 - 超过 500 条的 zone 仍走服务端分页；超大 zone 的上游分页/分段加载需要后端支持。
 - 账号级批量建 zone 已通过后端契约测试与浏览器路由拦截验收（执行中、限流退避、取消继续、失败重试、刷新恢复与失效流程）；尚未在真实账号创建域名，首次使用请先用测试域名确认 nameservers 与注册商流程。
@@ -110,7 +111,7 @@ npm --prefix webui/frontend run dev
 - `src/main.tsx`：BrowserRouter 路径路由；引入样式入口。
 - `src/App.tsx` + `src/app/`：应用壳与编排。`AppRoutes.tsx` 按路由懒加载 ZonesPage/ZoneDetailPage/SiteProbesPage/SettingsPage/Advanced，`/` 重定向 `/zones`，`/zones/:account/:zone` 渲染 `ZoneDetailPage`；`App.tsx` 管全局范围、任务抽屉开关与选中任务、任务查询/预览/执行并懒加载 `TaskDrawer`，详情页路由通过 `syncDetailScope` 同步顶栏范围，详情页内切换顶栏域名导航到新详情、切换账号返回 `/zones`；`AppOverlays.tsx` 挂载登录后弹窗与 toast；`useRecordPage.ts` 负责记录本地筛选/排序/分页与服务端分页合并；`preferences.ts` 管理主题与侧栏固定；`constants.ts` 保存默认筛选与错误文案映射。
 - `src/types/`：`domain.ts` 为页面模型，`api.ts` 为后端接口形状，`index.ts` 统一导出。
-- `src/api/client.ts`：请求、取消、超时、原始文本提交（`apiPostText`）、下载、带响应头下载与 `X-Auth-Token` 口令；`src/api/hooks/` 按领域组织：`meta`（meta/口令/代理）、`accounts`（账号/域名/催激活/单账号移除）、`settings`（域名目录自动拉取设置查询与保存）、`zoneDirectory`（目录查询、目录按清单匹配、同步快照轮询、同步/取消、目录 CSV 下载头解析与所选刷新任务查询/创建/取消/重试）、`zoneBatch`、`movedRemoval`、`listRemoval`（清单预览、任务创建/轮询/确认/取消/重试）、`siteProbes`（拨测站点/设置/轮次/历史/取消与缓存失效）、`emailRouting`、`records`、`jobs`、`find`（域名清单解析预览与批量查找任务查询/创建/取消/继续）、`admin`（历史/审计/上传/下载）与共享映射 `shared.ts`。
+- `src/api/client.ts`：请求、取消、超时、原始文本提交（`apiPostText`）、下载、带响应头下载与 `X-Auth-Token` 口令；`src/api/hooks/` 按领域组织：`meta`（meta/口令/代理）、`accounts`（账号/域名/催激活/单账号移除）、`settings`（域名目录自动拉取设置查询与保存）、`zoneDirectory`（目录查询、目录按清单匹配、同步快照轮询、同步/取消、目录 CSV 下载头解析与所选刷新任务查询/创建/取消/重试）、`zoneBatch`、`movedRemoval`、`listRemoval`（清单预览、任务创建/轮询/确认/取消/重试）、`siteProbes`（拨测站点/设置/轮次/历史/取消与缓存失效）、`emailRouting`（目标地址/状态查询，添加/完成/停用/设置/catch-all/规则写入，启用与停用失效状态、地址及记录查询）、`records`、`jobs`、`find`（域名清单解析预览与批量查找任务查询/创建/取消/继续）、`admin`（历史/审计/上传/下载）与共享映射 `shared.ts`。
 - `src/shared/`：动作 payload、运行参数、跨域名作用域默认/禁用/标签/精确目标构造（`zoneBulkTools.ts`）、批量建域与待迁移/按清单移除辅助（`movedRemoval.ts`、`listRemoval.ts`）、跨账号查找任务标识与命中行辅助（`findScan.ts`）、域名目录范围/时间/状态与选择键辅助（`zoneDirectory.ts`）、域名详情路由/元信息/列表视图类型与路径辅助（`zoneDetail.ts`）、按清单勾选限额与未命中原因文案（`zoneListMatch.ts`）、所选刷新任务标识辅助（`zoneRefresh.ts`）、网站拨测标签/摘要/时间辅助（`siteProbes.ts`）、三张主表条件字段配置与匹配辅助（`recordFilterSpec.ts`、`zoneFilterSpec.ts`、`siteProbeFilterSpec.ts`）、代理/域名/格式化工具与弹窗焦点 Hook。
 - `src/styles/`：按区域组织 `base/shell/workspace/buttons/split-button/records/table-tools/table-filters/table-footer/inspector/email-routing/drawer/preview/tasks/dialogs-tables/find-details/advanced/toast/auth/responsive/zones/settings/site-probes/loading/zone-detail.css`，`index.css` 按顺序汇总。
 - `src/components/AuthGate.tsx`、`PasswordDialog.tsx`：局域网口令页与登录后修改口令弹窗。
@@ -119,7 +120,7 @@ npm --prefix webui/frontend run dev
 - `src/components/settings/SettingsPanel.tsx`、`SettingsNav.tsx`、`SettingRow.tsx`、`types.ts`：可复用设置工作台原语（搜索/筛选/分类树键盘导航/单节或扁平结果/空态/窄屏分类选择器、设置项行标题说明与已修改/恢复/状态槽位）。
 - `src/components/ZoneRefreshDialog.tsx`：所选域名刷新进度弹窗（进度条、并发槽位、活动项、逐项紧凑表、执行记录、取消/重试/关闭限制、会话恢复与 404 失效）。
 - `src/components/ResourceSwitcher.tsx`：顶栏账号与域名两个独立选择器（搜索、加载与重试、空态）；域名选择器支持“当前账号/全部账号”标签、账号标签、跨账号选择与简短同步状态，打开时才读取目录。
-- `src/pages/ZoneDetailPage.tsx` + `src/components/zone-detail/`：域名管理下的二级详情页（面包屑、Zone 身份头部、记录表、路由范围同步、深链元信息补全、列表视图 state 恢复、动作面板与子模态）、`BulkMode.tsx`（复选框触发的快捷条）、`BulkToolsMenu.tsx`（详情页与域名管理页共用的常驻“批量工具”菜单，更新/清理分组、上下文/禁用/附件摘要、键盘与回焦）、`RecordActionDrawer.tsx`（页面内右侧动作面板，作用域选择、表单→真实预览→执行）、`BulkContentDialog.tsx` / `BulkDeleteDialog.tsx`（改选中内容与删除所选确认）。
+- `src/pages/ZoneDetailPage.tsx` + `src/components/zone-detail/`：域名管理下的二级详情页（面包屑、Zone 身份头部、记录表、路由范围同步、深链元信息补全、列表视图 state 恢复、动作面板/邮箱面板互斥与子模态）、`BulkMode.tsx`（复选框触发的快捷条）、`BulkToolsMenu.tsx`（详情页与域名管理页共用的常驻“批量工具”菜单，更新/清理分组、上下文/禁用/附件摘要、键盘与回焦）、`RecordActionDrawer.tsx`（页面内右侧动作面板，作用域选择、表单→真实预览→执行）、`EmailRoutingDrawer.tsx`（页面内右侧邮箱设置面板外壳与标题/关闭/滚动区，渲染共享邮箱工作区）、`BulkContentDialog.tsx` / `BulkDeleteDialog.tsx`（改选中内容与删除所选确认）。
 - `src/components/ZoneBulkActionDialog.tsx`：域名管理页跨域名记录动作弹窗（三档作用域与禁用原因、已选摘要与范围附件、账号/域名上下文预览、预览/执行、焦点恢复与提交忙态）。
 - `src/components/TaskDrawer.tsx`：全局任务与日志右侧抽屉（400px、宽屏推开主内容、`≤1180px` 覆盖与遮罩、焦点陷阱、任务列表/详情/时间线/日志）。
 - `src/components/RecordsTable.tsx`、`RecordDialogs.tsx`：按总量分档的记录表、两态排序与工具栏重置、可调列宽、显示选项、表头列序拖动、1023px 以下记录卡片、单条编辑与新增弹窗；支持 `bulkSlot`、`locked`、`footerSticky`、`elevatedPopovers` 扩展（详情页使用 `bulkSlot`、`locked`、`footerSticky={false}`）。
@@ -132,10 +133,10 @@ npm --prefix webui/frontend run dev
 - `src/components/RemoveZonesDialog.tsx`、`MovedRemovalDialog.tsx`、`ListRemovalDialog.tsx`、`ZoneRemovalShared.tsx`：单账号/跨账号移除所选域名弹窗（冻结账号、域名、状态与 `zone_id`，按目标账号路由并发队列与失败重试）、跨账号待迁移域名移除弹窗（范围选择、并行扫描槽位、账号扫描明细、实时发现与进度日志、按账号勾选、删除进度、取消/重试与刷新恢复）、按清单移除域名弹窗（范围选择、清单输入与解析预览、扫描匹配、未匹配明细、勾选确认、删除与失败重试）及两者共用的进度日志、账号明细表、紧凑条目表与事件渲染。
 - `src/components/AddZonesDialog.tsx` + `src/components/add-zones/`：批量建 zone 弹窗。`ComposeForm` 填写表单与参数档位、`TaskFooter` 执行/结果操作、`ResumeSection` 会话恢复加载、`helpers.ts` 域名解析/参数档位/导出命名辅助。
 - `src/components/ZoneBatchTaskView.tsx`：批量建域执行/结果面板（进度、计数、参数条、正在处理与限流退避、执行记录、需关注筛选、逐项明细表与滚动提示）。
-- `src/components/EmailRoutingPanel.tsx` + `src/components/email-routing/`：邮箱转发面板。`AddressRow` 目标地址行、`AddAddressForm` 添加表单、`StatusCard` 域名级状态与操作、`ConfirmBox` 覆盖确认、`AdvancedDetails` 高级详情、`helpers.ts` 邮箱比较与错误文案。
+- `src/components/EmailRoutingPanel.tsx` + `src/components/email-routing/`：邮箱转发与域名邮箱设置共享组件。`EmailRoutingWorkspace` 统一账号/域名选择、查询、默认目标与显式确保账号注册邮箱流程，供高级页面板与详情页抽屉复用；`AccountTargetsSection` 账号级目标邮箱列表/添加/刷新与账号邮箱候选行、`AddressRow` 目标地址行、`AddAddressForm` 添加表单、`DomainSettingsSection` 域名状态/启用/停用确认/子地址开关与失败回滚重试、`CatchAllSection` catch-all 启停与覆盖确认、`RulesSection` 按前缀规则列表/内联表单/只读原因/删除确认与启停、`ConfirmBox` 启用覆盖确认、`AdvancedDetails` 高级详情、`types.ts` 查询/目标类型、`helpers.ts` 邮箱比较与错误文案。
 - `src/components/FindDialog.tsx`、`FindResultTables.tsx`、`EmailRoutingNotes.tsx`：域名管理页跨账号批量查找弹窗、按域名汇总/命中明细表与邮箱转发注意事项（命中导航到 `ZoneDetailPage`，无独立只读详情组件）。
 - `src/components/ZoneListMatchDialog.tsx`、`src/shared/zoneListMatch.ts`：域名管理页按清单勾选弹窗、匹配结果/未命中原因展示与清单限额/原因文案。
-- `src/pages/ZonesPage.tsx`：跨账号域名管理页（全部账号/当前账号范围、页内同步面板、账号列与本地分页、列宽/列序/显示选项与偏好持久化、表头排序与重置、搜索筛选、当前账号与目录两套会话选择恢复、列表视图写入 history state 并在返回时恢复、行“详情”链接导航到 `ZoneDetailPage`、单条与批量催激活、页头跨账号查找弹窗、工具栏按清单勾选弹窗与仅看已选、页头常驻“批量工具”菜单与跨域名动作弹窗及回焦/附件接线、多选复制 NS/导出所选 split button（在线详细导出/离线导出）/加入拨测/移除域名、成功行淡出、页头导出 split button（在线导出全部/离线导出全部/当前筛选）、导出弹窗与批量建域入口）。
+- `src/pages/ZonesPage.tsx`：跨账号域名管理页（全部账号/当前账号范围、页内同步面板、账号列与本地分页、列宽/列序/显示选项与偏好持久化、表头排序与重置、搜索筛选、当前账号与目录两套会话选择恢复、列表视图写入 history state 并在返回时恢复、行“详情”链接与行“邮箱”链接（自动展开详情邮箱面板）导航到 `ZoneDetailPage`、单条与批量催激活、页头跨账号查找弹窗、工具栏按清单勾选弹窗与仅看已选、页头常驻“批量工具”菜单与跨域名动作弹窗及回焦/附件接线、多选复制 NS/导出所选 split button（在线详细导出/离线导出）/加入拨测/移除域名、成功行淡出、页头导出 split button（在线导出全部/离线导出全部/当前筛选）、导出弹窗与批量建域入口）。
 - `src/pages/Advanced.tsx` + `src/pages/advanced/`：高级页路由壳与各分区面板（`ProvisionPanel`、`TransferPanel`、`AttachmentPanel`、`HistoryPanel`、`RuntimePanel`、`helpers.ts`、`types.ts`）。
 - `src/shared/zoneBatch.ts`、`actions.ts`、`runtime.ts`、`advancedSections.ts`：批量建域辅助、动作 payload（含跨域名 `zone_targets` 构造）、本机运行参数与高级工具分区定义。
 
@@ -155,7 +156,7 @@ uv run --locked python -X utf8 -m unittest tests.test_webui_email_routing tests.
 `serve-webui.ps1 -Status` 会提示后端进程早于代码更新的情况。
 浏览器验收默认采集截图并保留临时目录；快速回归可加 `--no-shots` 跳过截图，`--timing` 输出逐分段耗时，`--cleanup-shots` 在成功后清理截图目录（失败时保留）；默认输出总耗时与最慢 5 段。多 suite 默认按 suite 多进程并行（`--jobs N`，0=自动按 CPU 上限 4，`--jobs 1` 回退串行），每个 worker 使用独立服务、浏览器与夹具；`verify.ps1` 默认传 `--no-shots`，需要截图时加 `-Shots`。所有 `/api/v1` 请求由路由拦截返回固定 JSON，不访问真实 Cloudflare 账号或外网。
 
-用例按业务域分层，可用 `--only core,export` 只跑本次改动触达的组，`--smoke` 跑约 3 秒的核心冒烟：`smoke`、`core`（详情页/记录/批量/查找/域名表）、`removal`（按清单与待迁移移除）、`responsive`（响应式/390/大列表）、`directory`（加载态/查找详情/跨账号目录/按清单勾选/跨域名批量工具）、`settings`、`export`、`probe`、`link`、`auth`；默认不加 `--only` 运行除 `smoke` 外的全部组。改共享布局、路由、契约或测试基础设施时再跑 `all`。
+用例按业务域分层，可用 `--only core,export` 只跑本次改动触达的组，`--smoke` 跑约 3 秒的核心冒烟：`smoke`、`core`（详情页/记录/批量/查找/域名表）、`email`（邮箱设置与转发：行入口/详情右侧面板/互斥与回焦/启停与子地址回滚/catch-all/规则 CRUD 与只读/账号邮箱确保与阻断/高级页与配置向导/响应式主题）、`removal`（按清单与待迁移移除）、`responsive`（响应式/390/大列表）、`directory`（加载态/查找详情/跨账号目录/按清单勾选/跨域名批量工具）、`settings`、`export`、`probe`、`link`、`auth`；默认不加 `--only` 运行除 `smoke` 外的全部组。改共享布局、路由、契约或测试基础设施时再跑 `all`。
 
 `browser_accept.py` 只负责参数、服务与浏览器生命周期；固定样本与 API 路由夹具在 `browser_accept_lib/fixtures_data.py`、`fixtures.py`，共享页面辅助在 `page_helpers.py`，按业务域拆分的用例在 `browser_accept_lib/suites/<组>.py`。新增或调整场景优先修改对应组模块，共享状态改动通过夹具上下文传递。
 
@@ -164,12 +165,13 @@ uv run --locked python -X utf8 -m unittest tests.test_webui_email_routing tests.
 域名管理页跨账号查找弹窗（清单解析/预览/无效行、批量扫描进度与并发槽位、按域名汇总、命中明细、关闭查找打开统一域名详情、继续查询剩余、取消与进行中禁止关闭、会话恢复、404 失效与离线提示、390 弹窗与容器横滚）、
 按清单勾选（工具栏入口、设置说明与初始焦点、空清单提示与文件导入/文件名、清理开关与单账号/关闭清理请求载荷、匹配失败保留输入、结果统计/未同步账号/无效行/四类未命中原因/命中明细、先清空与追加预计数、应用后清空筛选并进入仅看已选、退出仅看已选保留选择、手动搜索清空选择并退出、返回修改保留设置、无命中禁用确认、390 弹窗底栏与无页面横滚）、
 域名管理页跨域名批量工具（常驻菜单与上下文提示、三档作用域默认、禁用原因与载荷、当前账号全部域名预览锁定与返回修改、全部账号所有域名默认与仅可用、已选域名跨账号同名按 `(account, zone)` 精确提交、预览打开聚焦返回与返回表单恢复焦点、执行成功 Toast 与回焦触发按钮并保留勾选、重新打开重置作用域、范围附件展示/移除与载荷、390 菜单/弹窗/预览正文内滚与回焦）、
-邮箱转发目标验证与完成 catch-all（账号级/域名级双列在 1024/768/390 下堆叠）、Provision 与动作表单只选已验证目标、域名管理批量建 zone（默认参数、结果与 NS、执行中真实进度/限流退避事件与当前项、需关注筛选、取消与继续、失败结果与重试、390 弹窗与表格容器横滚、刷新恢复与 404 失效重填）、跨账号域名目录（缓存行先展示、开启自动拉取后的 stale_only 自动同步、并发槽位与账号明细表、部分失败重试只提交失败账号、取消与重新同步、同步终态自动收起详情、全部账号分页与跨页选择、复制 NS、导出全部/所选 CSV 与缺失账号提示、顶栏“当前账号/全部账号”选择器与跨账号切换、跨账号批量催激活与移除并发槽位/部分失败重试/`zone_id` 冲突提示、390 同步面板容器横滚与减少动效）、目录设置与所选刷新（VS Code 式设置工作台加载失败重试/默认关闭/分类树选中与计数/搜索与无结果清除回焦/仅已修改筛选空态与清除/开关失败回滚与重试/失败项重试不覆盖另一项已保存值/数字校验与即时保存/恢复默认/离开重进无草稿/390 分类选择器且无页面横滚或拉长、严格手动不自动同步与选择器空缓存提示、手动同步、刷新所选创建失败/进度槽位/逐项更新/部分失败重试/取消/刷新恢复/404 失效/390 容器横滚与减少动效）、域名列表表格协议与批量操作（表头两态排序/重置排序/状态升序、列宽键盘调整与 Esc 取消/拖动 DOM 预览不写存储与松手提交/刷新持久化与旧平铺列宽迁移、`cf-zones-cols`、勾选列粘左与操作列粘右、默认与最小列宽下表头文字与把手不重叠/单元格控件不越界、显示选项三页签隐藏与恢复列/列顺序上移下移与播报/恢复默认范围/关闭回焦/点外不抢焦点、表头整格拖动列顺序且不触发排序、偏好持久化、40px 表头/500 字重/44px 行高/10px 把手热区/2×20px 短分隔线量测、半选状态、批量催激活成功与失败汇总、复制 NS 剪贴板内容、导出所选 CSV 文件名与内容、筛选清空选择、刷新后重新选账号恢复勾选并裁剪失效项、移除域名弹窗二次确认/最多并发数说明/多域名（21 个）确认列表滚动可见不塌陷/并发 2 路请求同时挂起与并发槽位和进行中计数/不显示百分比数值/一项完成后槽位与计数更新/部分失败结果与重试失败项/完成态进度条/成功行淡出移除/390 弹窗与 390 多域名弹窗无横滚、390 卡片勾选/排序下拉与批量条无横滚）、1023px 以下域名列表转卡片，1280/1440/1024/768/390 无页面横滚与显示选项气泡不越出视口、390 侧栏与抽屉、零 pageerror。
+邮箱转发目标验证与完成 catch-all（账号级/域名级双列在 1024/768/390 下堆叠、Provision 与动作表单只选已验证目标）、邮箱设置与转发（域名管理行“邮箱”跳详情自动展开与列表筛选恢复、详情动作栏“邮箱设置”与记录动作/任务抽屉互斥及 Esc/遮罩/关闭回焦、推挤/覆盖/占满与窄屏焦点循环、启用与停用确认/失败保留与记录刷新、子地址失败回滚重试、catch-all 停用保留动作/覆盖确认、规则创建/重复拒绝/编辑/启停/删除/只读原因、账号注册邮箱默认候选/加载不自动创建/显式写入自动验证后继续/待验证阻断且不改 catch-all 或规则、高级页复用与注意事项同步、配置向导默认预选与添加/刷新阻断、深色与减少动效、零 pageerror）、域名管理批量建 zone（默认参数、结果与 NS、执行中真实进度/限流退避事件与当前项、需关注筛选、取消与继续、失败结果与重试、390 弹窗与表格容器横滚、刷新恢复与 404 失效重填）、跨账号域名目录（缓存行先展示、开启自动拉取后的 stale_only 自动同步、并发槽位与账号明细表、部分失败重试只提交失败账号、取消与重新同步、同步终态自动收起详情、全部账号分页与跨页选择、复制 NS、导出全部/所选 CSV 与缺失账号提示、顶栏“当前账号/全部账号”选择器与跨账号切换、跨账号批量催激活与移除并发槽位/部分失败重试/`zone_id` 冲突提示、390 同步面板容器横滚与减少动效）、目录设置与所选刷新（VS Code 式设置工作台加载失败重试/默认关闭/分类树选中与计数/搜索与无结果清除回焦/仅已修改筛选空态与清除/开关失败回滚与重试/失败项重试不覆盖另一项已保存值/数字校验与即时保存/恢复默认/离开重进无草稿/390 分类选择器且无页面横滚或拉长、严格手动不自动同步与选择器空缓存提示、手动同步、刷新所选创建失败/进度槽位/逐项更新/部分失败重试/取消/刷新恢复/404 失效/390 容器横滚与减少动效）、域名列表表格协议与批量操作（表头两态排序/重置排序/状态升序、列宽键盘调整与 Esc 取消/拖动 DOM 预览不写存储与松手提交/刷新持久化与旧平铺列宽迁移、`cf-zones-cols`、勾选列粘左与操作列粘右、默认与最小列宽下表头文字与把手不重叠/单元格控件不越界、显示选项三页签隐藏与恢复列/列顺序上移下移与播报/恢复默认范围/关闭回焦/点外不抢焦点、表头整格拖动列顺序且不触发排序、偏好持久化、40px 表头/500 字重/44px 行高/10px 把手热区/2×20px 短分隔线量测、半选状态、批量催激活成功与失败汇总、复制 NS 剪贴板内容、导出所选 CSV 文件名与内容、筛选清空选择、刷新后重新选账号恢复勾选并裁剪失效项、移除域名弹窗二次确认/最多并发数说明/多域名（21 个）确认列表滚动可见不塌陷/并发 2 路请求同时挂起与并发槽位和进行中计数/不显示百分比数值/一项完成后槽位与计数更新/部分失败结果与重试失败项/完成态进度条/成功行淡出移除/390 弹窗与 390 多域名弹窗无横滚、390 卡片勾选/排序下拉与批量条无横滚）、1023px 以下域名列表转卡片，1280/1440/1024/768/390 无页面横滚与显示选项气泡不越出视口、390 侧栏与抽屉、零 pageerror。
 
-## 邮箱转发限制
+## 邮箱设置与转发限制
 
-- 本页只配置 catch-all（`*@domain` 全部转发到一个目标邮箱）；按前缀的 routing rule 仍在 Cloudflare 控制台配置。
-- 目标邮箱验证由 Cloudflare 发送邮件，必须到收件箱点击；WebUI 只负责添加、刷新状态和验证后完成配置。未验证时不会修改 DNS/MX/路由，Provision 与记录级动作表单也不会提交未验证目标。
-- 验证邮件重发、目标地址删除在 Cloudflare 控制台 `Email Service > Email Routing > Destination Addresses` 操作。
+- 域名邮箱设置支持启用/停用与子地址 `support_subaddress` 开关；转发设置支持 catch-all 与按前缀 literal `to` + `forward` 命名规则（创建/编辑/启停/删除）。Drop/Worker 动作规则、非 literal 匹配规则与 Wrangler 管理规则只读展示并给出原因，需到 Cloudflare 控制台维护。
+- 目标邮箱验证由 Cloudflare 发送邮件或按账号注册邮箱规则标记，最终以 API 返回的 `verified` 为准；页面加载不自动创建目标，仅在显式写入动作中确认为账号注册邮箱且未在目标列表时先添加并回读，仍待验证则停止且不修改 DNS/MX/路由/规则；未验证时不会启用路由或在 Provision 提交。
+- 验证邮件重发、目标地址删除、验证状态修改、DNS 记录解锁/重锁与 Email Sending/子域名接入不在 WebUI 范围，仍在 Cloudflare 控制台 `Email Service > Email Routing > Destination Addresses` 等页面操作。
+- 停用 Email Routing 会二次确认并停止收信、移除 Cloudflare 管理的 MX/SPF/DKIM 路由 DNS 记录；失败保留启用状态；catch-all 停用保留原动作且不删除规则。
 - API Token 需要 Email Routing Addresses / Rules / Settings 权限；权限不足时接口返回 403。
 - 域名必须使用 Cloudflare DNS 且已激活；已有其他 MX 时先确认是否保留原邮箱，避免启用后中断收信。

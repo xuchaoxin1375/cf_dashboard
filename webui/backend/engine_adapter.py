@@ -585,28 +585,295 @@ def read_email_routing_summary(updater: Any, zone_id: str) -> dict[str, Any]:
     }
 
 
-def get_email_routing_catch_all(updater: Any, zone_id: str) -> dict[str, Any]:
-    """读取 zone 的 catch-all 规则；未配置或无权读取时返回空状态。"""
-    try:
-        data = updater.api_request(
-            "GET", f"/zones/{zone_id}/email/routing/rules/catch_all"
-        )
-    except Exception:  # noqa: BLE001 - 未配置时 Cloudflare 可能返回 404
-        return {"enabled": False, "forward_to": [], "name": ""}
-    result = data.get("result", {}) if isinstance(data, dict) else {}
+def _unwrap_email_result(payload: Any) -> Any:
+    if isinstance(payload, dict) and "result" in payload:
+        return payload.get("result")
+    return payload
+
+
+def normalize_email_routing_catch_all(result: Any) -> dict[str, Any]:
+    """将 Cloudflare catch-all 规则归一化为前端契约结构。"""
     if not isinstance(result, dict):
-        return {"enabled": False, "forward_to": [], "name": ""}
+        return {"enabled": False, "forward_to": [], "name": "", "action_type": ""}
+    actions = [
+        action
+        for action in (result.get("actions") or [])
+        if isinstance(action, dict)
+    ]
     forward_to: list[str] = []
-    for action in result.get("actions") or []:
-        if not isinstance(action, dict) or action.get("type") != "forward":
+    for action in actions:
+        if action.get("type") != "forward":
             continue
         value = action.get("value")
         if isinstance(value, list):
             forward_to.extend(str(item) for item in value if item)
         elif isinstance(value, str) and value:
             forward_to.append(value)
+    action_type = str(actions[0].get("type") or "") if actions else ""
     return {
         "enabled": bool(result.get("enabled")),
         "forward_to": forward_to,
         "name": str(result.get("name") or ""),
+        "action_type": action_type,
     }
+
+
+def normalize_email_routing_rule(rule: Any) -> dict[str, Any]:
+    """将 Cloudflare 命名规则归一化并计算可编辑判定与只读原因。"""
+    if not isinstance(rule, dict):
+        rule = {}
+    matchers = [
+        matcher
+        for matcher in (rule.get("matchers") or [])
+        if isinstance(matcher, dict)
+    ]
+    matcher_type = str(matchers[0].get("type") or "") if matchers else ""
+    address = ""
+    for matcher in matchers:
+        if matcher.get("type") == "literal" and str(
+            matcher.get("field") or "to"
+        ) == "to":
+            value = matcher.get("value")
+            if value:
+                address = str(value)
+            break
+    actions = [
+        action
+        for action in (rule.get("actions") or [])
+        if isinstance(action, dict)
+    ]
+    action_type = str(actions[0].get("type") or "") if actions else ""
+    forward_to: list[str] = []
+    for action in actions:
+        if action.get("type") != "forward":
+            continue
+        value = action.get("value")
+        if isinstance(value, list):
+            forward_to.extend(str(item) for item in value if item)
+        elif isinstance(value, str) and value:
+            forward_to.append(value)
+    source = str(rule.get("source") or "")
+    priority_raw = rule.get("priority")
+    priority: Optional[int] = None
+    if priority_raw is not None:
+        try:
+            priority = int(priority_raw)
+        except (TypeError, ValueError):
+            priority = None
+    editable = False
+    read_only_reason = ""
+    if source.lower() == "wrangler":
+        read_only_reason = (
+            "由 Wrangler 管理的规则只读；请在 Wrangler 或 Cloudflare 控制台维护"
+        )
+    elif len(matchers) != 1 or matcher_type != "literal" or not address:
+        read_only_reason = (
+            "仅支持管理单个 literal to 匹配的规则；其他匹配方式只读，"
+            "请在 Cloudflare 控制台维护"
+        )
+    elif len(actions) != 1 or action_type != "forward" or not forward_to:
+        read_only_reason = (
+            "仅支持管理转发（forward）规则；Drop、Worker 等动作只读，"
+            "请在 Cloudflare 控制台维护"
+        )
+    else:
+        editable = True
+    return {
+        "id": str(rule.get("id") or ""),
+        "name": str(rule.get("name") or ""),
+        "enabled": bool(rule.get("enabled")),
+        "matcher_type": matcher_type,
+        "address": address,
+        "action_type": action_type,
+        "forward_to": forward_to,
+        "source": source,
+        "priority": priority,
+        "editable": editable,
+        "read_only_reason": read_only_reason,
+    }
+
+
+def get_email_routing_settings(
+    updater: Any, zone_id: str, *, raise_errors: bool = False
+) -> dict[str, Any]:
+    """读取 zone 邮箱路由设置；raise_errors 为真时读取失败抛 EngineError。"""
+    try:
+        result = updater.get_email_routing_settings(zone_id, raise_errors=raise_errors)
+    except Exception as exc:  # noqa: BLE001 - 统一转成 Web 可展示错误
+        if raise_errors:
+            raise EngineError(f"读取邮箱路由设置失败: {exc}") from exc
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
+def get_email_routing_catch_all(
+    updater: Any, zone_id: str, *, raise_errors: bool = False
+) -> dict[str, Any]:
+    """读取 zone 的 catch-all 规则；未配置或无权读取时按需返回空状态。"""
+    try:
+        data = updater.api_request(
+            "GET", f"/zones/{zone_id}/email/routing/rules/catch_all"
+        )
+    except Exception as exc:  # noqa: BLE001 - 未配置时 Cloudflare 可能返回 404
+        if raise_errors:
+            raise EngineError(f"读取 catch-all 规则失败: {exc}") from exc
+        return normalize_email_routing_catch_all({})
+    result = data.get("result", {}) if isinstance(data, dict) else {}
+    if not isinstance(result, dict):
+        if raise_errors:
+            raise EngineError("读取 catch-all 规则失败: 返回结果格式异常")
+        return normalize_email_routing_catch_all({})
+    return normalize_email_routing_catch_all(result)
+
+
+def set_email_routing_catch_all(
+    updater: Any,
+    zone_id: str,
+    *,
+    enabled: bool,
+    forward_email: Optional[str] = None,
+    name: str = "",
+) -> dict[str, Any]:
+    """设置 catch-all 启停与转发目标，返回归一化规则。"""
+    try:
+        data = updater.set_email_routing_catch_all(
+            zone_id,
+            enabled=enabled,
+            forward_email=forward_email,
+            name=name,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise EngineError(f"设置 catch-all 失败: {exc}") from exc
+    result = _unwrap_email_result(data)
+    if isinstance(result, dict) and result:
+        return normalize_email_routing_catch_all(result)
+    return get_email_routing_catch_all(updater, zone_id, raise_errors=True)
+
+
+def update_email_routing_settings(
+    updater: Any, zone_id: str, *, support_subaddress: bool
+) -> dict[str, Any]:
+    """更新 zone 邮箱设置（仅 support_subaddress），返回归一化结果。"""
+    try:
+        data = updater.update_email_routing_settings(
+            zone_id, support_subaddress=support_subaddress
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise EngineError(f"更新邮箱路由设置失败: {exc}") from exc
+    result = _unwrap_email_result(data)
+    if not isinstance(result, dict):
+        result = {}
+    return {
+        "enabled": bool(result.get("enabled")),
+        "support_subaddress": bool(
+            result["support_subaddress"]
+            if "support_subaddress" in result
+            else support_subaddress
+        ),
+        "settings_status": str(result.get("status") or ""),
+    }
+
+
+def disable_email_routing(updater: Any, zone_id: str) -> None:
+    """停用 zone 的 Email Routing（移除 Cloudflare 管理的路由 DNS 记录）。"""
+    try:
+        updater.disable_email_routing(zone_id)
+    except Exception as exc:  # noqa: BLE001
+        raise EngineError(f"停用邮箱路由失败: {exc}") from exc
+
+
+def list_email_routing_rules(updater: Any, zone_id: str) -> list[dict[str, Any]]:
+    """读取 zone 命名规则并归一化（含只读判定）。"""
+    try:
+        raw = updater.list_email_routing_rules(zone_id)
+    except Exception as exc:  # noqa: BLE001
+        raise EngineError(f"读取邮箱路由规则失败: {exc}") from exc
+    return [
+        normalize_email_routing_rule(item)
+        for item in (raw if isinstance(raw, list) else [])
+    ]
+
+
+def _find_email_routing_rule(
+    updater: Any, zone_id: str, rule_id: str
+) -> Optional[dict[str, Any]]:
+    for item in list_email_routing_rules(updater, zone_id):
+        if item.get("id") == rule_id:
+            return item
+    return None
+
+
+def create_email_routing_rule(
+    updater: Any,
+    zone_id: str,
+    *,
+    address: str,
+    forward_email: str,
+    name: str = "",
+    enabled: bool = True,
+) -> dict[str, Any]:
+    """创建 literal to + forward 命名规则并返回归一化结果。"""
+    try:
+        data = updater.create_email_routing_rule(
+            zone_id,
+            address,
+            forward_email=forward_email,
+            name=name,
+            enabled=enabled,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise EngineError(f"创建邮箱路由规则失败: {exc}") from exc
+    result = _unwrap_email_result(data)
+    rule = normalize_email_routing_rule(result)
+    if rule["id"]:
+        return rule
+    found = next(
+        (
+            item
+            for item in list_email_routing_rules(updater, zone_id)
+            if str(item.get("address", "")).strip().lower()
+            == address.strip().lower()
+        ),
+        None,
+    )
+    if found is not None:
+        return found
+    raise EngineError("创建邮箱路由规则失败: 返回结果缺少规则 ID")
+
+
+def update_email_routing_rule(
+    updater: Any,
+    zone_id: str,
+    rule_id: str,
+    *,
+    enabled: Optional[bool] = None,
+    address: Optional[str] = None,
+    forward_email: Optional[str] = None,
+) -> dict[str, Any]:
+    """更新命名规则并返回归一化结果。"""
+    try:
+        data = updater.update_email_routing_rule(
+            zone_id,
+            rule_id,
+            enabled=enabled,
+            address=address,
+            forward_email=forward_email,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise EngineError(f"更新邮箱路由规则失败: {exc}") from exc
+    result = _unwrap_email_result(data)
+    rule = normalize_email_routing_rule(result)
+    if rule["id"]:
+        return rule
+    found = _find_email_routing_rule(updater, zone_id, rule_id)
+    if found is not None:
+        return found
+    raise EngineError("更新邮箱路由规则失败: 返回结果缺少规则 ID")
+
+
+def delete_email_routing_rule(updater: Any, zone_id: str, rule_id: str) -> None:
+    """删除命名规则。"""
+    try:
+        updater.delete_email_routing_rule(zone_id, rule_id)
+    except Exception as exc:  # noqa: BLE001
+        raise EngineError(f"删除邮箱路由规则失败: {exc}") from exc

@@ -1,8 +1,14 @@
 import { Wand2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Account, RuntimeSettings } from "../../types";
-import { useEmailRoutingAddresses, useExecuteJob, useJob, useSubmitJob } from "../../api/hooks";
+import {
+  useAddEmailRoutingAddress,
+  useEmailRoutingAddresses,
+  useExecuteJob,
+  useJob,
+  useSubmitJob,
+} from "../../api/hooks";
 import EmailRoutingNotes from "../../components/EmailRoutingNotes";
 import { errorText, linesOf } from "./helpers";
 
@@ -37,14 +43,43 @@ export default function ProvisionPanel({
   });
   const [jobId, setJobId] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [accountEmailBusy, setAccountEmailBusy] = useState(false);
+  const [accountEmailNote, setAccountEmailNote] = useState("");
+  const defaultAppliedRef = useRef("");
   const submit = useSubmitJob();
   const execute = useExecuteJob();
+  const addAddress = useAddEmailRoutingAddress();
   const jobQuery = useJob(jobId);
   const job = jobQuery.data ?? null;
   const addressesQuery = useEmailRoutingAddresses(account);
-  const verifiedAddresses = useMemo(
-    () => (addressesQuery.data?.items ?? []).filter((item) => item.verified),
+  const addresses = useMemo(
+    () => addressesQuery.data?.items ?? [],
     [addressesQuery.data],
+  );
+  const accountEmail = addressesQuery.data?.account_email ?? "";
+  const verifiedAddresses = useMemo(
+    () => addresses.filter((item) => item.verified),
+    [addresses],
+  );
+  const accountEmailItem = useMemo(
+    () =>
+      accountEmail
+        ? addresses.find(
+            (item) => item.email.toLowerCase() === accountEmail.toLowerCase(),
+          ) ?? null
+        : null,
+    [addresses, accountEmail],
+  );
+  const accountEmailVerified = Boolean(accountEmailItem?.verified);
+  const accountEmailSelected = Boolean(
+    accountEmail &&
+      forwardEmail.trim().toLowerCase() === accountEmail.toLowerCase(),
+  );
+  const accountEmailPendingOption = Boolean(
+    accountEmail &&
+      !verifiedAddresses.some(
+        (item) => item.email.toLowerCase() === accountEmail.toLowerCase(),
+      ),
   );
   const forwardTarget = useMemo(() => {
     const wanted = forwardEmail.trim().toLowerCase();
@@ -69,11 +104,75 @@ export default function ProvisionPanel({
     setForwardEmail("");
     setJobId(null);
     setError("");
+    setAccountEmailNote("");
+    defaultAppliedRef.current = "";
   }, [account]);
+
+  useEffect(() => {
+    if (!account) return;
+    if (defaultAppliedRef.current === account) return;
+    if (addressesQuery.isLoading) return;
+    defaultAppliedRef.current = account;
+    const configured = addressesQuery.data?.account_email ?? "";
+    if (configured) setForwardEmail(configured);
+  }, [account, addressesQuery.data, addressesQuery.isLoading]);
 
   useEffect(() => {
     if (!domainsText && defaultZone) setDomainsText(defaultZone);
   }, [domainsText, defaultZone]);
+
+  async function handleAddAccountEmail() {
+    if (!account || !accountEmail || accountEmailBusy) return;
+    setAccountEmailBusy(true);
+    setAccountEmailNote("");
+    setError("");
+    try {
+      const result = await addAddress.mutateAsync({
+        account,
+        email: accountEmail,
+      });
+      try {
+        const refreshed = await addressesQuery.refetch();
+        if (refreshed.error) throw refreshed.error;
+      } catch (err) {
+        setAccountEmailNote(
+          `账号注册邮箱已提交，但刷新列表失败：${errorText(err)}`,
+        );
+        return;
+      }
+      setForwardEmail(accountEmail);
+      setAccountEmailNote(result.message);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setAccountEmailBusy(false);
+    }
+  }
+
+  async function handleRefreshAccountEmail() {
+    if (!account || !accountEmail || accountEmailBusy) return;
+    setAccountEmailBusy(true);
+    setAccountEmailNote("");
+    setError("");
+    try {
+      const refreshed = await addressesQuery.refetch();
+      if (refreshed.error) throw refreshed.error;
+      const items = refreshed.data?.items ?? [];
+      const found = items.find(
+        (item) => item.email.toLowerCase() === accountEmail.toLowerCase(),
+      );
+      setAccountEmailNote(
+        found?.verified
+          ? `${accountEmail} 已验证，可直接用于预览。`
+          : `${accountEmail} 仍未验证，请检查收件箱和垃圾箱。`,
+      );
+      setForwardEmail(accountEmail);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setAccountEmailBusy(false);
+    }
+  }
 
   const domains = useMemo(() => linesOf(domainsText), [domainsText]);
 
@@ -213,6 +312,12 @@ export default function ProvisionPanel({
                 {item.email}
               </option>
             ))}
+            {accountEmailPendingOption && (
+              <option value={accountEmail}>
+                {accountEmail}（账号注册邮箱，
+                {accountEmailItem ? "待验证" : "未添加"}）
+              </option>
+            )}
           </select>
           <span className="field-hint">
             {!steps.email
@@ -221,23 +326,69 @@ export default function ProvisionPanel({
                 ? "正在读取账号级目标地址…"
                 : addressesQuery.isError
                   ? "无法读取目标地址验证状态；请先在邮箱转发面板处理。"
-                  : verifiedAddresses.length === 0
-                    ? (
-                        <>
-                          账号内没有已验证目标地址。先到{" "}
-                          <Link to="/advanced/email-routing">邮箱转发</Link>{" "}
-                          添加并验证。
-                        </>
-                      )
-                    : `只列出已验证地址；当前账号 ${verifiedAddresses.length} 个，同账号域名可复用。`}
+                  : accountEmailSelected && !accountEmailVerified
+                    ? `账号注册邮箱 ${accountEmail} ${
+                        accountEmailItem ? "待验证" : "尚未添加"
+                      }；完成验证后才能提交。`
+                    : verifiedAddresses.length === 0
+                      ? (
+                          <>
+                            账号内没有已验证目标地址。先到{" "}
+                            <Link to="/advanced/email-routing">邮箱转发</Link>{" "}
+                            添加并验证。
+                          </>
+                        )
+                      : `已验证地址优先预选账号注册邮箱；当前账号 ${verifiedAddresses.length} 个，同账号域名可复用。`}
           </span>
         </label>
       </div>
+      {accountEmailSelected && !accountEmailVerified && (
+        <div className="inline-warning" data-provision-account-email>
+          <span>
+            {accountEmail} 是账号注册邮箱，但
+            {accountEmailItem ? "尚未验证" : "尚未在目标地址列表中"}；仍待验证时不能提交预览。
+            {!accountEmailItem && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  className="link-button"
+                  onClick={() => void handleAddAccountEmail()}
+                  disabled={accountEmailBusy || addAddress.isPending}
+                >
+                  {accountEmailBusy || addAddress.isPending
+                    ? "添加中…"
+                    : "添加账号邮箱"}
+                </button>
+              </>
+            )}
+            {" "}
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => void handleRefreshAccountEmail()}
+              disabled={accountEmailBusy}
+            >
+              {accountEmailBusy ? "刷新中…" : "刷新验证状态"}
+            </button>
+          </span>
+        </div>
+      )}
+      {accountEmailNote && (
+        <div
+          className="field-hint email-routing-provision-note"
+          role="status"
+        >
+          {accountEmailNote}
+        </div>
+      )}
       {emailStepBlocked && !addressesQuery.isLoading && (
         <div className="inline-warning">
           <span>
             {addressesQuery.isError ? (
               "无法读取目标地址验证状态；请先在邮箱转发面板处理。"
+            ) : accountEmailSelected && !accountEmailVerified ? (
+              "账号注册邮箱尚未验证，完成验证后刷新状态再预览。"
             ) : verifiedAddresses.length === 0 ? (
               <>
                 邮箱步骤已开启，但当前账号没有已验证目标地址。先到{" "}

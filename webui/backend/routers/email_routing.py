@@ -16,8 +16,18 @@ from ..services.email_routing import (
     EmailRoutingAddAddressResponse,
     EmailRoutingAddressBody,
     EmailRoutingAddressesResponse,
+    EmailRoutingCatchAllBody,
+    EmailRoutingCatchAllUpdateResponse,
     EmailRoutingCompleteBody,
     EmailRoutingCompleteResponse,
+    EmailRoutingDisableBody,
+    EmailRoutingDisableResponse,
+    EmailRoutingRuleCreateBody,
+    EmailRoutingRuleDeleteResponse,
+    EmailRoutingRuleMutationResponse,
+    EmailRoutingRuleUpdateBody,
+    EmailRoutingSettingsBody,
+    EmailRoutingSettingsResponse,
     EmailRoutingStatusResponse,
 )
 from ..services.zones import resolve_zone
@@ -47,6 +57,7 @@ def addresses(account: str, email: str = "") -> dict[str, Any]:
     target = email_routing.find_address(items, email) if email else None
     return {
         "account": account,
+        "account_email": email_routing.account_email_of(matched[0]),
         "total": len(items),
         "items": items,
         "target": target,
@@ -107,3 +118,134 @@ def complete(payload: EmailRoutingCompleteBody) -> dict[str, Any]:
     result["account"] = payload.account
     result["zone"] = zone_name
     return result
+
+
+@router.post(
+    "/api/v1/email-routing/disable",
+    response_model=EmailRoutingDisableResponse,
+)
+def disable(payload: EmailRoutingDisableBody) -> dict[str, Any]:
+    """停用域名 Email Routing；已停用时幂等返回 changed=false。"""
+    matched = lookup_accounts([payload.account])
+    zone_id, zone_name = resolve_zone(matched[0], payload.zone)
+    updater = _updater(matched[0])
+    result = email_routing.disable_email_routing(updater, zone_id)
+    if result.get("changed"):
+        records_service.invalidate(matched[0], zone_id)
+    return {
+        "account": payload.account,
+        "zone": zone_name,
+        **result,
+    }
+
+
+@router.put(
+    "/api/v1/email-routing/settings",
+    response_model=EmailRoutingSettingsResponse,
+)
+def update_settings(payload: EmailRoutingSettingsBody) -> dict[str, Any]:
+    """更新域名子地址开关；enabled 不作为设置开关。"""
+    matched = lookup_accounts([payload.account])
+    zone_id, zone_name = resolve_zone(matched[0], payload.zone)
+    updater = _updater(matched[0])
+    result = email_routing.update_settings(
+        updater, zone_id, support_subaddress=payload.support_subaddress
+    )
+    return {
+        "account": payload.account,
+        "zone": zone_name,
+        **result,
+    }
+
+
+@router.put(
+    "/api/v1/email-routing/catch-all",
+    response_model=EmailRoutingCatchAllUpdateResponse,
+)
+def set_catch_all(payload: EmailRoutingCatchAllBody) -> dict[str, Any]:
+    """启用 catch-all 并转发到已验证目标，或停用并保留现有动作。"""
+    matched = lookup_accounts([payload.account])
+    zone_id, zone_name = resolve_zone(matched[0], payload.zone)
+    updater = _updater(matched[0])
+    result = email_routing.set_catch_all(
+        updater,
+        zone_id,
+        enabled=payload.enabled,
+        email=payload.email,
+    )
+    return {
+        "account": payload.account,
+        "zone": zone_name,
+        **result,
+    }
+
+
+@router.post(
+    "/api/v1/email-routing/rules",
+    response_model=EmailRoutingRuleMutationResponse,
+)
+def create_rule(payload: EmailRoutingRuleCreateBody) -> dict[str, Any]:
+    """创建按前缀的 literal 转发规则。"""
+    matched = lookup_accounts([payload.account])
+    zone_id, zone_name = resolve_zone(matched[0], payload.zone)
+    updater = _updater(matched[0])
+    result = email_routing.create_rule(
+        updater,
+        zone_id,
+        zone_name,
+        address=payload.address,
+        forward_to=payload.forward_to,
+        enabled=payload.enabled,
+        name=payload.name,
+    )
+    return {
+        "account": payload.account,
+        "zone": zone_name,
+        **result,
+    }
+
+
+@router.put(
+    "/api/v1/email-routing/rules/{rule_id}",
+    response_model=EmailRoutingRuleMutationResponse,
+)
+def update_rule(
+    rule_id: str, payload: EmailRoutingRuleUpdateBody
+) -> dict[str, Any]:
+    """修改规则收件地址、转发目标与启停状态。"""
+    matched = lookup_accounts([payload.account])
+    zone_id, zone_name = resolve_zone(matched[0], payload.zone)
+    updater = _updater(matched[0])
+    result = email_routing.update_rule(
+        updater,
+        zone_id,
+        zone_name,
+        rule_id,
+        address=payload.address,
+        forward_to=payload.forward_to,
+        enabled=payload.enabled,
+    )
+    return {
+        "account": payload.account,
+        "zone": zone_name,
+        **result,
+    }
+
+
+@router.delete(
+    "/api/v1/email-routing/rules/{rule_id}",
+    response_model=EmailRoutingRuleDeleteResponse,
+)
+def delete_rule(
+    rule_id: str, account: str, zone: str
+) -> dict[str, Any]:
+    """删除可编辑的转发规则。"""
+    matched = lookup_accounts([account])
+    zone_id, zone_name = resolve_zone(matched[0], zone)
+    updater = _updater(matched[0])
+    result = email_routing.delete_rule(updater, zone_id, rule_id)
+    return {
+        "account": account,
+        "zone": zone_name,
+        **result,
+    }

@@ -1749,11 +1749,11 @@ def run(ctx) -> None:
     ).is_checked():
         raise AssertionError("点击目标地址条目未选中对应单选")
     if not email_panel.get_by_role(
-        "button", name="启用转发并设置 catch-all"
+        "button", name="启用并转发到 owner@example.com"
     ).is_visible():
         raise AssertionError("切回已验证地址后未恢复完成入口")
     email_panel.get_by_role(
-        "button", name="启用转发并设置 catch-all"
+        "button", name="启用并转发到 owner@example.com"
     ).click()
     page.wait_for_selector("text=邮箱转发已配置到 owner@example.com", timeout=10_000)
     if not email_panel.get_by_text(

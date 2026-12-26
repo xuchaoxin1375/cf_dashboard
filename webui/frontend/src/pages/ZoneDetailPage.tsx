@@ -1,4 +1,4 @@
-import { ChevronRight, Loader2, Plus, RefreshCw } from "lucide-react";
+import { ChevronRight, Loader2, Mail, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -38,10 +38,11 @@ import BulkToolsMenu from "../components/zone-detail/BulkToolsMenu";
 import BulkContentDialog from "../components/zone-detail/BulkContentDialog";
 import BulkDeleteDialog from "../components/zone-detail/BulkDeleteDialog";
 import RecordActionDrawer from "../components/zone-detail/RecordActionDrawer";
+import EmailRoutingDrawer from "../components/zone-detail/EmailRoutingDrawer";
 
 const PROXIABLE = new Set(["A", "AAAA", "CNAME"]);
 const FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'button:not([disabled]), [href], summary, input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 function focusableItems(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
@@ -85,6 +86,7 @@ export default function ZoneDetailPage({
   const refreshRef = useRef<HTMLButtonElement>(null);
   const actionSessionRef = useRef(0);
   const pendingFocusReturnRef = useRef(false);
+  const pendingEmailFocusReturnRef = useRef(false);
 
   const [filters, setFilters] = useState<RecordFilters>(DEFAULT_FILTERS);
   const [selected, setSelected] = useState<Map<string, DnsRecord>>(new Map());
@@ -103,6 +105,7 @@ export default function ZoneDetailPage({
     mode: RecordActionMode;
     session: number;
   } | null>(null);
+  const [emailOpen, setEmailOpen] = useState(Boolean(routeState?.openEmail));
   const [refreshError, setRefreshError] = useState("");
 
   const bootstrapQuery = useRecordsBootstrap(account, zone, true);
@@ -151,7 +154,7 @@ export default function ZoneDetailPage({
   const metaZoneId = zoneRow?.id ?? routeMeta?.zoneId;
   const metaNameservers = zoneRow?.nameservers ?? routeMeta?.nameservers;
   const statusInfo = zoneStatusInfo(metaStatus ?? "");
-  const drawerOpen = Boolean(actionDrawer);
+  const drawerOpen = Boolean(actionDrawer) || emailOpen;
   const backState = routeState?.zonesView
     ? { zonesView: routeState.zonesView }
     : undefined;
@@ -159,6 +162,9 @@ export default function ZoneDetailPage({
   const onScopeRef = useRef(onScope);
   onScopeRef.current = onScope;
   const closeActionDrawerRef = useRef<(restoreFocus?: boolean) => void>(
+    () => undefined,
+  );
+  const closeEmailDrawerRef = useRef<(restoreFocus?: boolean) => void>(
     () => undefined,
   );
 
@@ -199,6 +205,7 @@ export default function ZoneDetailPage({
 
   function openActionDrawer(mode: RecordActionMode) {
     actionSessionRef.current += 1;
+    setEmailOpen(false);
     setActionDrawer({ mode, session: actionSessionRef.current });
     if (taskDrawerOpen) onCloseTasks();
   }
@@ -210,6 +217,20 @@ export default function ZoneDetailPage({
     });
   }
   closeActionDrawerRef.current = closeActionDrawer;
+
+  function openEmailDrawer() {
+    setActionDrawer(null);
+    setEmailOpen(true);
+    if (taskDrawerOpen) onCloseTasks();
+  }
+
+  function closeEmailDrawer(restoreFocus = true) {
+    setEmailOpen((current) => {
+      if (current && restoreFocus) pendingEmailFocusReturnRef.current = true;
+      return false;
+    });
+  }
+  closeEmailDrawerRef.current = closeEmailDrawer;
 
   function handleActionExecuted() {
     setActionDrawer(null);
@@ -425,6 +446,7 @@ export default function ZoneDetailPage({
 
   useEffect(() => {
     window.scrollTo(0, 0);
+    if (routeState?.openEmail) return;
     const frame = window.requestAnimationFrame(() => {
       pageRef.current
         ?.querySelector<HTMLElement>("#zone-detail-title")
@@ -440,6 +462,10 @@ export default function ZoneDetailPage({
   }, [filters.page, pageCount]);
 
   useEffect(() => {
+    if (routeState?.openEmail) setEmailOpen(true);
+  }, [location.key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
     if (actionDrawer || !pendingFocusReturnRef.current) return;
     pendingFocusReturnRef.current = false;
     const frame = window.requestAnimationFrame(() => {
@@ -453,7 +479,20 @@ export default function ZoneDetailPage({
   }, [actionDrawer]);
 
   useEffect(() => {
-    if (!actionDrawer) return;
+    if (emailOpen || !pendingEmailFocusReturnRef.current) return;
+    pendingEmailFocusReturnRef.current = false;
+    const frame = window.requestAnimationFrame(() => {
+      const trigger = pageRef.current?.querySelector<HTMLElement>(
+        "[data-email-settings-trigger]",
+      );
+      if (trigger && trigger.getClientRects().length > 0) trigger.focus();
+      else refreshRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [emailOpen]);
+
+  useEffect(() => {
+    if (!drawerOpen) return;
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         if (
@@ -463,7 +502,8 @@ export default function ZoneDetailPage({
           return;
         }
         event.preventDefault();
-        closeActionDrawerRef.current(true);
+        if (actionDrawer) closeActionDrawerRef.current(true);
+        else if (emailOpen) closeEmailDrawerRef.current(true);
         return;
       }
       if (event.key !== "Tab") return;
@@ -473,10 +513,10 @@ export default function ZoneDetailPage({
       ) {
         return;
       }
-      // 桌面推挤模式不困住焦点；窄屏覆盖模式在动作抽屉内循环焦点。
+      // 桌面推挤模式不困住焦点；窄屏覆盖模式在打开的抽屉内循环焦点。
       if (!window.matchMedia("(max-width: 1024px)").matches) return;
       const root = pageRef.current?.querySelector<HTMLElement>(
-        "#zone-detail-action-drawer",
+        actionDrawer ? "#zone-detail-action-drawer" : "#zone-detail-email-drawer",
       );
       if (!root) return;
       const items = focusableItems(root);
@@ -499,17 +539,18 @@ export default function ZoneDetailPage({
     }
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [actionDrawer]);
+  }, [drawerOpen, actionDrawer, emailOpen]);
 
   useEffect(() => {
     if (!taskDrawerOpen) return;
     setActionDrawer((current) => (current ? null : current));
+    setEmailOpen((current) => (current ? false : current));
   }, [taskDrawerOpen]);
 
   const showBulk =
     selected.size > 0 &&
     !loading &&
-    !actionDrawer &&
+    !drawerOpen &&
     !(recordsError && records.length === 0);
 
   const bulkSlot = showBulk ? (
@@ -598,6 +639,16 @@ export default function ZoneDetailPage({
                 <button
                   type="button"
                   className="button ghost"
+                  onClick={openEmailDrawer}
+                  aria-expanded={emailOpen || undefined}
+                  data-email-settings-trigger
+                >
+                  <Mail size={15} aria-hidden="true" />
+                  邮箱设置
+                </button>
+                <button
+                  type="button"
+                  className="button ghost"
                   ref={refreshRef}
                   onClick={() => void handleRefresh()}
                   aria-busy={refreshing || undefined}
@@ -673,13 +724,16 @@ export default function ZoneDetailPage({
           <button
             type="button"
             className="zone-detail-inner-backdrop"
-            onClick={() => closeActionDrawer(true)}
-            aria-label="关闭动作抽屉遮罩"
+            onClick={() => {
+              if (actionDrawer) closeActionDrawer(true);
+              else if (emailOpen) closeEmailDrawer(true);
+            }}
+            aria-label="关闭右侧面板遮罩"
             tabIndex={-1}
           />
 
           <RecordActionDrawer
-            open={drawerOpen}
+            open={Boolean(actionDrawer)}
             mode={actionDrawer?.mode ?? null}
             session={actionDrawer?.session ?? 0}
             account={account}
@@ -692,6 +746,14 @@ export default function ZoneDetailPage({
             onPreview={onPreview}
             onExecutePreview={onExecutePreview}
             onExecuted={handleActionExecuted}
+          />
+
+          <EmailRoutingDrawer
+            open={emailOpen}
+            account={account}
+            zone={zone}
+            onClose={() => closeEmailDrawer(true)}
+            onNotify={onNotify}
           />
         </div>
       </div>

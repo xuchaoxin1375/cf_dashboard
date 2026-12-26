@@ -69,6 +69,11 @@ class FrontendApiPathTest(unittest.TestCase):
         self.assertIn("/api/v1/email-routing/addresses", self.front)
         self.assertIn("/api/v1/email-routing/status", self.front)
         self.assertIn("/api/v1/email-routing/complete", self.front)
+        self.assertIn("/api/v1/email-routing/disable", self.front)
+        self.assertIn("/api/v1/email-routing/settings", self.front)
+        self.assertIn("/api/v1/email-routing/catch-all", self.front)
+        self.assertIn("/api/v1/email-routing/rules", self.front)
+        self.assertIn("/api/v1/email-routing/rules/{}", self.front)
         self.assertIn("/api/v1/site-probes/sites", self.front)
         self.assertIn("/api/v1/site-probes/sites/bulk", self.front)
         self.assertIn("/api/v1/site-probes/sites/bulk-status", self.front)
@@ -168,6 +173,20 @@ class BackendOpenApiContractTest(unittest.TestCase):
         self.assertIn("get", paths[base + "/{scan_id}"])
         self.assertIn("post", paths[base + "/{scan_id}/cancel"])
         self.assertIn("post", paths[base + "/{scan_id}/continue"])
+
+    def test_email_routing_routes_published(self):
+        paths = self.spec["paths"]
+        base = "/api/v1/email-routing"
+        self.assertIn("get", paths[base + "/addresses"])
+        self.assertIn("post", paths[base + "/addresses"])
+        self.assertIn("get", paths[base + "/status"])
+        self.assertIn("post", paths[base + "/complete"])
+        self.assertIn("post", paths[base + "/disable"])
+        self.assertIn("put", paths[base + "/settings"])
+        self.assertIn("put", paths[base + "/catch-all"])
+        self.assertIn("post", paths[base + "/rules"])
+        self.assertIn("put", paths[base + "/rules/{rule_id}"])
+        self.assertIn("delete", paths[base + "/rules/{rule_id}"])
 
     def test_every_json_response_declares_a_schema(self):
         missing: list[str] = []

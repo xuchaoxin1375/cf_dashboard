@@ -1765,8 +1765,105 @@ flowchart LR
 
 响应 `200` 为 `ProbeProxyDiscoverResponse`。`doh_provider` 非法返回 `400`；`401` 鉴权错误。枚举失败或未发现候选时返回空 `candidates` 与零计数，不返回 `502`。
 
+### 邮箱转发与域名邮箱设置
+
+统一前缀 `/api/v1/email-routing`，用于账号级目标邮箱与域名级 Email Routing 设置、catch-all 与按前缀转发规则。设计背景、交互与失败恢复见 [EMAIL_ROUTING_DESIGN.md](EMAIL_ROUTING_DESIGN.md)。除特殊说明外成功返回 `200`；业务校验失败返回 `400` 字符串 `detail`；未知账号 `400`；未知域名或规则 `404`；请求结构错误 `422` 字符串 `detail`；Cloudflare 上游或权限错误 `502` 字符串 `detail`。
+
+#### 公共模型与语义
+
+- `account_email`：账号注册邮箱（小写规范化）。来自配置可选字段 `cf_account_email`；Global API Key 账号缺省回退 `cf_api_email`；Token 账号仅使用显式 `cf_account_email`，不改变 Token 认证与 `email` 认证语义；缺失、格式非法或不是邮箱时为空字符串 `""`，不猜测。JSON、CSV 与 Excel 配置均支持可选 `cf_account_email`（表格列名同名字段，空值忽略）。
+- 目标地址验证状态只以 Cloudflare 账号目标地址 API 返回的 `verified` 为准；服务端所有写入（启用、catch-all 启用、创建或修改规则）都会重新读取目标地址并确认已验证，不信任前端传入状态。
+- 规则可编辑判定由服务端统一计算：仅 `source` 不是 `wrangler`、匹配器为单个 `literal` 且字段为 `to`、动作为单个 `forward` 的规则 `editable=true`；其余为只读，`read_only_reason` 返回中文原因（Wrangler 管理、非 literal 匹配、Drop/Worker 等非转发或多动作）。规则列表包含只读规则，便于看清实际生效配置。
+- 规则收件地址规范化：去除首尾空白并转小写；不含 `@` 时视为本地部分并自动补 `@当前域名`；完整邮箱必须等于当前域名或为其子域名（`@zone` 或 `@*.zone`），且规范化后长度不超过 90 字符；同域名下同一收件地址不允许重复规则（更新时排除自身）。
+- 启用或停用 Email Routing 成功后服务端失效该 `(account, zone_id)` 的 DNS 记录缓存；失败不伪造成功，也不跨 API 回滚已写入的部分。
+
+`EmailRoutingAddressItem`：`id: string`、`email: string`、`verified: boolean`、`created: string`、`modified: string`。
+
+`EmailRoutingCatchAll`：`enabled: boolean`、`forward_to: string[]`、`name: string`、`action_type: string`（规则首个动作类型，如 `forward`、`drop`、`worker`；未读取到为空字符串）。
+
+`EmailRoutingRule`：`id: string`、`name: string`、`enabled: boolean`、`matcher_type: string`（首个匹配器类型，如 `literal`、`all`）、`address: string`（literal `to` 收件地址；非 literal 为空字符串）、`action_type: string`（首个动作类型）、`forward_to: string[]`、`source: string`（Cloudflare 返回的来源，如 `wrangler`）、`priority: integer | null`、`editable: boolean`、`read_only_reason: string`。
+
+#### 目标地址
+
+`GET /api/v1/email-routing/addresses?account=<name>&email=<target>`
+
+响应 `EmailRoutingAddressesResponse`：`account: string`、`account_email: string`、`total: integer`、`items: EmailRoutingAddressItem[]`、`target?: EmailRoutingAddressItem | null`。`email` 可选，提供时在 `items` 中精确匹配（忽略大小写）返回 `target`，未匹配为 `null`。账号不存在返回 `400`；读取上游失败返回 `502`。
+
+`POST /api/v1/email-routing/addresses`
+
+请求体 `EmailRoutingAddressBody`：`account: string`、`email: string`。邮箱格式或空值非法返回 `400`。已存在时返回 `found=true`、`created=false`；不存在时创建并触发 Cloudflare 验证邮件，创建后立即回读目标列表：若 Cloudflare 已返回已验证则 `found=true`、`verified=true`、`created=true` 并返回可直接使用的文案；否则 `verified=false` 并提示等待验证。响应 `EmailRoutingAddAddressResponse`：`account`、`email`、`found: boolean`、`verified: boolean`、`created: boolean`、`message`。
+
+#### 域名邮箱状态
+
+`GET /api/v1/email-routing/status?account=<name>&zone=<zone>`
+
+响应 `EmailRoutingStatusResponse`：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `account` | string | 账号名 |
+| `zone` | string | 规范化域名 |
+| `zone_id` | string | Zone ID |
+| `zone_status` | string | Cloudflare zone 状态，例如 `active`、`pending` |
+| `routing_enabled` | boolean | 邮箱路由是否启用；设置读取失败时为 `false`，以 `settings_error` 区分 |
+| `settings_status` | string | Cloudflare 设置对象 `status` 字段归一化文本，缺失为空串 |
+| `support_subaddress` | boolean | 是否支持子地址（`support_subaddress`），设置读取失败时为 `false` |
+| `settings_error` | string | 读取设置失败原因；成功为空串 |
+| `catch_all` | `EmailRoutingCatchAll` | catch-all 规则；读取失败时为空状态 |
+| `catch_all_error` | string | 读取 catch-all 失败原因；成功为空串 |
+| `required_records` | object[] | 启用所需 MX/SPF/DKIM 记录：`type`、`name`、`content`、`priority` |
+| `mx_records` | object[] | 当前 MX 记录：`name`、`content`、`priority` |
+| `non_cloudflare_mx` | string[] | 非 Cloudflare MX 内容列表 |
+| `records_error` | string | 读取所需记录或 MX 失败原因；成功为空串 |
+| `rules` | `EmailRoutingRule[]` | 命名规则列表（不含 catch-all），按 Cloudflare 返回顺序 |
+| `rules_error` | string | 读取规则失败原因；成功为空串 |
+
+- 设置、catch-all、规则、所需记录与 MX 分别读取并容错：单项失败只写入对应错误字段并保留其余已读字段，不整体返回 `502`；读取 zone 本身失败仍返回 `502`，未知账号 `400`，未知域名 `404`。
+
+#### 启用与停用
+
+`POST /api/v1/email-routing/complete`
+
+请求体 `EmailRoutingCompleteBody`：`account: string`、`zone: string`、`email: string`。仅当目标邮箱已存在且已验证、zone 状态为 `active` 时才补齐所需 DNS、启用路由并设置 catch-all（沿用既有语义）；目标未添加、未验证或 zone 未激活返回 `400` 且不修改 DNS、MX、路由或规则。响应 `EmailRoutingCompleteResponse`：`account`、`zone`、`email`、`status`、`message`、`records: string[]`。成功后失效记录缓存。
+
+`POST /api/v1/email-routing/disable`
+
+请求体 `EmailRoutingDisableBody`：`account: string`、`zone: string`。读取当前设置：未启用时幂等返回 `changed=false` 且不调用停用接口；已启用时调用停用接口（`DELETE /zones/{zone_id}/email/routing/dns`），成功后失效记录缓存并返回 `changed=true`。响应 `EmailRoutingDisableResponse`：`account`、`zone`、`changed: boolean`、`message`。设置读取失败或停用上游失败返回 `502`；未知账号 `400`，未知域名 `404`。
+
+#### 域名设置与转发
+
+`PUT /api/v1/email-routing/settings`
+
+请求体 `EmailRoutingSettingsBody`：`account: string`、`zone: string`、`support_subaddress: boolean`。仅更新 `support_subaddress`（引擎调用 `PATCH /zones/{zone_id}/email/routing`）；`enabled` 等其他字段忽略，不作为开关，启停只走 `complete` 与 `disable`。响应 `EmailRoutingSettingsResponse`：`account`、`zone`、`enabled: boolean`、`support_subaddress: boolean`、`settings_status: string`。上游失败返回 `502`。
+
+`PUT /api/v1/email-routing/catch-all`
+
+请求体 `EmailRoutingCatchAllBody`：`account: string`、`zone: string`、`enabled: boolean`、`email: string`。`enabled=true` 时必须提供并已验证目标邮箱（服务端重新读取账号目标地址校验，未添加或未验证返回 `400`），调用 `PUT /zones/{zone_id}/email/routing/rules/catch_all` 写入 `forward` 动作与目标；`enabled=false` 时保留云端当前动作（读取现有 catch-all 的 actions 与 name，缺失时回落 `drop`），仅将 `enabled` 置为 `false`。响应 `EmailRoutingCatchAllUpdateResponse`：`account`、`zone`、`catch_all: EmailRoutingCatchAll`、`message: string`。上游失败返回 `502`。
+
+`POST /api/v1/email-routing/rules`
+
+请求体 `EmailRoutingRuleCreateBody`：`account: string`、`zone: string`、`address: string`、`forward_to: string`、`enabled: boolean`（默认 `true`）、`name: string`（默认 `""`，为空时使用 `forward <address> to <forward_to>`）。收件地址按公共规则规范化并校验域名与 90 字符上限；转发目标必须已添加且已验证；同域名下重复收件地址返回 `400`。调用 `POST /zones/{zone_id}/email/routing/rules` 创建 literal `to` + `forward` 单动作规则。响应 `EmailRoutingRuleMutationResponse`：`account`、`zone`、`rule: EmailRoutingRule`、`message: string`。
+
+`PUT /api/v1/email-routing/rules/{rule_id}`
+
+请求体 `EmailRoutingRuleUpdateBody`：`account: string`、`zone: string`、`address?: string | null`、`forward_to?: string | null`、`enabled?: boolean | null`。至少提供一个字段，且规范化后至少一项与当前规则不同，否则返回 `400`。规则不存在返回 `404`；当前规则不可编辑返回 `400` 并在 `detail` 中包含只读原因。收件地址与转发目标按创建规则同样的规则校验（保留原字段不重新校验未修改项以外可校验性；传入字段均校验），重复地址排除自身。引擎先读取当前规则，合并当前 `name`、`priority`、匹配器与动作，再提交完整 `PUT /zones/{zone_id}/email/routing/rules/{rule_id}`。响应 `EmailRoutingRuleMutationResponse`。
+
+`DELETE /api/v1/email-routing/rules/{rule_id}?account=<name>&zone=<zone>`
+
+`account` 与 `zone` 为必填查询参数。按 `zone + rule_id` 在当前规则列表中定位，缺失返回 `404`，不可编辑返回 `400` 并在 `detail` 中包含只读原因；成功后调用 `DELETE /zones/{zone_id}/email/routing/rules/{rule_id}`。响应 `EmailRoutingRuleDeleteResponse`：`account`、`zone`、`id: string`、`deleted: boolean`、`message: string`。
+
+#### 错误与契约约束
+
+| 状态码 | 触发条件 |
+| --- | --- |
+| `400` | 未知账号、非法邮箱或规则地址、地址不属于当前域名/子域名、超过 90 字符、重复规则地址、转发目标未添加或未验证、无实际变更、规则只读、未知账号、目标未验证或 zone 未激活时启用 |
+| `404` | 未知域名、规则不存在或规则已不在列表中 |
+| `422` | 请求体结构、类型缺失或非法（`detail` 保持字符串） |
+| `502` | Cloudflare 上游、权限或配置读取失败；单项状态读取失败不返回 `502`，写入对应 `*_error` 字段 |
+
 ### 契约测试要求
 
+- 邮箱转发与域名邮箱设置覆盖：`cf_account_email` 在 JSON/CSV/Excel 解析（Token 与 Key、Key 回退 `cf_api_email`、非法值忽略、Token 认证字段不变）；`GET addresses` 返回规范化 `account_email`；添加目标创建后回读、Cloudflare 已标记已验证时返回 `verified=true`；`GET status` 新增字段与设置/catch-all/rules/记录单项失败保留其余字段、规则只读判定与原因；`complete` 待验证或未激活返回 `400` 且不写 DNS/MX/路由；`disable` 幂等 `changed=false`、成功失效记录缓存、设置读取失败不误判；`PUT settings` 只传 `support_subaddress` 且忽略 `enabled`；`PUT catch-all` 启用校验已验证目标、停用保留现有动作；规则创建/更新/删除的地址规范化、域名/90 字符校验、重复拒绝、目标未验证拒绝、只读拒绝、至少一项变更、完整 PUT 合并 `name/priority/matcher`、缺失规则 `404`、`422` 字符串 `detail`；引擎方法与适配层请求路径、方法、负载与分页断言；前端路径检查与浏览器 `email` 验收组覆盖入口、面板、交互、响应式与失败恢复。
 - 请求校验覆盖空账号、空域名、超过 50 个、未知账号、参数边界(含 `workers=1/20`、`interval=0/60`、`max_retries=0/10`)与越界值、类型错误 `422` 字符串 `detail`。
 - 任务生命周期覆盖：创建后轮询到终态、并发数上限、已有域名跳过与严格模式、重复与无效域名、取消(排队项与进行中项)、取消后继续、重试可重试失败、不可重试失败不被重试、重试前核对已存在域名、任务级预检失败与继续、取消/继续/重试的 `404` 与 `409`。
 - 快照不变量覆盖：`total == len(items)`、`processed == created + skipped + failed + cancelled`、`processed + queued + len(in_flight) == total`、`retrying <= len(in_flight)`、`retryable_failed <= failed`。

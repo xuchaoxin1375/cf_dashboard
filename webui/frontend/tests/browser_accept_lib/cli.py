@@ -62,6 +62,7 @@ class SectionTimer:
 SUITES = (
     "smoke",
     "core",
+    "email",
     "removal",
     "responsive",
     "directory",
@@ -77,6 +78,7 @@ MAX_AUTO_JOBS = 4
 SUITE_COST_ORDER = (
     "core",
     "directory",
+    "email",
     "removal",
     "export",
     "responsive",

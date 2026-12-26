@@ -1,12 +1,11 @@
 import type { RefObject } from "react";
-import type { ApiEmailRoutingAddress } from "../../types";
 
 type Props = {
   conflict: boolean;
   catchAllTo: string[];
   nonCloudflareMx: string[];
   activeZone: string;
-  target: ApiEmailRoutingAddress | null;
+  target: { email: string } | null;
   cancelConfirmRef: RefObject<HTMLButtonElement | null>;
   handleCancelConfirm: () => void;
   runComplete: () => Promise<void>;

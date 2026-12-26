@@ -32,13 +32,15 @@ def build_fixtures() -> SimpleNamespace:
     DETAIL_EXPORTED_AT = data.DETAIL_EXPORTED_AT
     errors: list[str] = []
     expected_resource_errors = {"remaining": 0}
-    email_addresses = [dict(item) for item in EMAIL_ADDRESSES]
-    email_status = {
-        **EMAIL_STATUS,
-        "catch_all": {
-            **EMAIL_STATUS["catch_all"],
-            "forward_to": list(EMAIL_STATUS["catch_all"]["forward_to"]),
-        },
+    email_addresses = [copy.deepcopy(item) for item in EMAIL_ADDRESSES]
+    email_status = copy.deepcopy(EMAIL_STATUS)
+    email_control = {
+        "account_email": "",
+        "auto_verify_account_email": False,
+        "fail_settings_remaining": 0,
+        "fail_disable_remaining": 0,
+        "rule_seq": 100,
+        "requests": [],
     }
     data_requests: list[tuple[str, str]] = []
     hold_paths: set[str] = set()
@@ -3824,20 +3826,28 @@ def build_fixtures() -> SimpleNamespace:
             )
             body = {
                 "account": account_name,
+                "account_email": str(
+                    email_control.get("account_email") or ""
+                ).strip().lower(),
                 "total": len(email_addresses),
                 "items": email_addresses,
                 "target": target,
             }
         elif path.endswith("/api/v1/email-routing/status"):
+            zone_name = query.get("zone", ["example.com"])[0]
             body = {
-                **email_status,
+                **copy.deepcopy(email_status),
                 "account": query.get("account", [""])[0],
-                "zone": query.get("zone", ["example.com"])[0],
+                "zone": zone_name,
+                "zone_id": "z2" if zone_name == "shop.example.net" else "z1",
             }
         elif path.endswith("/api/v1/email-routing/addresses") and method == "POST":
             payload = json.loads(request.post_data or "{}")
             account_name = str(payload.get("account", ""))
             wanted = str(payload.get("email", "")).strip().lower()
+            email_control["requests"].append(
+                {"method": method, "path": path, "payload": payload}
+            )
             existing = next(
                 (
                     item
@@ -3856,10 +3866,18 @@ def build_fixtures() -> SimpleNamespace:
                     "message": "目标邮箱已存在；请检查验证状态。",
                 }
             else:
+                account_email = str(
+                    email_control.get("account_email") or ""
+                ).strip().lower()
+                auto_verified = bool(
+                    email_control.get("auto_verify_account_email")
+                    and account_email
+                    and wanted == account_email
+                )
                 item = {
                     "id": f"a{len(email_addresses) + 1}",
                     "email": wanted,
-                    "verified": False,
+                    "verified": auto_verified,
                     "created": "",
                     "modified": "",
                 }
@@ -3868,17 +3886,26 @@ def build_fixtures() -> SimpleNamespace:
                     "account": account_name,
                     "email": wanted,
                     "found": True,
-                    "verified": False,
+                    "verified": auto_verified,
                     "created": True,
-                    "message": "已添加目标邮箱，Cloudflare 已发送验证邮件。",
+                    "message": (
+                        "已添加账号注册邮箱，Cloudflare 已自动标记验证通过。"
+                        if auto_verified
+                        else "已添加目标邮箱，Cloudflare 已发送验证邮件。"
+                    ),
                 }
         elif path.endswith("/api/v1/email-routing/complete"):
             payload = json.loads(request.post_data or "{}")
             target_email = str(payload.get("email", ""))
+            email_control["requests"].append(
+                {"method": method, "path": path, "payload": payload}
+            )
+            email_status["routing_enabled"] = True
             email_status["catch_all"] = {
                 "enabled": True,
                 "forward_to": [target_email],
                 "name": "catch-all",
+                "action_type": "forward",
             }
             body = {
                 "account": str(payload.get("account", "")),
@@ -3887,6 +3914,238 @@ def build_fixtures() -> SimpleNamespace:
                 "status": "ok",
                 "message": f"邮箱转发已配置到 {target_email}",
                 "records": ["MX example.com: ok"],
+            }
+        elif path.endswith("/api/v1/email-routing/disable") and method == "POST":
+            payload = json.loads(request.post_data or "{}")
+            email_control["requests"].append(
+                {"method": method, "path": path, "payload": payload}
+            )
+            if int(email_control.get("fail_disable_remaining") or 0) > 0:
+                email_control["fail_disable_remaining"] -= 1
+                route.fulfill(
+                    status=502,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "模拟停用失败，请稍后重试"}),
+                )
+                return
+            changed = bool(email_status.get("routing_enabled"))
+            email_status["routing_enabled"] = False
+            body = {
+                "account": str(payload.get("account", "")),
+                "zone": str(payload.get("zone", "example.com")),
+                "changed": changed,
+                "message": (
+                    "已停用 Email Routing，并移除 Cloudflare 管理的路由 DNS 记录"
+                    if changed
+                    else "Email Routing 当前未启用，无需停用"
+                ),
+            }
+        elif path.endswith("/api/v1/email-routing/settings") and method == "PUT":
+            payload = json.loads(request.post_data or "{}")
+            email_control["requests"].append(
+                {"method": method, "path": path, "payload": payload}
+            )
+            if int(email_control.get("fail_settings_remaining") or 0) > 0:
+                email_control["fail_settings_remaining"] -= 1
+                route.fulfill(
+                    status=502,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "模拟子地址设置保存失败"}),
+                )
+                return
+            email_status["support_subaddress"] = bool(
+                payload.get("support_subaddress")
+            )
+            body = {
+                "account": str(payload.get("account", "")),
+                "zone": str(payload.get("zone", "example.com")),
+                "enabled": bool(email_status.get("routing_enabled")),
+                "support_subaddress": bool(
+                    email_status.get("support_subaddress")
+                ),
+                "settings_status": str(
+                    email_status.get("settings_status") or "ready"
+                ),
+            }
+        elif path.endswith("/api/v1/email-routing/catch-all") and method == "PUT":
+            payload = json.loads(request.post_data or "{}")
+            email_control["requests"].append(
+                {"method": method, "path": path, "payload": payload}
+            )
+            if bool(payload.get("enabled")):
+                target = str(payload.get("email", "")).strip()
+                email_status["catch_all"] = {
+                    "enabled": True,
+                    "forward_to": [target],
+                    "name": "catch-all",
+                    "action_type": "forward",
+                }
+                message = f"catch-all 已启用并转发到 {target}"
+            else:
+                current = copy.deepcopy(email_status.get("catch_all") or {})
+                current["enabled"] = False
+                current.setdefault("forward_to", [])
+                current.setdefault("name", "catch-all")
+                current.setdefault("action_type", "")
+                email_status["catch_all"] = current
+                message = "catch-all 已停用（保留现有动作）"
+            body = {
+                "account": str(payload.get("account", "")),
+                "zone": str(payload.get("zone", "example.com")),
+                "catch_all": email_status["catch_all"],
+                "message": message,
+            }
+        elif (
+            path.endswith("/api/v1/email-routing/rules") and method == "POST"
+        ):
+            payload = json.loads(request.post_data or "{}")
+            email_control["requests"].append(
+                {"method": method, "path": path, "payload": payload}
+            )
+            zone_name = str(payload.get("zone", "example.com")).strip().lower()
+            raw_address = str(payload.get("address", "")).strip().lower()
+            address = (
+                raw_address
+                if "@" in raw_address
+                else f"{raw_address}@{zone_name}"
+            )
+            if any(
+                str(rule.get("address", "")).strip().lower() == address
+                for rule in email_status.get("rules", [])
+            ):
+                route.fulfill(
+                    status=400,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {"detail": f"该收件地址已存在转发规则：{address}"}
+                    ),
+                )
+                return
+            target = str(payload.get("forward_to", "")).strip().lower()
+            email_control["rule_seq"] = int(
+                email_control.get("rule_seq") or 100
+            ) + 1
+            rule_id = f"rule-{email_control['rule_seq']}"
+            rule = {
+                "id": rule_id,
+                "name": str(payload.get("name") or "").strip()
+                or f"forward {address} to {target}",
+                "enabled": bool(payload.get("enabled", True)),
+                "matcher_type": "literal",
+                "address": address,
+                "action_type": "forward",
+                "forward_to": [target],
+                "source": "api",
+                "priority": 10,
+                "editable": True,
+                "read_only_reason": "",
+            }
+            email_status.setdefault("rules", []).append(rule)
+            body = {
+                "account": str(payload.get("account", "")),
+                "zone": zone_name,
+                "rule": rule,
+                "message": f"已创建转发规则 {address} → {target}",
+            }
+        elif (
+            "/api/v1/email-routing/rules/" in path
+            and method == "PUT"
+        ):
+            payload = json.loads(request.post_data or "{}")
+            email_control["requests"].append(
+                {"method": method, "path": path, "payload": payload}
+            )
+            rule_id = path.split("/api/v1/email-routing/rules/", 1)[1]
+            rules = email_status.setdefault("rules", [])
+            rule = next(
+                (item for item in rules if item.get("id") == rule_id), None
+            )
+            if rule is None:
+                route.fulfill(
+                    status=404,
+                    content_type="application/json",
+                    body=json.dumps({"detail": f"路由规则不存在: {rule_id}"}),
+                )
+                return
+            if not rule.get("editable"):
+                route.fulfill(
+                    status=400,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "detail": "规则不可修改："
+                            + str(rule.get("read_only_reason") or "该规则只读")
+                        }
+                    ),
+                )
+                return
+            zone_name = str(payload.get("zone", "example.com")).strip().lower()
+            if payload.get("address") is not None:
+                raw_address = str(payload.get("address", "")).strip().lower()
+                rule["address"] = (
+                    raw_address
+                    if "@" in raw_address
+                    else f"{raw_address}@{zone_name}"
+                )
+            if payload.get("forward_to") is not None:
+                rule["forward_to"] = [
+                    str(payload.get("forward_to", "")).strip().lower()
+                ]
+            if payload.get("enabled") is not None:
+                rule["enabled"] = bool(payload.get("enabled"))
+            body = {
+                "account": str(payload.get("account", "")),
+                "zone": zone_name,
+                "rule": rule,
+                "message": f"已保存转发规则 {rule['address']}",
+            }
+        elif (
+            "/api/v1/email-routing/rules/" in path
+            and method == "DELETE"
+        ):
+            rule_id = path.split("/api/v1/email-routing/rules/", 1)[1]
+            account_name = query.get("account", [""])[0]
+            zone_name = query.get("zone", ["example.com"])[0]
+            email_control["requests"].append(
+                {
+                    "method": method,
+                    "path": path,
+                    "payload": {"account": account_name, "zone": zone_name},
+                }
+            )
+            rules = email_status.setdefault("rules", [])
+            rule = next(
+                (item for item in rules if item.get("id") == rule_id), None
+            )
+            if rule is None:
+                route.fulfill(
+                    status=404,
+                    content_type="application/json",
+                    body=json.dumps({"detail": f"路由规则不存在: {rule_id}"}),
+                )
+                return
+            if not rule.get("editable"):
+                route.fulfill(
+                    status=400,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "detail": "规则不可删除："
+                            + str(rule.get("read_only_reason") or "该规则只读")
+                        }
+                    ),
+                )
+                return
+            label = str(rule.get("address") or rule_id)
+            email_status["rules"] = [
+                item for item in rules if item.get("id") != rule_id
+            ]
+            body = {
+                "account": account_name,
+                "zone": zone_name,
+                "id": rule_id,
+                "deleted": True,
+                "message": f"已删除转发规则 {label}",
             }
         elif path.endswith("/api/v1/jobs") and method == "GET":
             body = {"jobs": [*extra_jobs, JOB, PREVIEW_JOB]}

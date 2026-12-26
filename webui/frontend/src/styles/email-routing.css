@@ -453,6 +453,258 @@
   margin-top: 9px;
 }
 
+.email-routing-scopes.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.email-routing-scopes.is-single .email-routing-scope:first-child {
+  padding-right: 0;
+}
+
+.email-routing-scopes.is-single .email-routing-scope + .email-routing-scope {
+  margin-top: 14px;
+  padding-top: 14px;
+  padding-left: 0;
+  border-top: 1px solid var(--line);
+  border-left: 0;
+}
+
+.email-routing-account-fixed {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.email-routing-account-fixed code {
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
+
+.email-routing-account-email {
+  border-style: dashed;
+}
+
+.email-routing-account-email .email-routing-address-copy small {
+  white-space: normal;
+}
+
+.email-routing-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 12px 0 8px;
+}
+
+.email-routing-subhead-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.email-routing-subhead h4,
+.email-routing-subhead h5 {
+  margin: 0;
+  font-size: 12px;
+}
+
+.email-routing-forward-block {
+  min-width: 0;
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.email-routing-forward-block .field-hint {
+  overflow-wrap: anywhere;
+}
+
+.email-routing-domain-settings .email-routing-status {
+  margin-top: 0;
+}
+
+.email-routing-catchall-target-line {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+}
+
+.email-routing-catchall-target-line strong {
+  color: var(--ink);
+}
+
+.email-routing-catchall-state {
+  display: grid;
+  gap: 2px;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 11px;
+}
+
+.email-routing-catchall-state strong {
+  overflow-wrap: anywhere;
+}
+
+.email-routing-catchall-state span {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.email-routing-catchall-state.is-warning {
+  border-color: var(--warning);
+  background: var(--warning-soft);
+}
+
+.email-routing-catchall-target {
+  color: var(--ink);
+}
+
+.email-routing-rule-list {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.email-routing-rule {
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.email-routing-rule.is-disabled {
+  opacity: 0.8;
+}
+
+.email-routing-rule-main {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.email-routing-rule-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 150px;
+}
+
+.email-routing-rule-copy strong {
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
+
+.email-routing-rule-copy small,
+.email-routing-rule-source {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.email-routing-rule-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 7px;
+}
+
+.email-routing-rule-actions .button {
+  min-height: 26px;
+  padding: 0 7px;
+  font-size: 10px;
+}
+
+.email-routing-rule-readonly {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 6px 0 0;
+  color: var(--warning);
+  font-size: 10px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.email-routing-badge.is-muted {
+  background: var(--surface-3);
+  color: var(--muted);
+}
+
+.email-routing-rule-form {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 8px;
+  padding: 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.email-routing-rule-form .email-routing-subhead {
+  margin: 0;
+}
+
+.email-routing-rule-form .field {
+  margin-bottom: 0;
+}
+
+.email-routing-rule-form-inline {
+  margin-top: 9px;
+  background: var(--surface-2);
+}
+
+.email-routing-rule-form .button-row {
+  flex-wrap: wrap;
+  margin: 0;
+}
+
+.email-routing-rules-empty {
+  margin-top: 6px;
+}
+
+.email-routing-provision-note {
+  margin: 4px 0 8px;
+  overflow-wrap: anywhere;
+}
+
+.email-routing-drawer-scroll .email-routing-scopes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.email-routing-drawer-scroll > .email-routing-drawer-body {
+  flex: none;
+  min-height: auto;
+}
+
+.email-routing-drawer-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.email-routing-drawer-scroll .forward-notes {
+  margin-top: 12px;
+}
+
+.email-routing-drawer-scroll .email-routing-forward-block .form-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 @media (max-width: 1024px) {
   .email-routing-scopes {
     grid-template-columns: minmax(0, 1fr);

@@ -7,6 +7,7 @@ from . import (
     auth,
     core,
     directory,
+    email,
     export,
     link,
     probe,
@@ -19,6 +20,7 @@ from . import (
 SUITE_RUNNERS = {
     "smoke": smoke.run,
     "core": core.run,
+    "email": email.run,
     "removal": removal.run,
     "responsive": responsive.run,
     "directory": directory.run,

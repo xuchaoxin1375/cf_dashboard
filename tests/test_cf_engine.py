@@ -19,6 +19,7 @@ from cf_engine import (  # noqa: E402
     ProxyPool,
     build_final_verdict,
     classify_failure,
+    get_cf_accounts,
     get_main_domain_name_from_str,
     load_proxy_file,
     load_whitelist,
@@ -340,6 +341,292 @@ class RecordIdsFilterTest(unittest.TestCase):
                 record_ids={"r3"},
             )
         self.assertEqual([row.name for row in results], ["www.example.com"])
+
+
+class AccountEmailConfigTest(unittest.TestCase):
+    def test_json_account_email_parsing(self) -> None:
+        payload = {
+            "accounts": {
+                "token-owner": {
+                    "cf_api_token": "token-1234567890",
+                    "cf_account_email": "Owner@Example.com",
+                },
+                "token-plain": {"cf_api_token": "token-1234567890"},
+                "token-invalid": {
+                    "cf_api_token": "token-1234567890",
+                    "cf_account_email": "not-an-email",
+                },
+                "key-fallback": {
+                    "cf_api_email": "key@example.com",
+                    "cf_api_key": "key-1234567890",
+                },
+                "key-override": {
+                    "cf_api_email": "key@example.com",
+                    "cf_api_key": "key-1234567890",
+                    "cf_account_email": "billing@example.com",
+                },
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "cf_config.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(__import__("json").dumps(payload))
+            accounts = {item["name"]: item for item in get_cf_accounts(path)}
+        owner = accounts["token-owner"]
+        self.assertEqual(owner["auth_method"], "token")
+        self.assertIsNone(owner["email"])
+        self.assertEqual(owner["account_email"], "owner@example.com")
+        self.assertEqual(accounts["token-plain"]["account_email"], "")
+        self.assertEqual(accounts["token-invalid"]["account_email"], "")
+        fallback = accounts["key-fallback"]
+        self.assertEqual(fallback["auth_method"], "key")
+        self.assertEqual(fallback["email"], "key@example.com")
+        self.assertEqual(fallback["account_email"], "key@example.com")
+        self.assertEqual(
+            accounts["key-override"]["account_email"], "billing@example.com"
+        )
+
+    def test_csv_and_excel_account_email_column(self) -> None:
+        csv_text = (
+            "account,cf_api_email,cf_api_key,cf_account_email\n"
+            "csv-owner,login@example.com,key-1234567890,Owner@Example.com\n"
+            "csv-fallback,login2@example.com,key-1234567890,\n"
+            "csv-invalid,login3@example.com,key-1234567890,bad-email\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = os.path.join(tmp, "cf_config.csv")
+            with open(csv_path, "w", encoding="utf-8") as handle:
+                handle.write(csv_text)
+            accounts = {item["name"]: item for item in get_cf_accounts(csv_path)}
+            self.assertEqual(
+                accounts["csv-owner"]["account_email"], "owner@example.com"
+            )
+            self.assertEqual(
+                accounts["csv-fallback"]["account_email"], "login2@example.com"
+            )
+            self.assertEqual(
+                accounts["csv-invalid"]["account_email"], "login3@example.com"
+            )
+            self.assertEqual(accounts["csv-owner"]["email"], "login@example.com")
+            try:
+                import pandas as pd
+            except ImportError:  # pragma: no cover - 依赖缺失时跳过表格分支
+                return
+            frame = pd.DataFrame(
+                [
+                    {
+                        "account": "xlsx-owner",
+                        "cf_api_email": "xlsx@example.com",
+                        "cf_api_key": "key-1234567890",
+                        "cf_account_email": "xlsxowner@example.com",
+                    }
+                ]
+            )
+            xlsx_path = os.path.join(tmp, "cf_config.xlsx")
+            frame.to_excel(xlsx_path, index=False)
+            xlsx_accounts = {
+                item["name"]: item for item in get_cf_accounts(xlsx_path)
+            }
+            self.assertEqual(
+                xlsx_accounts["xlsx-owner"]["account_email"],
+                "xlsxowner@example.com",
+            )
+
+
+class EmailRoutingEngineTest(unittest.TestCase):
+    def _updater(self) -> CloudflareDNSUpdater:
+        return CloudflareDNSUpdater(
+            auth_method="token",
+            api_token="dummy-token",
+            api_max_retries=0,
+        )
+
+    def test_settings_raise_errors_and_catch_all(self) -> None:
+        updater = self._updater()
+        with mock.patch.object(
+            updater, "_request", side_effect=Exception("settings boom")
+        ):
+            self.assertEqual(updater.get_email_routing_settings("z1"), {})
+            with self.assertRaises(Exception):
+                updater.get_email_routing_settings("z1", raise_errors=True)
+        with mock.patch.object(
+            updater,
+            "_request",
+            return_value={
+                "result": {
+                    "name": "catch-all-z1",
+                    "enabled": True,
+                    "actions": [{"type": "forward", "value": ["owner@example.com"]}],
+                }
+            },
+        ) as request:
+            result = updater.get_email_routing_catch_all("z1")
+        self.assertTrue(result["enabled"])
+        request.assert_called_once_with(
+            "GET", "/zones/z1/email/routing/rules/catch_all"
+        )
+
+    def test_set_catch_all_enable_and_disable_preserve_action(self) -> None:
+        updater = self._updater()
+        with mock.patch.object(
+            updater, "_request", return_value={"result": {"ok": True}}
+        ) as request:
+            updater.set_email_routing_catch_all(
+                "z1", enabled=True, forward_email="owner@example.com"
+            )
+        method, path = request.call_args.args
+        self.assertEqual(method, "PUT")
+        self.assertEqual(path, "/zones/z1/email/routing/rules/catch_all")
+        payload = request.call_args.kwargs["json"]
+        self.assertTrue(payload["enabled"])
+        self.assertEqual(
+            payload["actions"],
+            [{"type": "forward", "value": ["owner@example.com"]}],
+        )
+        self.assertEqual(payload["matchers"], [{"type": "all"}])
+
+        existing = {
+            "result": {
+                "name": "custom-catch-all",
+                "enabled": True,
+                "actions": [{"type": "forward", "value": ["owner@example.com"]}],
+            }
+        }
+        with mock.patch.object(
+            updater, "_request", side_effect=[existing, {"result": {}}]
+        ) as request:
+            updater.set_email_routing_catch_all("z1", enabled=False)
+        put_call = request.call_args_list[1]
+        payload = put_call.kwargs["json"]
+        self.assertFalse(payload["enabled"])
+        self.assertEqual(payload["name"], "custom-catch-all")
+        self.assertEqual(
+            payload["actions"],
+            [{"type": "forward", "value": ["owner@example.com"]}],
+        )
+
+    def test_update_settings_and_disable_routing(self) -> None:
+        updater = self._updater()
+        with mock.patch.object(
+            updater, "_request", return_value={"result": {"ok": True}}
+        ) as request:
+            updater.update_email_routing_settings("z1", support_subaddress=True)
+        request.assert_called_once_with(
+            "PATCH",
+            "/zones/z1/email/routing",
+            json={"support_subaddress": True},
+        )
+        with self.assertRaises(ValueError):
+            updater.update_email_routing_settings("z1")
+        with mock.patch.object(
+            updater, "_request", return_value={"result": {"ok": True}}
+        ) as request:
+            updater.disable_email_routing("z1")
+        request.assert_called_once_with(
+            "DELETE", "/zones/z1/email/routing/dns"
+        )
+
+    def test_rule_crud_requests_and_pagination(self) -> None:
+        updater = self._updater()
+        with mock.patch.object(
+            updater,
+            "_request",
+            side_effect=[
+                {
+                    "result": [{"id": "r1"}],
+                    "result_info": {"total_pages": 2},
+                },
+                {
+                    "result": [{"id": "r2"}],
+                    "result_info": {"total_pages": 2},
+                },
+            ],
+        ) as request:
+            rules = updater.list_email_routing_rules("z1")
+        self.assertEqual([item["id"] for item in rules], ["r1", "r2"])
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(request.call_args_list[0].kwargs["params"]["page"], 1)
+        self.assertEqual(request.call_args_list[1].kwargs["params"]["page"], 2)
+        self.assertEqual(request.call_args_list[1].kwargs["params"]["per_page"], 50)
+
+        with mock.patch.object(
+            updater, "_request", return_value={"result": {"ok": True}}
+        ) as request:
+            updater.create_email_routing_rule(
+                "z1",
+                "support@example.com",
+                forward_email="owner@example.com",
+                name="",
+                enabled=True,
+            )
+        method, path = request.call_args.args
+        self.assertEqual(method, "POST")
+        self.assertEqual(path, "/zones/z1/email/routing/rules")
+        payload = request.call_args.kwargs["json"]
+        self.assertEqual(
+            payload["name"], "forward support@example.com to owner@example.com"
+        )
+        self.assertEqual(
+            payload["matchers"],
+            [{"type": "literal", "field": "to", "value": "support@example.com"}],
+        )
+        self.assertEqual(
+            payload["actions"],
+            [{"type": "forward", "value": ["owner@example.com"]}],
+        )
+        self.assertTrue(payload["enabled"])
+
+        current = {
+            "id": "r1",
+            "name": "forward support@example.com to owner@example.com",
+            "enabled": True,
+            "priority": 7,
+            "matchers": [
+                {"type": "literal", "field": "to", "value": "support@example.com"}
+            ],
+            "actions": [{"type": "forward", "value": ["owner@example.com"]}],
+        }
+        with mock.patch.object(
+            updater,
+            "_request",
+            side_effect=[{"result": current}, {"result": {"ok": True}}],
+        ) as request:
+            updater.update_email_routing_rule(
+                "z1",
+                "r1",
+                enabled=False,
+                address="alias@example.com",
+                forward_email="ops@example.com",
+            )
+        get_call, put_call = request.call_args_list
+        self.assertEqual(
+            get_call.args, ("GET", "/zones/z1/email/routing/rules/r1")
+        )
+        self.assertEqual(
+            put_call.args, ("PUT", "/zones/z1/email/routing/rules/r1")
+        )
+        payload = put_call.kwargs["json"]
+        self.assertFalse(payload["enabled"])
+        self.assertEqual(
+            payload["name"], "forward support@example.com to owner@example.com"
+        )
+        self.assertEqual(payload["priority"], 7)
+        self.assertEqual(
+            payload["matchers"],
+            [{"type": "literal", "field": "to", "value": "alias@example.com"}],
+        )
+        self.assertEqual(
+            payload["actions"],
+            [{"type": "forward", "value": ["ops@example.com"]}],
+        )
+
+        with mock.patch.object(
+            updater, "_request", return_value={"result": {"id": "r1"}}
+        ) as request:
+            updater.delete_email_routing_rule("z1", "r1")
+        request.assert_called_once_with(
+            "DELETE", "/zones/z1/email/routing/rules/r1"
+        )
 
 
 if __name__ == "__main__":

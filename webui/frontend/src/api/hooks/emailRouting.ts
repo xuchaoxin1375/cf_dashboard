@@ -2,16 +2,53 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   ApiEmailRoutingAddressResult,
   ApiEmailRoutingAddresses,
+  ApiEmailRoutingCatchAllUpdateResult,
   ApiEmailRoutingCompleteResult,
+  ApiEmailRoutingDisableResult,
+  ApiEmailRoutingRuleDeleteResult,
+  ApiEmailRoutingRuleMutationResult,
+  ApiEmailRoutingSettingsResult,
   ApiEmailRoutingStatus,
 } from "../../types";
-import { apiGet, apiPost } from "../client";
+import { apiDelete, apiGet, apiPost, apiPut } from "../client";
+
+type QueryClientLike = ReturnType<typeof useQueryClient>;
+
+function invalidateEmailRoutingQueries(
+  queryClient: QueryClientLike,
+  account: string,
+  zone?: string,
+) {
+  void queryClient.invalidateQueries({
+    queryKey: ["email-routing-addresses", account],
+  });
+  if (zone) {
+    void queryClient.invalidateQueries({
+      queryKey: ["email-routing-status", account, zone],
+    });
+  }
+}
+
+function invalidateZoneRecordQueries(
+  queryClient: QueryClientLike,
+  account: string,
+  zone: string,
+) {
+  void queryClient.invalidateQueries({
+    queryKey: ["records-bootstrap", account, zone],
+  });
+  void queryClient.invalidateQueries({
+    queryKey: ["records-page", account, zone],
+  });
+}
 
 export function useEmailRoutingAddresses(account: string, enabled = true) {
   return useQuery({
     queryKey: ["email-routing-addresses", account] as const,
     queryFn: async ({ signal }): Promise<ApiEmailRoutingAddresses> => {
-      if (!account) return { account: "", total: 0, items: [] };
+      if (!account) {
+        return { account: "", account_email: "", total: 0, items: [] };
+      }
       return apiGet<ApiEmailRoutingAddresses>(
         `/api/v1/email-routing/addresses?account=${encodeURIComponent(account)}`,
         { signal, timeoutMs: 60_000 },
@@ -47,9 +84,7 @@ export function useAddEmailRoutingAddress() {
         payload,
       ),
     onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({
-        queryKey: ["email-routing-addresses", variables.account],
-      });
+      invalidateEmailRoutingQueries(queryClient, variables.account);
     },
   });
 }
@@ -68,12 +103,163 @@ export function useCompleteEmailRouting() {
         { timeoutMs: 120_000 },
       ),
     onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({
-        queryKey: ["email-routing-status", variables.account, variables.zone],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["email-routing-addresses", variables.account],
-      });
+      invalidateEmailRoutingQueries(
+        queryClient,
+        variables.account,
+        variables.zone,
+      );
+      invalidateZoneRecordQueries(
+        queryClient,
+        variables.account,
+        variables.zone,
+      );
+    },
+  });
+}
+
+export function useDisableEmailRouting() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: {
+      account: string;
+      zone: string;
+    }): Promise<ApiEmailRoutingDisableResult> =>
+      apiPost<ApiEmailRoutingDisableResult>(
+        "/api/v1/email-routing/disable",
+        payload,
+        { timeoutMs: 120_000 },
+      ),
+    onSuccess: (data, variables) => {
+      invalidateEmailRoutingQueries(
+        queryClient,
+        variables.account,
+        variables.zone,
+      );
+      if (data.changed) {
+        invalidateZoneRecordQueries(
+          queryClient,
+          variables.account,
+          variables.zone,
+        );
+      }
+    },
+  });
+}
+
+export function useUpdateEmailRoutingSettings() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: {
+      account: string;
+      zone: string;
+      support_subaddress: boolean;
+    }): Promise<ApiEmailRoutingSettingsResult> =>
+      apiPut<ApiEmailRoutingSettingsResult>(
+        "/api/v1/email-routing/settings",
+        payload,
+      ),
+    onSuccess: (_data, variables) => {
+      invalidateEmailRoutingQueries(
+        queryClient,
+        variables.account,
+        variables.zone,
+      );
+    },
+  });
+}
+
+export function useSetEmailRoutingCatchAll() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: {
+      account: string;
+      zone: string;
+      enabled: boolean;
+      email?: string;
+    }): Promise<ApiEmailRoutingCatchAllUpdateResult> =>
+      apiPut<ApiEmailRoutingCatchAllUpdateResult>(
+        "/api/v1/email-routing/catch-all",
+        payload,
+      ),
+    onSuccess: (_data, variables) => {
+      invalidateEmailRoutingQueries(
+        queryClient,
+        variables.account,
+        variables.zone,
+      );
+    },
+  });
+}
+
+export function useCreateEmailRoutingRule() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: {
+      account: string;
+      zone: string;
+      address: string;
+      forward_to: string;
+      enabled: boolean;
+      name?: string;
+    }): Promise<ApiEmailRoutingRuleMutationResult> =>
+      apiPost<ApiEmailRoutingRuleMutationResult>(
+        "/api/v1/email-routing/rules",
+        payload,
+      ),
+    onSuccess: (_data, variables) => {
+      invalidateEmailRoutingQueries(
+        queryClient,
+        variables.account,
+        variables.zone,
+      );
+    },
+  });
+}
+
+export function useUpdateEmailRoutingRule() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: {
+      account: string;
+      zone: string;
+      ruleId: string;
+      address?: string;
+      forward_to?: string;
+      enabled?: boolean;
+    }): Promise<ApiEmailRoutingRuleMutationResult> => {
+      const { ruleId, ...body } = payload;
+      return apiPut<ApiEmailRoutingRuleMutationResult>(
+        `/api/v1/email-routing/rules/${encodeURIComponent(ruleId)}`,
+        body,
+      );
+    },
+    onSuccess: (_data, variables) => {
+      invalidateEmailRoutingQueries(
+        queryClient,
+        variables.account,
+        variables.zone,
+      );
+    },
+  });
+}
+
+export function useDeleteEmailRoutingRule() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: {
+      account: string;
+      zone: string;
+      ruleId: string;
+    }): Promise<ApiEmailRoutingRuleDeleteResult> =>
+      apiDelete<ApiEmailRoutingRuleDeleteResult>(
+        `/api/v1/email-routing/rules/${encodeURIComponent(payload.ruleId)}?account=${encodeURIComponent(payload.account)}&zone=${encodeURIComponent(payload.zone)}`,
+      ),
+    onSuccess: (_data, variables) => {
+      invalidateEmailRoutingQueries(
+        queryClient,
+        variables.account,
+        variables.zone,
+      );
     },
   });
 }

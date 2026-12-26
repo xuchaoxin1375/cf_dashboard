@@ -22,6 +22,7 @@ export type ZonesViewState = {
 export type ZoneDetailRouteState = {
   zoneMeta?: ZoneDetailMeta;
   zonesView?: ZonesViewState;
+  openEmail?: boolean;
 };
 
 export function zoneDetailPath(account: string, zone: string): string {

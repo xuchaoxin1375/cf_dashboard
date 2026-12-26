@@ -7,6 +7,7 @@ import {
   ListChecks,
   ListFilter,
   Loader2,
+  Mail,
   Plus,
   Radar,
   RefreshCw,
@@ -1465,6 +1466,24 @@ export default function ZonesPage({
         >
           <ArrowUpRight size={13} aria-hidden="true" />
           详情
+        </Link>
+        <Link
+          className="table-action"
+          to={zoneDetailPath(zone.account, zone.name)}
+          state={{
+            zoneMeta: {
+              status: zone.status,
+              zoneId: zone.id,
+              nameservers: zone.nameservers,
+            },
+            zonesView: viewSnapshot,
+            openEmail: true,
+          } satisfies ZoneDetailRouteState}
+          data-open-zone-email={zone.name}
+          aria-label={`邮箱：${zone.account} / ${zone.name}`}
+        >
+          <Mail size={13} aria-hidden="true" />
+          邮箱
         </Link>
         <button
           type="button"

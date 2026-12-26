@@ -1064,6 +1064,7 @@ export type ApiEmailRoutingAddress = {
 
 export type ApiEmailRoutingAddresses = {
   account: string;
+  account_email: string;
   total: number;
   items: ApiEmailRoutingAddress[];
   target?: ApiEmailRoutingAddress | null;
@@ -1073,6 +1074,21 @@ export type ApiEmailRoutingCatchAll = {
   enabled: boolean;
   forward_to: string[];
   name: string;
+  action_type: string;
+};
+
+export type ApiEmailRoutingRule = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  matcher_type: string;
+  address: string;
+  action_type: string;
+  forward_to: string[];
+  source: string;
+  priority?: number | null;
+  editable: boolean;
+  read_only_reason: string;
 };
 
 export type ApiEmailRoutingRequiredRecord = {
@@ -1094,11 +1110,17 @@ export type ApiEmailRoutingStatus = {
   zone_id: string;
   zone_status: string;
   routing_enabled: boolean;
+  settings_status: string;
+  support_subaddress: boolean;
+  settings_error: string;
   catch_all: ApiEmailRoutingCatchAll;
+  catch_all_error: string;
   required_records: ApiEmailRoutingRequiredRecord[];
   mx_records: ApiEmailRoutingMxRecord[];
   non_cloudflare_mx: string[];
   records_error: string;
+  rules: ApiEmailRoutingRule[];
+  rules_error: string;
 };
 
 export type ApiEmailRoutingAddressResult = {
@@ -1117,6 +1139,43 @@ export type ApiEmailRoutingCompleteResult = {
   status: string;
   message: string;
   records: string[];
+};
+
+export type ApiEmailRoutingDisableResult = {
+  account: string;
+  zone: string;
+  changed: boolean;
+  message: string;
+};
+
+export type ApiEmailRoutingSettingsResult = {
+  account: string;
+  zone: string;
+  enabled: boolean;
+  support_subaddress: boolean;
+  settings_status: string;
+};
+
+export type ApiEmailRoutingCatchAllUpdateResult = {
+  account: string;
+  zone: string;
+  catch_all: ApiEmailRoutingCatchAll;
+  message: string;
+};
+
+export type ApiEmailRoutingRuleMutationResult = {
+  account: string;
+  zone: string;
+  rule: ApiEmailRoutingRule;
+  message: string;
+};
+
+export type ApiEmailRoutingRuleDeleteResult = {
+  account: string;
+  zone: string;
+  id: string;
+  deleted: boolean;
+  message: string;
 };
 
 export type ApiJobEvent = {

@@ -51,7 +51,7 @@ export default function RecordActionDrawer({
 }) {
   return (
     <aside
-      className="zone-detail-action-drawer"
+      className={`zone-detail-action-drawer ${open ? "is-open" : ""}`}
       id="zone-detail-action-drawer"
       role="region"
       aria-label="记录批量动作面板"

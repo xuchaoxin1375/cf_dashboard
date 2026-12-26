@@ -101,7 +101,7 @@ npm --prefix webui/frontend run build
    }
    ```
 
-   JSON 也支持 Email + Global API Key（`cf_api_email` 与 `cf_api_key`）方式，但优先推荐 API Token；还可附加 `default_server_ip`、`email_routing_verified` 可选字段。CSV 模板见 [examples/cf_config.template.csv](../examples/cf_config.template.csv)，必需列为 `cf_api_email`、`cf_api_key`，可选列为 `account`、`email_routing_verified`。需要 API Token 时使用 JSON 配置；真实配置、Token 与 Key 放在仓库外，不要提交到 Git。
+   JSON 也支持 Email + Global API Key（`cf_api_email` 与 `cf_api_key`）方式，但优先推荐 API Token；还可附加 `default_server_ip`、`email_routing_verified`、`cf_account_email` 可选字段。`cf_account_email` 表示账号注册邮箱（小写规范化），配置有效时作为邮箱转发默认目标并出现在目标地址响应中：Token 账号仅使用显式 `cf_account_email`（不改变认证字段与 `email` 语义），Global API Key 账号缺省回退 `cf_api_email`；缺失或格式无效时视为未配置，不猜测。CSV 模板见 [examples/cf_config.template.csv](../examples/cf_config.template.csv)，必需列为 `cf_api_email`、`cf_api_key`，可选列为 `account`、`email_routing_verified`、`cf_account_email`（CSV/Excel 同名列，空值忽略）。需要 API Token 时使用 JSON 配置；真实配置、Token 与 Key 放在仓库外，不要提交到 Git。
 
 ### 启动与验证
 

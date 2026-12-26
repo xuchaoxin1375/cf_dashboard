@@ -6,6 +6,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import re
 from typing import Any, Optional
 
 from .domain import get_main_domain_name_from_str
@@ -28,6 +29,19 @@ def normalize_config_text(value: Any) -> str:
     if text.lower() in {"", "nan", "none", "null", "<na>"}:
         return ""
     return text
+
+
+_ACCOUNT_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def normalize_account_email(value: Any) -> str:
+    """规范化账号注册邮箱；无效或空值返回空字符串，不做猜测。"""
+    text = normalize_config_text(value)
+    if not text or len(text) > 254 or ".." in text:
+        return ""
+    if not _ACCOUNT_EMAIL_RE.match(text):
+        return ""
+    return text.lower()
 
 
 def mask_secret(value: Optional[str], show: bool = False) -> str:
@@ -120,7 +134,8 @@ def load_config(config_path: str) -> dict:
     """读取配置文件，支持 JSON、CSV、Excel（.xlsx/.xls）格式。
 
     表格格式要求（表头）：
-        account, cf_api_email, password, cf_api_key, email_routing_verified
+        account, cf_api_email, password, cf_api_key, email_routing_verified,
+        cf_account_email（可选）
 
     返回统一结构：
         {
@@ -196,6 +211,10 @@ def load_config(config_path: str) -> dict:
                 val = row.get("email_routing_verified")
                 if bool(pd.notna(val)):
                     acc["email_routing_verified"] = bool(val)
+            if "cf_account_email" in df.columns:
+                account_email = normalize_config_text(row.get("cf_account_email"))
+                if account_email:
+                    acc["cf_account_email"] = account_email
 
             accounts_dict[name] = acc
 
@@ -216,7 +235,7 @@ def get_cf_accounts(config_path: str) -> list[dict]:
     表格表头（必需）：
         cf_api_email, cf_api_key
     可选列：
-        account, password, email_routing_verified
+        account, password, email_routing_verified, cf_account_email
 
     返回的账号对象统一为：
       {
@@ -224,8 +243,11 @@ def get_cf_accounts(config_path: str) -> list[dict]:
         "auth_method": "token" 或 "key",
         "token": "..." 或 None,
         "email": "..." 或 None,
-        "key": "..." 或 None
+        "key": "..." 或 None,
+        "account_email": "..." 或 ""
       }
+    Token 账号的 account_email 仅取有效 cf_account_email；Key 账号缺省回退
+    有效的 cf_api_email。email 字段仍只表示 Key 认证邮箱，不混用。
     """
     cf_config = load_config(config_path)
     raw_accounts = cf_config.get("accounts", {})
@@ -248,6 +270,7 @@ def get_cf_accounts(config_path: str) -> list[dict]:
         email = normalize_config_text(acc_obj.get("cf_api_email"))
         key = normalize_config_text(acc_obj.get("cf_api_key"))
         account_name = normalize_config_text(name) or email or "unknown"
+        account_email = normalize_account_email(acc_obj.get("cf_account_email"))
         # 透传可选字段（默认服务器 IP、邮箱路由验证状态），供上层编排使用。
         extras: dict = {}
         server_ip = normalize_config_text(acc_obj.get("default_server_ip"))
@@ -266,6 +289,7 @@ def get_cf_accounts(config_path: str) -> list[dict]:
                     "token": token,
                     "email": None,
                     "key": None,
+                    "account_email": account_email,
                     **extras,
                 }
             )
@@ -277,6 +301,7 @@ def get_cf_accounts(config_path: str) -> list[dict]:
                     "token": None,
                     "email": email,
                     "key": key,
+                    "account_email": account_email or normalize_account_email(email),
                     **extras,
                 }
             )
