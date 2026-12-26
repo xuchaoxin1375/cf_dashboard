@@ -34,6 +34,8 @@ powershell -File tools/verify.ps1
 
 `tools/verify.ps1` 会自动收集 `tests/test_*.py`，并在 `api-smoke` 后执行 `live-service`：只读检查本机常驻 WebUI 的后端是否晚于源码、OpenAPI 路由是否与当前代码一致、SPA 首页是否正常。发现运行中的旧实例时该步骤失败，未发现运行实例时记为 `SKIP`。默认检查 8600，可用 `-LivePort` 指定端口；接口或构建变更后不要只看隔离测试通过，详见 [webui/DEPLOY.md](webui/DEPLOY.md#验证与测试) 与 [webui/DEPLOY.md](webui/DEPLOY.md#常见问题)。
 
+`tools/verify.ps1` 实时输出各步骤日志并记录每步耗时（汇总 JSON 含 `elapsed_s`）；后端单测由 `tools/run_backend_tests.py` 运行，输出逐用例耗时与最慢用例/模块汇总；`tools/web_smoke.ps1` 轮询任务终态而非固定等待。日常按触达范围选测（`-VisualSuites`、`-NoShots`、`--only`、`--smoke`），提交前再跑全量；新增或修改测试时同时检查耗时与覆盖价值，避免固定等待、重复覆盖和无关全量，测试策略与套件健康度按 `web-app-testing` 执行。
+
 ## 提交约定
 
 - 提交信息使用 `type: 摘要`，常用类型：`fix`、`feat`、`refactor`、`docs`、`test`、`chore`。

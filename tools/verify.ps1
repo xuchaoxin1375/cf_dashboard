@@ -4,7 +4,8 @@
   cf_dashboard 统一验证入口：后端单测/编译/lint、前端构建、API 冒烟、真实实例门禁与浏览器验收。
 
 .DESCRIPTION
-  按步骤输出 PASS/FAIL/SKIP 与汇总 JSON，任一步 FAIL 即返回非零退出码。
+  按步骤实时输出子进程日志，结束后输出 PASS/FAIL/SKIP、每步耗时与汇总 JSON
+  （含 elapsed_s），任一步 FAIL 即返回非零退出码。
   默认执行 L2 全量；-SkipVisual 跳过 Playwright 浏览器验收。
   后端单测自动发现 tests/test_*.py；live-service 步骤只读检查本机常驻 WebUI：
   发现运行实例但后端过期、未就绪或 OpenAPI 与当前代码不一致时 FAIL；未发现运行实例时 SKIP。
@@ -51,6 +52,7 @@ $ErrorActionPreference = 'Continue'
 $here = $PSScriptRoot
 $root = Split-Path -Parent $here
 $steps = New-Object System.Collections.ArrayList
+$totalWatch = [System.Diagnostics.Stopwatch]::StartNew()
 
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
   Write-Output '未找到 uv：请先安装 uv，并在仓库根目录执行 uv sync --locked'
@@ -58,24 +60,44 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 }
 
 function Add-Step {
-  param([string]$Name, [string]$Status, [string]$Detail)
-  [void]$steps.Add([pscustomobject]@{ name = $Name; status = $Status; detail = $Detail })
-  Write-Output ("[{0}] {1} {2}" -f $Status, $Name, $Detail)
+  param([string]$Name, [string]$Status, [string]$Detail, [double]$Elapsed = 0)
+  $elapsedSeconds = [math]::Round($Elapsed, 2)
+  [void]$steps.Add([pscustomobject]@{
+      name      = $Name
+      status    = $Status
+      detail    = $Detail
+      elapsed_s = $elapsedSeconds
+    })
+  Write-Output ("[{0}] {1} {2} ({3:N2}s)" -f $Status, $Name, $Detail, $elapsedSeconds)
 }
 
 function Invoke-Step {
   param([string]$Name, [scriptblock]$Action)
+  $watch = [System.Diagnostics.Stopwatch]::StartNew()
+  $lines = New-Object System.Collections.Generic.List[string]
+  $code = 0
   try {
-    $out = & $Action 2>&1 | Out-String
-    if ($LASTEXITCODE -eq 0) {
-      Add-Step $Name 'PASS' 'exit=0'
+    $global:LASTEXITCODE = 0
+    & $Action 2>&1 | ForEach-Object {
+      $line = [string]$_
+      $lines.Add($line)
+      Write-Host $line
     }
-    else {
-      Add-Step $Name 'FAIL' ("exit=" + $LASTEXITCODE + " " + ($out | Select-Object -Last 5))
-    }
+    $code = $LASTEXITCODE
+    if ($null -eq $code) { $code = 0 }
   }
   catch {
-    Add-Step $Name 'FAIL' $_.Exception.Message
+    $lines.Add($_.Exception.Message)
+    Write-Host $_.Exception.Message
+    $code = 1
+  }
+  $watch.Stop()
+  if ($code -eq 0) {
+    Add-Step $Name 'PASS' 'exit=0' $watch.Elapsed.TotalSeconds
+  }
+  else {
+    $tail = @($lines | Where-Object { $_.Trim() } | Select-Object -Last 5) -join ' | '
+    Add-Step $Name 'FAIL' ("exit=" + $code + " " + $tail) $watch.Elapsed.TotalSeconds
   }
 }
 
@@ -87,33 +109,34 @@ function Get-CompactOutput {
 
 function Invoke-LiveServiceCheck {
   param([int]$Port)
+  $watch = [System.Diagnostics.Stopwatch]::StartNew()
   $statusScript = Join-Path $root 'serve-webui.ps1'
   $statusOut = & powershell -NoProfile -ExecutionPolicy Bypass -File $statusScript -Status -RequireFresh -Port $Port 2>&1 | Out-String
   $statusCode = $LASTEXITCODE
   if ($statusCode -eq 3) {
-    Add-Step 'live-service' 'SKIP' ("端口 $Port 未发现运行中的 WebUI")
+    Add-Step 'live-service' 'SKIP' ("端口 $Port 未发现运行中的 WebUI") $watch.Elapsed.TotalSeconds
     return
   }
   if ($statusCode -ne 0) {
-    Add-Step 'live-service' 'FAIL' ("status exit=$statusCode " + (Get-CompactOutput $statusOut 5))
+    Add-Step 'live-service' 'FAIL' ("status exit=$statusCode " + (Get-CompactOutput $statusOut 5)) $watch.Elapsed.TotalSeconds
     return
   }
   $routeScript = Join-Path $here 'live_route_check.py'
   $routeOut = & uv run --locked python -X utf8 $routeScript --port $Port 2>&1 | Out-String
   $routeCode = $LASTEXITCODE
   if ($routeCode -eq 0) {
-    Add-Step 'live-service' 'PASS' ("端口 $Port 最新；" + (Get-CompactOutput $routeOut 2))
+    Add-Step 'live-service' 'PASS' ("端口 $Port 最新；" + (Get-CompactOutput $routeOut 2)) $watch.Elapsed.TotalSeconds
   }
   else {
-    Add-Step 'live-service' 'FAIL' ("route exit=$routeCode " + (Get-CompactOutput $routeOut 4))
+    Add-Step 'live-service' 'FAIL' ("route exit=$routeCode " + (Get-CompactOutput $routeOut 4)) $watch.Elapsed.TotalSeconds
   }
 }
 
 Push-Location $root
 try {
-  # 后端契约与回归测试：自动发现 tests/test_*.py，避免新增测试漏出门禁
+  # 后端契约与回归测试：自动发现 tests/test_*.py，逐用例输出耗时并汇总最慢用例
   Invoke-Step 'backend-unittest' {
-    & uv run --locked python -X utf8 -m unittest discover -s tests -t . -p 'test_*.py'
+    & uv run --locked python -X utf8 (Join-Path $here 'run_backend_tests.py')
   }
 
   # Python 语法编译
@@ -177,13 +200,15 @@ finally {
   Pop-Location
 }
 
+$totalWatch.Stop()
 $failed = @($steps | Where-Object { $_.status -eq 'FAIL' }).Count
 $summary = [pscustomobject]@{
-  level   = $Level
-  total   = $steps.Count
-  failed  = $failed
-  steps   = $steps
-  result  = if ($failed -eq 0) { 'VERIFY PASS' } else { 'VERIFY FAIL' }
+  level     = $Level
+  total     = $steps.Count
+  failed    = $failed
+  elapsed_s = [math]::Round($totalWatch.Elapsed.TotalSeconds, 2)
+  steps     = $steps
+  result    = if ($failed -eq 0) { 'VERIFY PASS' } else { 'VERIFY FAIL' }
 }
 $summary | ConvertTo-Json -Depth 4
 exit $failed

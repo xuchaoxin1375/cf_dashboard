@@ -77,7 +77,8 @@
 
 | 入口 | 覆盖 |
 | --- | --- |
-| `tools/verify.ps1` | 后端 unittest、compileall、Ruff、Pyright、前端构建与入口体积门禁、`web_smoke.ps1` API 冒烟、Playwright 浏览器验收、跟踪文件空白检查 |
+| `tools/verify.ps1` | 后端 unittest、compileall、Ruff、Pyright、前端构建与入口体积门禁、`web_smoke.ps1` API 冒烟、Playwright 浏览器验收、跟踪文件空白检查；实时输出各步骤日志并记录每步耗时 |
+| `tools/run_backend_tests.py` | 自动发现并运行 `tests/test_*.py`，输出逐用例耗时、最慢用例与最慢模块汇总 |
 | `tests/test_cf_engine.py` | 引擎包领域规则、失败分类与最终结论、自适应限速器、代理池、配置读取错误与 429 重试/异常记录 |
 | `tests/test_zone_batch_tasks.py` | 批量建域契约、生命周期、取消/继续/重试、边界值、限流重试日志映射、管理器淘汰 |
 | `tests/test_zone_directory.py` | 跨账号域名目录：快照缓存与 SQLite 持久化、新鲜度与对账、同步并发/取消/重试/不变量、统一读取与失效、目录 CSV 响应头 |

@@ -397,11 +397,11 @@ ZIP 包安装的回滚：停止服务，恢复到旧版目录后用同一份 `$c
 | 服务状态与接口 | `.\serve-webui.ps1 -Status` | 服务已启动 |
 | 运行实例门禁 | `.\serve-webui.ps1 -Status -RequireFresh -Port 8600` | 服务已启动；退出码 0 最新、1 过期/未就绪、3 未发现 WebUI |
 | API 冒烟（假配置） | `.\tools\web_smoke.ps1 -Port 8601` | 已执行 `uv sync --locked`；端口空闲 |
-| 后端契约测试 | `uv run --locked python -X utf8 -m unittest discover -s tests -t . -p "test_*.py"` | 在仓库根目录执行 |
+| 后端契约测试 | `uv run --locked python -X utf8 tools/run_backend_tests.py` | 在仓库根目录执行；输出逐用例耗时与最慢用例/模块汇总 |
 | 浏览器验收 | `uv run --locked python -X utf8 webui/frontend/tests/browser_accept.py` | 已构建 `dist`；已安装 Chromium |
 | 全量门禁 | `.\tools\verify.ps1` | 开发依赖、Playwright Chromium、已执行 `npm ci` |
 
-`tools\verify.ps1 -SkipVisual` 可跳过浏览器验收，只跑单测、编译、lint、构建、API 冒烟与常驻实例检查。`live-service` 步骤会调用 `serve-webui.ps1 -Status -RequireFresh` 和只读的 `tools/live_route_check.py`（比较运行实例 OpenAPI 路由与当前代码、检查 SPA 首页），发现运行中的旧实例时返回失败；未发现运行实例时标记 `SKIP`。默认检查 8600，可用 `-LivePort` 指定其他端口。运行实例检查只读，不会触发 Cloudflare 写入或重启服务。
+`tools\verify.ps1 -SkipVisual` 可跳过浏览器验收，只跑单测、编译、lint、构建、API 冒烟与常驻实例检查。`tools\verify.ps1` 实时输出各步骤日志并记录每步耗时，汇总 JSON 含每步与总耗时 `elapsed_s`；`tools\web_smoke.ps1` 轮询任务终态并输出状态变化耗时，不再固定等待。`live-service` 步骤会调用 `serve-webui.ps1 -Status -RequireFresh` 和只读的 `tools/live_route_check.py`（比较运行实例 OpenAPI 路由与当前代码、检查 SPA 首页），发现运行中的旧实例时返回失败；未发现运行实例时标记 `SKIP`。默认检查 8600，可用 `-LivePort` 指定其他端口。运行实例检查只读，不会触发 Cloudflare 写入或重启服务。
 
 浏览器验收默认采集截图；快速回归可加 `--no-shots` 跳过截图，`--timing` 输出逐分段耗时，`--cleanup-shots` 在成功后清理截图目录（失败时保留）；默认输出总耗时与最慢 5 段。用例按业务域分组，可用 `--only <组>`（如 `--only core,export`）只跑受影响组，`--smoke` 跑约 3 秒核心冒烟；组名为 `core`、`removal`、`responsive`、`directory`、`settings`、`export`、`probe`、`link`、`auth`、`smoke`。`verify.ps1` 的 `-VisualSuites` 与 `-NoShots` 对应这两个选项。
 

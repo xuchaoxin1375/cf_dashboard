@@ -55,10 +55,23 @@ try {
   $job = Invoke-RestMethod "http://127.0.0.1:$Port/api/v1/jobs" -Method Post `
     -ContentType 'application/json' -Body $body -TimeoutSec 10
   Write-Output ("job submitted " + $job.job_id)
-  Start-Sleep -Seconds 12
-  $st = Invoke-RestMethod "http://127.0.0.1:$Port/api/v1/jobs/$($job.job_id)" -TimeoutSec 5
+  $watch = [System.Diagnostics.Stopwatch]::StartNew()
+  $lastStatus = ''
+  $st = $null
+  while ($watch.Elapsed.TotalSeconds -lt 30) {
+    $st = Invoke-RestMethod "http://127.0.0.1:$Port/api/v1/jobs/$($job.job_id)" -TimeoutSec 5
+    if ($st.status -ne $lastStatus) {
+      $lastStatus = $st.status
+      Write-Output ("job status=" + $st.status + " elapsed=" + [math]::Round($watch.Elapsed.TotalSeconds, 2) + "s")
+    }
+    if ($st.status -in @('done', 'failed', 'cancelled')) { break }
+    Start-Sleep -Milliseconds 500
+  }
+  if ($null -eq $st -or $st.status -notin @('done', 'failed', 'cancelled')) {
+    throw ("job not finished within 30s (status=" + $st.status + ")")
+  }
   $lg = Invoke-RestMethod "http://127.0.0.1:$Port/api/v1/jobs/$($job.job_id)/logs?limit=5" -TimeoutSec 5
-  Write-Output ("job status=" + $st.status + " logs=" + $lg.total + " failures=" + $st.failure_count)
+  Write-Output ("job status=" + $st.status + " logs=" + $lg.total + " failures=" + $st.failure_count + " elapsed=" + [math]::Round($watch.Elapsed.TotalSeconds, 2) + "s")
   if ($lg.total -lt 1) { throw 'empty job logs' }
   Write-Output 'SMOKE PASS'
 } finally {
