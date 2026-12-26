@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -23,6 +23,10 @@ MAX_EVENTS = 400
 REFRESH_WORKERS = 4
 MAX_REFRESH_ITEMS = 1000
 MAX_RETAINED_REFRESH_TASKS = 20
+EXPORT_WORKERS = 4
+MAX_EXPORT_SELECTED = 1000
+MAX_OFFLINE_SELECTED = 5000
+MAX_RETAINED_EXPORT_TASKS = 20
 MATCH_MAX_TEXT_BYTES = 2 * 1024 * 1024
 MATCH_MAX_ENTRIES = 500
 MATCH_DETAIL_LIMIT = 200
@@ -75,6 +79,16 @@ class DirectoryZoneItem(BaseModel):
     status: str
     id: str
     name_servers: list[str] = Field(default_factory=list)
+    cf_account_id: str = ""
+    cf_account_name: str = ""
+    plan_name: str = ""
+    zone_type: str = ""
+    paused: Optional[bool] = None
+    development_mode: str = ""
+    created_on: str = ""
+    activated_on: str = ""
+    modified_on: str = ""
+    original_name_servers: list[str] = Field(default_factory=list)
 
 
 class DirectoryAccountSummary(BaseModel):
@@ -319,3 +333,131 @@ class ZoneRefreshSnapshot(BaseModel):
     can_cancel: bool = False
     can_retry: bool = False
     error: str = ""
+
+
+ExportScope = Literal["all", "selected"]
+ExportTaskStatus = Literal[
+    "pending",
+    "discovering",
+    "running",
+    "cancelling",
+    "done",
+    "partial",
+    "failed",
+    "cancelled",
+]
+ExportItemStatus = Literal["pending", "running", "done", "error", "cancelled"]
+ExportItemKind = Literal["zone", "account"]
+ExportAccountStatus = Literal[
+    "pending", "discovering", "done", "error", "cancelled"
+]
+
+
+class ZoneExportTarget(BaseModel):
+    """单个待导出的域名目标。"""
+
+    account: str
+    zone_id: str
+
+
+class ZoneExportTaskCreate(BaseModel):
+    """创建在线详细导出任务的请求体。"""
+
+    scope: ExportScope = "all"
+    items: list[ZoneExportTarget] = Field(default_factory=list)
+
+
+class ZoneExportTargetsRequest(BaseModel):
+    """离线导出所选域名的请求体。"""
+
+    items: list[ZoneExportTarget] = Field(default_factory=list)
+
+
+class ZoneExportParams(BaseModel):
+    """导出任务生效的并发与限流参数。"""
+
+    workers: int = EXPORT_WORKERS
+    interval: float = INTERVAL
+    max_retries: int = MAX_RETRIES
+
+
+class ZoneExportAccount(BaseModel):
+    """账号发现阶段单个账号的状态与重试信息。"""
+
+    account: str
+    status: ExportAccountStatus
+    zones_total: int = 0
+    error: str = ""
+    error_kind: ErrorKind = ""
+    retryable: bool = False
+    attempts: int = 0
+    retry_delay: float = 0.0
+    retry_until: str = ""
+    retry_kind: RetryKind = ""
+    started_at: str = ""
+    finished_at: str = ""
+    elapsed_ms: int = 0
+
+
+class ZoneExportItem(BaseModel):
+    """单个导出条目的状态与结果摘要。"""
+
+    index: int
+    account: str
+    zone_id: str
+    zone: str = ""
+    kind: ExportItemKind = "zone"
+    status: ExportItemStatus
+    message: str = ""
+    retryable: bool = False
+    error_kind: ErrorKind = ""
+    attempts: int = 0
+    retry_delay: float = 0.0
+    retry_until: str = ""
+    retry_kind: RetryKind = ""
+    started_at: str = ""
+    finished_at: str = ""
+    elapsed_ms: int = 0
+    synced_at: str = ""
+
+
+class ZoneExportEvent(BaseModel):
+    """导出任务的结构化事件。"""
+
+    ts: str
+    level: EventLevel
+    account: str = ""
+    zone_id: str = ""
+    message: str
+
+
+class ZoneExportSnapshot(BaseModel):
+    """在线详细导出任务的可轮询快照。"""
+
+    task_id: str
+    scope: ExportScope = "all"
+    status: ExportTaskStatus
+    run_seq: int = 1
+    params: ZoneExportParams = Field(default_factory=ZoneExportParams)
+    accounts_total: int = 0
+    accounts_finished: int = 0
+    accounts_failed: int = 0
+    total: int = 0
+    finished: int = 0
+    done: int = 0
+    failed: int = 0
+    retryable_failed: int = 0
+    cancelled: int = 0
+    in_flight: list[str] = Field(default_factory=list)
+    accounts: list[ZoneExportAccount] = Field(default_factory=list)
+    items: list[ZoneExportItem] = Field(default_factory=list)
+    events: list[ZoneExportEvent] = Field(default_factory=list)
+    exported_at: str = ""
+    filename: str = ""
+    can_cancel: bool = False
+    can_retry: bool = False
+    can_download: bool = False
+    error: str = ""
+    started_at: str = ""
+    finished_at: str = ""
+    elapsed_ms: int = 0

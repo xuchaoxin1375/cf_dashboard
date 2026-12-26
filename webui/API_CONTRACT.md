@@ -959,8 +959,18 @@ flowchart LR
 | `status` | string | Zone 状态，例如 `active`、`pending`、`moved` |
 | `id` | string | Cloudflare Zone ID |
 | `name_servers` | array[string] | nameservers，未提供为空数组 |
+| `cf_account_id` | string | Cloudflare 账号 ID；旧快照或未提供为空字符串 |
+| `cf_account_name` | string | Cloudflare 账号名称；旧快照或未提供为空字符串 |
+| `plan_name` | string | 套餐名称；旧快照或未提供为空字符串 |
+| `zone_type` | string | zone 类型，例如 `full`、`partial`；旧快照或未提供为空字符串 |
+| `paused` | boolean \| null | 是否暂停；旧快照或未提供为 `null` |
+| `development_mode` | string | 开发模式原值字符串化；旧快照或未提供为空字符串 |
+| `created_on` | string | zone 创建时间原值；旧快照或未提供为空字符串 |
+| `activated_on` | string | zone 激活时间原值；旧快照或未提供为空字符串 |
+| `modified_on` | string | zone 最近修改时间原值；旧快照或未提供为空字符串 |
+| `original_name_servers` | array[string] | 原始 nameservers；未提供为空数组 |
 
-计算规则：快照只保留 `id` 与 `name` 非空的 zone；`name_servers` 过滤空项并转为字符串；`items` 排序为配置账号顺序优先，账号内 `name` 不区分大小写升序、`name` 相同时按 `id` 升序；配置指纹只保存不可逆摘要，不保存密钥原文。
+计算规则：快照只保留 `id` 与 `name` 非空的 zone；`name_servers`、`original_name_servers` 过滤空项并转为字符串；详细字段由同步与所选刷新从 Cloudflare zone 对象规范化并保存在同一 `zones_json`；旧快照缺少详细字段时读取补默认值，重新同步或所选刷新成功后补齐；`items` 排序为配置账号顺序优先，账号内 `name` 不区分大小写升序、`name` 相同时按 `id` 升序；配置指纹只保存不可逆摘要，不保存密钥原文。
 
 响应示例：
 
@@ -1051,7 +1061,7 @@ flowchart LR
 | `invalid_items` | object[] | 无效行前 200 条：`{line, raw, reason}`，`line` 从 1 起，`raw` 截断至 200 字符 |
 | `matched_entries_total` | integer | 至少命中一个 zone 的清单条目数 |
 | `matched_total` | integer | 命中 zone 总数，等于 `len(items)` |
-| `items` | object[] | 命中条目，字段为 `DirectoryZoneItem`：`account`、`name`、`status`、`id`、`name_servers` |
+| `items` | object[] | 命中条目，字段为 `DirectoryZoneItem`，包含目录条目基础字段与详细扩展字段（见目录读取接口的 `items[]` 字段表） |
 | `missing` | object[] | 未命中条目，按输入顺序：`{account, zone, reason}` |
 
 不变量：`matched_total == len(items)`；`matched_entries_total <= entries_total`；`entries_total = matched_entries_total + len(missing)`；`unsynced_accounts` 与范围内 `synced_at` 为空的账号集合一致。
@@ -1170,7 +1180,7 @@ flowchart LR
 执行语义：
 
 - 目标账号复用同一引擎客户端与账号级限速器/重试参数（`interval=0.5`、`max_retries=5`）；跨账号总并发上限 `4`，每账号内最多 `4` 个并行请求，不按域名重复构造限速器。
-- 只读取单个 zone 详情（解包 Cloudflare `result` 并规范化为 `id`、`name`、`status`、`name_servers`）；成功时仅更新目标账号已成功同步快照（存在 `synced_at` 且配置指纹匹配）中 `id == zone_id` 的条目，保留账号 `synced_at`、`last_attempt_at`、`last_error` 与 `zone_count`，递增目录 `revision` 并写穿 SQLite；写库失败只记录 `warning` 事件，不推翻内存与条目成功状态。
+- 只读取单个 zone 详情（解包 Cloudflare `result` 并规范化为 `id`、`name`、`status`、`name_servers` 与目录详细扩展字段）；成功时仅更新目标账号已成功同步快照（存在 `synced_at` 且配置指纹匹配）中 `id == zone_id` 的条目，保留账号 `synced_at`、`last_attempt_at`、`last_error` 与 `zone_count`，递增目录 `revision` 并写穿 SQLite；写库失败只记录 `warning` 事件，不推翻内存与条目成功状态。
 - 目标账号无快照、条目已不在快照中或返回的 zone 不可规范化记为不可重试失败并保留旧行；Cloudflare `404`/不存在记为 `manual` 不可重试失败并提示重新同步；限流、服务端临时错误、网络错误按错误分类记为可重试；不自动删除目录条目。
 - 取消：置位停止事件，尚未开始项与在途项在可中断点返回后转为 `cancelled`，未提交的条目不再写快照；取消前已成功的条目保留并已写入快照与 SQLite。取消后再次取消返回 `409`。
 
@@ -1357,6 +1367,183 @@ flowchart LR
 | `409` | `暂无可导出的域名快照，请先同步账号` | 当前配置账号都没有目录快照 |
 | `502` | 账号配置或引擎初始化错误说明 | 读取账号配置失败或引擎无法加载 |
 | `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
+
+#### 域名详细导出
+
+设计背景、split button 与字段取舍见 [ZONE_EXPORT_DESIGN.md](ZONE_EXPORT_DESIGN.md)。详细导出统一使用以下 UTF-8 带 BOM CSV 列顺序：
+
+`account,account_email,name,status,zone_id,nameservers,cf_account_id,cf_account_name,plan_name,zone_type,paused,development_mode,created_on,activated_on,modified_on,original_name_servers,email_routing_enabled,catch_all_enabled,catch_all_forward_to,email_routing_error,source,synced_at,exported_at,error`
+
+- 列表字段（`nameservers`、`original_name_servers`、`catch_all_forward_to`）用 `;` 连接；布尔字段输出小写 `true`/`false`，未读取或旧快照缺失为空字符串；`paused` 缺失为空字符串。
+- `source` 为 `online_live` 或 `offline_cache`。
+- 在线导出 `synced_at` 为该行读取完成时间；离线导出 `synced_at` 为账号快照 `synced_at`；`exported_at` 为文件生成时间，均为带毫秒的 UTC ISO 字符串。
+- `email_routing_error` 记录邮箱转发读取失败原因；离线导出固定填写 `离线导出不包含邮箱转发信息`，对应邮箱列留空。
+- `error` 记录核心读取失败原因；在线任务中失败账号与失败域名输出显式错误行，不静默漏项。
+
+##### 在线详细导出任务
+
+`ZoneExportSnapshot` 用于创建、读取、取消、重试与下载在线详细导出任务的响应。任务只读访问 Cloudflare，不写目录快照、不递增目录 `revision`，不修改任何 Cloudflare 资源。同一时间最多一个活动导出任务；服务重启后任务快照丢失，查询返回 `404`。任务标识格式 `ze-0001` 递增；内存保留最近 `20` 个终态任务，超过后淘汰最早进入终态的任务。
+
+任务状态：`pending`、`discovering`、`running`、`cancelling`、`done`、`partial`、`failed`、`cancelled`。`pending`、`discovering`、`running`、`cancelling` 为活动状态，建议每 `1000ms` 轮询；其余为终态。`scope=all` 先进入 `discovering` 并发读取全部已配置账号的 zone 列表，随后进入 `running` 读取每个域名的 Email Routing 摘要；`scope=selected` 直接进入 `running`，逐项读取 zone 详情与 Email Routing 摘要。
+
+`ZoneExportSnapshot` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `task_id` | string | 导出任务标识，例如 `ze-0001` |
+| `scope` | enum | `all` 或 `selected` |
+| `status` | enum | `pending` / `discovering` / `running` / `cancelling` / `done` / `partial` / `failed` / `cancelled` |
+| `run_seq` | integer | 运行序号，创建时为 `1`；每次成功发起重试递增 `1` |
+| `params` | object | 生效参数：`workers`（固定 `4`）、`interval`（固定 `0.5` 秒）、`max_retries`（固定 `5`） |
+| `accounts_total` | integer | 纳入发现的账号数；`scope=selected` 为 `0` |
+| `accounts_finished` | integer | 账号发现已到终态且未被取消的数量；`scope=selected` 为 `0` |
+| `accounts_failed` | integer | 账号发现失败数量；`scope=selected` 为 `0` |
+| `total` | integer | 任务条目总数，等于 `len(items)`；包含 zone 条目与账号发现失败条目 |
+| `finished` | integer | 已到终态条目数，等于 `done + failed + cancelled` |
+| `done` | integer | 完成条目数 |
+| `failed` | integer | 失败条目数 |
+| `retryable_failed` | integer | `failed` 中 `retryable=true` 的数量 |
+| `cancelled` | integer | 因取消未完成的条目数 |
+| `in_flight` | array[string] | 当前活跃标识：存在 `discovering` 账号时为这些账号名；否则为状态 `running` 的 zone 条目键 `account/zone_id`，按 `items` 顺序 |
+| `accounts` | object[] | 账号发现明细，按配置账号顺序排列，字段见下表；`scope=selected` 为空数组 |
+| `items` | object[] | 条目明细，按序号排列，字段见下表 |
+| `events` | object[] | 结构化事件，按时间顺序排列，最多保留最近 `400` 条，字段同刷新任务事件 |
+| `exported_at` | string | 文件生成时间；仅终态 `done`/`partial`/`failed` 非空，其余为空字符串 |
+| `filename` | string | 下载文件名；仅终态 `done`/`partial`/`failed` 非空，例如 `zones_detail_all_20261226-120000.csv` |
+| `can_cancel` | boolean | 仅 `status` 为 `pending`、`discovering` 或 `running` 时为 `true` |
+| `can_retry` | boolean | 终态且 `retryable_failed > 0` 时为 `true` |
+| `can_download` | boolean | `status` 为 `done`/`partial`/`failed` 且存在可输出行时为 `true`；`cancelled` 恒为 `false` |
+| `error` | string | 任务级错误；无错误为空字符串 |
+| `started_at` | string | 本轮开始时间；未开始为空字符串；重试开始新一轮时重置 |
+| `finished_at` | string | 本轮进入终态时间；活动状态为空字符串 |
+| `elapsed_ms` | integer | 本轮耗时毫秒；未开始为 `0` |
+
+`accounts[]` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `account` | string | 账号名 |
+| `status` | enum | `pending` / `discovering` / `done` / `error` / `cancelled` |
+| `zones_total` | integer | 成功读取到的 zone 总数；未完成或失败为 `0` |
+| `error` | string | 读取失败原因；仅 `status=error` 时非空 |
+| `error_kind` | enum | `rate_limit` / `server_error` / `network_error` / `cancelled` / `manual`，非失败为空字符串 |
+| `retryable` | boolean | 仅 `status=error` 时可能为 `true` |
+| `attempts` | integer | 本轮观测到的引擎自动重试次数 |
+| `retry_delay` | number | 当前退避等待秒数，等待重试时有效，否则为 `0` |
+| `retry_until` | string | 当前退避预计结束时间，等待重试时有效，否则为空字符串 |
+| `retry_kind` | enum | `rate_limit` / `server_error` / `network_error`，非等待重试为空字符串 |
+| `started_at` | string | 本轮开始发现该账号的时间，未开始为空字符串 |
+| `finished_at` | string | 进入终态的时间，未终态为空字符串 |
+| `elapsed_ms` | integer | 该账号本轮处理耗时；进行中为快照时刻已用时间，未开始为 `0` |
+
+`items[]` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `index` | integer | 条目序号下标，从 `0` 开始；界面显示 `index + 1` |
+| `account` | string | 账号名 |
+| `zone_id` | string | Zone ID；账号发现失败条目为空字符串 |
+| `zone` | string | 域名展示名；账号发现失败条目为空字符串 |
+| `kind` | enum | `zone` 或 `account`（账号发现失败条目的显式错误行） |
+| `status` | enum | `pending` / `running` / `done` / `error` / `cancelled` |
+| `message` | string | 说明；失败时为错误原因，邮箱转发读取失败时包含告警说明 |
+| `retryable` | boolean | 仅 `status=error` 时可能为 `true`，表示限流、服务端临时错误或网络错误 |
+| `error_kind` | enum | `rate_limit` / `server_error` / `network_error` / `cancelled` / `manual`，非失败为空字符串 |
+| `attempts` | integer | 本轮观测到的引擎自动重试次数 |
+| `retry_delay` | number | 当前退避等待秒数，等待重试时有效，否则为 `0` |
+| `retry_until` | string | 当前退避预计结束时间，等待重试时有效，否则为空字符串 |
+| `retry_kind` | enum | `rate_limit` / `server_error` / `network_error`，非等待重试为空字符串 |
+| `started_at` | string | 本轮开始处理该条目的时间，未开始为空字符串 |
+| `finished_at` | string | 该条目进入终态的时间，未终态为空字符串 |
+| `elapsed_ms` | integer | 该条目本轮处理耗时；进行中为快照时刻已用时间 |
+| `synced_at` | string | 该行数据读取完成或失败尝试时间；未完成或取消为空字符串 |
+
+快照不变量与终态：
+
+- `total == len(items)`，`finished == done + failed + cancelled`，`retryable_failed` 等于 `status=error` 且 `retryable=true` 的条目数；`accounts_finished` 等于账号 `status` 为 `done`、`error` 或 `cancelled` 的账号数。
+- 取消收敛为 `cancelled`，取消前已完成条目保留在快照中但 `exported_at`/`filename` 为空且不可下载。
+- 未取消且未发生任务级错误时：全部条目完成为 `done`（零域名也为 `done` 且 `can_download=false`）；完成与失败并存为 `partial`；全部失败为 `failed`。
+- 账号级发现失败生成 `kind=account` 的失败条目并计入 `failed`；重试成功时该条目转为 `done` 并保留原序号，新发现 zone 追加到 `items` 末尾继续编号，CSV 跳过已恢复账号条目；重试仍失败时更新原条目。
+- 邮箱转发读取失败不使条目失败：该行仍为 `done`，失败原因写入 CSV 的 `email_routing_error`，事件记 `warning` 并在条目 `message` 说明。
+
+`POST /api/v1/zones/directory/export-tasks`
+
+请求体 `ZoneExportTaskCreate`：
+
+| 字段 | 类型 | 必填 | 默认 | 说明 |
+| --- | --- | --- | --- | --- |
+| `scope` | enum | 否 | `all` | `all` 导出全部已配置账号；`selected` 导出 `items` 指定的域名 |
+| `items` | object[] | 否 | `[]` | `scope=selected` 时必填，元素为 `{account, zone_id}`；`scope=all` 时忽略 |
+
+校验与执行：
+
+- `scope=all`：读取全部已配置账号；`scope=selected`：按数组顺序编号，账号或 Zone ID 去空白后不能为空，未知账号、重复 `(account, zone_id)` 与超过 `1000` 项返回 `400`。账号配置读取失败返回 `502`；当前没有可用账号返回 `400`。
+- 账号发现阶段最多 `4` 个账号并发读取 zone 列表；处理阶段全局最多 `4` 个工作线程，按账号复用同一引擎客户端、账号级限速器与重试参数（`interval=0.5`、`max_retries=5`）。
+- `scope=all` 直接从账号 zone 列表结果规范化详细字段，不逐域名读取详情；`scope=selected` 逐项读取单 zone 详情并规范化。两类范围都读取 Email Routing 设置与 catch-all 规则摘要。
+- 已有活动导出任务时返回 `409`；取消、重试与下载语义见下。
+
+错误：
+
+| 状态码 | `detail` | 触发条件 |
+| --- | --- | --- |
+| `400` | `当前没有可用账号` | 当前配置没有可用账号 |
+| `400` | `至少选择一个要导出的域名` | `scope=selected` 且 `items` 为空 |
+| `400` | `单次最多在线导出 1000 个域名，请分批提交` | 选中条目超过上限 |
+| `400` | `第 N 项缺少账号或 Zone ID` | 条目账号或 `zone_id` 去空白后为空 |
+| `400` | `未知账号: [...]` | 条目账号不在当前配置中 |
+| `400` | `存在重复的导出目标: account/zone_id` | 同一 `(account, zone_id)` 重复出现 |
+| `409` | `已有域名导出任务进行中，请等待完成或取消` | 创建或重试时已有活动导出任务 |
+| `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
+| `422` | `请求参数格式错误：...` | 字段类型错误或结构非法 |
+| `502` | 账号配置或引擎初始化错误说明 | 读取账号配置失败或引擎无法加载 |
+
+`GET /api/v1/zones/directory/export-tasks/{task_id}`
+
+返回 `ZoneExportSnapshot`。任务不存在或服务重启后失效返回 `404`，`detail` 为 `导出任务不存在或已失效: {task_id}`。
+
+`POST /api/v1/zones/directory/export-tasks/{task_id}/cancel`
+
+请求取消活动任务。`pending`/`discovering`/`running` 转为 `cancelling` 并返回当前快照；`cancelling` 重复调用幂等返回当前快照。取消后未开始条目转 `cancelled`，在途条目在可中断点返回后转 `cancelled`，取消前已完成条目保留，终态 `cancelled` 不可下载。任务不存在返回 `404`；终态返回 `409` `导出任务已结束，不能取消`。
+
+`POST /api/v1/zones/directory/export-tasks/{task_id}/retry`
+
+仅重试终态任务中 `status=error` 且 `retryable=true` 的条目：重置为 `pending` 并清空错误/重试字段，已成功、已取消与不可重试失败项保持不变；`run_seq` 递增 `1`，沿用同一 `task_id` 重新提交执行并返回快照。任务不存在返回 `404`；非终态或没有可重试失败项返回 `409`；已有其他活动导出任务返回 `409`。
+
+`GET /api/v1/zones/directory/export-tasks/{task_id}/download`
+
+- 任务不存在或失效返回 `404`；未进入终态返回 `409` `导出任务尚未完成，暂不能下载`；状态为 `cancelled` 返回 `409` `导出任务已取消，不能下载`；没有可输出行返回 `409` `没有可导出的域名`。
+- 成功返回 `200`，UTF-8 带 BOM CSV，列顺序为统一详细导出列；`source=online_live`，`synced_at`/`exported_at` 等字段按上文填写。`Content-Disposition` 文件名使用 `zones_detail_all_<YYYYMMDD-HHMMSS>.csv` 或 `zones_detail_selected_<YYYYMMDD-HHMMSS>.csv`。
+- 响应头：`X-Zone-Export-Rows` 为 CSV 数据行数；`X-Zone-Export-Errors` 为 `error` 非空的行数；`X-Zone-Export-Exported-At` 为任务 `exported_at`。
+
+##### 离线缓存导出
+
+离线导出只读取目录快照与当前账号配置，不访问 Cloudflare，不修改快照、`revision` 或任何缓存，输出统一详细导出列，`source=offline_cache`，邮箱转发列留空且 `email_routing_error` 固定为 `离线导出不包含邮箱转发信息`，`synced_at` 取所属账号快照的 `synced_at`，`exported_at` 为本次响应生成时间。
+
+`GET /api/v1/zones/directory/export-offline.csv`
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+| --- | --- | --- | --- | --- |
+| `account` | string | 否 | `""` | 为空导出全部已缓存账号；指定时只导出该账号缓存，未知账号返回 `400` |
+| `filter` | string | 否 | `""` | 域名子串过滤，不区分大小写 |
+| `status` | string | 否 | `all` | `all` 不做状态过滤；其余按 zone 状态精确匹配 |
+
+- 成功返回 `200`，文件名 `zones_detail_offline_all_<YYYYMMDD-HHMMSS>.csv`；指定 `account` 时为 `zones_detail_offline_<account>_<YYYYMMDD-HHMMSS>.csv`（账号名中的非安全字符替换为 `_`）。行顺序与目录视图 `items` 一致。
+- 响应头包含 `X-Zone-Directory-Revision`、`X-Zone-Directory-Covered-Count`、`X-Zone-Directory-Missing-Count`、`X-Zone-Directory-Stale-Count`（指定 `account` 时只统计该账号；其余情况下覆盖计数不受 `filter`、`status` 影响）、`X-Zone-Export-Rows` 与 `X-Zone-Export-Errors`（固定 `0`）。
+- 旧快照缺少的详细字段输出空字符串；需要完整详细字段时先重新同步或刷新所选域名。
+
+错误：
+
+| 状态码 | `detail` | 触发条件 |
+| --- | --- | --- |
+| `400` | `未知账号: [...]` | `account` 不在当前配置中 |
+| `400` | `当前没有可用账号` | 当前配置没有可用账号 |
+| `409` | `暂无可离线导出的域名快照，请先同步账号` | 范围内没有任何账号快照 |
+| `401` | 鉴权错误 | 启用口令且请求头缺失或错误 |
+| `502` | 账号配置或引擎初始化错误说明 | 读取账号配置失败或引擎无法加载 |
+
+`POST /api/v1/zones/directory/export-offline-selected.csv`
+
+请求体 `items: [{account, zone_id}]`，非空、去空白后字段不能为空、去重、未知账号返回 `400`、超过 `5000` 项返回 `400` `单次最多离线导出 5000 个域名，请分批提交`，其余校验错误文案与在线导出 `selected` 一致。响应按请求顺序输出对应缓存行；缓存中不存在的所选行仍返回一行，仅含账号、`zone_id`、`source=offline_cache`、可用时的账号 `synced_at`、`exported_at`、邮箱离线说明与 `error`（`目录缓存中不存在该域名，请先同步或刷新`）。文件名 `zones_detail_offline_selected_<YYYYMMDD-HHMMSS>.csv`；响应头包含 `X-Zone-Directory-Revision`、`X-Zone-Export-Rows` 与 `X-Zone-Export-Errors`（缓存缺失行数）。
 
 ### 网站拨测接口
 

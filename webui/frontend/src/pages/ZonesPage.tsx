@@ -26,12 +26,13 @@ import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ZONE_DIRECTORY_KEY,
-  downloadDirectoryCsv,
-  downloadZoneCsv,
+  downloadOfflineDirectoryCsv,
+  downloadOfflineSelectedCsv,
   isDirectorySyncActive,
   requestZoneActivation,
   useAccounts,
   useStartDirectorySync,
+  useStartZoneExportTask,
   useStartZoneRefreshTask,
   useZoneDirectory,
   useZoneDirectorySettings,
@@ -50,7 +51,9 @@ import ListRemovalDialog from "../components/ListRemovalDialog";
 import MovedRemovalDialog from "../components/MovedRemovalDialog";
 import RemoveZonesDialog from "../components/RemoveZonesDialog";
 import type { RemoveZoneTarget } from "../components/RemoveZonesDialog";
+import SplitButton from "../components/SplitButton";
 import ZoneDirectorySyncPanel from "../components/ZoneDirectorySyncPanel";
+import ZoneExportDialog from "../components/ZoneExportDialog";
 import ZoneListMatchDialog from "../components/ZoneListMatchDialog";
 import ZoneRefreshDialog from "../components/ZoneRefreshDialog";
 import {
@@ -60,12 +63,14 @@ import {
   type ColumnWidths,
 } from "../components/ColumnResize";
 import { copyText } from "../shared/clipboard";
-import { downloadCsv } from "../shared/csv";
-import { timestamp } from "../shared/format";
 import { readStoredFindBatchId } from "../shared/findScan";
 import { readStoredListRemovalId } from "../shared/listRemoval";
 import { readStoredMovedRemovalId } from "../shared/movedRemoval";
 import { zoneListStatusLabel } from "../shared/zoneStatus";
+import {
+  readStoredZoneExportId,
+  storeStoredZoneExportId,
+} from "../shared/zoneExport";
 import {
   readStoredZoneRefreshId,
   storeStoredZoneRefreshId,
@@ -88,6 +93,7 @@ const FIXED_EXTRA = CHECK_W + ACTION_W;
 const ZONES_COLS_STORAGE_KEY = "cf-zones-cols";
 const PAGE_SIZES = [50, 100, 200] as const;
 const ACTIVATION_CONCURRENCY = 4;
+const MAX_ONLINE_EXPORT_SELECTED = 1000;
 
 type SortKey = "name" | "account" | "status" | "id" | "nameservers";
 
@@ -402,6 +408,7 @@ export default function ZonesPage({
   const syncQuery = useZoneDirectorySync();
   const startSync = useStartDirectorySync();
   const startRefreshTask = useStartZoneRefreshTask();
+  const startExportTask = useStartZoneExportTask();
   const [scope, setScope] = useState(() => account || ALL_ACCOUNTS);
   const [filter, setFilter] = useState("");
   const [status, setStatus] = useState("all");
@@ -441,6 +448,12 @@ export default function ZonesPage({
   );
   const [refreshStarting, setRefreshStarting] = useState(false);
   const refreshStartRef = useRef(false);
+  const [exportTaskId, setExportTaskId] = useState<string | null>(() =>
+    readStoredZoneExportId(),
+  );
+  const [exportCreating, setExportCreating] = useState(false);
+  const exportStartRef = useRef(false);
+  const [offlineExportBusy, setOfflineExportBusy] = useState(false);
   const [exiting, setExiting] = useState<Set<string>>(() => new Set());
   const activationAbortRef = useRef<AbortController | null>(null);
   const removalTimersRef = useRef<Map<string, number>>(new Map());
@@ -721,6 +734,8 @@ export default function ZonesPage({
   );
   const batchBusy = batchActivation !== null;
   const refreshBusy = refreshStarting || refreshTaskId !== null;
+  const exportBusy = exportCreating || exportTaskId !== null;
+  const exportActionBusy = exportBusy || offlineExportBusy;
   const allSelected =
     pagedZones.length > 0 &&
     pagedZones.every((zone) => selected.has(selectionKeyFor(zone, allScope)));
@@ -986,28 +1001,127 @@ export default function ZonesPage({
     }
   }
 
-  async function exportZones() {
-    if (!hasScopeReady) return;
+  async function startOnlineExportAll() {
+    if (exportStartRef.current || exportBusy) return;
+    exportStartRef.current = true;
+    setExportCreating(true);
     try {
-      if (allScope) {
-        const meta = await downloadDirectoryCsv({ filter, status });
-        if (meta.missing > 0) {
-          onNotify(
-            `已导出 ${meta.covered} 个账号的域名 CSV，${meta.missing} 个账号未同步`,
-          );
-        } else if (meta.stale > 0) {
-          onNotify(
-            `已导出 ${meta.covered} 个账号的域名 CSV，${meta.stale} 个账号使用上次缓存`,
-          );
-        } else {
-          onNotify(`已导出 ${meta.covered} 个账号的域名 CSV`);
-        }
-      } else {
-        await downloadZoneCsv(scope);
-        onNotify("已导出 zone CSV");
-      }
+      const data = await startExportTask.mutateAsync({ scope: "all" });
+      storeStoredZoneExportId(data.task_id);
+      setExportTaskId(data.task_id);
     } catch (error) {
-      onNotify("导出失败：" + messageOf(error));
+      onNotify("创建导出任务失败：" + messageOf(error));
+    } finally {
+      exportStartRef.current = false;
+      setExportCreating(false);
+    }
+  }
+
+  async function startOnlineExportSelected() {
+    if (!selectedZones.length || exportStartRef.current || exportBusy) return;
+    if (selectedZones.length > MAX_ONLINE_EXPORT_SELECTED) {
+      onNotify(
+        `单次最多在线导出 ${MAX_ONLINE_EXPORT_SELECTED} 个域名，请分批选择或使用离线导出所选`,
+      );
+      return;
+    }
+    if (selectedZones.some((zone) => !zone.id)) {
+      onNotify("所选域名缺少 Zone ID，请刷新目录后重试");
+      return;
+    }
+    exportStartRef.current = true;
+    setExportCreating(true);
+    try {
+      const data = await startExportTask.mutateAsync({
+        scope: "selected",
+        items: selectedZones.map((zone) => ({
+          account: zone.account,
+          zone_id: zone.id,
+        })),
+      });
+      storeStoredZoneExportId(data.task_id);
+      setExportTaskId(data.task_id);
+    } catch (error) {
+      onNotify("创建导出任务失败：" + messageOf(error));
+    } finally {
+      exportStartRef.current = false;
+      setExportCreating(false);
+    }
+  }
+
+  function offlineMetaSuffix(meta: {
+    missing?: number;
+    stale?: number;
+    errors?: number;
+  }): string {
+    const parts: string[] = [];
+    if (meta.errors && meta.errors > 0) {
+      parts.push(`含 ${meta.errors} 行缓存缺失错误`);
+    }
+    if (meta.missing && meta.missing > 0) {
+      parts.push(`${meta.missing} 个账号未同步未包含`);
+    } else if (meta.stale && meta.stale > 0) {
+      parts.push(`${meta.stale} 个账号使用上次缓存`);
+    }
+    return parts.length ? `（${parts.join("，")}）` : "";
+  }
+
+  async function offlineExportAll() {
+    if (offlineExportBusy) return;
+    setOfflineExportBusy(true);
+    try {
+      const meta = await downloadOfflineDirectoryCsv();
+      onNotify(
+        `已离线导出全部缓存 ${meta.rows} 行${offlineMetaSuffix(meta)}；数据为目录缓存时间，详见 CSV synced_at`,
+      );
+    } catch (error) {
+      onNotify("离线导出失败：" + messageOf(error));
+    } finally {
+      setOfflineExportBusy(false);
+    }
+  }
+
+  async function offlineExportCurrent() {
+    if (offlineExportBusy) return;
+    setOfflineExportBusy(true);
+    try {
+      const meta = await downloadOfflineDirectoryCsv({
+        account: allScope ? undefined : scope,
+        filter,
+        status,
+      });
+      const scopeText = allScope ? "当前筛选" : `账号 ${scope} 的当前筛选`;
+      onNotify(
+        `已离线导出${scopeText} ${meta.rows} 行${offlineMetaSuffix(meta)}；数据为目录缓存时间，详见 CSV synced_at`,
+      );
+    } catch (error) {
+      onNotify("离线导出失败：" + messageOf(error));
+    } finally {
+      setOfflineExportBusy(false);
+    }
+  }
+
+  async function offlineExportSelected() {
+    if (!selectedZones.length || offlineExportBusy) return;
+    if (selectedZones.some((zone) => !zone.id)) {
+      onNotify("所选域名缺少 Zone ID，请刷新目录后重试");
+      return;
+    }
+    setOfflineExportBusy(true);
+    try {
+      const meta = await downloadOfflineSelectedCsv(
+        selectedZones.map((zone) => ({
+          account: zone.account,
+          zone_id: zone.id,
+        })),
+      );
+      onNotify(
+        `已离线导出所选缓存 ${meta.rows} 行${offlineMetaSuffix(meta)}；数据为目录缓存时间，详见 CSV synced_at`,
+      );
+    } catch (error) {
+      onNotify("离线导出失败：" + messageOf(error));
+    } finally {
+      setOfflineExportBusy(false);
     }
   }
 
@@ -1075,25 +1189,6 @@ export default function ZonesPage({
         ? `已复制 ${lines.length} 个域名的 NS（${empty} 个无 NS 已跳过）`
         : `已复制 ${lines.length} 个域名的 NS`,
     );
-  }
-
-  function exportSelected() {
-    if (!selectedZones.length) return;
-    const filename = allScope
-      ? `zones_selected_all_${timestamp()}.csv`
-      : `zones_selected_${scope}_${timestamp()}.csv`;
-    downloadCsv(
-      filename,
-      ["account", "name", "status", "zone_id", "nameservers"],
-      selectedZones.map((zone) => [
-        zone.account,
-        zone.name,
-        zone.status,
-        zone.id,
-        (zone.nameservers ?? []).join(";"),
-      ]),
-    );
-    onNotify(`已导出所选 ${selectedZones.length} 个域名 CSV`);
   }
 
   async function runBatchActivation(targetsArg?: DirectoryZone[]) {
@@ -1267,20 +1362,50 @@ export default function ZonesPage({
             <FileText size={15} aria-hidden="true" />
             按清单移除
           </button>
-          <button
-            type="button"
-            className="button"
-            onClick={() => void exportZones()}
-            disabled={!hasScopeReady || directoryInitialLoading}
-            title={
-              allScope
-                ? "导出全部已缓存账号的域名 CSV"
-                : "导出该账号全部域名与 nameservers"
+          <SplitButton
+            label={exportCreating ? "创建任务中…" : "导出全部"}
+            icon={
+              exportCreating ? (
+                <Loader2 size={15} className="spin" aria-hidden="true" />
+              ) : (
+                <Download size={15} aria-hidden="true" />
+              )
             }
-          >
-            <Download size={15} aria-hidden="true" />
-            导出 CSV
-          </button>
+            onPrimary={() => void startOnlineExportAll()}
+            primaryDisabled={
+              !hasScopeReady ||
+              directoryInitialLoading ||
+              exportActionBusy ||
+              batchBusy
+            }
+            primaryTitle="实时读取全部已配置账号的域名详情与邮箱转发摘要（忽略当前搜索与状态筛选）"
+            menuLabel="离线导出选项"
+            menuDisabled={offlineExportBusy || directoryInitialLoading}
+            items={[
+              {
+                id: "offline-all",
+                label: "离线导出全部（缓存）",
+                description:
+                  "读取目录快照，不访问 Cloudflare；synced_at 为账号缓存时间",
+                icon: <Download size={14} aria-hidden="true" />,
+                onSelect: () => void offlineExportAll(),
+                disabled: offlineExportBusy,
+              },
+              {
+                id: "offline-current",
+                label: allScope
+                  ? "离线导出当前筛选（缓存）"
+                  : "离线导出当前账号（缓存）",
+                description: allScope
+                  ? "按当前搜索与状态筛选导出目录缓存"
+                  : "导出当前账号的目录缓存（应用当前搜索与状态）",
+                icon: <FileText size={14} aria-hidden="true" />,
+                onSelect: () => void offlineExportCurrent(),
+                disabled: offlineExportBusy,
+              },
+            ]}
+            dataAttribute="zones-export-all"
+          />
           <button
             type="button"
             className="button"
@@ -1879,15 +2004,48 @@ export default function ZonesPage({
             <Copy size={15} aria-hidden="true" />
             复制 NS
           </button>
-          <button
-            type="button"
-            className="button ghost"
-            onClick={exportSelected}
-            disabled={batchBusy}
-          >
-            <Download size={15} aria-hidden="true" />
-            导出所选
-          </button>
+          <SplitButton
+            label={exportCreating ? "创建任务中…" : "导出所选"}
+            icon={
+              exportCreating ? (
+                <Loader2 size={15} className="spin" aria-hidden="true" />
+              ) : (
+                <Download size={15} aria-hidden="true" />
+              )
+            }
+            onPrimary={() => void startOnlineExportSelected()}
+            primaryDisabled={
+              batchBusy ||
+              refreshBusy ||
+              exportBusy ||
+              offlineExportBusy ||
+              selectedZones.length === 0
+            }
+            primaryTitle={
+              selectedZones.length > MAX_ONLINE_EXPORT_SELECTED
+                ? `单次最多在线导出 ${MAX_ONLINE_EXPORT_SELECTED} 个域名，请分批选择或使用离线导出所选`
+                : selectedZones.some((zone) => !zone.id)
+                  ? "所选域名缺少 Zone ID，请刷新目录后重试"
+                  : "实时读取所选域名的详情与邮箱转发摘要（最多 1000 个）"
+            }
+            menuLabel="离线导出所选选项"
+            menuDisabled={
+              batchBusy || offlineExportBusy || selectedZones.length === 0
+            }
+            items={[
+              {
+                id: "offline-selected",
+                label: "离线导出所选（缓存）",
+                description:
+                  "读取当前所选行的目录缓存，不访问 Cloudflare；缺失行写入错误列",
+                icon: <FileText size={14} aria-hidden="true" />,
+                onSelect: () => void offlineExportSelected(),
+                disabled: batchBusy || offlineExportBusy,
+              },
+            ]}
+            className="zones-bulk-split"
+            dataAttribute="zones-export-selected"
+          />
           <button
             type="button"
             className="button ghost"
@@ -1912,13 +2070,19 @@ export default function ZonesPage({
             )}
             {refreshStarting ? "提交中…" : "刷新所选"}
           </button>
-          {(batchBusy || refreshBusy) && (
+          {(batchBusy || refreshBusy || exportBusy || offlineExportBusy) && (
             <span className="bulk-hint" data-zone-refresh-busy-hint>
               {batchBusy
                 ? "批量催激活进行中，暂不能刷新"
                 : refreshStarting
                   ? "正在创建刷新任务…"
-                  : "域名刷新任务进行中，请先完成或取消"}
+                  : exportCreating
+                    ? "正在创建导出任务…"
+                    : offlineExportBusy
+                      ? "正在生成离线导出文件…"
+                      : exportBusy
+                        ? "域名导出任务进行中，请先完成或取消"
+                        : "域名刷新任务进行中，请先完成或取消"}
             </span>
           )}
           <button
@@ -2057,6 +2221,15 @@ export default function ZonesPage({
           key={refreshTaskId}
           taskId={refreshTaskId}
           onClose={() => setRefreshTaskId(null)}
+        />
+      )}
+
+      {exportTaskId && (
+        <ZoneExportDialog
+          key={exportTaskId}
+          taskId={exportTaskId}
+          onClose={() => setExportTaskId(null)}
+          onNotify={onNotify}
         />
       )}
     </div>

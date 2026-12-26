@@ -369,6 +369,7 @@ sequenceDiagram
 - 导出读取内存与 SQLite 快照，不触发 Cloudflare 请求，也不因导出而强制同步；若当前存在缺失账号或过期账号，界面在导出完成后的提示中明确“已导出 x/y 个账号，z 个账号未同步”或“N 个账号使用上次缓存”，不得只提示“导出成功”。
 - 所选导出由前端基于当前快照生成，跨账号时文件名使用 `zones_selected_all_<YYYYMMDD-HHMMSS>.csv`，每行带账号列；复制 NS 跨账号时行格式为 `账号/域名: ns1 ns2`，避免同名域名跨账号时无法区分。
 - 导出字段统一来自 `zones_csv_fieldnames()`；单账号与目录 CSV 都使用 `zone_id` 列并写入对应值，避免列名与值错位。
+- 域名管理页的在线详细导出（Split button 主按钮，后台任务 `ze-*`，含 zone 详细字段与 Email Routing 摘要）与离线缓存导出（含快照详细字段与 `synced_at`）见 [ZONE_EXPORT_DESIGN.md](ZONE_EXPORT_DESIGN.md)；旧基础目录 CSV 接口继续保留默认基础列。
 
 ### 状态、错误与恢复清单
 

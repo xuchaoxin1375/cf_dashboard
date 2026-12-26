@@ -6,16 +6,56 @@ import type {
   ApiZoneDirectoryMatchRequest,
   ApiZoneDirectoryMatchResponse,
   ApiZoneDirectorySnapshot,
+  ApiZoneExportCreatePayload,
+  ApiZoneExportSnapshot,
   ApiZoneRefreshCreatePayload,
   ApiZoneRefreshSnapshot,
 } from "../../types";
-import { ApiError, apiGet, apiPost, downloadFileWithMeta } from "../client";
+import {
+  ApiError,
+  apiGet,
+  apiPost,
+  downloadFileWithMeta,
+  downloadPostFileWithMeta,
+} from "../client";
 
 export const ZONE_DIRECTORY_KEY = ["zone-directory"] as const;
 export const ZONE_DIRECTORY_SYNC_KEY = ["zone-directory-sync"] as const;
 
 export function zoneRefreshTaskKey(taskId: string) {
   return ["zone-refresh-task", taskId] as const;
+}
+
+export function zoneExportTaskKey(taskId: string) {
+  return ["zone-export-task", taskId] as const;
+}
+
+export const ZONE_EXPORT_ACTIVE_STATUSES = [
+  "pending",
+  "discovering",
+  "running",
+  "cancelling",
+] as const;
+
+export const ZONE_EXPORT_TERMINAL_STATUSES = [
+  "done",
+  "partial",
+  "failed",
+  "cancelled",
+] as const;
+
+export function isZoneExportActive(status: string | undefined): boolean {
+  return Boolean(
+    status &&
+      (ZONE_EXPORT_ACTIVE_STATUSES as readonly string[]).includes(status),
+  );
+}
+
+export function isZoneExportTerminal(status: string | undefined): boolean {
+  return Boolean(
+    status &&
+      (ZONE_EXPORT_TERMINAL_STATUSES as readonly string[]).includes(status),
+  );
 }
 
 export const ZONE_REFRESH_ACTIVE_STATUSES = [
@@ -291,6 +331,103 @@ export function useRetryZoneRefreshTask() {
   });
 }
 
+export function useZoneExportTask(taskId: string | null) {
+  return useQuery({
+    queryKey: taskId
+      ? zoneExportTaskKey(taskId)
+      : (["zone-export-task", "none"] as const),
+    queryFn: async ({ signal }): Promise<ApiZoneExportSnapshot> => {
+      if (!taskId) throw new Error("缺少导出任务标识");
+      return apiGet<ApiZoneExportSnapshot>(
+        `/api/v1/zones/directory/export-tasks/${encodeURIComponent(taskId)}`,
+        { signal },
+      );
+    },
+    enabled: Boolean(taskId),
+    retry: (failureCount, error) => {
+      if (error instanceof ApiError && error.status === 404) return false;
+      return failureCount < 1;
+    },
+    refetchInterval: (current) => {
+      const error = current.state.error;
+      if (error instanceof ApiError && error.status === 404) return false;
+      return isZoneExportActive(current.state.data?.status) ? 1_000 : false;
+    },
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    staleTime: 300,
+  });
+}
+
+export function useStartZoneExportTask() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (
+      payload: ApiZoneExportCreatePayload,
+    ): Promise<ApiZoneExportSnapshot> =>
+      apiPost<ApiZoneExportSnapshot>(
+        "/api/v1/zones/directory/export-tasks",
+        payload,
+        { timeoutMs: 30_000 },
+      ),
+    onSuccess: (data) => {
+      queryClient.setQueryData(zoneExportTaskKey(data.task_id), data);
+    },
+  });
+}
+
+export function useCancelZoneExportTask() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (taskId: string): Promise<ApiZoneExportSnapshot> =>
+      apiPost<ApiZoneExportSnapshot>(
+        `/api/v1/zones/directory/export-tasks/${encodeURIComponent(taskId)}/cancel`,
+      ),
+    onSuccess: (data) => {
+      queryClient.setQueryData(zoneExportTaskKey(data.task_id), data);
+    },
+  });
+}
+
+export function useRetryZoneExportTask() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (taskId: string): Promise<ApiZoneExportSnapshot> =>
+      apiPost<ApiZoneExportSnapshot>(
+        `/api/v1/zones/directory/export-tasks/${encodeURIComponent(taskId)}/retry`,
+      ),
+    onSuccess: (data) => {
+      queryClient.setQueryData(zoneExportTaskKey(data.task_id), data);
+    },
+  });
+}
+
+export type ZoneExportDownloadMeta = {
+  filename: string;
+  rows: number;
+  errors: number;
+  exportedAt: string;
+};
+
+export async function downloadZoneExportTask(
+  taskId: string,
+): Promise<ZoneExportDownloadMeta> {
+  const meta = await downloadFileWithMeta(
+    `/api/v1/zones/directory/export-tasks/${encodeURIComponent(taskId)}/download`,
+    "zones_detail.csv",
+  );
+  const numberHeader = (name: string): number => {
+    const value = Number(meta.headers.get(name) ?? 0);
+    return Number.isFinite(value) ? value : 0;
+  };
+  return {
+    filename: meta.filename,
+    rows: numberHeader("x-zone-export-rows"),
+    errors: numberHeader("x-zone-export-errors"),
+    exportedAt: meta.headers.get("x-zone-export-exported-at") ?? "",
+  };
+}
+
 export type DirectoryCsvMeta = {
   filename: string;
   revision: number;
@@ -298,6 +435,64 @@ export type DirectoryCsvMeta = {
   missing: number;
   stale: number;
 };
+
+export type DirectoryOfflineCsvMeta = DirectoryCsvMeta & {
+  rows: number;
+  errors: number;
+};
+
+function headerNumber(headers: Headers, name: string): number {
+  const value = Number(headers.get(name) ?? 0);
+  return Number.isFinite(value) ? value : 0;
+}
+
+export async function downloadOfflineDirectoryCsv(
+  params: { account?: string; filter?: string; status?: string } = {},
+): Promise<DirectoryOfflineCsvMeta> {
+  const search = new URLSearchParams();
+  if (params.account?.trim()) search.set("account", params.account.trim());
+  if (params.filter?.trim()) search.set("filter", params.filter.trim());
+  if (params.status && params.status !== "all") {
+    search.set("status", params.status);
+  }
+  const query = search.toString();
+  const path = query
+    ? `/api/v1/zones/directory/export-offline.csv?${query}`
+    : "/api/v1/zones/directory/export-offline.csv";
+  const meta = await downloadFileWithMeta(path, "zones_detail_offline.csv");
+  return {
+    filename: meta.filename,
+    revision: headerNumber(meta.headers, "x-zone-directory-revision"),
+    covered: headerNumber(meta.headers, "x-zone-directory-covered-count"),
+    missing: headerNumber(meta.headers, "x-zone-directory-missing-count"),
+    stale: headerNumber(meta.headers, "x-zone-directory-stale-count"),
+    rows: headerNumber(meta.headers, "x-zone-export-rows"),
+    errors: headerNumber(meta.headers, "x-zone-export-errors"),
+  };
+}
+
+export type OfflineSelectedCsvMeta = {
+  filename: string;
+  revision: number;
+  rows: number;
+  errors: number;
+};
+
+export async function downloadOfflineSelectedCsv(
+  items: Array<{ account: string; zone_id: string }>,
+): Promise<OfflineSelectedCsvMeta> {
+  const meta = await downloadPostFileWithMeta(
+    "/api/v1/zones/directory/export-offline-selected.csv",
+    "zones_detail_offline_selected.csv",
+    { items },
+  );
+  return {
+    filename: meta.filename,
+    revision: headerNumber(meta.headers, "x-zone-directory-revision"),
+    rows: headerNumber(meta.headers, "x-zone-export-rows"),
+    errors: headerNumber(meta.headers, "x-zone-export-errors"),
+  };
+}
 
 export async function downloadDirectoryCsv(params: {
   filter?: string;

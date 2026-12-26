@@ -19,6 +19,16 @@ export type ApiZoneDirectoryItem = {
   status: string;
   id: string;
   name_servers: string[];
+  cf_account_id?: string;
+  cf_account_name?: string;
+  plan_name?: string;
+  zone_type?: string;
+  paused?: boolean | null;
+  development_mode?: string;
+  created_on?: string;
+  activated_on?: string;
+  modified_on?: string;
+  original_name_servers?: string[];
 };
 
 export type ApiZoneDirectoryAccount = {
@@ -262,6 +272,111 @@ export type ApiZoneRefreshSnapshot = {
 
 export type ApiZoneRefreshCreatePayload = {
   items: Array<{ account: string; zone_id: string }>;
+};
+
+export type ApiZoneExportScope = "all" | "selected";
+
+export type ApiZoneExportStatus =
+  | "pending"
+  | "discovering"
+  | "running"
+  | "cancelling"
+  | "done"
+  | "partial"
+  | "failed"
+  | "cancelled";
+
+export type ApiZoneExportItemStatus =
+  | "pending"
+  | "running"
+  | "done"
+  | "error"
+  | "cancelled";
+
+export type ApiZoneExportAccountStatus =
+  | "pending"
+  | "discovering"
+  | "done"
+  | "error"
+  | "cancelled";
+
+export type ApiZoneExportEvent = {
+  ts: string;
+  level: "info" | "success" | "warning" | "error" | string;
+  account: string;
+  zone_id: string;
+  message: string;
+};
+
+export type ApiZoneExportAccount = {
+  account: string;
+  status: ApiZoneExportAccountStatus;
+  zones_total: number;
+  error: string;
+  error_kind: string;
+  retryable: boolean;
+  attempts: number;
+  retry_delay: number;
+  retry_until: string;
+  retry_kind: string;
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+};
+
+export type ApiZoneExportItem = {
+  index: number;
+  account: string;
+  zone_id: string;
+  zone: string;
+  kind: "zone" | "account";
+  status: ApiZoneExportItemStatus;
+  message: string;
+  retryable: boolean;
+  error_kind: string;
+  attempts: number;
+  retry_delay: number;
+  retry_until: string;
+  retry_kind: string;
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+  synced_at: string;
+};
+
+export type ApiZoneExportSnapshot = {
+  task_id: string;
+  scope: ApiZoneExportScope;
+  status: ApiZoneExportStatus;
+  run_seq: number;
+  params: { workers: number; interval: number; max_retries: number };
+  accounts_total: number;
+  accounts_finished: number;
+  accounts_failed: number;
+  total: number;
+  finished: number;
+  done: number;
+  failed: number;
+  retryable_failed: number;
+  cancelled: number;
+  in_flight: string[];
+  accounts: ApiZoneExportAccount[];
+  items: ApiZoneExportItem[];
+  events: ApiZoneExportEvent[];
+  exported_at: string;
+  filename: string;
+  can_cancel: boolean;
+  can_retry: boolean;
+  can_download: boolean;
+  error: string;
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+};
+
+export type ApiZoneExportCreatePayload = {
+  scope: ApiZoneExportScope;
+  items?: Array<{ account: string; zone_id: string }>;
 };
 
 export type ApiZoneBatchTaskStatus =

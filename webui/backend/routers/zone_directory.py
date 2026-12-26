@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -18,16 +18,21 @@ from fastapi.responses import Response
 from .. import deps, engine_adapter
 from ..auth import require_auth
 from ..errors import InvalidInputError, NotFoundError, StateConflictError
-from ..zone_directory import gateway
+from ..zone_directory import csv_export, gateway
 from ..zone_directory.contracts import (
+    MAX_OFFLINE_SELECTED,
     DirectorySyncRequest,
     DirectorySyncSnapshot,
     ZoneDirectoryMatchRequest,
     ZoneDirectoryMatchResponse,
     ZoneDirectorySnapshot,
+    ZoneExportSnapshot,
+    ZoneExportTargetsRequest,
+    ZoneExportTaskCreate,
     ZoneRefreshSnapshot,
     ZoneRefreshTaskCreate,
 )
+from ..zone_directory.export_task import prepare_export_targets
 from ..zone_directory.refresh_task import prepare_refresh_targets
 from ..zone_directory.selection import match_directory_text
 
@@ -203,6 +208,247 @@ def retry_zone_refresh_task(task_id: str) -> dict[str, Any]:
         proxy_pool=deps.get_proxy_pool(),
     )
     return task.snapshot(manager.store.revision)
+
+
+@router.post(
+    "/api/v1/zones/directory/export-tasks",
+    response_model=ZoneExportSnapshot,
+)
+def start_zone_export_task(
+    payload: ZoneExportTaskCreate | None = None,
+) -> dict[str, Any]:
+    """创建在线详细导出任务并返回快照。"""
+    request = payload or ZoneExportTaskCreate()
+    accounts = _accounts_or_502()
+    manager = deps.get_zone_export_manager()
+    task = manager.start(
+        accounts, request, proxy_pool=deps.get_proxy_pool()
+    )
+    return task.snapshot()
+
+
+@router.get(
+    "/api/v1/zones/directory/export-tasks/{task_id}",
+    response_model=ZoneExportSnapshot,
+)
+def get_zone_export_task(task_id: str) -> dict[str, Any]:
+    """读取在线导出任务快照；不存在或服务重启后返回 404。"""
+    manager = deps.get_zone_export_manager()
+    task = manager.get(task_id)
+    if task is None:
+        raise NotFoundError(f"导出任务不存在或已失效: {task_id}")
+    return task.snapshot()
+
+
+@router.post(
+    "/api/v1/zones/directory/export-tasks/{task_id}/cancel",
+    response_model=ZoneExportSnapshot,
+)
+def cancel_zone_export_task(task_id: str) -> dict[str, Any]:
+    """取消活动导出任务；终态返回 409，cancelling 幂等。"""
+    manager = deps.get_zone_export_manager()
+    task = manager.cancel_task(task_id)
+    return task.snapshot()
+
+
+@router.post(
+    "/api/v1/zones/directory/export-tasks/{task_id}/retry",
+    response_model=ZoneExportSnapshot,
+)
+def retry_zone_export_task(task_id: str) -> dict[str, Any]:
+    """只重试可重试失败项并沿同一任务标识重新执行。"""
+    accounts = _accounts_or_502()
+    manager = deps.get_zone_export_manager()
+    task = manager.retry_task(
+        task_id, accounts, proxy_pool=deps.get_proxy_pool()
+    )
+    return task.snapshot()
+
+
+@router.get("/api/v1/zones/directory/export-tasks/{task_id}/download")
+def download_zone_export(task_id: str) -> Response:
+    """下载在线详细导出 CSV；仅终态且存在可输出行时允许。"""
+    manager = deps.get_zone_export_manager()
+    task = manager.get(task_id)
+    if task is None:
+        raise NotFoundError(f"导出任务不存在或已失效: {task_id}")
+    snapshot = task.snapshot()
+    if snapshot["status"] not in {"done", "partial", "failed"}:
+        if snapshot["status"] == "cancelled":
+            raise StateConflictError("导出任务已取消，不能下载")
+        raise StateConflictError("导出任务尚未完成，暂不能下载")
+    rows = task.export_rows()
+    if not rows:
+        raise StateConflictError("没有可导出的域名")
+    content = csv_export.render_detail_csv(
+        rows, exported_at=str(snapshot.get("exported_at") or "")
+    )
+    filename = str(snapshot.get("filename") or "") or csv_export.online_export_filename(
+        str(snapshot.get("scope") or "all")
+    )
+    headers = {
+        "Content-Disposition": f"attachment; filename={filename}",
+        "X-Zone-Export-Rows": str(len(rows)),
+        "X-Zone-Export-Errors": str(csv_export.error_count(rows)),
+        "X-Zone-Export-Exported-At": str(snapshot.get("exported_at") or ""),
+    }
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers=headers,
+    )
+
+
+def _utc_now_ms() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+@router.get("/api/v1/zones/directory/export-offline.csv")
+def export_offline_csv(
+    account: str = "",
+    filter: str = "",  # noqa: A002 - 查询参数名与目录查询一致
+    status: str = "all",
+) -> Response:
+    """离线导出全部或当前范围缓存，不访问 Cloudflare。"""
+    accounts = _accounts_or_502()
+    target_name = ""
+    if account.strip():
+        selected = _select_accounts(accounts, [account])
+        target_name = gateway.account_name(selected[0])
+    manager = deps.get_zone_directory_manager()
+    snapshot, coverage_all = manager.store.directory_view(
+        accounts,
+        syncing=manager.has_active(),
+        syncing_accounts=manager.syncing_accounts(),
+    )
+    account_rows = {
+        row["account"]: row for row in snapshot.get("accounts") or []
+    }
+    if target_name:
+        row = account_rows.get(target_name) or {}
+        covered = 1 if str(row.get("synced_at") or "") else 0
+        missing = 1 - covered
+        stale = 1 if covered and bool(row.get("stale")) else 0
+    else:
+        covered = int(coverage_all["covered"])
+        missing = int(coverage_all["missing"])
+        stale = int(coverage_all["stale"])
+    if covered == 0:
+        raise StateConflictError("暂无可离线导出的域名快照，请先同步账号")
+    keyword = (filter or "").strip().lower()
+    want_status = (status or "all").strip().lower()
+    exported_at = _utc_now_ms()
+    account_meta = {
+        gateway.account_name(account_item): account_item
+        for account_item in accounts
+    }
+    rows: list[dict[str, Any]] = []
+    for item in snapshot.get("items") or []:
+        item_account = str(item.get("account") or "")
+        if target_name and item_account != target_name:
+            continue
+        if keyword and keyword not in str(item.get("name", "")).lower():
+            continue
+        if want_status != "all" and str(item.get("status", "")) != want_status:
+            continue
+        meta = account_meta.get(item_account) or {
+            "name": item_account,
+            "email": "",
+        }
+        synced_at = str(
+            (account_rows.get(item_account) or {}).get("synced_at") or ""
+        )
+        rows.append(
+            csv_export.offline_row(
+                meta,
+                item,
+                synced_at=synced_at,
+                exported_at=exported_at,
+            )
+        )
+    filename = csv_export.offline_export_filename(target_name)
+    headers = {
+        "Content-Disposition": f"attachment; filename={filename}",
+        "X-Zone-Directory-Revision": str(snapshot.get("revision", 0)),
+        "X-Zone-Directory-Covered-Count": str(covered),
+        "X-Zone-Directory-Missing-Count": str(missing),
+        "X-Zone-Directory-Stale-Count": str(stale),
+        "X-Zone-Export-Rows": str(len(rows)),
+        "X-Zone-Export-Errors": "0",
+    }
+    return Response(
+        content=csv_export.render_detail_csv(rows),
+        media_type="text/csv; charset=utf-8",
+        headers=headers,
+    )
+
+
+@router.post("/api/v1/zones/directory/export-offline-selected.csv")
+def export_offline_selected_csv(payload: ZoneExportTargetsRequest) -> Response:
+    """离线导出所选域名缓存；缺失所选行输出显式错误行。"""
+    accounts = _accounts_or_502()
+    targets = prepare_export_targets(
+        accounts,
+        payload,
+        limit=MAX_OFFLINE_SELECTED,
+        label="离线导出",
+    )
+    manager = deps.get_zone_directory_manager()
+    snapshot, _coverage = manager.store.directory_view(
+        accounts,
+        syncing=manager.has_active(),
+        syncing_accounts=manager.syncing_accounts(),
+    )
+    account_rows = {
+        row["account"]: row for row in snapshot.get("accounts") or []
+    }
+    account_meta = {
+        gateway.account_name(account_item): account_item
+        for account_item in accounts
+    }
+    items_by_key = {
+        (str(item.get("account") or ""), str(item.get("id") or "")): item
+        for item in snapshot.get("items") or []
+    }
+    exported_at = _utc_now_ms()
+    rows: list[dict[str, Any]] = []
+    for account, zone_id in targets:
+        meta = account_meta.get(account) or {"name": account, "email": ""}
+        synced_at = str(
+            (account_rows.get(account) or {}).get("synced_at") or ""
+        )
+        item = items_by_key.get((account, zone_id))
+        if item is None:
+            rows.append(
+                csv_export.offline_error_row(
+                    meta,
+                    zone_id=zone_id,
+                    error=csv_export.MISSING_OFFLINE_ROW_ERROR,
+                    synced_at=synced_at,
+                    exported_at=exported_at,
+                )
+            )
+            continue
+        rows.append(
+            csv_export.offline_row(
+                meta,
+                item,
+                synced_at=synced_at,
+                exported_at=exported_at,
+            )
+        )
+    filename = csv_export.offline_selected_filename()
+    headers = {
+        "Content-Disposition": f"attachment; filename={filename}",
+        "X-Zone-Directory-Revision": str(snapshot.get("revision", 0)),
+        "X-Zone-Export-Rows": str(len(rows)),
+        "X-Zone-Export-Errors": str(csv_export.error_count(rows)),
+    }
+    return Response(
+        content=csv_export.render_detail_csv(rows),
+        media_type="text/csv; charset=utf-8",
+        headers=headers,
+    )
 
 
 @router.get("/api/v1/zones/directory.csv")

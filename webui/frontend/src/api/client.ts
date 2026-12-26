@@ -239,6 +239,14 @@ export type DownloadMeta = {
   headers: Headers;
 };
 
+function filenameFromDisposition(
+  disposition: string,
+  fallbackFilename: string,
+): string {
+  const match = /filename=([^;]+)/i.exec(disposition);
+  return match ? match[1].trim().replace(/^"|"$/g, "") : fallbackFilename;
+}
+
 export async function downloadFileWithMeta(
   path: string,
   fallbackFilename: string,
@@ -248,11 +256,30 @@ export async function downloadFileWithMeta(
     signal: options.signal,
     timeoutMs: options.timeoutMs ?? 120_000,
   });
-  const disposition = response.headers.get("content-disposition") ?? "";
-  const match = /filename=([^;]+)/i.exec(disposition);
-  const filename = match
-    ? match[1].trim().replace(/^"|"$/g, "")
-    : fallbackFilename;
+  const filename = filenameFromDisposition(
+    response.headers.get("content-disposition") ?? "",
+    fallbackFilename,
+  );
+  saveBlob(await response.blob(), filename);
+  return { filename, headers: response.headers };
+}
+
+export async function downloadPostFileWithMeta(
+  path: string,
+  fallbackFilename: string,
+  json: unknown,
+  options: FetchOptions = {},
+): Promise<DownloadMeta> {
+  const response = await request(path, {
+    method: "POST",
+    json,
+    signal: options.signal,
+    timeoutMs: options.timeoutMs ?? 120_000,
+  });
+  const filename = filenameFromDisposition(
+    response.headers.get("content-disposition") ?? "",
+    fallbackFilename,
+  );
   saveBlob(await response.blob(), filename);
   return { filename, headers: response.headers };
 }

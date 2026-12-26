@@ -1,0 +1,162 @@
+/* ---------- split button：主操作 + 下拉菜单 ---------- */
+
+.split-button {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.split-button-main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.split-button-toggle {
+  min-width: 30px;
+  padding: 0 7px;
+  margin-left: -1px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.split-button-toggle[aria-expanded="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.split-button-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  display: grid;
+  gap: 2px;
+  width: max-content;
+  min-width: 248px;
+  max-width: min(340px, calc(100vw - 28px));
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-2);
+}
+
+.split-button-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+}
+
+.split-button-item:hover:not(:disabled),
+.split-button-item:focus-visible {
+  background: var(--surface-2);
+}
+
+.split-button-item:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.split-button-item-icon {
+  display: inline-flex;
+  flex: none;
+  margin-top: 2px;
+  color: var(--accent);
+}
+
+.split-button-item-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.split-button-item-label {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.split-button-item-desc {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* 深色底批量条内保持按钮与菜单可读 */
+.bulk-bar .split-button-main,
+.bulk-bar .split-button-toggle {
+  color: var(--bulk-ink);
+  border-color: color-mix(in srgb, var(--bulk-ink) 30%, transparent);
+  background: transparent;
+}
+
+.bulk-bar .split-button-main:hover:not(:disabled),
+.bulk-bar .split-button-toggle:hover:not(:disabled),
+.bulk-bar .split-button-toggle[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--bulk-ink) 55%, transparent);
+  background: color-mix(in srgb, var(--bulk-ink) 14%, transparent);
+  color: var(--bulk-ink);
+}
+
+.bulk-bar .split-button-menu {
+  color: var(--ink);
+}
+
+.page-actions .split-button {
+  flex: 0 1 auto;
+}
+
+.page-actions .split-button-main {
+  flex: 1 1 auto;
+}
+
+.page-actions .split-button-toggle {
+  flex: 0 0 32px;
+}
+
+.bulk-bar .split-button {
+  flex: 0 1 auto;
+}
+
+@media (max-width: 720px) {
+  .page-actions .split-button {
+    flex: 1 1 auto;
+  }
+
+  .page-actions .split-button-main {
+    flex: 1 1 auto;
+  }
+
+  .split-button {
+    flex: 1 1 auto;
+  }
+
+  .split-button-main {
+    flex: 1 1 auto;
+  }
+
+  .split-button-menu {
+    right: auto;
+    left: 0;
+    min-width: 220px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .split-button-menu,
+  .split-button-toggle {
+    transition: none;
+  }
+}

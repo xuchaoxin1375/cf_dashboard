@@ -45,15 +45,7 @@ def account_fingerprint(account: dict[str, Any]) -> str:
 
 
 def _copy_zones(zones: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [
-        {
-            "id": str(zone.get("id") or ""),
-            "name": str(zone.get("name") or ""),
-            "status": str(zone.get("status") or ""),
-            "name_servers": [str(item) for item in (zone.get("name_servers") or [])],
-        }
-        for zone in zones
-    ]
+    return [gateway.copy_zone_fields(zone) for zone in zones]
 
 
 def _zone_matches(item: dict[str, Any], zone_id: str, zone_name: str) -> bool:
@@ -824,15 +816,24 @@ class ZoneSnapshotStore:
                         str(item.get("id") or ""),
                     ),
                 ):
+                    detail = gateway.copy_zone_fields(zone)
                     items.append(
                         {
                             "account": name,
-                            "name": str(zone.get("name") or ""),
-                            "status": str(zone.get("status") or ""),
-                            "id": str(zone.get("id") or ""),
-                            "name_servers": [
-                                str(ns) for ns in (zone.get("name_servers") or [])
-                            ],
+                            "name": detail["name"],
+                            "status": detail["status"],
+                            "id": detail["id"],
+                            "name_servers": detail["name_servers"],
+                            "cf_account_id": detail["cf_account_id"],
+                            "cf_account_name": detail["cf_account_name"],
+                            "plan_name": detail["plan_name"],
+                            "zone_type": detail["zone_type"],
+                            "paused": detail["paused"],
+                            "development_mode": detail["development_mode"],
+                            "created_on": detail["created_on"],
+                            "activated_on": detail["activated_on"],
+                            "modified_on": detail["modified_on"],
+                            "original_name_servers": detail["original_name_servers"],
                         }
                     )
             snapshot_payload = {

@@ -95,6 +95,23 @@ class FrontendApiPathTest(unittest.TestCase):
         self.assertIn(
             "/api/v1/zones/directory/refresh-tasks/{}/retry", self.front
         )
+        self.assertIn("/api/v1/zones/directory/export-tasks", self.front)
+        self.assertIn(
+            "/api/v1/zones/directory/export-tasks/{}", self.front
+        )
+        self.assertIn(
+            "/api/v1/zones/directory/export-tasks/{}/cancel", self.front
+        )
+        self.assertIn(
+            "/api/v1/zones/directory/export-tasks/{}/retry", self.front
+        )
+        self.assertIn(
+            "/api/v1/zones/directory/export-tasks/{}/download", self.front
+        )
+        self.assertIn("/api/v1/zones/directory/export-offline.csv", self.front)
+        self.assertIn(
+            "/api/v1/zones/directory/export-offline-selected.csv", self.front
+        )
 
     def test_every_frontend_path_has_backend_route(self):
         missing = sorted(self.front - self.back)
@@ -127,6 +144,19 @@ class BackendOpenApiContractTest(unittest.TestCase):
         self.assertIn("post", paths[base + "/{task_id}/cancel"])
         self.assertIn("post", paths[base + "/{task_id}/retry"])
         self.assertIn("post", paths["/api/v1/zones/directory/match"])
+        export_base = "/api/v1/zones/directory/export-tasks"
+        self.assertIn("post", paths[export_base])
+        self.assertIn("get", paths[export_base + "/{task_id}"])
+        self.assertIn("post", paths[export_base + "/{task_id}/cancel"])
+        self.assertIn("post", paths[export_base + "/{task_id}/retry"])
+        self.assertIn("get", paths[export_base + "/{task_id}/download"])
+        self.assertIn(
+            "get", paths["/api/v1/zones/directory/export-offline.csv"]
+        )
+        self.assertIn(
+            "post",
+            paths["/api/v1/zones/directory/export-offline-selected.csv"],
+        )
 
     def test_find_batch_routes_published(self):
         paths = self.spec["paths"]

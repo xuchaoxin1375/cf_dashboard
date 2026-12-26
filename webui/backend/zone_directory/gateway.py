@@ -25,6 +25,25 @@ def account_name(account: dict[str, Any]) -> str:
     return str(account.get("name") or account.get("email") or "unknown")
 
 
+def account_email(account: dict[str, Any]) -> str:
+    """返回账号配置邮箱；不可用时为空字符串。"""
+    return str(account.get("email") or "").strip()
+
+
+ZONE_DETAIL_DEFAULTS: dict[str, Any] = {
+    "cf_account_id": "",
+    "cf_account_name": "",
+    "plan_name": "",
+    "zone_type": "",
+    "paused": None,
+    "development_mode": "",
+    "created_on": "",
+    "activated_on": "",
+    "modified_on": "",
+    "original_name_servers": [],
+}
+
+
 def normalize_zone_name(text: str) -> str:
     """从清单输入提取规范化 zone 名；无法解析时返回空字符串。"""
     raw = str(text or "").strip()
@@ -54,6 +73,10 @@ class DirectoryAccountClient:
         """读取单个 zone 详情，解包 result；失败抛 EngineError。"""
         return engine_adapter.read_zone(self._updater, zone_id)
 
+    def email_routing_summary(self, zone_id: str) -> dict[str, Any]:
+        """读取 Email Routing 摘要；单项失败写入错误字段不抛异常。"""
+        return engine_adapter.read_email_routing_summary(self._updater, zone_id)
+
 
 def create_directory_client(
     account: dict[str, Any],
@@ -82,6 +105,68 @@ def fetch_zones(account: dict[str, Any]) -> list[dict[str, Any]]:
     return list(engine_adapter.get_zones(account) or [])
 
 
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [str(item) for item in value if str(item).strip()]
+
+
+def zone_detail_fields(zone: dict[str, Any]) -> dict[str, Any]:
+    """从原始 Cloudflare zone 结果提取详细扩展字段。"""
+    if not isinstance(zone, dict):
+        zone = {}
+    account_raw = zone.get("account")
+    if not isinstance(account_raw, dict):
+        account_raw = {}
+    plan_raw = zone.get("plan")
+    if isinstance(plan_raw, dict):
+        plan_name = str(plan_raw.get("name") or "").strip()
+    else:
+        plan_name = str(plan_raw or "").strip()
+    raw_paused = zone.get("paused")
+    paused: Optional[bool]
+    if raw_paused is None:
+        paused = None
+    else:
+        paused = bool(raw_paused)
+    raw_dev = zone.get("development_mode")
+    return {
+        "cf_account_id": str(account_raw.get("id") or "").strip(),
+        "cf_account_name": str(account_raw.get("name") or "").strip(),
+        "plan_name": plan_name,
+        "zone_type": str(zone.get("type") or zone.get("zone_type") or ""),
+        "paused": paused,
+        "development_mode": "" if raw_dev is None else str(raw_dev),
+        "created_on": str(zone.get("created_on") or ""),
+        "activated_on": str(zone.get("activated_on") or ""),
+        "modified_on": str(zone.get("modified_on") or ""),
+        "original_name_servers": _string_list(
+            zone.get("original_name_servers")
+        ),
+    }
+
+
+def copy_zone_fields(zone: dict[str, Any]) -> dict[str, Any]:
+    """复制已规范化的目录条目，并为旧快照缺失的扩展字段补默认值。"""
+    item = {
+        "id": str(zone.get("id") or ""),
+        "name": str(zone.get("name") or ""),
+        "status": str(zone.get("status") or ""),
+        "name_servers": _string_list(zone.get("name_servers")),
+    }
+    for key, default in ZONE_DETAIL_DEFAULTS.items():
+        raw = zone.get(key, default)
+        if key == "original_name_servers":
+            item[key] = _string_list(raw)
+        elif key == "paused":
+            item[key] = None if raw is None else bool(raw)
+        elif key == "development_mode":
+            item[key] = "" if raw is None else str(raw)
+        else:
+            item[key] = str(raw or "")
+    return item
+
+
 def normalize_zone(zone: dict[str, Any]) -> Optional[dict[str, Any]]:
     """把 Cloudflare zone 结果规范化为目录条目；缺少 id/name 返回 None。"""
     if not isinstance(zone, dict):
@@ -90,17 +175,21 @@ def normalize_zone(zone: dict[str, Any]) -> Optional[dict[str, Any]]:
     name = str(zone.get("name") or "").strip()
     if not zone_id or not name:
         return None
-    nameservers = [
-        str(item)
-        for item in (zone.get("name_servers") or [])
-        if str(item).strip()
-    ]
-    return {
+    if "cf_account_id" in zone or "plan_name" in zone:
+        # 已规范化的条目（或测试/缓存回放）直接复制，避免重复提取丢失字段。
+        item = copy_zone_fields(zone)
+        item["id"] = zone_id
+        item["name"] = name
+        return item
+    nameservers = _string_list(zone.get("name_servers"))
+    item = {
         "id": zone_id,
         "name": name,
         "status": str(zone.get("status") or ""),
         "name_servers": nameservers,
     }
+    item.update(zone_detail_fields(zone))
+    return item
 
 
 def normalize_zones(zones: Any) -> list[dict[str, Any]]:

@@ -537,6 +537,54 @@ def list_email_routing_addresses(updater: Any) -> list[dict[str, Any]]:
     return rows
 
 
+def read_email_routing_summary(updater: Any, zone_id: str) -> dict[str, Any]:
+    """读取 zone 的 Email Routing 摘要；单项失败写入错误并保留已读字段。"""
+    zone = str(zone_id or "").strip()
+    errors: list[str] = []
+    enabled: Optional[bool] = None
+    catch_all_enabled: Optional[bool] = None
+    forward_to: list[str] = []
+    if not zone:
+        return {
+            "email_routing_enabled": None,
+            "catch_all_enabled": None,
+            "catch_all_forward_to": [],
+            "email_routing_error": "缺少 Zone ID，无法读取邮箱转发信息",
+        }
+    try:
+        data = updater.api_request("GET", f"/zones/{zone}/email/routing")
+        result = data.get("result", {}) if isinstance(data, dict) else {}
+        if not isinstance(result, dict):
+            raise ValueError("返回结果格式异常")
+        enabled = bool(result.get("enabled"))
+    except Exception as exc:  # noqa: BLE001 - 单项失败转成告警字段
+        errors.append(f"读取邮箱路由设置失败: {exc}")
+    try:
+        data = updater.api_request(
+            "GET", f"/zones/{zone}/email/routing/rules/catch_all"
+        )
+        result = data.get("result", {}) if isinstance(data, dict) else {}
+        if not isinstance(result, dict):
+            raise ValueError("返回结果格式异常")
+        catch_all_enabled = bool(result.get("enabled"))
+        for action in result.get("actions") or []:
+            if not isinstance(action, dict) or action.get("type") != "forward":
+                continue
+            value = action.get("value")
+            if isinstance(value, list):
+                forward_to.extend(str(item) for item in value if item)
+            elif isinstance(value, str) and value:
+                forward_to.append(value)
+    except Exception as exc:  # noqa: BLE001 - 单项失败转成告警字段
+        errors.append(f"读取 catch-all 规则失败: {exc}")
+    return {
+        "email_routing_enabled": enabled,
+        "catch_all_enabled": catch_all_enabled,
+        "catch_all_forward_to": forward_to,
+        "email_routing_error": "; ".join(errors)[:500],
+    }
+
+
 def get_email_routing_catch_all(updater: Any, zone_id: str) -> dict[str, Any]:
     """读取 zone 的 catch-all 规则；未配置或无权读取时返回空状态。"""
     try:

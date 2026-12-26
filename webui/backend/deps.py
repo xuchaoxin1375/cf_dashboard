@@ -62,6 +62,7 @@ _moved_removal_manager: Any = None
 _list_removal_manager: Any = None
 _zone_directory_manager: Any = None
 _zone_refresh_manager: Any = None
+_zone_export_manager: Any = None
 _site_probe_manager: Any = None
 _site_probe_scheduler: Any = None
 _directory_config_path: str = ""
@@ -81,7 +82,8 @@ def configure(
     """
     global _config_path, _password, _auth_file, _auth_record
     global _verified_token_hash, _proxy_pool, _proxy_config, _manager
-    global _zone_directory_manager, _zone_refresh_manager, _directory_config_path
+    global _zone_directory_manager, _zone_refresh_manager, _zone_export_manager
+    global _directory_config_path
     if config_path != _directory_config_path:
         reset_zone_directory_manager()
         reset_site_probe_manager()
@@ -346,10 +348,34 @@ def reset_zone_refresh_manager() -> None:
         _zone_refresh_manager = None
 
 
+def get_zone_export_manager() -> Any:
+    """在线详细导出任务管理器单例；复用目录快照存储查询展示名。"""
+    global _zone_export_manager
+    if _zone_export_manager is None:
+        from .zone_directory.export_manager import ZoneExportManager
+
+        _zone_export_manager = ZoneExportManager(
+            store=get_zone_directory_store()
+        )
+    return _zone_export_manager
+
+
+def reset_zone_export_manager() -> None:
+    """测试或配置切换时释放导出任务线程池与任务快照。"""
+    global _zone_export_manager
+    if _zone_export_manager is not None:
+        try:
+            _zone_export_manager.shutdown()
+        except Exception:
+            pass
+        _zone_export_manager = None
+
+
 def reset_zone_directory_manager() -> None:
-    """测试或配置切换时释放同步线程池、刷新任务与目录快照存储。"""
+    """测试或配置切换时释放同步线程池、刷新/导出任务与目录快照存储。"""
     global _zone_directory_manager
     reset_zone_refresh_manager()
+    reset_zone_export_manager()
     if _zone_directory_manager is not None:
         try:
             _zone_directory_manager.shutdown()
