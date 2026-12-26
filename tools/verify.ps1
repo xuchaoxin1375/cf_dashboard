@@ -4,9 +4,11 @@
   cf_dashboard 统一验证入口：后端单测/编译/lint、前端构建、API 冒烟、真实实例门禁与浏览器验收。
 
 .DESCRIPTION
-  按步骤实时输出子进程日志，结束后输出 PASS/FAIL/SKIP、每步耗时与汇总 JSON
+  按依赖并行执行验证步骤（默认最多 4 个步骤同时运行，-Jobs 可调整），
+  实时输出带步骤前缀的子进程日志，结束后输出 PASS/FAIL/SKIP、每步耗时与汇总 JSON
   （含 elapsed_s），任一步 FAIL 即返回非零退出码。
   默认执行 L2 全量；-SkipVisual 跳过 Playwright 浏览器验收。
+  frontend-build 完成后才运行 api-smoke、live-service 与 visual-accept。
   后端单测自动发现 tests/test_*.py；live-service 步骤只读检查本机常驻 WebUI：
   发现运行实例但后端过期、未就绪或 OpenAPI 与当前代码不一致时 FAIL；未发现运行实例时 SKIP。
   运行前应已执行 uv sync --locked；需要浏览器验收时还要安装
@@ -30,8 +32,14 @@
 .PARAMETER LivePort
   常驻 WebUI 检查端口，默认 8600。只读检查，不重启或修改服务。
 
+.PARAMETER Jobs
+  同时执行的验证步骤数；0=自动（按 CPU 上限 4），1=串行；默认 0。
+
 .EXAMPLE
   powershell -File tools/verify.ps1 -SkipVisual
+
+.EXAMPLE
+  powershell -File tools/verify.ps1 -SkipVisual -Jobs 1
 
 .EXAMPLE
   powershell -File tools/verify.ps1 -VisualSuites export
@@ -52,140 +60,313 @@ param(
   [string]$VisualSuites = '',
   [switch]$NoShots,
   [switch]$Shots,
-  [int]$LivePort = 8600
+  [int]$LivePort = 8600,
+  [int]$Jobs = 0
 )
 
 $ErrorActionPreference = 'Continue'
 $here = $PSScriptRoot
 $root = Split-Path -Parent $here
-$steps = New-Object System.Collections.ArrayList
 $totalWatch = [System.Diagnostics.Stopwatch]::StartNew()
 
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
   Write-Output '未找到 uv：请先安装 uv，并在仓库根目录执行 uv sync --locked'
   exit 2
 }
-
-function Add-Step {
-  param([string]$Name, [string]$Status, [string]$Detail, [double]$Elapsed = 0)
-  $elapsedSeconds = [math]::Round($Elapsed, 2)
-  [void]$steps.Add([pscustomobject]@{
-      name      = $Name
-      status    = $Status
-      detail    = $Detail
-      elapsed_s = $elapsedSeconds
-    })
-  Write-Output ("[{0}] {1} {2} ({3:N2}s)" -f $Status, $Name, $Detail, $elapsedSeconds)
+if ($Jobs -lt 0) {
+  Write-Output '-Jobs 必须 >= 0'
+  exit 2
+}
+if ($Jobs -eq 0) {
+  $Jobs = [math]::Min(4, [math]::Max(1, [math]::Floor([Environment]::ProcessorCount / 2)))
 }
 
-function Invoke-Step {
-  param([string]$Name, [scriptblock]$Action)
-  $watch = [System.Diagnostics.Stopwatch]::StartNew()
-  $lines = New-Object System.Collections.Generic.List[string]
-  $code = 0
-  try {
-    $global:LASTEXITCODE = 0
-    & $Action 2>&1 | ForEach-Object {
-      $line = [string]$_
-      $lines.Add($line)
-      Write-Host $line
+$stepOrder = @(
+  'backend-unittest',
+  'backend-compile',
+  'backend-ruff',
+  'backend-pyright',
+  'frontend-build',
+  'api-smoke',
+  'live-service',
+  'visual-accept',
+  'whitespace-tracked'
+)
+
+function New-StepResult {
+  param([string]$Name, [string]$Status, [string]$Detail, [double]$Elapsed = 0)
+  [pscustomobject]@{
+    name      = $Name
+    status    = $Status
+    detail    = $Detail
+    elapsed_s = [math]::Round($Elapsed, 2)
+  }
+}
+
+function Write-StepResult {
+  param($Result)
+  Write-Output ("[{0}] {1} {2} ({3:N2}s)" -f $Result.status, $Result.name, $Result.detail, $Result.elapsed_s)
+}
+
+function New-StepWrapper {
+  param([string]$ActionText)
+  $header = @'
+$ErrorActionPreference = 'Continue'
+$script:VerifyStatusOverride = $null
+$script:VerifyDetailOverride = $null
+$global:LASTEXITCODE = 0
+try {
+  Set-Location -LiteralPath $root
+  & {
+'@
+  $footer = @'
+  } 2>&1 | ForEach-Object { Write-Output ([string]$_) }
+} catch {
+  Write-Output ($_.Exception.Message)
+  $global:LASTEXITCODE = 1
+}
+$code = $LASTEXITCODE
+if ($null -eq $code) { $code = 0 }
+[pscustomobject]@{
+  __verifyStepResult = $true
+  name = $StepName
+  code = [int]$code
+  status = $script:VerifyStatusOverride
+  detail = $script:VerifyDetailOverride
+}
+'@
+  return $header + "`n" + $ActionText + "`n" + $footer
+}
+
+function Start-VerifyStep {
+  param($Def, [hashtable]$Variables)
+  $runspace = [runspacefactory]::CreateRunspace()
+  $runspace.Open()
+  foreach ($key in $Variables.Keys) {
+    $runspace.SessionStateProxy.SetVariable($key, $Variables[$key])
+  }
+  $runspace.SessionStateProxy.SetVariable('StepName', $Def.name)
+  $ps = [powershell]::Create()
+  $ps.Runspace = $runspace
+  [void]$ps.AddScript((New-StepWrapper $Def.action.ToString()))
+  $outputCollection = New-Object 'System.Management.Automation.PSDataCollection[object]'
+  $inputCollection = New-Object 'System.Management.Automation.PSDataCollection[object]'
+  $async = $ps.BeginInvoke($inputCollection, $outputCollection)
+  return [pscustomobject]@{
+    def       = $Def
+    name      = $Def.name
+    runspace  = $runspace
+    ps        = $ps
+    async     = $async
+    output    = $outputCollection
+    readIndex = 0
+    lines     = New-Object 'System.Collections.Generic.List[string]'
+    result    = $null
+    endError  = $null
+    started   = [System.Diagnostics.Stopwatch]::StartNew()
+  }
+}
+
+function Read-StepOutput {
+  param($Step)
+  $out = $Step.output
+  while ($Step.readIndex -lt $out.Count) {
+    $item = $out[$Step.readIndex]
+    $Step.readIndex++
+    if ($null -ne $item -and $null -ne $item.PSObject.Properties['__verifyStepResult']) {
+      $Step.result = $item
+      continue
     }
-    $code = $LASTEXITCODE
-    if ($null -eq $code) { $code = 0 }
+    $line = [string]$item
+    $Step.lines.Add($line)
+    Write-Host ("[{0}] {1}" -f $Step.name, $line)
+  }
+}
+
+function Complete-VerifyStep {
+  param($Step)
+  Read-StepOutput $Step
+  $code = 1
+  $statusOverride = ''
+  $detailOverride = ''
+  $endError = $Step.endError
+  try {
+    $Step.ps.EndInvoke($Step.async) | Out-Null
   }
   catch {
-    $lines.Add($_.Exception.Message)
-    Write-Host $_.Exception.Message
-    $code = 1
+    $endError = $_.Exception.Message
   }
-  $watch.Stop()
-  if ($code -eq 0) {
-    Add-Step $Name 'PASS' 'exit=0' $watch.Elapsed.TotalSeconds
-  }
-  else {
-    $tail = @($lines | Where-Object { $_.Trim() } | Select-Object -Last 5) -join ' | '
-    Add-Step $Name 'FAIL' ("exit=" + $code + " " + $tail) $watch.Elapsed.TotalSeconds
-  }
-}
-
-function Get-CompactOutput {
-  param([string]$Text, [int]$Last = 3)
-  $lines = @($Text -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last $Last)
-  return ($lines -join ' | ')
-}
-
-function Invoke-LiveServiceCheck {
-  param([int]$Port)
-  $watch = [System.Diagnostics.Stopwatch]::StartNew()
-  $statusScript = Join-Path $root 'serve-webui.ps1'
-  $statusOut = & powershell -NoProfile -ExecutionPolicy Bypass -File $statusScript -Status -RequireFresh -Port $Port 2>&1 | Out-String
-  $statusCode = $LASTEXITCODE
-  if ($statusCode -eq 3) {
-    Add-Step 'live-service' 'SKIP' ("端口 $Port 未发现运行中的 WebUI") $watch.Elapsed.TotalSeconds
-    return
-  }
-  if ($statusCode -ne 0) {
-    Add-Step 'live-service' 'FAIL' ("status exit=$statusCode " + (Get-CompactOutput $statusOut 5)) $watch.Elapsed.TotalSeconds
-    return
-  }
-  $routeScript = Join-Path $here 'live_route_check.py'
-  $routeOut = & uv run --locked python -X utf8 $routeScript --port $Port 2>&1 | Out-String
-  $routeCode = $LASTEXITCODE
-  if ($routeCode -eq 0) {
-    Add-Step 'live-service' 'PASS' ("端口 $Port 最新；" + (Get-CompactOutput $routeOut 2)) $watch.Elapsed.TotalSeconds
+  Read-StepOutput $Step
+  if ($null -ne $Step.result) {
+    $code = [int]$Step.result.code
+    if ($Step.result.status) { $statusOverride = [string]$Step.result.status }
+    if ($Step.result.detail) { $detailOverride = [string]$Step.result.detail }
   }
   else {
-    Add-Step 'live-service' 'FAIL' ("route exit=$routeCode " + (Get-CompactOutput $routeOut 4)) $watch.Elapsed.TotalSeconds
+    $errorText = @($Step.ps.Streams.Error | ForEach-Object { [string]$_ }) -join ' | '
+    if ($errorText -or $endError) {
+      $endError = (@($endError, $errorText) | Where-Object { $_ }) -join ' | '
+    }
   }
-}
+  $Step.started.Stop()
+  $elapsed = $Step.started.Elapsed.TotalSeconds
+  try { $Step.ps.Dispose() } catch { }
+  try { $Step.runspace.Close() } catch { }
+  try { $Step.runspace.Dispose() } catch { }
 
-Push-Location $root
-try {
-  # 后端契约与回归测试：自动发现 tests/test_*.py，逐用例输出耗时并汇总最慢用例
-  Invoke-Step 'backend-unittest' {
-    & uv run --locked python -X utf8 (Join-Path $here 'run_backend_tests.py')
+  if ($statusOverride) {
+    $status = $statusOverride
+    $detail = $detailOverride
+    if (-not $detail) { $detail = "exit=$code" }
   }
-
-  # Python 语法编译
-  Invoke-Step 'backend-compile' {
-    & uv run --locked python -m compileall -q start_web_ui.py cf_engine webui/backend tests
-  }
-
-  # Ruff（规则在 pyproject.toml）
-  Invoke-Step 'backend-ruff' {
-    & uv run --locked ruff check cf_engine webui/backend tests start_web_ui.py
-  }
-
-  # Pyright（检查范围在 pyproject.toml）
-  Invoke-Step 'backend-pyright' {
-    & uv run --locked pyright
-  }
-
-  # 前端构建
-  Invoke-Step 'frontend-build' { & npm --prefix webui/frontend run build }
-
-  # API 冒烟：临时假配置，不访问真实 Cloudflare 账号
-  Invoke-Step 'api-smoke' {
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'web_smoke.ps1') -Port 8601
-  }
-
-  # 常驻实例门禁：运行实例必须已加载最新后端且 OpenAPI 与当前代码一致；未运行时跳过
-  Invoke-LiveServiceCheck -Port $LivePort
-
-  # 浏览器验收
-  if ($SkipVisual) {
-    Add-Step 'visual-accept' 'SKIP' '用户显式 -SkipVisual'
+  elseif ($code -eq 0) {
+    $status = 'PASS'
+    $detail = 'exit=0'
   }
   else {
-    Invoke-Step 'visual-accept' {
+    $status = 'FAIL'
+    $tail = @($Step.lines | Where-Object { $_.Trim() } | Select-Object -Last 5) -join ' | '
+    if ($endError) { $tail = (@($tail, $endError) | Where-Object { $_.Trim() }) -join ' | ' }
+    $detail = ("exit=" + $code + " " + $tail).TrimEnd()
+  }
+  return New-StepResult $Step.name $status $detail $elapsed
+}
+
+$stepDefinitions = @(
+  [pscustomobject]@{
+    name         = 'backend-unittest'
+    dependencies = @()
+    priority     = 3
+    action       = {
+      & uv run --locked python -X utf8 (Join-Path $here 'run_backend_tests.py')
+    }
+  },
+  [pscustomobject]@{
+    name         = 'backend-compile'
+    dependencies = @()
+    priority     = 6
+    action       = {
+      & uv run --locked python -m compileall -q start_web_ui.py cf_engine webui/backend tests
+    }
+  },
+  [pscustomobject]@{
+    name         = 'backend-ruff'
+    dependencies = @()
+    priority     = 7
+    action       = {
+      & uv run --locked ruff check cf_engine webui/backend tests start_web_ui.py
+    }
+  },
+  [pscustomobject]@{
+    name         = 'backend-pyright'
+    dependencies = @()
+    priority     = 4
+    action       = {
+      & uv run --locked pyright
+    }
+  },
+  [pscustomobject]@{
+    name         = 'frontend-build'
+    dependencies = @()
+    priority     = 1
+    action       = {
+      & npm --prefix webui/frontend run build
+    }
+  },
+  [pscustomobject]@{
+    name         = 'api-smoke'
+    dependencies = @('frontend-build')
+    priority     = 5
+    action       = {
+      & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'web_smoke.ps1') -Port 8601
+    }
+  },
+  [pscustomobject]@{
+    name         = 'live-service'
+    dependencies = @('frontend-build')
+    priority     = 8
+    action       = {
+      function Get-CompactLines {
+        param([string]$Text, [int]$Last = 3)
+        $lines = @($Text -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last $Last)
+        return ($lines -join ' | ')
+      }
+      $statusScript = Join-Path $root 'serve-webui.ps1'
+      $statusOut = & powershell -NoProfile -ExecutionPolicy Bypass -File $statusScript -Status -RequireFresh -Port $LivePort 2>&1 | Out-String
+      $statusCode = $LASTEXITCODE
+      if ($statusCode -eq 3) {
+        $script:VerifyStatusOverride = 'SKIP'
+        $script:VerifyDetailOverride = "端口 $LivePort 未发现运行中的 WebUI"
+        $global:LASTEXITCODE = 0
+        return
+      }
+      if ($statusCode -ne 0) {
+        $compact = Get-CompactLines $statusOut 5
+        $script:VerifyStatusOverride = 'FAIL'
+        $script:VerifyDetailOverride = "status exit=$statusCode $compact"
+        $global:LASTEXITCODE = 1
+        return
+      }
+      $routeScript = Join-Path $here 'live_route_check.py'
+      $routeOut = & uv run --locked python -X utf8 $routeScript --port $LivePort 2>&1 | Out-String
+      $routeCode = $LASTEXITCODE
+      if ($routeCode -eq 0) {
+        $script:VerifyStatusOverride = 'PASS'
+        $script:VerifyDetailOverride = "端口 $LivePort 最新；" + (Get-CompactLines $routeOut 2)
+        $global:LASTEXITCODE = 0
+      }
+      else {
+        $script:VerifyStatusOverride = 'FAIL'
+        $script:VerifyDetailOverride = "route exit=$routeCode " + (Get-CompactLines $routeOut 4)
+        $global:LASTEXITCODE = 1
+      }
+    }
+  },
+  [pscustomobject]@{
+    name         = 'visual-accept'
+    dependencies = @('frontend-build')
+    priority     = 2
+    action       = {
       $visualArgs = @('-X', 'utf8', (Join-Path $root 'webui/frontend/tests/browser_accept.py'))
       if ($VisualSuites) { $visualArgs += @('--only', $VisualSuites) }
       if (-not $Shots -or $NoShots) { $visualArgs += '--no-shots' }
       & uv run --locked python @visualArgs
     }
+  },
+  [pscustomobject]@{
+    name         = 'whitespace-tracked'
+    dependencies = @()
+    priority     = 9
+    action       = {
+      & git -c core.whitespace=cr-at-eol diff --check -- `
+        cf_engine start_web_ui.py serve-webui.ps1 tests webui tools
+    }
+  }
+)
+
+$runspaceVariables = @{
+  root         = $root
+  here         = $here
+  VisualSuites = $VisualSuites
+  Shots        = [bool]$Shots
+  NoShots      = [bool]$NoShots
+  SkipVisual   = [bool]$SkipVisual
+  LivePort     = $LivePort
+}
+
+$results = @{}
+$pending = @($stepDefinitions)
+$active = New-Object System.Collections.ArrayList
+
+Push-Location $root
+try {
+  if ($SkipVisual) {
+    $skipResult = New-StepResult 'visual-accept' 'SKIP' '用户显式 -SkipVisual'
+    $results['visual-accept'] = $skipResult
+    $pending = @($pending | Where-Object { $_.name -ne 'visual-accept' })
+    Write-StepResult $skipResult
   }
 
-  # 空白错误：只检查任务跟踪路径，CRLF 差异按仓库治理豁免
   $isGitWorkTree = $false
   try {
     $isGitWorkTree = ((& git rev-parse --is-inside-work-tree 2>$null) -join '') -eq 'true'
@@ -194,20 +375,62 @@ try {
     $isGitWorkTree = $false
   }
   if (-not $isGitWorkTree) {
-    Add-Step 'whitespace-tracked' 'SKIP' '当前目录不是 Git 工作区'
+    $skipWs = New-StepResult 'whitespace-tracked' 'SKIP' '当前目录不是 Git 工作区'
+    $results['whitespace-tracked'] = $skipWs
+    $pending = @($pending | Where-Object { $_.name -ne 'whitespace-tracked' })
+    Write-StepResult $skipWs
   }
-  else {
-    Invoke-Step 'whitespace-tracked' {
-      & git -c core.whitespace=cr-at-eol diff --check -- `
-        cf_engine start_web_ui.py serve-webui.ps1 tests webui tools
+
+  while ($pending.Count -gt 0 -or $active.Count -gt 0) {
+    $startedAny = $false
+    do {
+      $startedAny = $false
+      if ($active.Count -lt $Jobs) {
+        $ready = @($pending | Where-Object {
+            $def = $_
+            $readyNow = $true
+            foreach ($dep in $def.dependencies) {
+              if (-not $results.ContainsKey($dep)) { $readyNow = $false; break }
+            }
+            $readyNow
+          } | Sort-Object -Property priority)
+        if ($ready.Count -gt 0) {
+          $def = $ready[0]
+          $pending = @($pending | Where-Object { $_.name -ne $def.name })
+          [void]$active.Add((Start-VerifyStep $def $runspaceVariables))
+          $startedAny = $true
+        }
+      }
+    } while ($startedAny -and $active.Count -lt $Jobs)
+
+    foreach ($step in @($active)) {
+      Read-StepOutput $step
+      if (-not $step.async.IsCompleted) { continue }
+      $result = Complete-VerifyStep $step
+      [void]$active.Remove($step)
+      $results[$result.name] = $result
+      Write-StepResult $result
     }
+    if ($active.Count -gt 0) { Start-Sleep -Milliseconds 50 }
   }
 }
 finally {
+  foreach ($step in @($active)) {
+    try { $step.ps.Stop() } catch { }
+    try { $step.ps.Dispose() } catch { }
+    try { $step.runspace.Close() } catch { }
+    try { $step.runspace.Dispose() } catch { }
+  }
   Pop-Location
 }
 
 $totalWatch.Stop()
+$steps = New-Object System.Collections.ArrayList
+foreach ($name in $stepOrder) {
+  if ($results.ContainsKey($name)) {
+    [void]$steps.Add($results[$name])
+  }
+}
 $failed = @($steps | Where-Object { $_.status -eq 'FAIL' }).Count
 $summary = [pscustomobject]@{
   level     = $Level
