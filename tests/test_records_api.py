@@ -352,6 +352,172 @@ class RecordCacheTest(unittest.TestCase):
         self.assertFalse(body["truncated"])
         self.assertEqual(body["page"], 1)
 
+    def test_records_condition_filters_validate_and_apply(self):
+        from unittest import mock
+
+        from webui.backend.routers import records as records_router
+
+        c = self._client()
+        records_service.invalidate()
+        rows = [
+            {
+                "id": "r1",
+                "type": "A",
+                "name": "www.example.com",
+                "content": "203.0.113.1",
+                "proxied": True,
+                "comment": "edge",
+            },
+            {
+                "id": "r2",
+                "type": "A",
+                "name": "api.example.com",
+                "content": "203.0.113.2",
+                "proxied": False,
+                "comment": "origin",
+            },
+            {
+                "id": "r3",
+                "type": "CNAME",
+                "name": "shop.example.com",
+                "content": "www.example.com",
+                "proxied": True,
+                "comment": "",
+            },
+        ]
+        with mock.patch.object(
+            records_router, "lookup_accounts", return_value=[{"name": "t1"}]
+        ):
+            with mock.patch.object(
+                records_router,
+                "get_zones",
+                return_value=[{"name": "example.com", "id": "z1", "status": "active"}],
+            ):
+                with mock.patch.object(
+                    records_service.engine_adapter,
+                    "get_records",
+                    return_value=[dict(item) for item in rows],
+                ):
+                    filtered = c.get(
+                        "/api/v1/records",
+                        params={
+                            "account": "t1",
+                            "zone": "example.com",
+                            "condition": [
+                                "name:contains:api",
+                                "proxied:equals:dnsonly",
+                            ],
+                        },
+                    )
+                    any_match = c.get(
+                        "/api/v1/records",
+                        params={
+                            "account": "t1",
+                            "zone": "example.com",
+                            "condition": [
+                                "type:equals:CNAME",
+                                "comment:contains:origin",
+                            ],
+                            "match": "any",
+                        },
+                    )
+                    bad_field = c.get(
+                        "/api/v1/records",
+                        params={
+                            "account": "t1",
+                            "zone": "example.com",
+                            "condition": "nope:equals:x",
+                        },
+                    )
+                    bad_operator = c.get(
+                        "/api/v1/records",
+                        params={
+                            "account": "t1",
+                            "zone": "example.com",
+                            "condition": "type:contains:A",
+                        },
+                    )
+                    bad_enum = c.get(
+                        "/api/v1/records",
+                        params={
+                            "account": "t1",
+                            "zone": "example.com",
+                            "condition": "proxied:equals:unknown",
+                        },
+                    )
+        self.assertEqual(filtered.status_code, 200, filtered.text)
+        self.assertEqual([item["id"] for item in filtered.json()["items"]], ["r2"])
+        self.assertEqual(any_match.status_code, 200, any_match.text)
+        self.assertEqual(
+            sorted(item["id"] for item in any_match.json()["items"]),
+            ["r2", "r3"],
+        )
+        for response in (bad_field, bad_operator, bad_enum):
+            self.assertEqual(response.status_code, 400)
+            self.assertIsInstance(response.json()["detail"], str)
+
+    def test_records_export_condition_filter(self):
+        from unittest import mock
+
+        from webui.backend.routers import records as records_router
+
+        c = self._client()
+        records_service.invalidate()
+        rows = [
+            {
+                "id": "r1",
+                "type": "A",
+                "name": "www.example.com",
+                "content": "203.0.113.1",
+                "proxied": True,
+                "comment": "edge",
+            },
+            {
+                "id": "r2",
+                "type": "TXT",
+                "name": "txt.example.com",
+                "content": "v=spf1",
+                "proxied": False,
+                "comment": "",
+            },
+        ]
+        with mock.patch.object(
+            records_router, "lookup_accounts", return_value=[{"name": "t1"}]
+        ):
+            with mock.patch.object(
+                records_router,
+                "resolve_zone",
+                return_value=("z1", "example.com"),
+            ):
+                with mock.patch.object(
+                    records_service.engine_adapter,
+                    "get_records",
+                    return_value=[dict(item) for item in rows],
+                ):
+                    ok = c.post(
+                        "/api/v1/records/export",
+                        json={
+                            "account": "t1",
+                            "zone": "example.com",
+                            "conditions": ["type:equals:TXT"],
+                            "match": "all",
+                        },
+                    )
+                    bad = c.post(
+                        "/api/v1/records/export",
+                        json={
+                            "account": "t1",
+                            "zone": "example.com",
+                            "conditions": ["type:equals:TXT"],
+                            "match": "xor",
+                        },
+                    )
+        self.assertEqual(ok.status_code, 200, ok.text)
+        exported = ok.json()
+        self.assertEqual([item["id"] for item in exported], ["r2"])
+        self.assertEqual(bad.status_code, 400)
+        self.assertIsInstance(bad.json()["detail"], str)
+
     def test_refresh_route_invalidates_cache(self):
         from unittest import mock
 

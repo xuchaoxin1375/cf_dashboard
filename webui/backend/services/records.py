@@ -100,6 +100,8 @@ class RecordExport(BaseModel):
     type: str = "ALL"
     search: str = ""
     proxied: str = "all"
+    conditions: list[str] = Field(default_factory=list)
+    match: str = "all"
 
 
 class BulkRestore(BaseModel):

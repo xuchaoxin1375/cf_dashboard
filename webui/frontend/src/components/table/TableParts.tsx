@@ -13,7 +13,11 @@ export function ResizableColgroup<K extends string>({
     <colgroup>
       {leadingWidth ? <col style={{ width: leadingWidth }} /> : null}
       {columns.map((column) => (
-        <col key={column.key} style={{ width: widths[column.key] }} />
+        <col
+          key={column.key}
+          data-column-key={column.key}
+          style={{ width: widths[column.key] }}
+        />
       ))}
       <col />
       {trailingWidth ? <col style={{ width: trailingWidth }} /> : null}

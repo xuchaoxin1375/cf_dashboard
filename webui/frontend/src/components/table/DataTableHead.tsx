@@ -29,6 +29,7 @@ export function DataTableHead<K extends string>({
   sortDesc = false,
   onSort,
   prefs,
+  onPreviewWidth,
   drag,
   selection,
   actionLabel = "操作",
@@ -39,6 +40,7 @@ export function DataTableHead<K extends string>({
   sortDesc?: boolean;
   onSort?: (key: K) => void;
   prefs?: PrefsLike<K>;
+  onPreviewWidth?: (key: K, width: number) => void;
   drag?: ColumnOrderDragController<K>;
   selection?: TableSelectionHead;
   actionLabel?: ReactNode;
@@ -124,6 +126,11 @@ export function DataTableHead<K extends string>({
                   max={column.max}
                   defaultWidth={column.width}
                   onChange={(next) => prefs.setWidth(column.key, next)}
+                  onPreview={
+                    onPreviewWidth
+                      ? (next) => onPreviewWidth(column.key, next)
+                      : undefined
+                  }
                   isLast={index === columns.length - 1}
                 />
               )}

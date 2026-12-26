@@ -18,11 +18,13 @@ export interface TablePrefsController<
   O extends string = string,
 > {
   prefs: TablePrefsState<C["key"], O>;
+  defaults: TablePrefsState<C["key"], O>;
   visibleColumns: C[];
   setWidth(key: C["key"], value: number): void;
   setVisible(key: O, visible: boolean): void;
   moveColumn(key: C["key"], direction: -1 | 1): void;
   moveColumnTo(key: C["key"], targetKey: C["key"], edge: "before" | "after"): void;
+  resetColumns(): void;
   resetWidths(): void;
   resetOrder(): void;
   reset(): void;
@@ -205,6 +207,10 @@ export function useTablePreferences<
   }, [state]);
 
   const prefs = active.prefs;
+  const defaults = useMemo(
+    () => defaultPrefs(options),
+    [columns, options.optionalColumns, options.defaultVisible],
+  );
 
   const visibleColumns = useMemo(() => {
     const byKey = new Map(columns.map((column) => [column.key, column]));
@@ -235,6 +241,7 @@ export function useTablePreferences<
 
   return {
     prefs,
+    defaults,
     visibleColumns,
     setWidth(key, value) {
       update((current) => {
@@ -277,6 +284,12 @@ export function useTablePreferences<
           next.every((item, index) => item === current.columnOrder[index]);
         return unchanged ? current : { ...current, columnOrder: next };
       });
+    },
+    resetColumns() {
+      update((current) => ({
+        ...current,
+        columns: defaultPrefs(options).columns,
+      }));
     },
     resetWidths() {
       update((current) => ({ ...current, widths: defaultPrefs(options).widths }));

@@ -22,6 +22,17 @@
 - **422 规范化**：FastAPI 请求体校验失败时，`detail` 也转成字符串，不向前端返回结构化错误数组。
 - **不伪造结果**：任务或上游失败必须体现为错误状态、`error` 字段或逐项失败，不用 `200` 包裹失败语义。
 
+### 条件筛选参数
+
+记录列表/导出与域名列表/导出支持可选的动态条件筛选层，与既有的 `search`、`type`、`proxied`、`filter`、`status` 等快捷筛选参数同时生效时取 AND：
+
+- 查询参数使用重复的 `condition=field:operator:value`（值去除首尾空白、保留内部冒号），可选 `match=all|any`；默认 `all`，有效条件不超过 1 条时归一为 `all`；`any` 仅在有效条件 ≥2 条时序列化输出。
+- 文本字段操作符：`contains`、`equals`、`startsWith`、`endsWith`（不区分大小写）；枚举字段固定 `equals`。
+- 记录条件字段：文本 `name`、`content`、`comment`；枚举 `type`（`RECORD_TYPES`）、`proxied`（`proxied` / `dnsonly`）。
+- 域名条件字段：文本 `name`、`account`、`id`、`nameservers`；枚举 `status`（`active` / `pending` / `moved` / `initializing` / `deactivated` / `deleted`）。
+- 最多 5 条条件、单值最多 500 字符、忽略空字符串查询项、重复条件去重；非法字段、操作符、枚举值、空值、`match` 或格式返回 `400`，`detail` 为中文可读字符串。
+- 受影响接口：`GET /api/v1/records`（查询参数 `condition`/`match`）、`POST /api/v1/records/export`（请求体 `conditions: string[]` 与 `match`）、`GET /api/v1/zones`、`GET /api/v1/zones.csv`、`GET /api/v1/zones/directory.csv`、`GET /api/v1/zones/directory/export-offline.csv`（查询参数 `condition`/`match`）。导出选中项时只按显式 `ids`/选择集合导出，不受条件筛选影响。
+
 ### 批量建域任务状态模型
 
 批量建域任务是异步后台任务：创建接口立即返回初始快照，前端按固定间隔轮询快照，直到进入终态。任务与其逐项结果保存在进程内存中，服务重启后失效并返回 `404`。

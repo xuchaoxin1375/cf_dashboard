@@ -12,12 +12,19 @@ import io
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 
 from .. import deps, engine_adapter
 from ..auth import require_auth
 from ..errors import InvalidInputError, NotFoundError, StateConflictError
+from ..services.condition_filters import (
+    ZONE_FILTER_SPEC,
+    ConditionQuery,
+    matches_condition_query,
+    parse_condition_query,
+    zone_condition_values,
+)
 from ..zone_directory import csv_export, gateway
 from ..zone_directory.contracts import (
     MAX_OFFLINE_SELECTED,
@@ -37,6 +44,15 @@ from ..zone_directory.refresh_task import prepare_refresh_targets
 from ..zone_directory.selection import match_directory_text
 
 router = APIRouter(dependencies=[Depends(require_auth)])
+
+
+def _parse_zone_conditions(
+    conditions: list[str] | None, match: str
+) -> ConditionQuery:
+    try:
+        return parse_condition_query(conditions, match, ZONE_FILTER_SPEC)
+    except ValueError as exc:
+        raise InvalidInputError(str(exc)) from exc
 
 
 def _accounts_or_502() -> list[dict[str, Any]]:
@@ -308,8 +324,11 @@ def export_offline_csv(
     account: str = "",
     filter: str = "",  # noqa: A002 - 查询参数名与目录查询一致
     status: str = "all",
+    condition: list[str] | None = Query(default=None),
+    match: str = "all",
 ) -> Response:
     """离线导出全部或当前范围缓存，不访问 Cloudflare。"""
+    condition_query = _parse_zone_conditions(condition, match)
     accounts = _accounts_or_502()
     target_name = ""
     if account.strip():
@@ -350,6 +369,10 @@ def export_offline_csv(
         if keyword and keyword not in str(item.get("name", "")).lower():
             continue
         if want_status != "all" and str(item.get("status", "")) != want_status:
+            continue
+        if not matches_condition_query(
+            zone_condition_values(item, account=item_account), condition_query
+        ):
             continue
         meta = account_meta.get(item_account) or {
             "name": item_account,
@@ -455,8 +478,11 @@ def export_offline_selected_csv(payload: ZoneExportTargetsRequest) -> Response:
 def directory_csv(
     filter: str = "",  # noqa: A002 - 查询参数名与单账号 zones.csv 一致
     status: str = "all",
+    condition: list[str] | None = Query(default=None),
+    match: str = "all",
 ) -> Response:
     """导出全部已缓存账号的域名目录，不访问 Cloudflare。"""
+    condition_query = _parse_zone_conditions(condition, match)
     accounts = _accounts_or_502()
     manager = deps.get_zone_directory_manager()
     snapshot, coverage = manager.store.directory_view(
@@ -479,6 +505,10 @@ def directory_csv(
         if keyword and keyword not in str(item.get("name", "")).lower():
             continue
         if want_status != "all" and str(item.get("status", "")) != want_status:
+            continue
+        if not matches_condition_query(
+            zone_condition_values(item), condition_query
+        ):
             continue
         writer.writerow(
             {

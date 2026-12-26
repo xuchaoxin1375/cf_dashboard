@@ -62,6 +62,8 @@ export async function downloadRecordsJson(payload: {
   type?: string;
   search?: string;
   proxied?: string;
+  conditions?: string[];
+  match?: "all" | "any";
 }): Promise<void> {
   await downloadPostFile(
     "/api/v1/records/export",
@@ -73,6 +75,8 @@ export async function downloadRecordsJson(payload: {
       type: payload.type ?? "ALL",
       search: payload.search ?? "",
       proxied: payload.proxied ?? "all",
+      conditions: payload.conditions ?? [],
+      match: payload.match ?? "all",
     },
   );
 }

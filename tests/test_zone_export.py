@@ -1135,6 +1135,26 @@ class ZoneExportTest(unittest.TestCase):
             _, filtered_rows = parse_csv(filtered)
             self.assertEqual([row["name"] for row in filtered_rows], ["two.example.net"])
 
+            conditioned = self.client.get(
+                "/api/v1/zones/directory/export-offline.csv",
+                params=[
+                    ("condition", "account:equals:t2"),
+                    ("condition", "name:contains:two"),
+                ],
+            )
+            self.assertEqual(conditioned.status_code, 200, conditioned.text)
+            self.assertEqual(conditioned.headers["x-zone-export-rows"], "1")
+            _, conditioned_rows = parse_csv(conditioned)
+            self.assertEqual(
+                [row["name"] for row in conditioned_rows], ["two.example.net"]
+            )
+            bad_condition = self.client.get(
+                "/api/v1/zones/directory/export-offline.csv",
+                params={"condition": "status:equals:unknown"},
+            )
+            self.assertEqual(bad_condition.status_code, 400)
+            self.assertIsInstance(bad_condition.json()["detail"], str)
+
             single = self.client.get(
                 "/api/v1/zones/directory/export-offline.csv",
                 params={"account": "t1"},

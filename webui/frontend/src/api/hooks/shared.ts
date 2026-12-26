@@ -16,6 +16,11 @@ import type {
   Zone,
 } from "../../types";
 import { apiGet } from "../client";
+import {
+  normalizeFilterConditionState,
+  serializeFilterCondition,
+} from "../../components/table/filter-condition-model";
+import { RECORD_CONDITION_SPEC } from "../../shared/recordFilterSpec";
 
 const ZONE_MAX_ITEMS = 3000;
 const LOCAL_RECORDS_LIMIT = 500;
@@ -83,6 +88,16 @@ export function recordsQueryString(
     per_page: String(filters.perPage),
   });
   if (filters.sort) params.set("sort", filters.sort);
+  const normalized = normalizeFilterConditionState(
+    filters.conditions ?? { match: "all", conditions: [] },
+    RECORD_CONDITION_SPEC,
+  );
+  for (const condition of normalized.conditions) {
+    params.append("condition", serializeFilterCondition(condition));
+  }
+  if (normalized.match === "any" && normalized.conditions.length >= 2) {
+    params.set("match", "any");
+  }
   if (all) params.set("all", "true");
   return params.toString();
 }

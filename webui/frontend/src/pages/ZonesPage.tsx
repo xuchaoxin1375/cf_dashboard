@@ -1,7 +1,5 @@
 import {
   ArrowUpRight,
-  ChevronLeft,
-  ChevronRight,
   Copy,
   Download,
   FileText,
@@ -18,7 +16,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -56,17 +61,36 @@ import ZoneRefreshDialog from "../components/ZoneRefreshDialog";
 import { DataTableHead, type DataTableColumn } from "../components/table/DataTableHead";
 import { ResizableColgroup } from "../components/table/TableParts";
 import { TableDisplayControl } from "../components/table/TableDisplayControl";
+import { TableFooter } from "../components/table/TableFooter";
+import { TablePagination } from "../components/table/TablePagination";
+import { TABLE_PAGE_SIZES } from "../components/table/pagination";
+import { FilterConditionChips } from "../components/table/FilterConditionChips";
+import { FilterConditionsPanel } from "../components/table/FilterConditionsPanel";
+import { FilterConditionsTrigger } from "../components/table/FilterConditionsTrigger";
+import {
+  normalizeFilterConditionState,
+  serializeFilterCondition,
+} from "../components/table/filter-condition-model";
+import { useFilterConditions } from "../components/table/useFilterConditions";
 import {
   headerSafeMinWidth,
   tableMinWidth,
 } from "../components/table/table-geometry";
 import { useTablePreferences } from "../components/table/table-preferences";
+import { useColumnWidthPreview } from "../components/table/useColumnWidthPreview";
 import { useColumnOrderDrag } from "../components/table/useColumnOrderDrag";
+import { useStickyFooterHeight } from "../components/table/useStickyFooterHeight";
 import { copyText } from "../shared/clipboard";
 import { readStoredFindBatchId } from "../shared/findScan";
 import { readStoredListRemovalId } from "../shared/listRemoval";
 import { readStoredMovedRemovalId } from "../shared/movedRemoval";
 import { zoneListStatusLabel } from "../shared/zoneStatus";
+import {
+  EMPTY_ZONE_CONDITION_STATE,
+  type ZoneConditionState,
+  buildZoneConditionSpec,
+  matchesZoneConditions,
+} from "../shared/zoneFilterSpec";
 import {
   readStoredZoneExportId,
   storeStoredZoneExportId,
@@ -91,7 +115,6 @@ const ACTION_W = 248;
 const FILLER_MIN = 40;
 const ZONES_COLS_STORAGE_KEY = "cf-zones-cols";
 const ZONES_DIRECTORY_COLS_STORAGE_KEY = "cf-zones-directory-cols";
-const PAGE_SIZES = [50, 100, 200] as const;
 const ACTIVATION_CONCURRENCY = 4;
 const MAX_ONLINE_EXPORT_SELECTED = 1000;
 
@@ -344,9 +367,16 @@ export default function ZonesPage({
   const [scope, setScope] = useState(() => account || ALL_ACCOUNTS);
   const [filter, setFilter] = useState("");
   const [status, setStatus] = useState("all");
+  const [conditions, setConditions] = useState<ZoneConditionState>(
+    EMPTY_ZONE_CONDITION_STATE,
+  );
   const [sort, setSort] = useState("");
   const [page, setPage] = useState(1);
   const [perPage, setPerPage] = useState<number>(50);
+  const [setFooterRef, stickyFooterHeight] = useStickyFooterHeight();
+  const pageStyle = {
+    "--sticky-footer-height": `${stickyFooterHeight}px`,
+  } as CSSProperties;
   const [activating, setActivating] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() =>
     isAllAccounts(account || ALL_ACCOUNTS)
@@ -421,11 +451,44 @@ export default function ZonesPage({
     onMove: (key, targetKey, edge) =>
       prefs.moveColumnTo(key, targetKey, edge),
   });
-  const tableWidth = tableMinWidth(
+  const fixedWidth = CHECK_W + FILLER_MIN + ACTION_W;
+  const { tableRef, preview: previewWidth } = useColumnWidthPreview({
     columns,
-    prefs.prefs.widths,
-    CHECK_W + FILLER_MIN + ACTION_W,
+    widths: prefs.prefs.widths,
+    fixedWidth,
+  });
+  const tableWidth = tableMinWidth(columns, prefs.prefs.widths, fixedWidth);
+  const conditionSpec = useMemo(
+    () =>
+      buildZoneConditionSpec([
+        ...accounts.map((item) => item.name),
+        ...(directory?.accounts ?? []).map((item) => item.account),
+        ...(directory?.items ?? []).map((item) => item.account),
+        ...(account ? [account] : []),
+        ...(scope && !allScope ? [scope] : []),
+      ]),
+    [accounts, directory, account, scope, allScope],
   );
+  const normalizedConditions = useMemo(
+    () => normalizeFilterConditionState(conditions, conditionSpec),
+    [conditions, conditionSpec],
+  );
+  const conditionCount = normalizedConditions.conditions.length;
+  const conditionFilter = useFilterConditions({
+    spec: conditionSpec,
+    applied: conditions,
+    onChange: (next) => {
+      setConditions(next);
+      resetSelectionForFilterChange();
+    },
+  });
+  const conditionOverlapNotice =
+    status !== "all" &&
+    normalizedConditions.conditions.some(
+      (condition) => condition.field === "status",
+    )
+      ? "快捷筛选中已有状态条件，结果需同时满足快捷筛选与条件筛选。"
+      : undefined;
 
   function commitSelection(updater: (current: Set<string>) => Set<string>) {
     const next = updater(selectedRef.current);
@@ -586,15 +649,6 @@ export default function ZonesPage({
   }, [selectedOnly, selected]);
 
   useEffect(() => {
-    if (!allScope) {
-      if (page !== 1) setPage(1);
-      return;
-    }
-    const totalPages = Math.max(1, Math.ceil(zoneItems.length / perPage));
-    if (page > totalPages) setPage(totalPages);
-  }, [allScope, zoneItems.length, perPage, page]);
-
-  useEffect(() => {
     setPage(1);
     setBatchFailed([]);
   }, [sort, perPage]);
@@ -638,6 +692,7 @@ export default function ZonesPage({
         return false;
       }
       if (status !== "all" && zone.status !== status) return false;
+      if (!matchesZoneConditions(zone, conditions, conditionSpec)) return false;
       return !keyword || zone.name.toLowerCase().includes(keyword);
     });
     if (!sortKey) return rows;
@@ -649,6 +704,8 @@ export default function ZonesPage({
     zoneItems,
     filter,
     status,
+    conditions,
+    conditionSpec,
     sortKey,
     sortDesc,
     effectiveSelectedOnly,
@@ -656,14 +713,19 @@ export default function ZonesPage({
     allScope,
   ]);
 
-  const pageCount = allScope
-    ? Math.max(1, Math.ceil(filtered.length / perPage))
-    : 1;
-  const pagedZones = allScope
-    ? filtered.slice((page - 1) * perPage, page * perPage)
-    : filtered;
-  const pageStart = filtered.length === 0 ? 0 : (page - 1) * perPage + 1;
-  const pageEnd = Math.min(filtered.length, page * perPage);
+  const pageCount = Math.max(1, Math.ceil(filtered.length / perPage));
+  const currentPage = Math.min(Math.max(1, page), pageCount);
+  const pagedZones = filtered.slice(
+    (currentPage - 1) * perPage,
+    currentPage * perPage,
+  );
+  const pageStart =
+    filtered.length === 0 ? 0 : (currentPage - 1) * perPage + 1;
+  const pageEnd = Math.min(filtered.length, currentPage * perPage);
+
+  useEffect(() => {
+    if (page > pageCount) setPage(pageCount);
+  }, [page, pageCount]);
 
   const selectedZones = useMemo(
     () =>
@@ -788,6 +850,7 @@ export default function ZonesPage({
     });
     setFilter("");
     setStatus("all");
+    setConditions(EMPTY_ZONE_CONDITION_STATE);
     setPage(1);
     setBatchFailed([]);
     setSelectedOnly(true);
@@ -1036,6 +1099,10 @@ export default function ZonesPage({
         account: allScope ? undefined : scope,
         filter,
         status,
+        conditions: normalizedConditions.conditions.map(
+          serializeFilterCondition,
+        ),
+        match: normalizedConditions.match,
       });
       const scopeText = allScope ? "当前筛选" : `账号 ${scope} 的当前筛选`;
       onNotify(
@@ -1269,7 +1336,7 @@ export default function ZonesPage({
       : "";
 
   return (
-    <div className="zones-page" data-zones-page>
+    <div className="zones-page" data-zones-page style={pageStyle}>
       <header className="page-head zones-head">
         <div className="page-head-copy">
           <div className="eyebrow">DOMAINS</div>
@@ -1536,6 +1603,13 @@ export default function ZonesPage({
             </button>
           )}
           <div className="zones-toolbar-actions">
+            <FilterConditionsTrigger
+              buttonRef={conditionFilter.triggerRef}
+              open={conditionFilter.open}
+              count={conditionCount}
+              onClick={conditionFilter.toggle}
+              className="button ghost zones-toolbar-action"
+            />
             <button
               type="button"
               className="button ghost zones-toolbar-action"
@@ -1586,6 +1660,33 @@ export default function ZonesPage({
         <span className="sr-only" role="status" aria-live="polite">
           {drag.liveMessage}
         </span>
+
+        {conditionCount > 0 && (
+          <div className="table-chips-row" aria-label="生效筛选">
+            <FilterConditionChips
+              state={conditions}
+              spec={conditionSpec}
+              onEdit={(index) => conditionFilter.openPanel(index)}
+              onRemove={conditionFilter.removeAt}
+              onClearAll={conditionFilter.clearAll}
+            />
+          </div>
+        )}
+
+        {conditionFilter.open && (
+          <FilterConditionsPanel
+            anchorRef={conditionFilter.triggerRef}
+            spec={conditionSpec}
+            draft={conditionFilter.draft}
+            appliedCount={conditionCount}
+            focusConditionId={conditionFilter.focusConditionId}
+            notice={conditionOverlapNotice}
+            onChange={conditionFilter.setDraft}
+            onApply={conditionFilter.apply}
+            onClearAll={conditionFilter.clearAll}
+            onClose={conditionFilter.closePanel}
+          />
+        )}
 
         {!hasScopeReady && !directoryInitialLoading ? (
           <div className="empty-state">
@@ -1681,8 +1782,8 @@ export default function ZonesPage({
             </p>
             <p className="empty-copy">
               {effectiveSelectedOnly
-                ? "清除搜索或状态筛选，或退出仅看已选查看全部域名。"
-                : "调整搜索关键字或状态筛选。"}
+                ? "清除搜索、快捷筛选或条件筛选，或退出仅看已选查看全部域名。"
+                : "调整搜索关键字、快捷筛选或条件筛选。"}
             </p>
             {directoryQuery.isError && (
               <button
@@ -1717,6 +1818,7 @@ export default function ZonesPage({
               tabIndex={0}
             >
               <table
+                ref={tableRef}
                 className="records-table zones-table"
                 style={{ minWidth: tableWidth }}
               >
@@ -1735,13 +1837,14 @@ export default function ZonesPage({
                   sortDesc={sortDesc}
                   onSort={changeSort}
                   prefs={prefs}
+                  onPreviewWidth={previewWidth}
                   drag={drag}
                   selection={{
                     allSelected,
                     partiallySelected,
                     disabled: batchBusy,
                     onToggleAll: () => toggleAll(pagedZones),
-                    label: "全选当前筛选结果",
+                    label: "全选当前页域名",
                   }}
                 />
                 <tbody>
@@ -1906,59 +2009,31 @@ export default function ZonesPage({
               })}
             </div>
 
-            {allScope && (
-              <footer className="records-footer zones-pagination">
-                <span>
+            <TableFooter
+              className="records-footer zones-pagination"
+              footerRef={setFooterRef}
+              summary={
+                <>
                   {filtered.length === 0
                     ? "共 0 条"
-                    : `第 ${pageStart}–${pageEnd} 条，共 ${filtered.length} 条`}{" "}
-                  · 全部账号
-                </span>
-                <span className="zones-pagination-controls">
-                  <label className="zones-page-size">
-                    每页
-                    <select
-                      value={perPage}
-                      onChange={(event) =>
-                        setPerPage(Number(event.target.value))
-                      }
-                      aria-label="每页条数"
-                    >
-                      {PAGE_SIZES.map((size) => (
-                        <option key={size} value={size}>
-                          {size}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <span className="pager" aria-label="分页">
-                    <button
-                      type="button"
-                      className="button ghost"
-                      onClick={() => setPage((current) => Math.max(1, current - 1))}
-                      disabled={page <= 1}
-                    >
-                      <ChevronLeft size={14} aria-hidden="true" />
-                      上一页
-                    </button>
-                    <span className="page-indicator">
-                      {page} / {pageCount}
-                    </span>
-                    <button
-                      type="button"
-                      className="button ghost"
-                      onClick={() =>
-                        setPage((current) => Math.min(pageCount, current + 1))
-                      }
-                      disabled={page >= pageCount}
-                    >
-                      下一页
-                      <ChevronRight size={14} aria-hidden="true" />
-                    </button>
-                  </span>
-                </span>
-              </footer>
-            )}
+                    : `第 ${pageStart}–${pageEnd} 条，共 ${filtered.length} 条`}
+                  {allScope ? " · 全部账号" : ""}
+                </>
+              }
+              pageSize={{
+                value: perPage,
+                options: TABLE_PAGE_SIZES,
+                onChange: setPerPage,
+              }}
+              pagination={
+                <TablePagination
+                  page={currentPage}
+                  totalPages={pageCount}
+                  onPageChange={setPage}
+                  label="域名列表分页"
+                />
+              }
+            />
           </>
         )}
       </section>

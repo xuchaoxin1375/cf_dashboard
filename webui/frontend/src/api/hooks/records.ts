@@ -29,6 +29,7 @@ const PROBE_FILTERS: RecordFilters = {
   search: "",
   type: "ALL",
   proxied: "all",
+  conditions: { match: "all", conditions: [] },
   sort: "",
   page: 1,
   perPage: 50,

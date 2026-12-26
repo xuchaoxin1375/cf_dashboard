@@ -19,6 +19,7 @@
 .zones-panel {
   padding: 0;
   overflow: hidden;
+  overflow: clip;
 }
 
 .zones-toolbar {
@@ -1832,38 +1833,6 @@
   font-size: 12px;
 }
 
-.zones-pagination {
-  flex-wrap: wrap;
-  padding: 8px 10px;
-}
-
-.zones-pagination-controls {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.zones-page-size {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--muted);
-  font-size: 10px;
-  white-space: nowrap;
-}
-
-.zones-page-size select {
-  min-height: 30px;
-  padding: 0 6px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  font-size: 11px;
-}
-
 .remove-account-pick,
 .remove-zones-account-tag {
   display: inline-flex;
@@ -1909,10 +1878,6 @@
 
   .zone-directory-sync-toggle {
     margin-left: 0;
-  }
-
-  .zones-pagination {
-    align-items: flex-start;
   }
 
   .zones-toolbar-actions {

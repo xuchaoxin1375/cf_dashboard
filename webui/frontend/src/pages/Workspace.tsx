@@ -1,5 +1,5 @@
 import { Layers, ListChecks, Loader2, Trash2, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
 import type {
   ActionDraft,
   ActionMode,
@@ -290,10 +290,14 @@ export default function Workspace(props: Props) {
     (job) => job.status === "running" || job.status === "pending",
   ).length;
   const deleting = deletingRecords;
+  const [stickyFooterHeight, setStickyFooterHeight] = useState(0);
+  const workspaceStyle = {
+    "--sticky-footer-height": `${stickyFooterHeight}px`,
+  } as CSSProperties;
 
   return (
     <>
-      <div className="workspace">
+      <div className="workspace" style={workspaceStyle}>
         <div className="workspace-main">
           <ScopeBar
             account={account}
@@ -332,6 +336,7 @@ export default function Workspace(props: Props) {
             onDelete={(record) => setDeletingRecords([record])}
             onExport={onExportRecords}
             onRetry={onRetryRecords}
+            onStickyFooterHeight={setStickyFooterHeight}
           />
           {selectedIds.size > 0 && (
             <div

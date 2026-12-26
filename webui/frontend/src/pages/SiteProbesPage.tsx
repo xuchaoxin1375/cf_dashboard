@@ -1,8 +1,6 @@
 import {
   AlertTriangle,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   Clock,
   Download,
   History,
@@ -17,7 +15,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type {
   ApiSiteProbeRun,
@@ -51,12 +55,22 @@ import {
 import { DataTableHead, type DataTableColumn } from "../components/table/DataTableHead";
 import { ResizableColgroup } from "../components/table/TableParts";
 import { TableDisplayControl } from "../components/table/TableDisplayControl";
+import { TableFooter } from "../components/table/TableFooter";
+import { TablePagination } from "../components/table/TablePagination";
+import { TABLE_PAGE_SIZES } from "../components/table/pagination";
+import { FilterConditionChips } from "../components/table/FilterConditionChips";
+import { FilterConditionsPanel } from "../components/table/FilterConditionsPanel";
+import { FilterConditionsTrigger } from "../components/table/FilterConditionsTrigger";
+import { normalizeFilterConditionState } from "../components/table/filter-condition-model";
+import { useFilterConditions } from "../components/table/useFilterConditions";
 import {
   headerSafeMinWidth,
   tableMinWidth,
 } from "../components/table/table-geometry";
 import { useTablePreferences } from "../components/table/table-preferences";
+import { useColumnWidthPreview } from "../components/table/useColumnWidthPreview";
 import { useColumnOrderDrag } from "../components/table/useColumnOrderDrag";
+import { useStickyFooterHeight } from "../components/table/useStickyFooterHeight";
 import { downloadCsv } from "../shared/csv";
 import { apiErrorText } from "../shared/errors";
 import { formatElapsed, timestamp } from "../shared/format";
@@ -78,12 +92,17 @@ import {
   siteProbeVerdictLabel,
   siteProbeVerdictTone,
 } from "../shared/siteProbes";
+import {
+  EMPTY_SITE_PROBE_CONDITION_STATE,
+  SITE_PROBE_CONDITION_SPEC,
+  matchesSiteProbeConditions,
+  type SiteProbeConditionState,
+} from "../shared/siteProbeFilterSpec";
 
 const CHECK_W = 44;
 const ACTION_W = 176;
 const FILLER_MIN = 30;
 const PROBE_COLS_STORAGE_KEY = "cf-site-probes-cols";
-const PAGE_SIZES = [50, 100, 200] as const;
 
 type SortKey = "host" | "verdict" | "last_checked" | "failures";
 type ProbeColumnId = "host" | "verdict" | "dns" | "robots" | "home" | "failures";
@@ -428,10 +447,17 @@ export default function SiteProbesPage({
   const [search, setSearch] = useState("");
   const [verdictFilter, setVerdictFilter] = useState<string>("all");
   const [onlyIssues, setOnlyIssues] = useState(false);
+  const [conditions, setConditions] = useState<SiteProbeConditionState>(
+    EMPTY_SITE_PROBE_CONDITION_STATE,
+  );
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDesc, setSortDesc] = useState(false);
   const [page, setPage] = useState(1);
   const [perPage, setPerPage] = useState<number>(50);
+  const [setFooterRef, stickyFooterHeight] = useStickyFooterHeight();
+  const pageStyle = {
+    "--sticky-footer-height": `${stickyFooterHeight}px`,
+  } as CSSProperties;
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [addOpen, setAddOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -463,11 +489,33 @@ export default function SiteProbesPage({
     onMove: (key, targetKey, edge) =>
       prefs.moveColumnTo(key, targetKey, edge),
   });
-  const tableWidth = tableMinWidth(
+  const fixedWidth = CHECK_W + FILLER_MIN + ACTION_W;
+  const { tableRef, preview: previewWidth } = useColumnWidthPreview({
     columns,
-    prefs.prefs.widths,
-    CHECK_W + FILLER_MIN + ACTION_W,
+    widths: prefs.prefs.widths,
+    fixedWidth,
+  });
+  const tableWidth = tableMinWidth(columns, prefs.prefs.widths, fixedWidth);
+  const normalizedConditions = useMemo(
+    () => normalizeFilterConditionState(conditions, SITE_PROBE_CONDITION_SPEC),
+    [conditions],
   );
+  const conditionCount = normalizedConditions.conditions.length;
+  const conditionFilter = useFilterConditions({
+    spec: SITE_PROBE_CONDITION_SPEC,
+    applied: conditions,
+    onChange: (next) => {
+      setConditions(next);
+      setPage(1);
+    },
+  });
+  const conditionOverlapNotice =
+    verdictFilter !== "all" &&
+    normalizedConditions.conditions.some(
+      (condition) => condition.field === "verdict",
+    )
+      ? "快捷筛选中已有结论条件，结果需同时满足快捷筛选与条件筛选。"
+      : undefined;
 
   // 运行中的轮次跟随轮次快照；终态落库后刷新总览，页面刷新后从 overview 恢复。
   useEffect(() => {
@@ -518,7 +566,7 @@ export default function SiteProbesPage({
 
   useEffect(() => {
     setPage(1);
-  }, [search, verdictFilter, onlyIssues, sortKey, sortDesc, perPage]);
+  }, [search, verdictFilter, onlyIssues, conditions, sortKey, sortDesc, perPage]);
 
   const filtered = useMemo(() => {
     const keyword = search.trim().toLowerCase();
@@ -535,12 +583,13 @@ export default function SiteProbesPage({
       if (onlyIssues && (!site.latest_result || site.latest_result.verdict === "ok")) {
         return false;
       }
+      if (!matchesSiteProbeConditions(site, conditions)) return false;
       return true;
     });
     if (!sortKey) return rows;
     const sorted = [...rows].sort((a, b) => compareProbeSites(a, b, sortKey));
     return sortDesc ? sorted.reverse() : sorted;
-  }, [sites, search, verdictFilter, onlyIssues, sortKey, sortDesc]);
+  }, [sites, search, verdictFilter, onlyIssues, conditions, sortKey, sortDesc]);
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / perPage));
   const currentPage = Math.min(page, pageCount);
@@ -735,6 +784,7 @@ export default function SiteProbesPage({
     setSearch("");
     setVerdictFilter("all");
     setOnlyIssues(false);
+    setConditions(EMPTY_SITE_PROBE_CONDITION_STATE);
     setSortKey(null);
     setSortDesc(false);
   }
@@ -835,7 +885,7 @@ export default function SiteProbesPage({
   const sortValue = sortKey ? `${sortDesc ? "-" : ""}${sortKey}` : "";
 
   return (
-    <div className="site-probes-page" data-site-probes-page>
+    <div className="site-probes-page" data-site-probes-page style={pageStyle}>
       <header className="page-head site-probes-head">
         <div className="page-head-copy">
           <div className="eyebrow">UPTIME & DNS</div>
@@ -1120,6 +1170,12 @@ export default function SiteProbesPage({
             {drag.liveMessage}
           </span>
           <div className="site-probe-toolbar-actions">
+            <FilterConditionsTrigger
+              buttonRef={conditionFilter.triggerRef}
+              open={conditionFilter.open}
+              count={conditionCount}
+              onClick={conditionFilter.toggle}
+            />
             <TableDisplayControl
               prefs={prefs}
               columns={PROBE_COLUMNS}
@@ -1151,6 +1207,33 @@ export default function SiteProbesPage({
             </button>
           </div>
         </div>
+
+        {conditionCount > 0 && (
+          <div className="table-chips-row" aria-label="生效筛选">
+            <FilterConditionChips
+              state={conditions}
+              spec={SITE_PROBE_CONDITION_SPEC}
+              onEdit={(index) => conditionFilter.openPanel(index)}
+              onRemove={conditionFilter.removeAt}
+              onClearAll={conditionFilter.clearAll}
+            />
+          </div>
+        )}
+
+        {conditionFilter.open && (
+          <FilterConditionsPanel
+            anchorRef={conditionFilter.triggerRef}
+            spec={SITE_PROBE_CONDITION_SPEC}
+            draft={conditionFilter.draft}
+            appliedCount={conditionCount}
+            focusConditionId={conditionFilter.focusConditionId}
+            notice={conditionOverlapNotice}
+            onChange={conditionFilter.setDraft}
+            onApply={conditionFilter.apply}
+            onClearAll={conditionFilter.clearAll}
+            onClose={conditionFilter.closePanel}
+          />
+        )}
 
         {overviewQuery.isPending && !overview ? (
           <ProbeLoadingSkeleton />
@@ -1186,7 +1269,7 @@ export default function SiteProbesPage({
         ) : filtered.length === 0 ? (
           <div className="empty-state">
             <p className="empty-title">没有匹配站点</p>
-            <p className="empty-copy">调整搜索关键字、结论筛选或仅看异常条件。</p>
+            <p className="empty-copy">调整搜索关键字、快捷筛选、条件筛选或仅看异常条件。</p>
             <button
               type="button"
               className="button ghost"
@@ -1205,6 +1288,7 @@ export default function SiteProbesPage({
               tabIndex={0}
             >
               <table
+                ref={tableRef}
                 className="records-table zones-table site-probe-table"
                 style={{ minWidth: tableWidth }}
               >
@@ -1229,6 +1313,7 @@ export default function SiteProbesPage({
                     }
                   }}
                   prefs={prefs}
+                  onPreviewWidth={previewWidth}
                   drag={drag}
                   selection={{
                     allSelected: allPagedSelected,
@@ -1494,59 +1579,31 @@ export default function SiteProbesPage({
               })}
             </div>
 
-            <footer className="records-footer zones-pagination">
-              <span>
-                第 {pageStart}–{pageEnd} 条，共 {filtered.length} 条
-                {filtered.length !== sites.length
-                  ? `（全部 ${sites.length} 个站点）`
-                  : ""}
-              </span>
-              <span className="zones-pagination-controls">
-                <label className="zones-page-size">
-                  每页
-                  <select
-                    value={perPage}
-                    onChange={(event) =>
-                      setPerPage(Number(event.target.value))
-                    }
-                    aria-label="每页条数"
-                  >
-                    {PAGE_SIZES.map((size) => (
-                      <option key={size} value={size}>
-                        {size}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <span className="pager" aria-label="分页">
-                  <button
-                    type="button"
-                    className="button ghost"
-                    onClick={() =>
-                      setPage((current) => Math.max(1, current - 1))
-                    }
-                    disabled={currentPage <= 1}
-                  >
-                    <ChevronLeft size={14} aria-hidden="true" />
-                    上一页
-                  </button>
-                  <span className="page-indicator">
-                    {currentPage} / {pageCount}
-                  </span>
-                  <button
-                    type="button"
-                    className="button ghost"
-                    onClick={() =>
-                      setPage((current) => Math.min(pageCount, current + 1))
-                    }
-                    disabled={currentPage >= pageCount}
-                  >
-                    下一页
-                    <ChevronRight size={14} aria-hidden="true" />
-                  </button>
-                </span>
-              </span>
-            </footer>
+            <TableFooter
+              className="records-footer zones-pagination"
+              footerRef={setFooterRef}
+              summary={
+                <>
+                  第 {pageStart}–{pageEnd} 条，共 {filtered.length} 条
+                  {filtered.length !== sites.length
+                    ? `（全部 ${sites.length} 个站点）`
+                    : ""}
+                </>
+              }
+              pageSize={{
+                value: perPage,
+                options: TABLE_PAGE_SIZES,
+                onChange: setPerPage,
+              }}
+              pagination={
+                <TablePagination
+                  page={currentPage}
+                  totalPages={pageCount}
+                  onPageChange={setPage}
+                  label="拨测站点分页"
+                />
+              }
+            />
           </>
         )}
       </section>

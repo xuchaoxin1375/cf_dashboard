@@ -19,11 +19,13 @@
 | 能力 | 交互与边界 | 持久化与无障碍 |
 | --- | --- | --- |
 | 排序 | 可排序列的表头提供 `.th-sort` 按钮，两态切换（新列升序，同列升序/降序切换），回到默认顺序用工具栏“重置排序”；窄屏卡片视图使用工具栏排序下拉 | `aria-sort` 标在 `th`；按钮可访问名称为列名；排序状态不写入偏好存储 |
-| 列宽调整 | 拖动仅修改目标列；每个可调列右缘为 `10px` 热区与常驻 `2×20px` 短分隔线，最后数据列常驻时隐藏短分隔线；键盘 `←/→` 每次 `8px`、`Shift` 每次 `32px`、`Home/End` 到最小/最大、`Enter` 或双击恢复默认、`Esc` 取消拖动；指针取消、丢失捕获、窗口失焦或页面隐藏恢复起始宽度 | 按列 `key` 保存到 localStorage；最小值由 `headerSafeMinWidth` 保证表头文案、排序图标与把手安全区；把手 `role="separator"` 并提供 `aria-valuemin/max/now` |
+| 列宽调整 | 拖动通过 `onPreview` 直接改写 `<col>` 宽度与表格 `min-width` 即时预览，不触发整表重渲染或逐帧写入存储；松手才提交到偏好状态与存储；只修改目标列；每个可调列右缘为 `10px` 热区与常驻 `2×20px` 短分隔线，最后数据列常驻时隐藏短分隔线；触屏粗指针下热区扩到 `16px`；键盘 `←/→` 每次 `8px`、`Shift` 每次 `32px`、`Home/End` 到最小/最大、`Enter` 或双击恢复默认、`Esc` 取消拖动；指针取消、丢失捕获、窗口失焦或页面隐藏恢复起始宽度 | 按列 `key` 保存到 localStorage；最小值由 `headerSafeMinWidth` 保证表头文案、排序图标与把手安全区；把手 `role="separator"` 并提供 `aria-valuemin/max/now` |
 | 列顺序拖动 | 在数据列表头空白区域按下并横向移动 `≥5px` 进入拖动；排序按钮、列宽把手、表单控件与链接不参与拖动；拖动结束抑制一次误触 click；`Esc`、失焦或指针取消不提交；靠近滚动容器边缘自动横滚；触屏不启用表头拖动 | 更新 `columnOrder` 且不改变列宽；调整完成后 `aria-live` 播报移动结果；显示选项的列顺序页签提供上移/下移等价入口 |
-| 显示选项 | 工具栏“显示选项”按钮打开锚定气泡 `DisplayPanel`，按“显示列 / 列顺序 / 列宽”三页签组织；默认“显示列”；固定列只读，可选列复选框即时生效；隐藏列保留在顺序列表并标注“（隐藏）”；底栏左侧恢复当前页签默认，右侧“恢复全部默认”和“完成” | 锚定触发按钮 `aria-haspopup="dialog"` 与 `aria-expanded`；面板 `role="dialog"`，渲染到 `body` 以避免表卡裁切；点外/Esc/完成/再次点击触发按钮关闭；Esc 与完成回焦触发按钮，点外关闭不抢焦点；页签支持方向键、`Home/End` 与 roving tabindex |
+| 显示选项 | 工具栏“显示选项”按钮打开锚定气泡 `DisplayPanel`，按“显示列 / 列顺序 / 列宽”三页签组织；默认“显示列”；固定列只读，可选列复选框即时生效；隐藏列保留在顺序列表并标注“（隐藏）”；操作说明默认收起，点击标题右侧信息图标展开/收起，随当前页签显示对应说明；列宽页签列出各列当前宽度与允许范围；底栏左侧为当前页签恢复按钮（显示列页签为“恢复默认显示列”），右侧“恢复全部默认”（全默认时禁用）与“完成”（主按钮），按钮均带图标 | 锚定触发按钮 `aria-haspopup="dialog"` 与 `aria-expanded`；操作说明按钮 `aria-expanded`/`aria-controls`；面板 `role="dialog"`，渲染到 `body` 以避免表卡裁切；点外/Esc/完成/再次点击触发按钮关闭；Esc 与完成回焦触发按钮，点外关闭不抢焦点；页签支持方向键、`Home/End` 与 roving tabindex |
 | 列显隐 | 隐藏列从桌面表头、表体与卡片视图同步移除，可随时恢复；固定列（`required`）不可隐藏；全部账号范围与当前账号范围分别保存偏好 | `columns` 记录按可选列 key 布尔值保存 |
 | 吸顶表头与粘性列 | 表头在 `.table-wrap` 内 `position: sticky; top: 0`；宽度或横向滚动变化后仍保持表头与表体列对齐 | 粘性选择列与操作列背景不透明，hover/选中/表头状态均有对应背景 |
+| 分页底栏与吸底 | 三张主表共用 `TableFooter` + `TablePagination`：范围统计、每页条数（`50/100/200`）、页码按钮（首末页常驻、中间省略号）、上一页/下一页与跳页表单同栏；表卡 `.records-panel`/`.zones-panel` 使用 `overflow: clip`，表尾在卡片进入可吸底区域后追加 `table-footer-sticky` 并 `position: sticky; bottom: 0`，卡片整块在视口下方时保持流内；`Workspace`/`ZonesPage`/`SiteProbesPage` 写入 `--sticky-footer-height` 使批量条停靠在表尾上方 | 表尾背景不透明并含底部安全区；`TablePagination` 当前页 `aria-current="page"`，上一页/下一页有可访问名称；无分页不渲染假表尾 |
+| 条件筛选 | 工具栏“条件筛选”按钮（带生效数量徽标）打开 560px 锚定三段式 `FilterConditionsPanel`；固定标题含 AND/OR 切换、唯一滚动条件区、固定底栏（添加条件/清除全部/应用筛选）；字段配置为文本/枚举，切换字段重置操作符与值、枚举显式选择、最多 5 条且至少保留 1 行、空值忽略、无有效条件禁用应用；草稿修改不改结果，点“应用筛选”或文本输入非组合 Enter 才提交；关闭/Esc/点外丢弃草稿并分别回焦触发按钮/不抢焦点；生效条件以 `FilterConditionChips` 显示，chip 文本可点击编辑并聚焦对应行、独立移除按钮即时生效、末尾“清除全部”只清条件层 | 与搜索及既有快捷筛选（类型/代理/状态/结论等）取 AND；同字段重叠时面板显示可见说明；清除条件后回第 1 页；记录条件字段 `名称/类型/内容/代理/备注`，域名条件字段 `域名/账号/状态/Zone ID/Nameservers`，拨测条件字段 `站点/备注/结论/启用状态`；记录查询/导出与域名目录导出支持 `condition=field:operator:value` 与 `match=all|any`（见 [API_CONTRACT.md](API_CONTRACT.md)），页面筛选状态不写 URL |
 
 ### 三张主表的列定义
 
@@ -53,13 +55,17 @@
 | --- | --- |
 | [table-geometry.ts](frontend/src/components/table/table-geometry.ts) | `TableColumnSpec`、`clampColumnWidth`、`defaultColumnWidths`、`tableMinWidth`、`headerFitWidth` 与 `headerSafeMinWidth` |
 | [table-preferences.ts](frontend/src/components/table/table-preferences.ts) | `useTablePreferences` 控制器：显隐、列顺序、列宽、重置、存储键切换与旧结构迁移 |
-| [ColumnResizer.tsx](frontend/src/components/table/ColumnResizer.tsx) | 列宽把手拖动、键盘、双击恢复、Esc/失焦/取消恢复与可访问属性 |
+| [ColumnResizer.tsx](frontend/src/components/table/ColumnResizer.tsx) | 列宽把手拖动、键盘、双击恢复、Esc/失焦/取消恢复与可访问属性；可选 `onPreview` 做 DOM 即时预览 |
+| [useColumnWidthPreview.ts](frontend/src/components/table/useColumnWidthPreview.ts) | 拖动期间直接改写 `<col>` 与表格 `min-width` 的 DOM 预览，松手由偏好控制器提交 |
 | [useColumnOrderDrag.ts](frontend/src/components/table/useColumnOrderDrag.ts) | 表头整格拖动列顺序、阈值、排除控件、边缘滚动、取消与播报 |
 | [TableParts.tsx](frontend/src/components/table/TableParts.tsx) | `ResizableColgroup`、`FillerHeaderCell`、`FillerBodyCell` |
 | [DataTableHead.tsx](frontend/src/components/table/DataTableHead.tsx) | 三表共用的表头：选择列、排序、列宽把手、列序拖动与操作列 |
+| [TableFooter.tsx](frontend/src/components/table/TableFooter.tsx)、[TablePagination.tsx](frontend/src/components/table/TablePagination.tsx)、[pagination.ts](frontend/src/components/table/pagination.ts)、[useStickyFooterHeight.ts](frontend/src/components/table/useStickyFooterHeight.ts) | 共享吸底分页表尾、页码/跳页分页器、页码纯函数与表尾高度测量；表尾仅在进入可吸底区域后启用 sticky |
+| [FilterConditionsPanel.tsx](frontend/src/components/table/FilterConditionsPanel.tsx)、[FilterConditionChips.tsx](frontend/src/components/table/FilterConditionChips.tsx)、[FilterConditionsTrigger.tsx](frontend/src/components/table/FilterConditionsTrigger.tsx)、[useFilterConditions.ts](frontend/src/components/table/useFilterConditions.ts)、[filter-condition-model.ts](frontend/src/components/table/filter-condition-model.ts)、[filter-conditions.ts](frontend/src/components/table/filter-conditions.ts) | 条件筛选触发按钮、三段式条件面板、生效 chips、宿主草稿/应用 Hook 与通用条件模型 |
 | [AnchoredPopover.tsx](frontend/src/components/table/AnchoredPopover.tsx)、[useAnchoredPopover.ts](frontend/src/components/table/useAnchoredPopover.ts)、[popover-position.ts](frontend/src/components/table/popover-position.ts) | 非模态锚定气泡外壳、定位、翻转、避免抽屉遮挡与关闭/回焦 |
-| [DisplayPanel.tsx](frontend/src/components/table/DisplayPanel.tsx)、[TableDisplayControl.tsx](frontend/src/components/table/TableDisplayControl.tsx) | 三页签显示选项面板与工具栏触发按钮 |
-| [records.css](frontend/src/styles/records.css)、[table-tools.css](frontend/src/styles/table-tools.css) | 主数据表视觉基线、把手/列序拖动状态与显示选项气泡样式 |
+| [DisplayPanel.tsx](frontend/src/components/table/DisplayPanel.tsx)、[TableDisplayControl.tsx](frontend/src/components/table/TableDisplayControl.tsx) | 三页签显示选项面板（含可收起操作说明与带图标底栏）与工具栏触发按钮 |
+| [records.css](frontend/src/styles/records.css)、[table-tools.css](frontend/src/styles/table-tools.css)、[table-footer.css](frontend/src/styles/table-footer.css)、[table-filters.css](frontend/src/styles/table-filters.css) | 主数据表视觉基线、把手/列序拖动状态、显示选项气泡、吸底分页表尾与条件筛选面板/ chips 样式 |
+| [recordFilterSpec.ts](frontend/src/shared/recordFilterSpec.ts)、[zoneFilterSpec.ts](frontend/src/shared/zoneFilterSpec.ts)、[siteProbeFilterSpec.ts](frontend/src/shared/siteProbeFilterSpec.ts) | 三张主表的条件字段配置、取值映射与本地匹配辅助；字段新增时同步更新后端条件校验与验收 |
 
 - 新增或修改主数据表时必须复用 `DataTableHead`、`ResizableColgroup`、`TableDisplayControl` 与 `useTablePreferences`，不手写近似表头、列宽把手或显示选项面板。
 - 需要扩展共享能力时先修改 `components/table/` 原语并同步更新本文与浏览器验收，不在单页复制私有实现。
@@ -70,7 +76,10 @@
 - 表头高度 `40px`、字号 `14px`、字重 `500`；表体行高 `44px`、表格字号 `14px`；把手热区 `10px`、短分隔线 `2×20px`。
 - 默认与最小列宽下表头文案、排序图标、列宽把手矩形互不重叠；表体所有子元素不越过单元格边界，长值可通过 `title` 取得。
 - 排序两态切换与 `aria-sort` 正确，排序状态不触发数据请求（本地表）；表头列序拖动不误触排序。
-- 列宽拖动只改目标列，其他数据列宽度不变；键盘步进、边界、恢复、Esc 取消、刷新持久化与旧平铺列宽迁移通过。
+- 列宽拖动只改目标列，其他数据列宽度不变；拖动预览阶段不写入存储，松手提交后界面宽度与存储一致；键盘步进、边界、恢复、Esc 取消、刷新持久化与旧平铺列宽迁移通过。
 - 表头整格拖动只改变 `columnOrder` 且刷新后保持；显示选项三页签默认值、隐藏/恢复列、隐藏列保留顺序、恢复范围、关闭与回焦矩阵、点外不抢焦点全部通过。
+- 显示选项操作说明默认收起，标题右侧信息按钮可展开/收起且 `aria-expanded` 同步；底栏按钮均有图标并保持当前页签恢复、恢复全部默认与完成三类动作；全默认时恢复按钮禁用。
+- 分页底栏在三张主表与单账号/全部账号范围复用同一吸底结构；卡片进入可吸底区域后计算样式为 `sticky` 且 `bottom: 0`，显示范围统计、每页条数、页码与跳页；批量条停靠表尾上方且不遮挡最后一行；390 窄屏表尾可换行且页面无横向溢出。
+- 条件筛选草稿与应用隔离：修改字段/操作符/值/行/Match 不改变结果与 chips；应用后徽标、chips 与结果一致并回第 1 页；关闭/Esc/点外丢弃草稿；chip 编辑聚焦对应行、移除与清除全部只清条件层；条件面板 560px 锚定、窄屏条件行两行布局、390 不越出视口；快捷筛选与条件层同字段重叠显示说明；记录/域名导出条件参数与后端过滤语义一致。
 - 卡片视图与隐藏列偏好一致；`1023px` 切卡片；`1280/1024/768/390` 无页面横向溢出；显示选项气泡不越出视口；深色主题与 `prefers-reduced-motion` 下可用。
 - 使用真实入口验证最新构建加载，区分隔离 Playwright 拦截验收与真实实例只读走查；触屏硬件、读屏软件与 Firefox/Safari 未实测时在交付中注明。

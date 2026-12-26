@@ -19,4 +19,6 @@
 @import "./zones.css";
 @import "./settings.css";
 @import "./site-probes.css";
+@import "./table-filters.css";
+@import "./table-footer.css";
 @import "./loading.css";

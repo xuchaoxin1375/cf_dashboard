@@ -7,13 +7,21 @@ import csv
 import io
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 
 from .. import engine_adapter
 from ..auth import require_auth
+from ..errors import InvalidInputError
 from ..pagination import paginate
 from ..services.accounts import lookup_accounts
+from ..services.condition_filters import (
+    ZONE_FILTER_SPEC,
+    ConditionQuery,
+    matches_condition_query,
+    parse_condition_query,
+    zone_condition_values,
+)
 from ..services.zones import (
     ZoneActivationCheckRequest,
     ZoneActivationCheckResponse,
@@ -28,14 +36,26 @@ from ..services.zones import (
 router = APIRouter(dependencies=[Depends(require_auth)])
 
 
+def _parse_zone_conditions(
+    conditions: list[str] | None, match: str
+) -> ConditionQuery:
+    try:
+        return parse_condition_query(conditions, match, ZONE_FILTER_SPEC)
+    except ValueError as exc:
+        raise InvalidInputError(str(exc)) from exc
+
+
 @router.get("/api/v1/zones", response_model=ZoneListResponse)
 def zones(
     account: str,
     filter: str = "",  # noqa: A002 - 查询参数名与接口契约一致
     status: str = "all",
+    condition: list[str] | None = Query(default=None),
+    match: str = "all",
     page: int = 1,
     per_page: int = 50,
 ) -> dict[str, Any]:
+    condition_query = _parse_zone_conditions(condition, match)
     matched = lookup_accounts([account])
     try:
         all_zones = get_zones(matched[0])
@@ -43,19 +63,28 @@ def zones(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     keyword = (filter or "").strip().lower()
     want_status = (status or "all").strip().lower()
-    rows = [
-        {
-            "name": z.get("name", ""),
-            "status": z.get("status", ""),
-            "id": z.get("id", ""),
-            "name_servers": [
-                str(item) for item in (z.get("name_servers") or []) if str(item)
-            ],
-        }
-        for z in all_zones
-        if keyword in str(z.get("name", "")).lower()
-        and (want_status == "all" or str(z.get("status", "")) == want_status)
-    ]
+    rows = []
+    for z in all_zones:
+        if keyword and keyword not in str(z.get("name", "")).lower():
+            continue
+        if want_status != "all" and str(z.get("status", "")) != want_status:
+            continue
+        if not matches_condition_query(
+            zone_condition_values(z, account=account), condition_query
+        ):
+            continue
+        rows.append(
+            {
+                "name": z.get("name", ""),
+                "status": z.get("status", ""),
+                "id": z.get("id", ""),
+                "name_servers": [
+                    str(item)
+                    for item in (z.get("name_servers") or [])
+                    if str(item)
+                ],
+            }
+        )
     data = paginate(rows, page, per_page)
     data.update({"account": account})
     return data
@@ -66,7 +95,10 @@ def zones_csv(
     account: str,
     filter: str = "",  # noqa: A002 - 与 zones 查询同名保持一致
     status: str = "all",
+    condition: list[str] | None = Query(default=None),
+    match: str = "all",
 ) -> Response:
+    condition_query = _parse_zone_conditions(condition, match)
     matched = lookup_accounts([account])
     try:
         all_zones = get_zones(matched[0])
@@ -82,6 +114,10 @@ def zones_csv(
         if keyword and keyword not in str(z.get("name", "")).lower():
             continue
         if want_status != "all" and str(z.get("status", "")) != want_status:
+            continue
+        if not matches_condition_query(
+            zone_condition_values(z, account=account), condition_query
+        ):
             continue
         writer.writerow(
             {

@@ -1082,6 +1082,46 @@ class ZoneDirectoryApiTest(unittest.TestCase):
         self.assertEqual(filtered.headers["x-zone-directory-covered-count"], "2")
         self.assertEqual(filtered.headers["x-zone-directory-missing-count"], "0")
 
+        conditioned = self.client.get(
+            "/api/v1/zones/directory.csv",
+            params={
+                "condition": [
+                    "account:equals:t2",
+                    "nameservers:contains:ns3",
+                    "status:equals:moved",
+                ]
+            },
+        )
+        self.assertEqual(conditioned.status_code, 200, conditioned.text)
+        conditioned_rows = list(
+            csv.DictReader(io.StringIO(conditioned.content.decode("utf-8-sig")))
+        )
+        self.assertEqual(
+            [row["name"] for row in conditioned_rows], ["three.example.net"]
+        )
+        bad_condition = self.client.get(
+            "/api/v1/zones/directory.csv",
+            params={"condition": "status:contains:active"},
+        )
+        self.assertEqual(bad_condition.status_code, 400)
+        self.assertIsInstance(bad_condition.json()["detail"], str)
+        single_conditioned = self.client.get(
+            "/api/v1/zones.csv",
+            params={
+                "account": "t1",
+                "condition": "status:equals:pending",
+            },
+        )
+        self.assertEqual(single_conditioned.status_code, 200, single_conditioned.text)
+        single_conditioned_rows = list(
+            csv.DictReader(
+                io.StringIO(single_conditioned.content.decode("utf-8-sig"))
+            )
+        )
+        self.assertEqual(
+            [row["zone_id"] for row in single_conditioned_rows], ["z2"]
+        )
+
         # 单账号 CSV 的 zone_id 列值正确。
         single = self.client.get("/api/v1/zones.csv", params={"account": "t1"})
         self.assertEqual(single.status_code, 200, single.text)

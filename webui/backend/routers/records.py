@@ -38,6 +38,13 @@ from ..services.records import (
     load_records,
     validate_single_record,
 )
+from ..services.condition_filters import (
+    RECORD_FILTER_SPEC,
+    ConditionQuery,
+    matches_condition_query,
+    parse_condition_query,
+    record_condition_values,
+)
 from ..services.records import invalidate as invalidate_records
 from ..services.zones import get_zones, resolve_zone
 
@@ -46,13 +53,23 @@ router = APIRouter(dependencies=[Depends(require_auth)])
 ALL_RECORDS_LIMIT = 5000
 
 
+def _parse_record_conditions(
+    conditions: list[str] | None, match: str
+) -> ConditionQuery:
+    try:
+        return parse_condition_query(conditions, match, RECORD_FILTER_SPEC)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 def _filtered_records(
     all_records: list[dict[str, Any]],
     record_type: str,
     search: str,
     proxied: str,
+    condition_query: ConditionQuery | None = None,
 ) -> list[dict[str, Any]]:
-    """按类型、关键字与代理状态过滤，返回精简记录。"""
+    """按类型、关键字、代理状态与条件层过滤，返回精简记录。"""
     keyword = (search or "").strip().lower()
     wanted = (record_type or "ALL").strip().upper()
     proxy_want = (proxied or "all").strip().lower()
@@ -74,6 +91,10 @@ def _filtered_records(
             and keyword not in str(record.get("content", "")).lower()
         ):
             continue
+        if condition_query is not None and not matches_condition_query(
+            record_condition_values(record), condition_query
+        ):
+            continue
         rows.append(engine_adapter.slim_record(record))
     return rows
 
@@ -91,9 +112,12 @@ def records(
     per_page: int = 50,
     sort: str = "",
     proxied: str = "all",
+    condition: list[str] | None = Query(default=None),
+    match: str = "all",
     refresh: bool = False,
     all_records: bool = Query(False, alias="all"),
 ) -> dict[str, Any]:
+    condition_query = _parse_record_conditions(condition, match)
     matched = lookup_accounts([account])
     try:
         all_zones = get_zones(matched[0])
@@ -110,7 +134,9 @@ def records(
         loaded_records = load_records(matched[0], zone_id, "ALL", refresh=refresh)
     except engine_adapter.EngineError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    rows = _filtered_records(loaded_records, type, search, proxied)
+    rows = _filtered_records(
+        loaded_records, type, search, proxied, condition_query
+    )
     skey = (sort or "").strip()
     if skey in {"type", "-type", "name", "-name", "content", "-content"}:
         rev = skey.startswith("-")
@@ -155,13 +181,16 @@ def export_records(body: RecordExport) -> Response:
     ids = list(dict.fromkeys(ids))
     if len(ids) > 5000:
         raise HTTPException(status_code=400, detail="单次导出至多 5000 条")
+    condition_query = _parse_record_conditions(body.conditions, body.match)
     matched = lookup_accounts([body.account])
     zone_id, zone_name = resolve_zone(matched[0], body.zone)
     try:
         all_records = load_records(matched[0], zone_id, "ALL")
     except engine_adapter.EngineError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    rows = _filtered_records(all_records, body.type, body.search, body.proxied)
+    rows = _filtered_records(
+        all_records, body.type, body.search, body.proxied, condition_query
+    )
     if ids:
         wanted = set(ids)
         rows = [row for row in rows if str(row.get("id", "")) in wanted]

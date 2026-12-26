@@ -5,6 +5,7 @@ import type {
   RecordsBootstrap,
   RecordsPageData,
 } from "../types";
+import { matchesRecordConditions } from "../shared/recordFilterSpec";
 
 export function useRecordPage({
   allRecords,
@@ -37,6 +38,11 @@ export function useRecordPage({
         ),
       );
     }
+    if (filters.conditions.conditions.length > 0) {
+      rows = rows.filter((record) =>
+        matchesRecordConditions(record, filters.conditions),
+      );
+    }
     const rawSort = filters.sort.trim();
     const sortKey = rawSort.replace(/^-/, "");
     if (
@@ -65,6 +71,7 @@ export function useRecordPage({
     filters.search,
     filters.type,
     filters.proxied,
+    filters.conditions,
     filters.sort,
   ]);
 
@@ -73,6 +80,7 @@ export function useRecordPage({
     filters.search === "" &&
     filters.type === "ALL" &&
     filters.proxied === "all" &&
+    filters.conditions.conditions.length === 0 &&
     filters.sort === "" &&
     filters.page === 1;
   const bootstrapPage =

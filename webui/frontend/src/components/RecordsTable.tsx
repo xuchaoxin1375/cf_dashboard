@@ -1,6 +1,4 @@
 import {
-  ChevronLeft,
-  ChevronRight,
   Download,
   Loader2,
   Pencil,
@@ -15,12 +13,26 @@ import { recordTypeClass as typeClass } from "../shared/recordTypes";
 import { DataTableHead, type DataTableColumn } from "./table/DataTableHead";
 import { ResizableColgroup } from "./table/TableParts";
 import { TableDisplayControl } from "./table/TableDisplayControl";
+import { TableFooter } from "./table/TableFooter";
+import { TablePagination } from "./table/TablePagination";
+import { TABLE_PAGE_SIZES } from "./table/pagination";
+import { FilterConditionChips } from "./table/FilterConditionChips";
+import { FilterConditionsPanel } from "./table/FilterConditionsPanel";
+import { FilterConditionsTrigger } from "./table/FilterConditionsTrigger";
+import { normalizeFilterConditionState } from "./table/filter-condition-model";
+import { useFilterConditions } from "./table/useFilterConditions";
 import {
   headerSafeMinWidth,
   tableMinWidth,
 } from "./table/table-geometry";
 import { useTablePreferences } from "./table/table-preferences";
+import { useColumnWidthPreview } from "./table/useColumnWidthPreview";
 import { useColumnOrderDrag } from "./table/useColumnOrderDrag";
+import { useStickyFooterHeight } from "./table/useStickyFooterHeight";
+import {
+  EMPTY_RECORD_CONDITION_STATE,
+  RECORD_CONDITION_SPEC,
+} from "../shared/recordFilterSpec";
 
 type Props = {
   zone: string;
@@ -41,6 +53,7 @@ type Props = {
   onDelete: (record: DnsRecord) => void;
   onExport: () => void;
   onRetry: () => void;
+  onStickyFooterHeight?: (height: number) => void;
 };
 
 type SortKey = "name" | "type" | "content";
@@ -168,8 +181,36 @@ export default function RecordsTable({
   onDelete,
   onExport,
   onRetry,
+  onStickyFooterHeight,
 }: Props) {
   const [query, setQuery] = useState(filters.search);
+  const [setFooterRef, stickyFooterHeight] = useStickyFooterHeight();
+  const filterConditions = filters.conditions ?? EMPTY_RECORD_CONDITION_STATE;
+  const normalizedConditions = normalizeFilterConditionState(
+    filterConditions,
+    RECORD_CONDITION_SPEC,
+  );
+  const conditionCount = normalizedConditions.conditions.length;
+  const conditionFilter = useFilterConditions({
+    spec: RECORD_CONDITION_SPEC,
+    applied: filterConditions,
+    onChange: (next) => onFilters({ conditions: next }),
+  });
+  const conditionOverlapNotice =
+    (filters.type !== "ALL" &&
+      normalizedConditions.conditions.some(
+        (condition) => condition.field === "type",
+      )) ||
+    (filters.proxied !== "all" &&
+      normalizedConditions.conditions.some(
+        (condition) => condition.field === "proxied",
+      ))
+      ? "快捷筛选中已有同字段条件，结果需同时满足快捷筛选与条件筛选。"
+      : undefined;
+
+  useEffect(() => {
+    onStickyFooterHeight?.(stickyFooterHeight);
+  }, [onStickyFooterHeight, stickyFooterHeight]);
   const prefs = useTablePreferences({
     storageKey: RECORDS_COLS_STORAGE_KEY,
     columns: RECORD_COLUMNS,
@@ -183,11 +224,13 @@ export default function RecordsTable({
     onMove: (key, targetKey, edge) =>
       prefs.moveColumnTo(key, targetKey, edge),
   });
-  const minWidth = tableMinWidth(
+  const fixedWidth = CHECK_W + FILLER_MIN + ACTION_W;
+  const { tableRef, preview: previewWidth } = useColumnWidthPreview({
     columns,
-    prefs.prefs.widths,
-    CHECK_W + FILLER_MIN + ACTION_W,
-  );
+    widths: prefs.prefs.widths,
+    fixedWidth,
+  });
+  const minWidth = tableMinWidth(columns, prefs.prefs.widths, fixedWidth);
 
   useEffect(() => {
     setQuery(filters.search);
@@ -214,6 +257,7 @@ export default function RecordsTable({
     filters.search.trim() !== "" ||
     filters.type !== "ALL" ||
     filters.proxied !== "all" ||
+    conditionCount > 0 ||
     query.trim() !== "";
 
   function changeSort(key: SortKey) {
@@ -224,7 +268,12 @@ export default function RecordsTable({
 
   function clearFilters() {
     setQuery("");
-    onFilters({ search: "", type: "ALL", proxied: "all" });
+    onFilters({
+      search: "",
+      type: "ALL",
+      proxied: "all",
+      conditions: EMPTY_RECORD_CONDITION_STATE,
+    });
   }
 
   const emptyTitle = error
@@ -285,6 +334,12 @@ export default function RecordsTable({
             <option value="dnsonly">仅 DNS</option>
           </select>
         </label>
+        <FilterConditionsTrigger
+          buttonRef={conditionFilter.triggerRef}
+          open={conditionFilter.open}
+          count={conditionCount}
+          onClick={conditionFilter.toggle}
+        />
         <label className="compact-select sort-select">
           <span className="sr-only">排序</span>
           <select
@@ -334,6 +389,33 @@ export default function RecordsTable({
         {drag.liveMessage}
       </span>
 
+      {conditionCount > 0 && (
+        <div className="table-chips-row" aria-label="生效筛选">
+          <FilterConditionChips
+            state={filterConditions}
+            spec={RECORD_CONDITION_SPEC}
+            onEdit={(index) => conditionFilter.openPanel(index)}
+            onRemove={conditionFilter.removeAt}
+            onClearAll={conditionFilter.clearAll}
+          />
+        </div>
+      )}
+
+      {conditionFilter.open && (
+        <FilterConditionsPanel
+          anchorRef={conditionFilter.triggerRef}
+          spec={RECORD_CONDITION_SPEC}
+          draft={conditionFilter.draft}
+          appliedCount={conditionCount}
+          focusConditionId={conditionFilter.focusConditionId}
+          notice={conditionOverlapNotice}
+          onChange={conditionFilter.setDraft}
+          onApply={conditionFilter.apply}
+          onClearAll={conditionFilter.clearAll}
+          onClose={conditionFilter.closePanel}
+        />
+      )}
+
       {error && records.length > 0 && (
         <div className="error-inline">
           刷新失败：{error}
@@ -345,6 +427,7 @@ export default function RecordsTable({
 
       <div className="table-wrap" role="region" aria-label="DNS 记录列表" tabIndex={0}>
         <table
+          ref={tableRef}
           className="records-table"
           style={{ minWidth }}
         >
@@ -365,6 +448,7 @@ export default function RecordsTable({
               if (isSortKey(key)) changeSort(key);
             }}
             prefs={prefs}
+            onPreviewWidth={previewWidth}
             drag={drag}
             selection={{
               allSelected,
@@ -618,37 +702,33 @@ export default function RecordsTable({
         )}
       </div>
 
-      <footer className="records-footer">
-        <span>
-          {total === 0
-            ? "共 0 条"
-            : `第 ${start}–${end} 条，共 ${total} 条`}{" "}
-          · {zone || "未选择域名"}
-        </span>
-        <span className="pager" aria-label="分页">
-          <button
-            type="button"
-            className="button ghost"
-            onClick={() => onPage(page - 1)}
-            disabled={page <= 1 || loading}
-          >
-            <ChevronLeft size={14} aria-hidden="true" />
-            上一页
-          </button>
-          <span className="page-indicator">
-            {page} / {pageCount}
-          </span>
-          <button
-            type="button"
-            className="button ghost"
-            onClick={() => onPage(page + 1)}
-            disabled={page >= pageCount || loading}
-          >
-            下一页
-            <ChevronRight size={14} aria-hidden="true" />
-          </button>
-        </span>
-      </footer>
+      <TableFooter
+        className="records-footer"
+        footerRef={setFooterRef}
+        summary={
+          <>
+            {total === 0
+              ? "共 0 条"
+              : `第 ${start}–${end} 条，共 ${total} 条`}{" "}
+            · {zone || "未选择域名"}
+          </>
+        }
+        pageSize={{
+          value: perPage,
+          options: TABLE_PAGE_SIZES,
+          onChange: (size) => onFilters({ perPage: size }),
+          disabled: loading,
+        }}
+        pagination={
+          <TablePagination
+            page={page}
+            totalPages={pageCount}
+            onPageChange={(next) => onPage(next)}
+            label="DNS 记录分页"
+            disabled={loading}
+          />
+        }
+      />
     </section>
   );
 }

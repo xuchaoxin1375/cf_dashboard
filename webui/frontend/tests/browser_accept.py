@@ -4823,6 +4823,16 @@ def main() -> None:
             page.mouse.down()
             page.mouse.move(resizer_box["x"] + 30, resizer_box["y"] + 10, steps=4)
             page.wait_for_timeout(60)
+            preview_width = name_th.bounding_box()["width"]
+            if preview_width < width_before_cancel + 10:
+                raise AssertionError(
+                    f"拖动列宽未即时预览: {width_before_cancel} -> {preview_width}"
+                )
+            preview_store = json.loads(
+                page.evaluate("localStorage.getItem('cf-records-cols')")
+            )
+            if abs(preview_store["widths"]["name"] - width_before_cancel) > 1:
+                raise AssertionError(f"拖动预览阶段不应写入列宽: {preview_store}")
             page.keyboard.press("Escape")
             page.mouse.up()
             page.wait_for_timeout(80)
@@ -4836,6 +4846,34 @@ def main() -> None:
             if abs(cancelled_store["widths"]["name"] - width_before_cancel) > 1:
                 raise AssertionError(f"Esc 取消后存储列宽异常: {cancelled_store}")
 
+            # 松手才提交列宽：预览阶段不写偏好，提交后界面与存储一致。
+            page.mouse.move(
+                resizer_box["x"] + resizer_box["width"] / 2,
+                resizer_box["y"] + resizer_box["height"] / 2,
+            )
+            page.mouse.down()
+            page.mouse.move(resizer_box["x"] + 30, resizer_box["y"] + 10, steps=4)
+            page.wait_for_timeout(60)
+            dragged_width = name_th.bounding_box()["width"]
+            drag_preview_store = json.loads(
+                page.evaluate("localStorage.getItem('cf-records-cols')")
+            )
+            if abs(drag_preview_store["widths"]["name"] - width_before_cancel) > 1:
+                raise AssertionError(f"列宽预览阶段不应提交存储: {drag_preview_store}")
+            page.mouse.up()
+            page.wait_for_timeout(80)
+            committed_store = json.loads(
+                page.evaluate("localStorage.getItem('cf-records-cols')")
+            )
+            if round(dragged_width) != committed_store["widths"]["name"]:
+                raise AssertionError(
+                    f"列宽松手提交值与预览不一致: {dragged_width} vs {committed_store['widths']['name']}"
+                )
+            name_resizer.focus()
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(80)
+            if abs(name_th.bounding_box()["width"] - 220) > 1:
+                raise AssertionError("恢复列宽后未回到默认 220")
             # 显示选项：显示列、列顺序、列宽三页签与恢复范围。
             display_trigger = page.locator(
                 ".records-toolbar [data-table-display-trigger]"
@@ -4859,6 +4897,15 @@ def main() -> None:
                 != "true"
             ):
                 raise AssertionError("显示选项默认页签应为显示列")
+            help_toggle = panel.locator(".display-help-toggle")
+            if help_toggle.get_attribute("aria-expanded") != "false":
+                raise AssertionError("显示选项操作说明默认应收起")
+            if panel.locator(".display-guide").is_visible():
+                raise AssertionError("显示选项操作说明默认不应展开")
+            for label in ("恢复默认显示列", "恢复全部默认", "完成"):
+                button = panel.get_by_role("button", name=label, exact=True)
+                if button.locator("svg").count() != 1:
+                    raise AssertionError(f"显示选项按钮缺少图标: {label}")
             comment_checkbox = panel.locator(
                 ".display-item", has_text="备注"
             ).locator("input[type=checkbox]")
@@ -4915,8 +4962,16 @@ def main() -> None:
             ).is_disabled():
                 raise AssertionError("默认列顺序时恢复按钮应禁用")
             panel.get_by_role("tab", name="列宽", exact=True).click()
-            if "方向键" not in panel.inner_text():
+            if "方向键" in panel.inner_text():
+                raise AssertionError("操作说明收起时不应显示键盘说明")
+            help_toggle.click()
+            if help_toggle.get_attribute("aria-expanded") != "true":
+                raise AssertionError("操作说明点击后应展开")
+            if "方向键" not in panel.locator(".display-guide").inner_text():
                 raise AssertionError("列宽页签缺少键盘操作说明")
+            help_toggle.click()
+            if panel.locator(".display-guide").is_visible():
+                raise AssertionError("操作说明再次点击应收起")
             if not panel.get_by_role(
                 "button", name="恢复默认列宽", exact=True
             ).is_disabled():
@@ -4998,6 +5053,59 @@ def main() -> None:
             page.keyboard.press("Escape")
             panel.wait_for(state="detached", timeout=5_000)
             page.wait_for_timeout(60)
+
+            # 分页底栏：共享吸底结构、每页条数和页码按钮。
+            records_footer = page.locator(".records-footer")
+            if "table-footer-sticky" not in (records_footer.get_attribute("class") or ""):
+                raise AssertionError("DNS 记录分页底栏未启用 sticky")
+            if records_footer.evaluate("el => getComputedStyle(el).position") != "sticky":
+                raise AssertionError("DNS 记录分页底栏计算样式不是 sticky")
+            if records_footer.get_by_label("每页条数").input_value() != "50":
+                raise AssertionError("DNS 记录分页底栏缺少每页条数选择")
+            if records_footer.locator('.page-btn[aria-current="page"]').inner_text().strip() != "1":
+                raise AssertionError("DNS 记录分页底栏缺少当前页按钮")
+
+            # 条件筛选：草稿隔离、应用、chips 移除与 Esc 丢弃草稿。
+            condition_trigger = page.locator(".records-toolbar .filter-trigger")
+            condition_trigger.click()
+            condition_panel = page.locator(".popover-panel.filter-conditions-panel")
+            condition_panel.wait_for(state="visible", timeout=5_000)
+            page.wait_for_timeout(180)
+            page.screenshot(path=os.path.join(shots, "records_condition_panel_1440.png"))
+            if not condition_panel.get_by_role("button", name="应用筛选", exact=True).is_disabled():
+                raise AssertionError("无有效条件时应用按钮应禁用")
+            condition_panel.get_by_label("第 1 条筛选值").fill("www")
+            condition_panel.get_by_role("button", name="应用筛选", exact=True).click()
+            condition_panel.wait_for(state="detached", timeout=5_000)
+            page.wait_for_function(
+                "document.querySelectorAll('.records-table tbody tr').length === 1"
+                " && !!document.querySelector('.records-table tbody tr')"
+                " && document.querySelector('.records-table tbody tr').textContent.includes('www.example.com')",
+                timeout=5_000,
+            )
+            if "1 项已生效" not in (condition_trigger.get_attribute("aria-label") or ""):
+                raise AssertionError("条件筛选触发按钮未显示生效数量")
+            chips_row = page.locator(".table-chips-row")
+            if "名称 包含 www" not in chips_row.inner_text():
+                raise AssertionError(f"条件 chips 文案异常: {chips_row.inner_text()}")
+            chips_row.get_by_role(
+                "button", name="移除筛选：名称 包含 www", exact=True
+            ).click()
+            page.wait_for_function(
+                "document.querySelectorAll('.records-table tbody tr').length === 3",
+                timeout=5_000,
+            )
+            if page.locator(".table-chips-row").count() != 0:
+                raise AssertionError("清除条件后 chips 行未隐藏")
+            condition_trigger.click()
+            condition_panel = page.locator(".popover-panel.filter-conditions-panel")
+            condition_panel.wait_for(state="visible", timeout=5_000)
+            condition_panel.get_by_label("第 1 条筛选值").fill("api")
+            page.keyboard.press("Escape")
+            condition_panel.wait_for(state="detached", timeout=5_000)
+            page.wait_for_timeout(60)
+            if page.locator(".records-table tbody tr").count() != 3:
+                raise AssertionError("Esc 关闭条件面板不应应用草稿")
 
             page.screenshot(path=os.path.join(shots, "workspace_1440.png"))
             page.get_by_role("button", name="切换到深色主题").click()
@@ -5940,6 +6048,34 @@ def main() -> None:
             zone_panel.get_by_role("button", name="完成", exact=True).click()
             zone_panel.wait_for(state="detached", timeout=5_000)
             page.wait_for_timeout(60)
+
+            # 域名表条件筛选：按域名过滤、chips 移除恢复。
+            zone_condition_trigger = page.locator(".zones-toolbar .filter-trigger")
+            zone_condition_trigger.click()
+            zone_condition_panel = page.locator(
+                ".popover-panel.filter-conditions-panel"
+            )
+            zone_condition_panel.wait_for(state="visible", timeout=5_000)
+            zone_condition_panel.get_by_label("第 1 条筛选值").fill("shop")
+            zone_condition_panel.get_by_role(
+                "button", name="应用筛选", exact=True
+            ).click()
+            zone_condition_panel.wait_for(state="detached", timeout=5_000)
+            page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 1"
+                " && !!document.querySelector('[data-zone-row=\"shop.example.net\"]')",
+                timeout=5_000,
+            )
+            zone_chips = page.locator(".zones-panel .table-chips-row")
+            if "域名 包含 shop" not in zone_chips.inner_text():
+                raise AssertionError(f"域名条件 chips 异常: {zone_chips.inner_text()}")
+            zone_chips.get_by_role(
+                "button", name="移除筛选：域名 包含 shop", exact=True
+            ).click()
+            page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 3",
+                timeout=5_000,
+            )
 
             # 写入旧版平铺列宽，验证刷新后迁移为新偏好结构并保持宽度。
             page.evaluate(
@@ -7792,6 +7928,42 @@ def main() -> None:
             mobile.screenshot(path=os.path.join(shots, "records_display_panel_390.png"))
             mobile_panel.get_by_role("button", name="完成", exact=True).click()
             mobile_panel.wait_for(state="detached", timeout=5_000)
+
+            # 390 条件筛选面板：视口内、两行条件网格、无页面横滚。
+            mobile.locator(".records-toolbar .filter-trigger").click()
+            mobile_condition_panel = mobile.locator(
+                ".popover-panel.filter-conditions-panel"
+            )
+            mobile_condition_panel.wait_for(state="visible", timeout=5_000)
+            mobile.wait_for_timeout(180)
+            mobile_condition_box = mobile_condition_panel.bounding_box()
+            if (
+                mobile_condition_box["x"] < 0
+                or mobile_condition_box["x"] + mobile_condition_box["width"] > 390
+            ):
+                raise AssertionError(
+                    f"390 条件筛选面板越出视口: {mobile_condition_box}"
+                )
+            field_box = mobile_condition_panel.locator(
+                ".filter-condition-field"
+            ).bounding_box()
+            value_box = mobile_condition_panel.locator(
+                ".filter-condition-value"
+            ).bounding_box()
+            if not value_box or not field_box or value_box["y"] <= field_box["y"]:
+                raise AssertionError(
+                    f"390 条件筛选控件未切换为两行布局: {field_box} / {value_box}"
+                )
+            condition_overflow = mobile.evaluate(
+                "document.documentElement.scrollWidth - window.innerWidth"
+            )
+            if condition_overflow > 1:
+                raise AssertionError(f"390 条件筛选面板横滚 {condition_overflow}px")
+            mobile.screenshot(
+                path=os.path.join(shots, "records_condition_panel_390.png")
+            )
+            mobile.keyboard.press("Escape")
+            mobile_condition_panel.wait_for(state="detached", timeout=5_000)
 
             mobile.goto(f"{base}/zones", wait_until="networkidle")
             mobile.wait_for_selector(".zone-card", state="visible", timeout=10_000)
@@ -13458,6 +13630,38 @@ def main() -> None:
                 timeout=5_000,
             )
             probe_page.get_by_label("结论筛选").select_option("all")
+
+            # 拨测条件筛选：按备注/站点条件过滤并移除 chip。
+            probe_condition_trigger = probe_page.locator(
+                ".site-probe-toolbar .filter-trigger"
+            )
+            probe_condition_trigger.click()
+            probe_condition_panel = probe_page.locator(
+                ".popover-panel.filter-conditions-panel"
+            )
+            probe_condition_panel.wait_for(state="visible", timeout=5_000)
+            probe_condition_panel.get_by_label("第 1 条筛选值").fill("shop")
+            probe_condition_panel.get_by_role(
+                "button", name="应用筛选", exact=True
+            ).click()
+            probe_condition_panel.wait_for(state="detached", timeout=5_000)
+            probe_page.wait_for_function(
+                "document.querySelectorAll('[data-site-row]').length === 1"
+                " && !!document.querySelector('[data-site-row=\"shop.example.net\"]')",
+                timeout=5_000,
+            )
+            probe_chips = probe_page.locator(".site-probes-panel .table-chips-row")
+            if "站点 包含 shop" not in probe_chips.inner_text():
+                raise AssertionError(f"拨测条件 chips 异常: {probe_chips.inner_text()}")
+            probe_chips.get_by_role(
+                "button", name="移除筛选：站点 包含 shop", exact=True
+            ).click()
+            probe_page.wait_for_function(
+                "document.querySelectorAll('[data-site-row]').length === 6",
+                timeout=5_000,
+            )
+            if probe_page.locator(".site-probes-panel .table-chips-row").count() != 0:
+                raise AssertionError("移除拨测条件后 chips 行未隐藏")
             probe_page.locator('.col-resizer[data-column="host"]').focus()
             probe_page.keyboard.press("ArrowRight")
             probe_page.wait_for_timeout(80)

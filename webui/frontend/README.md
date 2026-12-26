@@ -27,7 +27,7 @@ npm --prefix webui/frontend run dev
 
 - 路由页面 `Workspace`、`ZonesPage`、`SiteProbesPage`、`SettingsPage`、`Advanced` 使用 `React.lazy` + `Suspense` 按路由加载；入口只保留应用壳、认证、顶栏、侧栏与公共弹窗。
 - 入口预算：≤450 kB minified / ≤140 kB gzip。`npm run build` 末尾由 `scripts/check-bundle.mjs` 检查，超限直接失败；不通过调高 `chunkSizeWarningLimit` 静音。
-- 当前基线：入口 336.82 kB / gzip 102.06 kB；`Workspace` 73.32 kB、`Advanced` 48.46 kB、`ZonesPage` 216.63 kB、`SiteProbesPage` 64.26 kB、`SettingsPage` 22.56 kB。新增顶层依赖、路由或重面板后重跑构建；超预算先拆首屏不需要的依赖或按需加载，再考虑调整预算并记录理由。
+- 当前基线：入口约 370 kB / gzip 114 kB；`Workspace` 约 74 kB、`Advanced` 约 48 kB、`ZonesPage` 约 218 kB、`SiteProbesPage` 约 66 kB、`SettingsPage` 约 22 kB。新增顶层依赖、路由或重面板后重跑构建；超预算先拆首屏不需要的依赖或按需加载，再考虑调整预算并记录理由。
 
 ## 加载策略
 
@@ -37,8 +37,9 @@ npm --prefix webui/frontend run dev
 - 本地模式下搜索 150ms 防抖，类型/代理/两态排序/分页全部即时完成，不请求后端。
 - 编辑保存、批量改内容成功后直接更新本地缓存，不重新拉整表；批量删除更新本地并在
   服务端分页模式下后台刷新当前页；导入可能批量新增/更新，后台重拉一次且保留当前数据。
-- 主数据表复用 `components/table/` 共享原语，表头 40px（14px/500）、行高 44px（正文 14px）；列宽拖动只改目标列，右缘为 10px 热区与 2×20px 短分隔线，键盘方向键 8px（Shift 32px）、Home/End 最小/最大、Enter 或双击恢复默认、Esc 取消拖动，宽度按列 id 写入 localStorage；1023px 以下切记录卡片，不显示表头。
-- 工具栏“显示选项”打开锚定三页签面板（显示列/列顺序/列宽）：固定列只读、可选列复选框即时生效并同步卡片视图，隐藏列保留顺序；表头整格拖动可调整数据列顺序（横向 ≥5px、忽略排序按钮与把手、Esc/取消恢复、触屏使用显示选项）；点外/Esc/完成关闭，Esc 与完成回焦触发按钮。共享规范见 [TABLE_DESIGN.md](../TABLE_DESIGN.md)。
+- 主数据表复用 `components/table/` 共享原语，表头 40px（14px/500）、行高 44px（正文 14px）；列宽拖动只改目标列，右缘为 10px 热区（触屏粗指针 16px）与 2×20px 短分隔线，拖动中通过 `useColumnWidthPreview` 直接改 `<col>` 与表格 `min-width` 做 DOM 即时预览，松手才提交到偏好与 localStorage，不逐帧重渲染整表；键盘方向键 8px（Shift 32px）、Home/End 最小/最大、Enter 或双击恢复默认、Esc 取消拖动；1023px 以下切记录卡片，不显示表头。
+- 工具栏“显示选项”打开锚定三页签面板（显示列/列顺序/列宽）：固定列只读、可选列复选框即时生效并同步卡片视图，隐藏列保留顺序；操作说明默认收起，点击标题右侧信息图标展开且随页签切换内容；列宽页签展示各列当前宽度与范围；底栏按页签提供恢复默认显示列/列顺序/列宽、恢复全部默认（全默认禁用）与带图标的完成主按钮；表头整格拖动可调整数据列顺序（横向 ≥5px、忽略排序按钮与把手、Esc/取消恢复、触屏使用显示选项）；点外/Esc/完成关闭，Esc 与完成回焦触发按钮。共享规范见 [TABLE_DESIGN.md](../TABLE_DESIGN.md)。
+- 三张主表统一复用共享 `TableFooter` + `TablePagination` + `useStickyFooterHeight`：范围统计、每页条数（`50/100/200`）、页码按钮与跳页同栏；表卡 `overflow: clip`，表尾进入可吸底区域后启用 `table-footer-sticky`，批量条按 `--sticky-footer-height` 停靠上方。工具栏“条件筛选”打开 560px 三段式条件面板，草稿/应用分离，生效条件以 chips 展示并可编辑/移除/清除；条件层与搜索、既有快捷筛选取 AND；记录查询/导出与域名目录导出支持 `condition`/`match` 条件参数（见 [API_CONTRACT.md](../API_CONTRACT.md)）。字段配置与本地匹配见 `shared/recordFilterSpec.ts`、`shared/zoneFilterSpec.ts`、`shared/siteProbeFilterSpec.ts`。
 - 名称/类型/内容表头按钮两态排序：新列从升序开始，同列在升序/降序间切换，不再点回“未排序”；
   回到默认顺序用工具栏“重置排序”（排序激活时出现），1023px 以下用工具栏“排序”下拉的“默认顺序”。
 - 预览面板读取任务的真实结果（`/api/v1/jobs/{id}/results`）。
@@ -110,7 +111,7 @@ npm --prefix webui/frontend run dev
 - `src/App.tsx` + `src/app/`：应用壳与编排。`AppRoutes.tsx` 按路由懒加载 Workspace/ZonesPage/SiteProbesPage/SettingsPage/Advanced；`AppOverlays.tsx` 挂载登录后弹窗与 toast；`useRecordPage.ts` 负责记录本地筛选/排序/分页与服务端分页合并；`preferences.ts` 管理主题与侧栏固定；`constants.ts` 保存默认筛选与错误文案映射。
 - `src/types/`：`domain.ts` 为页面模型，`api.ts` 为后端接口形状，`index.ts` 统一导出。
 - `src/api/client.ts`：请求、取消、超时、原始文本提交（`apiPostText`）、下载、带响应头下载与 `X-Auth-Token` 口令；`src/api/hooks/` 按领域组织：`meta`（meta/口令/代理）、`accounts`（账号/域名/催激活/单账号移除）、`settings`（域名目录自动拉取设置查询与保存）、`zoneDirectory`（目录查询、目录按清单匹配、同步快照轮询、同步/取消、目录 CSV 下载头解析与所选刷新任务查询/创建/取消/重试）、`zoneBatch`、`movedRemoval`、`listRemoval`（清单预览、任务创建/轮询/确认/取消/重试）、`siteProbes`（拨测站点/设置/轮次/历史/取消与缓存失效）、`emailRouting`、`records`、`jobs`、`find`（域名清单解析预览与批量查找任务查询/创建/取消/继续）、`admin`（历史/审计/上传/下载）与共享映射 `shared.ts`。
-- `src/shared/`：动作 payload、运行参数、批量建域与待迁移/按清单移除辅助（`movedRemoval.ts`、`listRemoval.ts`）、跨账号查找任务标识与命中行辅助（`findScan.ts`）、域名目录范围/时间/状态与选择键辅助（`zoneDirectory.ts`）、按清单勾选限额与未命中原因文案（`zoneListMatch.ts`）、所选刷新任务标识辅助（`zoneRefresh.ts`）、网站拨测标签/摘要/时间辅助（`siteProbes.ts`）、代理/域名/格式化工具与弹窗焦点 Hook。
+- `src/shared/`：动作 payload、运行参数、批量建域与待迁移/按清单移除辅助（`movedRemoval.ts`、`listRemoval.ts`）、跨账号查找任务标识与命中行辅助（`findScan.ts`）、域名目录范围/时间/状态与选择键辅助（`zoneDirectory.ts`）、按清单勾选限额与未命中原因文案（`zoneListMatch.ts`）、所选刷新任务标识辅助（`zoneRefresh.ts`）、网站拨测标签/摘要/时间辅助（`siteProbes.ts`）、三张主表条件字段配置与匹配辅助（`recordFilterSpec.ts`、`zoneFilterSpec.ts`、`siteProbeFilterSpec.ts`）、代理/域名/格式化工具与弹窗焦点 Hook。
 - `src/styles/`：按区域组织 `base/shell/workspace/buttons/records/inspector/email-routing/drawer/preview/tasks/dialogs-tables/find-details/advanced/toast/auth/responsive/zones/settings/site-probes/loading.css`，`index.css` 按顺序汇总。
 - `src/components/AuthGate.tsx`、`PasswordDialog.tsx`：局域网口令页与登录后修改口令弹窗。
 - `src/components/Sidebar.tsx`：全局导航（桌面默认展开 264，页脚按钮收起为 Rail 64；Rail 悬停/键盘进入临时展开，只覆盖不推挤主内容；折叠态点击导航保持到指针离开；高级工具按分区列出；“域名”二级菜单默认折叠；网站拨测主导航入口；系统分组“设置”入口；窄屏抽屉）。
@@ -120,7 +121,7 @@ npm --prefix webui/frontend run dev
 - `src/components/ResourceSwitcher.tsx`：顶栏账号与域名两个独立选择器（搜索、加载与重试、空态）；域名选择器支持“当前账号/全部账号”标签、账号标签、跨账号选择与简短同步状态，打开时才读取目录。
 - `src/components/ScopeBar.tsx`：页头、范围条、附件与刷新。
 - `src/components/RecordsTable.tsx`、`RecordDialogs.tsx`：按总量分档的记录表、两态排序与工具栏重置、可调列宽、显示选项、表头列序拖动、1023px 以下记录卡片、单条编辑与新增弹窗。
-- `src/components/table/`：主数据表共享原语（`DataTableHead`、`ResizableColgroup`/填充列、`ColumnResizer`、`useColumnOrderDrag`、`table-geometry`、`useTablePreferences`、`AnchoredPopover`/`useAnchoredPopover`、`DisplayPanel`、`TableDisplayControl`），统一表头/列宽/列序/显示列偏好与旧平铺列宽迁移；规范见 [TABLE_DESIGN.md](../TABLE_DESIGN.md)。
+- `src/components/table/`：主数据表共享原语（`DataTableHead`、`ResizableColgroup`/填充列、`ColumnResizer`、`useColumnWidthPreview`、`useColumnOrderDrag`、`table-geometry`、`useTablePreferences`、`AnchoredPopover`/`useAnchoredPopover`、`DisplayPanel`、`TableDisplayControl`、`TableFooter`、`TablePagination`/`pagination`、`useStickyFooterHeight`、`FilterConditionsPanel`、`FilterConditionChips`、`FilterConditionsTrigger`、`useFilterConditions`、`filter-condition-model`/`filter-conditions`），统一表头/列宽/列序/显示列偏好、吸底分页表尾、条件筛选与拖动 DOM 预览、旧平铺列宽迁移；规范见 [TABLE_DESIGN.md](../TABLE_DESIGN.md)。
 - `src/components/Inspector.tsx` + `src/components/inspector/`：右侧动作与任务面板。`ActionPicker` 动作列表与已选记录、`ActionForm` 参数表单、`PreviewPanel` 真实 Diff 预览与执行、`TaskPanel` 任务列表/详情/时间线/导出、`Field` 与 `actionConfig`/`types` 共享定义。
 - `src/components/OperationsDrawer.tsx`：右侧批量抽屉、操作/任务页签、焦点与遮罩。
 - `src/components/ProxySettingsDialog.tsx`：出口代理设置弹窗（代理列表、总开关、单项开关、脱敏状态与未保存修改提示）。
@@ -157,7 +158,7 @@ uv run --locked python -X utf8 -m unittest tests.test_webui_email_routing tests.
 新增与编辑弹窗焦点、批量抽屉真实预览、任务详情与日志、批量内容/删除、侧栏高级工具分区与历史/上传（默认配置向导）、旧 `/advanced/find` 重定向域名管理页、
 域名管理页跨账号查找弹窗（清单解析/预览/无效行、批量扫描进度与并发槽位、按域名汇总、命中明细与详情弹窗、打开工作台入口、继续查询剩余、取消与进行中禁止关闭、会话恢复、404 失效与离线提示、390 弹窗与容器横滚）、
 按清单勾选（工具栏入口、设置说明与初始焦点、空清单提示与文件导入/文件名、清理开关与单账号/关闭清理请求载荷、匹配失败保留输入、结果统计/未同步账号/无效行/四类未命中原因/命中明细、先清空与追加预计数、应用后清空筛选并进入仅看已选、退出仅看已选保留选择、手动搜索清空选择并退出、返回修改保留设置、无命中禁用确认、390 弹窗底栏与无页面横滚）、
-邮箱转发目标验证与完成 catch-all（账号级/域名级双列在 1024/768/390 下堆叠）、Provision/Inspector 只选已验证目标、域名管理批量建 zone（默认参数、结果与 NS、执行中真实进度/限流退避事件与当前项、需关注筛选、取消与继续、失败结果与重试、390 弹窗与表格容器横滚、刷新恢复与 404 失效重填）、跨账号域名目录（缓存行先展示、开启自动拉取后的 stale_only 自动同步、并发槽位与账号明细表、部分失败重试只提交失败账号、取消与重新同步、同步终态自动收起详情、全部账号分页与跨页选择、复制 NS、导出全部/所选 CSV 与缺失账号提示、顶栏“当前账号/全部账号”选择器与跨账号切换、跨账号批量催激活与移除并发槽位/部分失败重试/`zone_id` 冲突提示、390 同步面板容器横滚与减少动效）、目录设置与所选刷新（VS Code 式设置工作台加载失败重试/默认关闭/分类树选中与计数/搜索与无结果清除回焦/仅已修改筛选空态与清除/开关失败回滚与重试/失败项重试不覆盖另一项已保存值/数字校验与即时保存/恢复默认/离开重进无草稿/390 分类选择器且无页面横滚或拉长、严格手动不自动同步与选择器空缓存提示、手动同步、刷新所选创建失败/进度槽位/逐项更新/部分失败重试/取消/刷新恢复/404 失效/390 容器横滚与减少动效）、域名列表表格协议与批量操作（表头两态排序/重置排序/状态升序、列宽键盘调整与 Esc 取消/刷新持久化与旧平铺列宽迁移、`cf-zones-cols`、勾选列粘左与操作列粘右、默认与最小列宽下表头文字与把手不重叠/单元格控件不越界、显示选项三页签隐藏与恢复列/列顺序上移下移与播报/恢复默认范围/关闭回焦/点外不抢焦点、表头整格拖动列顺序且不触发排序、偏好持久化、40px 表头/500 字重/44px 行高/10px 把手热区/2×20px 短分隔线量测、半选状态、批量催激活成功与失败汇总、复制 NS 剪贴板内容、导出所选 CSV 文件名与内容、筛选清空选择、刷新后重新选账号恢复勾选并裁剪失效项、移除域名弹窗二次确认/最多并发数说明/多域名（21 个）确认列表滚动可见不塌陷/并发 2 路请求同时挂起与并发槽位和进行中计数/不显示百分比数值/一项完成后槽位与计数更新/部分失败结果与重试失败项/完成态进度条/成功行淡出移除/390 弹窗与 390 多域名弹窗无横滚、390 卡片勾选/排序下拉与批量条无横滚）、1023px 以下域名列表转卡片，1280/1440/1024/768/390 无页面横滚与显示选项气泡不越出视口、390 侧栏与抽屉、零 pageerror。
+邮箱转发目标验证与完成 catch-all（账号级/域名级双列在 1024/768/390 下堆叠）、Provision/Inspector 只选已验证目标、域名管理批量建 zone（默认参数、结果与 NS、执行中真实进度/限流退避事件与当前项、需关注筛选、取消与继续、失败结果与重试、390 弹窗与表格容器横滚、刷新恢复与 404 失效重填）、跨账号域名目录（缓存行先展示、开启自动拉取后的 stale_only 自动同步、并发槽位与账号明细表、部分失败重试只提交失败账号、取消与重新同步、同步终态自动收起详情、全部账号分页与跨页选择、复制 NS、导出全部/所选 CSV 与缺失账号提示、顶栏“当前账号/全部账号”选择器与跨账号切换、跨账号批量催激活与移除并发槽位/部分失败重试/`zone_id` 冲突提示、390 同步面板容器横滚与减少动效）、目录设置与所选刷新（VS Code 式设置工作台加载失败重试/默认关闭/分类树选中与计数/搜索与无结果清除回焦/仅已修改筛选空态与清除/开关失败回滚与重试/失败项重试不覆盖另一项已保存值/数字校验与即时保存/恢复默认/离开重进无草稿/390 分类选择器且无页面横滚或拉长、严格手动不自动同步与选择器空缓存提示、手动同步、刷新所选创建失败/进度槽位/逐项更新/部分失败重试/取消/刷新恢复/404 失效/390 容器横滚与减少动效）、域名列表表格协议与批量操作（表头两态排序/重置排序/状态升序、列宽键盘调整与 Esc 取消/拖动 DOM 预览不写存储与松手提交/刷新持久化与旧平铺列宽迁移、`cf-zones-cols`、勾选列粘左与操作列粘右、默认与最小列宽下表头文字与把手不重叠/单元格控件不越界、显示选项三页签隐藏与恢复列/列顺序上移下移与播报/恢复默认范围/关闭回焦/点外不抢焦点、表头整格拖动列顺序且不触发排序、偏好持久化、40px 表头/500 字重/44px 行高/10px 把手热区/2×20px 短分隔线量测、半选状态、批量催激活成功与失败汇总、复制 NS 剪贴板内容、导出所选 CSV 文件名与内容、筛选清空选择、刷新后重新选账号恢复勾选并裁剪失效项、移除域名弹窗二次确认/最多并发数说明/多域名（21 个）确认列表滚动可见不塌陷/并发 2 路请求同时挂起与并发槽位和进行中计数/不显示百分比数值/一项完成后槽位与计数更新/部分失败结果与重试失败项/完成态进度条/成功行淡出移除/390 弹窗与 390 多域名弹窗无横滚、390 卡片勾选/排序下拉与批量条无横滚）、1023px 以下域名列表转卡片，1280/1440/1024/768/390 无页面横滚与显示选项气泡不越出视口、390 侧栏与抽屉、零 pageerror。
 
 ## 邮箱转发限制
 

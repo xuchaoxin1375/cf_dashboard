@@ -447,13 +447,25 @@ function headerNumber(headers: Headers, name: string): number {
 }
 
 export async function downloadOfflineDirectoryCsv(
-  params: { account?: string; filter?: string; status?: string } = {},
+  params: {
+    account?: string;
+    filter?: string;
+    status?: string;
+    conditions?: string[];
+    match?: "all" | "any";
+  } = {},
 ): Promise<DirectoryOfflineCsvMeta> {
   const search = new URLSearchParams();
   if (params.account?.trim()) search.set("account", params.account.trim());
   if (params.filter?.trim()) search.set("filter", params.filter.trim());
   if (params.status && params.status !== "all") {
     search.set("status", params.status);
+  }
+  for (const condition of params.conditions ?? []) {
+    if (condition.trim()) search.append("condition", condition.trim());
+  }
+  if (params.match === "any" && (params.conditions?.length ?? 0) >= 2) {
+    search.set("match", "any");
   }
   const query = search.toString();
   const path = query
@@ -497,11 +509,19 @@ export async function downloadOfflineSelectedCsv(
 export async function downloadDirectoryCsv(params: {
   filter?: string;
   status?: string;
+  conditions?: string[];
+  match?: "all" | "any";
 } = {}): Promise<DirectoryCsvMeta> {
   const search = new URLSearchParams();
   if (params.filter?.trim()) search.set("filter", params.filter.trim());
   if (params.status && params.status !== "all") {
     search.set("status", params.status);
+  }
+  for (const condition of params.conditions ?? []) {
+    if (condition.trim()) search.append("condition", condition.trim());
+  }
+  if (params.match === "any" && (params.conditions?.length ?? 0) >= 2) {
+    search.set("match", "any");
   }
   const query = search.toString();
   const path = query

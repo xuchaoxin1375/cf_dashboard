@@ -52,6 +52,11 @@ import AppChrome from "./app/AppChrome";
 import AppOverlays from "./app/AppOverlays";
 import AppRoutes from "./app/AppRoutes";
 import { DEFAULT_FILTERS, messageOf } from "./app/constants";
+import {
+  normalizeFilterConditionState,
+  serializeFilterCondition,
+} from "./components/table/filter-condition-model";
+import { RECORD_CONDITION_SPEC } from "./shared/recordFilterSpec";
 import { useSidebarPinned, useThemePreference } from "./app/preferences";
 import { useRecordPage } from "./app/useRecordPage";
 
@@ -611,6 +616,12 @@ export default function App() {
       return;
     }
     const ids = [...selectedIds];
+    const conditions = ids.length
+      ? { match: "all" as const, conditions: [] }
+      : normalizeFilterConditionState(
+          filters.conditions,
+          RECORD_CONDITION_SPEC,
+        );
     downloadRecordsJson({
       account,
       zone,
@@ -618,6 +629,8 @@ export default function App() {
       type: ids.length ? "ALL" : filters.type,
       search: ids.length ? "" : filters.search,
       proxied: ids.length ? "all" : filters.proxied,
+      conditions: conditions.conditions.map(serializeFilterCondition),
+      match: conditions.match,
     })
       .then(() =>
         notify(ids.length ? `已导出 ${ids.length} 条选中记录` : "已导出当前筛选范围"),

@@ -1,3 +1,5 @@
+import type { FilterConditionState } from "../components/table/filter-condition-model";
+
 export type ZoneStatus = "active" | "pending" | "moved" | string;
 
 export type Account = {
@@ -36,10 +38,20 @@ export type RecordPatchValues = Omit<DnsRecord, "id">;
 /** 新增记录与编辑共用同一份写入值，区别只是新增还没有记录 id。 */
 export type RecordCreateValues = RecordPatchValues;
 
+export type RecordConditionField =
+  | "name"
+  | "type"
+  | "content"
+  | "proxied"
+  | "comment";
+
+export type RecordConditionState = FilterConditionState<RecordConditionField>;
+
 export type RecordFilters = {
   search: string;
   type: string;
   proxied: string;
+  conditions: RecordConditionState;
   sort: string;
   page: number;
   perPage: number;

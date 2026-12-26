@@ -1,0 +1,200 @@
+/* ---------- shared table footer & pagination ---------- */
+
+.table-footer {
+  position: relative;
+  z-index: 6;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: 0 -10px 24px -18px rgba(16, 20, 24, 0.35);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* sticky 只在卡片进入可吸底区域后启用，避免卡片在视口下方时被夹到卡片顶部。 */
+.table-footer.table-footer-sticky {
+  position: sticky;
+  bottom: 0;
+}
+
+.table-footer-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px max(8px, env(safe-area-inset-bottom));
+  flex-wrap: wrap;
+}
+
+.table-footer-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.table-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.page-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.page-size select {
+  min-height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+}
+
+.table-pagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pagination-status {
+  margin-right: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pagination-ellipsis {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 28px;
+  color: var(--muted);
+  font-size: 11px;
+  user-select: none;
+}
+
+.page-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.page-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+.page-btn[aria-current="page"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--surface);
+  font-weight: 600;
+}
+
+.page-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pagination-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.pagination-jump-label {
+  white-space: nowrap;
+}
+
+.page-jump-input {
+  width: 44px;
+  height: 28px;
+  padding: 0 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.page-jump-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.page-jump-input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pagination-total {
+  white-space: nowrap;
+}
+
+.page-jump-btn {
+  padding: 0 8px;
+}
+
+@media (max-width: 720px) {
+  .table-footer-main {
+    align-items: flex-start;
+  }
+
+  .table-footer-summary {
+    white-space: normal;
+  }
+
+  .table-footer-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .table-pagination {
+    flex: 1 1 auto;
+  }
+}
+
+@media (max-width: 480px) {
+  .table-footer-actions {
+    align-items: flex-start;
+  }
+
+  .pagination-jump {
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-btn,
+  .page-jump-input {
+    transition: none;
+  }
+}

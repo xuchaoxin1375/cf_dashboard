@@ -1,4 +1,5 @@
 import type { RecordFilters } from "../types";
+import { EMPTY_RECORD_CONDITION_STATE } from "../shared/recordFilterSpec";
 
 export type Theme = "light" | "dark";
 
@@ -6,6 +7,7 @@ export const DEFAULT_FILTERS: RecordFilters = {
   search: "",
   type: "ALL",
   proxied: "all",
+  conditions: EMPTY_RECORD_CONDITION_STATE,
   sort: "",
   page: 1,
   perPage: 50,
