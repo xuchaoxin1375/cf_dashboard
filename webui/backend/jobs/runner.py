@@ -16,6 +16,26 @@ def _bind_progress(updater: Any, job: Job, account_name: str) -> None:
     updater.progress_cb = _cb
 
 
+def _zone_targets_by_account(
+    zone_targets: list[Any],
+) -> dict[str, list[str]]:
+    """把跨域名目标按账号分组；空 zone 作为账号级标记保留。"""
+    grouped: dict[str, list[str]] = {}
+    for item in zone_targets:
+        if isinstance(item, dict):
+            account_raw = item.get("account")
+            zone_raw = item.get("zone", "")
+        else:
+            account_raw = getattr(item, "account", "")
+            zone_raw = getattr(item, "zone", "")
+        account = account_raw.strip() if isinstance(account_raw, str) else ""
+        zone = zone_raw.strip().lower() if isinstance(zone_raw, str) else ""
+        if not account:
+            continue
+        grouped.setdefault(account, []).append(zone)
+    return grouped
+
+
 def _collect_anomalies(job: Job, updater: Any) -> None:
     """把一个账号的请求异常并入任务；单条异常读取失败不影响任务。"""
     if updater is None:
@@ -51,6 +71,19 @@ def run_operation_job(
     resume_entries = params.get("resume_entries")
     domains = list(params.get("domains") or [])
     whitelist = list(params.get("whitelist") or [])
+    zone_targets = list(params.get("zone_targets") or [])
+    zone_targets_by_account = _zone_targets_by_account(zone_targets)
+    if zone_targets:
+        missing_target_accounts = [
+            str(a.get("name") or a.get("email") or "unknown")
+            for a in accounts
+            if str(a.get("name") or a.get("email") or "unknown")
+            not in zone_targets_by_account
+        ]
+        if missing_target_accounts:
+            raise RuntimeError(
+                "zone_targets 缺少账号目标: " + ", ".join(missing_target_accounts)
+            )
 
     success = 0
     failed = 0
@@ -68,6 +101,15 @@ def run_operation_job(
         job.set_account_status(name, "running")
         updater: Any = None
         try:
+            if zone_targets:
+                account_targets = zone_targets_by_account[name]
+                account_domains = (
+                    []
+                    if any(zone == "" for zone in account_targets)
+                    else list(account_targets)
+                )
+            else:
+                account_domains = list(domains)
             updater = engine_adapter.build_updater(
                 account,
                 workers=workers,
@@ -81,7 +123,7 @@ def run_operation_job(
                 retry_max_sleep=float(retry_max)
                 if retry_max is not None
                 else engine_adapter.default_api_retry_max_sleep(),
-                explicit_domains=domains or None,
+                explicit_domains=account_domains or None,
             )
             _bind_progress(updater, job, name)
             batch = _run_single_account(
@@ -89,7 +131,7 @@ def run_operation_job(
                 mode,
                 params,
                 whitelist,
-                domains,
+                account_domains,
                 resume_entries,
                 dry_run,
                 name,

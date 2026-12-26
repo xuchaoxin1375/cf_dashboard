@@ -1971,3 +1971,170 @@
     flex: 1 1 auto;
   }
 }
+
+/* ---------- 域名管理页批量工具 ---------- */
+
+.modal.zone-bulk-modal {
+  width: min(760px, 100%);
+  max-height: min(90vh, 820px);
+  outline: none;
+}
+
+.zone-bulk-eyebrow {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.zone-bulk-title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.zone-bulk-title-line h2 {
+  margin: 0;
+  outline: none;
+}
+
+.zone-bulk-scope {
+  display: grid;
+  flex: none;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.zone-bulk-scope-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  color: var(--ink);
+}
+
+.zone-bulk-scope-line .label,
+.zone-bulk-scope-line > span:last-child {
+  color: var(--muted);
+}
+
+.zone-bulk-scope-line strong {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.zone-bulk-scope .zd-scope-switch {
+  width: fit-content;
+  max-width: 100%;
+}
+
+.zone-bulk-scope .zd-scope-option {
+  min-height: 28px;
+  padding: 2px 8px;
+  line-height: 1.3;
+  text-align: left;
+  white-space: normal;
+}
+
+.zone-bulk-scope .zd-drawer-chip {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zone-bulk-scope-reasons {
+  display: grid;
+  gap: 2px;
+  color: var(--muted-2);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.zone-bulk-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 16px 16px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.zone-bulk-scroll > div {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.zone-bulk-scroll .action-form,
+.zone-bulk-scroll .preview-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.zone-bulk-scroll .form-actions {
+  position: sticky;
+  bottom: -16px;
+  z-index: 2;
+  margin: auto -16px -16px;
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.zone-bulk-scroll .form-actions .button {
+  flex: 0 0 auto;
+}
+
+.zone-bulk-scroll .preview-panel .back-link {
+  align-self: flex-start;
+}
+
+.zone-bulk-scroll .scope-note.compact {
+  margin: 0;
+  padding: 7px 9px;
+  font-size: 11px;
+}
+
+.zone-bulk-scroll .danger-box .form-hint {
+  margin: 6px 0 0;
+}
+
+.zone-bulk-scroll .diff-table {
+  min-width: 0;
+}
+
+@media (max-width: 720px) {
+  .modal.zone-bulk-modal {
+    max-height: calc(100dvh - 20px);
+  }
+
+  .zone-bulk-scope {
+    padding: 9px 12px;
+  }
+
+  .zone-bulk-scroll {
+    padding: 12px;
+  }
+
+  .zone-bulk-scroll .form-actions {
+    bottom: -12px;
+    margin-right: -12px;
+    margin-left: -12px;
+    padding: 10px 12px 12px;
+  }
+}

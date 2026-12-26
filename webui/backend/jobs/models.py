@@ -127,6 +127,9 @@ class Job:
                     "domains": list(self.params.get("domains") or []),
                     "whitelist_count": len(self.params.get("whitelist") or []),
                     "record_ids_count": len(self.params.get("record_ids") or []),
+                    "zone_targets_count": len(
+                        self.params.get("zone_targets") or []
+                    ),
                     "add_domain": self.params.get("add_domain"),
                     "delete_ip": self.params.get("delete_ip"),
                 },

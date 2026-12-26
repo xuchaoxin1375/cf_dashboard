@@ -43,7 +43,9 @@ import {
 import type {
   ApiZoneDirectoryItem,
   ApiZoneDirectorySnapshot,
+  Attachments,
   DirectoryZone,
+  RecordActionMode,
   RuntimeSettings,
   Zone,
 } from "../types";
@@ -54,8 +56,10 @@ import MovedRemovalDialog from "../components/MovedRemovalDialog";
 import RemoveZonesDialog from "../components/RemoveZonesDialog";
 import type { RemoveZoneTarget } from "../components/RemoveZonesDialog";
 import SplitButton from "../components/SplitButton";
+import ZoneBulkActionDialog from "../components/ZoneBulkActionDialog";
 import ZoneDirectorySyncPanel from "../components/ZoneDirectorySyncPanel";
 import ZoneExportDialog from "../components/ZoneExportDialog";
+import BulkToolsMenu from "../components/zone-detail/BulkToolsMenu";
 import ZoneListMatchDialog from "../components/ZoneListMatchDialog";
 import ZoneRefreshDialog from "../components/ZoneRefreshDialog";
 import { DataTableHead, type DataTableColumn } from "../components/table/DataTableHead";
@@ -364,12 +368,20 @@ function ZonesLoadingSkeleton({ showAccount }: { showAccount: boolean }) {
 export default function ZonesPage({
   account,
   runtime,
+  attachments,
+  onClearAttachment,
   onAddZone,
+  onPreview,
+  onExecutePreview,
   onNotify,
 }: {
   account: string;
   runtime: RuntimeSettings;
+  attachments: Attachments;
+  onClearAttachment: (kind: "whitelist" | "resume") => void;
   onAddZone: () => void;
+  onPreview: (payload: Record<string, unknown>) => Promise<string | null>;
+  onExecutePreview: (jobId: string) => Promise<boolean>;
   onNotify: (message: string) => void;
 }) {
   const queryClient = useQueryClient();
@@ -440,6 +452,13 @@ export default function ZonesPage({
     null,
   );
   const [listMatchOpen, setListMatchOpen] = useState(false);
+  const [zoneBulkAction, setZoneBulkAction] = useState<{
+    mode: RecordActionMode;
+    session: number;
+  } | null>(null);
+  const zoneBulkSessionRef = useRef(0);
+  const zoneBulkTriggerRef = useRef<HTMLButtonElement>(null);
+  const zoneBulkPendingFocusRef = useRef(false);
   const [selectedOnly, setSelectedOnly] = useState(
     () => restoredView?.selectedOnly === true,
   );
@@ -846,6 +865,53 @@ export default function ZonesPage({
   const selectedCountLabel = allScope
     ? `已选 ${selectedZones.length} 个域名（跨 ${selectedAccountCount} 个账号）`
     : `已选 ${selectedZones.length} 个域名`;
+
+  function openZoneBulkDialog(mode: RecordActionMode) {
+    zoneBulkSessionRef.current += 1;
+    setZoneBulkAction({ mode, session: zoneBulkSessionRef.current });
+  }
+
+  function closeZoneBulkDialog(restoreFocus = true) {
+    setZoneBulkAction((current) => {
+      if (current && restoreFocus) zoneBulkPendingFocusRef.current = true;
+      return null;
+    });
+  }
+
+  function handleZoneBulkExecuted() {
+    zoneBulkPendingFocusRef.current = true;
+    setZoneBulkAction(null);
+  }
+
+  useEffect(() => {
+    if (zoneBulkAction || !zoneBulkPendingFocusRef.current) return;
+    zoneBulkPendingFocusRef.current = false;
+    const frame = window.requestAnimationFrame(() => {
+      const trigger = zoneBulkTriggerRef.current;
+      if (trigger && trigger.getClientRects().length > 0) trigger.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [zoneBulkAction]);
+
+  const zoneBulkMenuDisabled =
+    accountsQuery.isPending || accounts.length === 0;
+  const zoneBulkMenuDisabledReason = accountsQuery.isPending
+    ? "正在读取账号…"
+    : "暂无可用账号，请先配置 Cloudflare 账号";
+  const zoneBulkMenuContext = useMemo(() => {
+    if (selectedZones.length > 0) {
+      const accountCount = new Set(selectedZones.map((zone) => zone.account))
+        .size;
+      const cross =
+        accountCount > 1 ? `（跨 ${accountCount} 个账号）` : "";
+      return `已选 ${selectedZones.length} 个域名${cross}，动作默认只处理已选域名`;
+    }
+    if (!allScope && scope) {
+      return `未勾选域名，默认处理当前账号 ${scope} 全部域名`;
+    }
+    return "未勾选域名，默认处理全部账号所有域名";
+  }, [selectedZones, allScope, scope]);
+
   const zonesInitialLoading =
     directoryInitialLoading ||
     (zoneItems.length === 0 &&
@@ -1474,6 +1540,15 @@ export default function ZonesPage({
             <FileText size={15} aria-hidden="true" />
             按清单移除
           </button>
+          <BulkToolsMenu
+            selectedCount={selectedZones.length}
+            contextText={zoneBulkMenuContext}
+            disabled={zoneBulkMenuDisabled}
+            disabledReason={zoneBulkMenuDisabledReason}
+            attachments={attachments}
+            onSelect={openZoneBulkDialog}
+            triggerRef={zoneBulkTriggerRef}
+          />
           <SplitButton
             label={exportCreating ? "创建任务中…" : "导出全部"}
             icon={
@@ -2361,6 +2436,23 @@ export default function ZonesPage({
           selectedKeys={selected}
           onApply={applyListMatch}
           onClose={() => setListMatchOpen(false)}
+        />
+      )}
+
+      {zoneBulkAction && (
+        <ZoneBulkActionDialog
+          key={zoneBulkAction.session}
+          mode={zoneBulkAction.mode}
+          pageScope={scope}
+          selectedZones={selectedZones}
+          accounts={accounts}
+          runtime={runtime}
+          attachments={attachments}
+          onClearAttachment={onClearAttachment}
+          onPreview={onPreview}
+          onExecutePreview={onExecutePreview}
+          onClose={() => closeZoneBulkDialog(true)}
+          onExecuted={handleZoneBulkExecuted}
         />
       )}
 

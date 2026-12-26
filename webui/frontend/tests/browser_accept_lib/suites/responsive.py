@@ -243,6 +243,74 @@ def run(ctx) -> None:
     mobile.wait_for_selector(
         ".remove-zones-modal", state="detached", timeout=5_000
     )
+    # 390 域名管理批量工具菜单与动作弹窗：无页面横滚、预览正文内滚、关闭回焦。
+    mobile.locator(".zones-bulk-bar").get_by_role(
+        "button", name="清除", exact=True
+    ).click()
+    mobile.wait_for_selector(".zones-bulk-bar", state="detached", timeout=5_000)
+    mobile.locator("[data-bulk-tools-trigger]").click()
+    mobile.wait_for_selector(".bulk-tools-menu", timeout=5_000)
+    menu_overflow = mobile.evaluate(
+        "document.documentElement.scrollWidth - window.innerWidth"
+    )
+    if menu_overflow > 1:
+        raise AssertionError(f"390 域名批量工具菜单横滚 {menu_overflow}px")
+    mobile.wait_for_timeout(180)
+    mobile.screenshot(
+        path=os.path.join(shots, "zones_bulk_tools_menu_390.png")
+    )
+    mobile.locator('[data-bulk-action="update"]').click()
+    mobile.wait_for_selector("[data-zone-bulk-dialog]", timeout=5_000)
+    wait_for_animations(mobile, ".zone-bulk-modal")
+    dialog_overflow = mobile.evaluate(
+        "document.documentElement.scrollWidth - window.innerWidth"
+    )
+    if dialog_overflow > 1:
+        raise AssertionError(f"390 域名批量工具弹窗横滚 {dialog_overflow}px")
+    modal_box = mobile.locator(".zone-bulk-modal").bounding_box()
+    if not modal_box or modal_box["x"] < -1 or modal_box["width"] > 392:
+        raise AssertionError(f"390 域名批量工具弹窗宽度越界: {modal_box}")
+    mobile.locator("#action-update-content").fill("198.51.100.77")
+    mobile.get_by_role("button", name="预览变更", exact=True).click()
+    mobile.wait_for_selector(
+        '[data-zone-bulk-dialog][data-zone-bulk-step="preview"]',
+        timeout=10_000,
+    )
+    preview_overflow = mobile.evaluate(
+        "document.documentElement.scrollWidth - window.innerWidth"
+    )
+    if preview_overflow > 1:
+        raise AssertionError(f"390 域名批量预览横滚 {preview_overflow}px")
+    scroll_metrics = mobile.locator(
+        "[data-zone-bulk-dialog] [data-zone-bulk-scroll]"
+    ).evaluate(
+        "(el) => ({scrollWidth: el.scrollWidth, clientWidth: el.clientWidth})"
+    )
+    if scroll_metrics["scrollWidth"] > scroll_metrics["clientWidth"] + 1:
+        raise AssertionError(f"390 批量预览正文区出现横向溢出: {scroll_metrics}")
+    mobile.wait_for_timeout(180)
+    mobile.screenshot(
+        path=os.path.join(shots, "zones_bulk_tools_preview_390.png")
+    )
+    trigger = mobile.locator("[data-bulk-tools-trigger]")
+    # 预览完成后面板应保持焦点在弹窗内，Esc 关闭并回焦触发按钮。
+    mobile.locator(".preview-panel .form-actions").get_by_role(
+        "button", name="返回修改", exact=True
+    ).click()
+    mobile.wait_for_selector(
+        '[data-zone-bulk-dialog][data-zone-bulk-step="form"]',
+        timeout=5_000,
+    )
+    mobile.keyboard.press("Escape")
+    mobile.wait_for_selector(
+        "[data-zone-bulk-dialog]", state="detached", timeout=5_000
+    )
+    mobile.wait_for_function(
+        "document.activeElement?.hasAttribute('data-bulk-tools-trigger')",
+        timeout=2_000,
+    )
+    if not trigger.is_visible():
+        raise AssertionError("390 域名批量工具触发按钮在关闭后应保持可见")
     timer.mark('清掉上一段域名批量测试留下的会话选择，避免域名页批量条遮挡行“详情”。')
     # 清掉上一段域名批量测试留下的会话选择，避免域名页批量条遮挡行“详情”。
     mobile.evaluate("sessionStorage.removeItem('cf-zones-selected')")

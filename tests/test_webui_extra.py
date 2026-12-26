@@ -241,6 +241,177 @@ class ExtraContractTest(unittest.TestCase):
         snapshot = self.c.get(f"/api/v1/jobs/{job_id}").json()
         self.assertEqual(snapshot["scope"]["record_ids_count"], 2)
 
+    def test_job_zone_targets_validation_and_normalization(self):
+        from webui.backend.jobs import Job
+        from webui.backend.jobs.contracts import JobSubmit
+        from webui.backend.services import jobs as svc
+
+        base = {
+            "accounts": ["t1"],
+            "dry_run": True,
+            "mode": "update",
+            "new_content": "198.51.100.10",
+        }
+        # 仅记录级动作允许 zone_targets。
+        r = self.c.post(
+            "/api/v1/jobs",
+            json={
+                **base,
+                "mode": "delete_zone",
+                "delete_zone_mode": "dns",
+                "backup_dir": "C:/tmp/backup",
+                "confirm": "DELETE",
+                "zone_targets": [{"account": "t1", "zone": "example.com"}],
+            },
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("zone_targets", r.json()["detail"])
+        # zone_targets 与 domains 不可同时使用。
+        r = self.c.post(
+            "/api/v1/jobs",
+            json={
+                **base,
+                "domains": ["example.com"],
+                "zone_targets": [{"account": "t1", "zone": "example.com"}],
+            },
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("domains", r.json()["detail"])
+        # zone_targets 与 record_ids 不可同时使用。
+        r = self.c.post(
+            "/api/v1/jobs",
+            json={
+                **base,
+                "record_ids": ["r1"],
+                "zone_targets": [{"account": "t1", "zone": "example.com"}],
+            },
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("record_ids", r.json()["detail"])
+        # 目标账号必须与 accounts 一致。
+        r = self.c.post(
+            "/api/v1/jobs",
+            json={
+                **base,
+                "zone_targets": [{"account": "t2", "zone": "example.com"}],
+            },
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("accounts", r.json()["detail"])
+        # 同一账号不能混用账号级与具体域名目标。
+        r = self.c.post(
+            "/api/v1/jobs",
+            json={
+                **base,
+                "zone_targets": [
+                    {"account": "t1", "zone": ""},
+                    {"account": "t1", "zone": "example.com"},
+                ],
+            },
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("同一账号", r.json()["detail"])
+        # 空账号返回 400；缺少必填字段返回 422 且 detail 为字符串。
+        r = self.c.post(
+            "/api/v1/jobs",
+            json={
+                **base,
+                "zone_targets": [{"account": " ", "zone": "example.com"}],
+            },
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("账号", r.json()["detail"])
+        r = self.c.post(
+            "/api/v1/jobs",
+            json={
+                **base,
+                "zone_targets": [{"zone": "example.com"}],
+            },
+        )
+        self.assertEqual(r.status_code, 422)
+        self.assertIsInstance(r.json()["detail"], str)
+        # 去重后最多 1000 项。
+        r = self.c.post(
+            "/api/v1/jobs",
+            json={
+                **base,
+                "zone_targets": [
+                    {"account": "t1", "zone": f"z{i}.example.com"}
+                    for i in range(1001)
+                ],
+            },
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("1000", r.json()["detail"])
+        # 删除类在合法 zone_targets 下具备范围；旧请求无范围仍拒绝。
+        r = self.c.post(
+            "/api/v1/jobs",
+            json={
+                "mode": "delete_wildcard",
+                "accounts": ["t1"],
+                "zone_targets": [{"account": "t1", "zone": ""}],
+                "dry_run": True,
+            },
+        )
+        self.assertEqual(r.status_code, 200)
+        r = self.c.post(
+            "/api/v1/jobs",
+            json={
+                "mode": "delete_wildcard",
+                "accounts": ["t1"],
+                "dry_run": True,
+            },
+        )
+        self.assertEqual(r.status_code, 400)
+        # 规范化去重保序、zone 小写，账号级目标保留空 zone。
+        params = svc.build_job_params(
+            JobSubmit(
+                **base,
+                zone_targets=[
+                    {"account": " t1 ", "zone": " Example.COM "},
+                    {"account": "t1", "zone": "example.com"},
+                    {"account": "t1", "zone": "www.example.com"},
+                ],
+            ),
+            [{"name": "t1"}],
+        )
+        self.assertEqual(
+            params["zone_targets"],
+            [
+                {"account": "t1", "zone": "example.com"},
+                {"account": "t1", "zone": "www.example.com"},
+            ],
+        )
+        # 合法账号级请求可提交，快照返回目标数量。
+        r = self.c.post(
+            "/api/v1/jobs",
+            json={
+                **base,
+                "zone_targets": [{"account": "t1", "zone": ""}],
+            },
+        )
+        self.assertEqual(r.status_code, 200)
+        job_id = r.json()["job_id"]
+        snapshot = self.c.get(f"/api/v1/jobs/{job_id}").json()
+        self.assertEqual(snapshot["scope"]["zone_targets_count"], 1)
+        # 直接构造快照也返回归一化计数。
+        job = Job(
+            id="job-zone-targets",
+            label="preview",
+            kind="preview",
+            mode="update",
+            account_names=["t1"],
+            params={
+                "mode": "update",
+                "zone_targets": [
+                    {"account": "t1", "zone": ""},
+                    {"account": "t1", "zone": "example.com"},
+                ],
+            },
+            dry_run=True,
+        )
+        self.assertEqual(job.snapshot()["scope"]["zone_targets_count"], 2)
+
     def test_rerun_job_reuses_params_and_overrides_dry_run(self):
         from unittest import mock
 
@@ -322,6 +493,116 @@ class ExtraContractTest(unittest.TestCase):
         _args, kwargs = manager.call
         self.assertEqual(kwargs["params"]["domains"], ["failed.example"])
         self.assertFalse(kwargs["dry_run"])
+
+    def test_rerun_failed_only_narrows_zone_targets(self):
+        from unittest import mock
+
+        from webui.backend import errors
+        from webui.backend.jobs import Job
+        from webui.backend.services import jobs as svc
+
+        class FakeManager:
+            def __init__(self):
+                self.call = None
+
+            def submit(self, *args, **kwargs):
+                self.call = (args, kwargs)
+                return "job-zone-rerun"
+
+        manager = FakeManager()
+        job = Job(
+            id="job-zone-failed",
+            label="execute",
+            kind="execute",
+            mode="update",
+            account_names=["t1", "t2"],
+            params={
+                "mode": "update",
+                "zone_targets": [
+                    {"account": "t1", "zone": ""},
+                    {"account": "t2", "zone": "a.example"},
+                    {"account": "t2", "zone": "keep.example"},
+                ],
+            },
+            speed={"workers": 2, "interval": 0.5, "max_retries": 5},
+            dry_run=False,
+            status="failed",
+            failure_rows=[
+                {"account": "t1", "zone": "failed.example", "status": "error"},
+                {"account": "t2", "zone": "a.example", "status": "error"},
+            ],
+        )
+        with mock.patch.object(
+            svc, "lookup_accounts", return_value=[{"name": "t1"}, {"name": "t2"}]
+        ) as lookup:
+            with mock.patch.object(svc.deps, "get_manager", return_value=manager):
+                with mock.patch.object(svc.deps, "get_proxy_pool", return_value=None):
+                    new_id = svc.rerun_job(job, failed_only=True)
+        self.assertEqual(new_id, "job-zone-rerun")
+        lookup.assert_called_once_with(["t1", "t2"])
+        _args, kwargs = manager.call
+        self.assertEqual(
+            kwargs["params"]["zone_targets"],
+            [
+                {"account": "t1", "zone": "failed.example"},
+                {"account": "t2", "zone": "a.example"},
+            ],
+        )
+        self.assertEqual(kwargs["params"]["domains"], [])
+        self.assertEqual(kwargs["params"]["record_ids"], [])
+        # 账号级失败保留该账号全部原始目标，不缩成失败行里的空 zone。
+        job_account_failed = Job(
+            id="job-zone-account-failed",
+            label="execute",
+            kind="execute",
+            mode="update",
+            account_names=["t1", "t2"],
+            params={
+                "mode": "update",
+                "zone_targets": [
+                    {"account": "t1", "zone": "one.example"},
+                    {"account": "t1", "zone": "two.example"},
+                    {"account": "t2", "zone": "only.example"},
+                ],
+            },
+            speed={"workers": 2, "interval": 0.5, "max_retries": 5},
+            dry_run=False,
+            status="failed",
+            failure_rows=[{"account": "t1", "zone": "", "status": "error"}],
+        )
+        manager = FakeManager()
+        with mock.patch.object(
+            svc, "lookup_accounts", return_value=[{"name": "t1"}]
+        ) as lookup:
+            with mock.patch.object(svc.deps, "get_manager", return_value=manager):
+                with mock.patch.object(svc.deps, "get_proxy_pool", return_value=None):
+                    svc.rerun_job(job_account_failed, failed_only=True)
+        lookup.assert_called_once_with(["t1"])
+        _args, kwargs = manager.call
+        self.assertEqual(
+            kwargs["params"]["zone_targets"],
+            [
+                {"account": "t1", "zone": "one.example"},
+                {"account": "t1", "zone": "two.example"},
+            ],
+        )
+        # 失败行无匹配目标时拒绝重跑。
+        job_unmatched = Job(
+            id="job-zone-unmatched",
+            label="execute",
+            kind="execute",
+            mode="update",
+            account_names=["t1"],
+            params={
+                "mode": "update",
+                "zone_targets": [{"account": "t1", "zone": "a.example"}],
+            },
+            dry_run=False,
+            status="failed",
+            failure_rows=[{"account": "t1", "zone": "other.example", "status": "error"}],
+        )
+        with self.assertRaises(errors.InvalidInputError):
+            svc.rerun_job(job_unmatched, failed_only=True)
 
     def test_job_exports_empty_404(self):
         body = {

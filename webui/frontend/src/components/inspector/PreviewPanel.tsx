@@ -5,6 +5,8 @@ export default function PreviewPanel({
   rows,
   offerCount,
   zone,
+  scopeLabel,
+  showZoneContext = false,
   jobId,
   job,
   loading,
@@ -20,6 +22,8 @@ export default function PreviewPanel({
   rows: PreviewRow[];
   offerCount: number;
   zone: string;
+  scopeLabel?: string;
+  showZoneContext?: boolean;
   jobId: string | null;
   job: Job | null;
   loading: boolean;
@@ -32,6 +36,7 @@ export default function PreviewPanel({
   onExecute: () => void;
   danger?: boolean;
 }) {
+  const scopeName = scopeLabel ?? zone;
   const running = job ? ["pending", "running"].includes(job.status) : false;
   const waiting = !error && (!job || running);
   const failed = job ? job.status === "failed" || job.failures > 0 : false;
@@ -50,12 +55,12 @@ export default function PreviewPanel({
         <h2>预览 · 尚未执行</h2>
         <p>
           {waiting
-            ? `${zone} · ${job ? "预览任务正在读取并核对记录" : "正在提交预览任务"}，完成后显示真实 diff。`
+            ? `${scopeName} · ${job ? "预览任务正在读取并核对记录" : "正在提交预览任务"}，完成后显示真实 diff。`
             : error
-              ? `${zone} · 预览任务读取失败，暂时无法执行。`
+              ? `${scopeName} · 预览任务读取失败，暂时无法执行。`
               : total > 0
-                ? `${zone} · 预览任务返回 ${total} 条变更；确认后才写入 Cloudflare。`
-                : `${zone} · 预览任务已结束，没有匹配到需要变更的记录。`}
+                ? `${scopeName} · 预览任务返回 ${total} 条变更；确认后才写入 Cloudflare。`
+                : `${scopeName} · 预览任务已结束，没有匹配到需要变更的记录。`}
         </p>
         {jobId && (
           <p className="preview-job">
@@ -108,7 +113,7 @@ export default function PreviewPanel({
             />
           </div>
           <div className="task-facts">
-            <span>正在核对 {zone} 的记录；完成后才能执行变更。</span>
+            <span>正在核对 {scopeName} 的记录；完成后才能执行变更。</span>
           </div>
         </div>
       )}
@@ -177,6 +182,13 @@ export default function PreviewPanel({
           rows.map((row) => (
             <div className="diff-row" role="row" key={row.id}>
               <span className="diff-name" role="cell">
+                {showZoneContext && (row.account || row.zone) && (
+                  <small className="diff-scope">
+                    {row.account}
+                    {row.account && row.zone ? " / " : ""}
+                    {row.zone}
+                  </small>
+                )}
                 {row.name} <em>{row.type}</em>
                 {row.action !== "更新" && row.action !== "删除" && (
                   <small> · {row.action}</small>

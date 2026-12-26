@@ -31,7 +31,7 @@ export const ACTION_CARDS: {
   {
     mode: "delete_wildcard",
     title: "删除通配符记录",
-    copy: "清理当前域名下 * 开头的记录",
+    copy: "清理目标域名下 * 开头的记录",
     icon: Asterisk,
     tone: "danger",
     group: "cleanup",
@@ -39,7 +39,7 @@ export const ACTION_CARDS: {
   {
     mode: "delete_ip",
     title: "删除指向指定 IP",
-    copy: "清理当前域名下指向指定 IP 的 A / AAAA",
+    copy: "清理目标域名下指向指定 IP 的 A / AAAA",
     icon: Trash2,
     tone: "danger",
     group: "cleanup",

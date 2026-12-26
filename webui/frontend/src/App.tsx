@@ -296,6 +296,19 @@ export default function App() {
     }
   }
 
+  async function handleZoneBulkPreview(
+    payload: Record<string, unknown>,
+  ): Promise<string | null> {
+    try {
+      const result = await submitJob.mutateAsync(payload);
+      notify("预览任务已提交：" + result.job_id);
+      return result.job_id;
+    } catch (error) {
+      notify("提交预览失败：" + messageOf(error));
+      return null;
+    }
+  }
+
   async function executePreviewJob(jobId: string): Promise<string | null> {
     try {
       const result = await executeJob.mutateAsync(jobId);
@@ -456,6 +469,7 @@ export default function App() {
           onOpenDetail={navigateToDetail}
           onCloseTasks={closeTaskDrawer}
           onPreview={handlePreview}
+          onZoneBulkPreview={handleZoneBulkPreview}
           onExecutePreview={async (jobId) =>
             Boolean(await executePreviewJob(jobId))
           }

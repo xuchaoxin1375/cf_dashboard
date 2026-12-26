@@ -1,6 +1,6 @@
 import { ChevronDown, Wrench } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, RefObject } from "react";
 import type { Attachments, RecordActionMode } from "../../types";
 import { ACTION_CARDS } from "../inspector/actionConfig";
 import {
@@ -13,18 +13,27 @@ const GROUPS: { key: "update" | "cleanup"; label: string }[] = [
   { key: "cleanup", label: "清理" },
 ];
 
-/** 详情页操作栏常驻“批量工具”菜单：4 个按当前域名匹配的记录级动作。 */
+/** 操作栏常驻“批量工具”菜单：4 个记录级动作；详情页与域名管理页共用。 */
 export default function BulkToolsMenu({
-  selectedCount,
+  selectedCount = 0,
+  contextText,
+  disabled = false,
+  disabledReason,
   attachments,
   onSelect,
+  triggerRef: externalTriggerRef,
 }: {
-  selectedCount: number;
+  selectedCount?: number;
+  contextText?: string;
+  disabled?: boolean;
+  disabledReason?: string;
   attachments: Attachments;
   onSelect: (mode: RecordActionMode) => void;
+  triggerRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const internalTriggerRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = externalTriggerRef ?? internalTriggerRef;
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const pendingFocusRef = useRef<number | null>(null);
   const menuId = useId();
@@ -51,6 +60,7 @@ export default function BulkToolsMenu({
   }
 
   function handleTriggerKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+    if (disabled) return;
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
     pendingFocusRef.current =
@@ -107,14 +117,19 @@ export default function BulkToolsMenu({
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         data-bulk-tools-trigger
-        onClick={() => setOpen((value) => !value)}
+        disabled={disabled}
+        title={disabled ? disabledReason : undefined}
+        onClick={() => {
+          if (disabled) return;
+          setOpen((value) => !value);
+        }}
         onKeyDown={handleTriggerKeyDown}
       >
         <Wrench size={15} aria-hidden="true" />
         批量工具
         <ChevronDown size={14} aria-hidden="true" />
       </button>
-      {open && (
+      {open && !disabled && (
         <AnchoredPopover
           className="bulk-tools-popover"
           label="批量工具"
@@ -129,11 +144,13 @@ export default function BulkToolsMenu({
             aria-label="批量工具"
             onKeyDown={handleMenuKeyDown}
           >
-            {(selectedCount > 0 || hasAttachments) && (
+            {(contextText || selectedCount > 0 || hasAttachments) && (
               <div className="bulk-tools-context">
-                {selectedCount > 0 && (
+                {contextText ? (
+                  <span>{contextText}</span>
+                ) : selectedCount > 0 ? (
                   <span>已选 {selectedCount} 条，动作默认只处理已选记录</span>
-                )}
+                ) : null}
                 {hasAttachments && (
                   <span>
                     范围附件：

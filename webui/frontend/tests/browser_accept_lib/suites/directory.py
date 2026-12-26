@@ -7,6 +7,7 @@ import csv
 import io
 import json
 import os
+import tempfile
 import time
 
 from urllib.parse import parse_qs, urlparse
@@ -39,7 +40,9 @@ def run(ctx) -> None:
     render_detail_csv = ctx.render_detail_csv
     shots = ctx.shots
     timer = ctx.timer
+    wait_for_animations = ctx.wait_for_animations
     wait_for_layout = ctx.wait_for_layout
+    job_posts = ctx.job_posts
     zone_batch_state = ctx.zone_batch_state
 
     timer.mark('加载态：域名列表（选择器/管理页）、批量建域、批量设代理、预览转执行。')
@@ -2246,6 +2249,396 @@ def run(ctx) -> None:
     cross_page.close()
     if cross_errors:
         errors.extend(cross_errors[:3])
+
+    timer.mark('批量工具：域名管理页三档作用域、精确 zone_targets 载荷、预览/执行与附件。')
+    # 批量工具：域名管理页常驻菜单、三档作用域、精确 zone_targets 载荷、预览/执行与附件。
+    bulk_errors: list[str] = []
+    bulk_page = browser.new_page(viewport={"width": 1440, "height": 1000})
+    bulk_page.on(
+        "pageerror", lambda exc: bulk_errors.append(f"bulk pageerror: {exc}")
+    )
+    bulk_page.route("**/api/v1/**", api)
+    bulk_page.route("**/api/v1/**", cross_api)
+    bulk_page.goto(base + "/zones", wait_until="domcontentloaded")
+    bulk_page.wait_for_selector("[data-zones-page]", timeout=10_000)
+    bulk_page.wait_for_selector(".zones-account select", timeout=10_000)
+    bulk_page.wait_for_function(
+        "document.querySelector('.zones-account select')?.value === '__all__'",
+        timeout=5_000,
+    )
+    bulk_page.wait_for_function(
+        "document.querySelectorAll('[data-zone-row]').length === 50",
+        timeout=15_000,
+    )
+    trigger = bulk_page.locator("[data-bulk-tools-trigger]")
+    if not trigger.is_visible():
+        raise AssertionError("域名管理页批量工具入口未常驻可见")
+    trigger.focus()
+    trigger.press("ArrowDown")
+    bulk_page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
+    menu_titles = bulk_page.locator(".bulk-tools-item strong").all_inner_texts()
+    if menu_titles != [
+        "更新记录内容",
+        "设置代理 / TTL",
+        "删除通配符记录",
+        "删除指向指定 IP",
+    ]:
+        raise AssertionError(f"域名管理页批量工具动作异常: {menu_titles}")
+    if "未勾选域名，默认处理全部账号所有域名" not in bulk_page.locator(
+        ".bulk-tools-context"
+    ).inner_text():
+        raise AssertionError("未勾选且全部账号范围时菜单默认作用域提示异常")
+    bulk_page.wait_for_timeout(240)
+    bulk_page.screenshot(
+        path=os.path.join(shots, "zones_bulk_tools_menu_1440.png"),
+        full_page=False,
+    )
+    bulk_page.keyboard.press("Escape")
+    bulk_page.wait_for_selector(
+        ".bulk-tools-menu", state="detached", timeout=5_000
+    )
+    if not bulk_page.evaluate(
+        "document.activeElement?.hasAttribute('data-bulk-tools-trigger')"
+    ):
+        raise AssertionError("Esc 关闭域名批量工具菜单后焦点未回到触发按钮")
+
+    # 未勾选且全部账号范围：仅全部账号所有域名可用并默认。
+    trigger.click()
+    bulk_page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
+    bulk_page.locator('[data-bulk-action="update"]').click()
+    bulk_page.wait_for_selector("[data-zone-bulk-dialog]", timeout=5_000)
+    dialog = bulk_page.locator("[data-zone-bulk-dialog]")
+    if dialog.get_attribute("data-zone-bulk-scope") != "all":
+        raise AssertionError("全部账号范围未勾选时默认作用域应为全部账号所有域名")
+    if not bulk_page.locator(
+        '[data-zone-bulk-scope-option="selected"]'
+    ).is_disabled() or not bulk_page.locator(
+        '[data-zone-bulk-scope-option="account"]'
+    ).is_disabled():
+        raise AssertionError("全部账号范围未勾选时已选域名和当前账号应禁用")
+    reasons_text = bulk_page.locator(
+        "[data-zone-bulk-scope-reasons]"
+    ).inner_text()
+    if (
+        "未勾选域名" not in reasons_text
+        or "账号范围为全部账号" not in reasons_text
+    ):
+        raise AssertionError(f"禁用作用域原因不可见: {reasons_text}")
+    bulk_page.wait_for_function(
+        "document.activeElement?.id === 'action-update-content'", timeout=2_000
+    )
+    bulk_page.locator("[data-zone-bulk-close]").click()
+    bulk_page.wait_for_selector(
+        "[data-zone-bulk-dialog]", state="detached", timeout=5_000
+    )
+    bulk_page.wait_for_function(
+        "document.activeElement?.hasAttribute('data-bulk-tools-trigger')",
+        timeout=2_000,
+    )
+
+    # 单账号范围未勾选：默认当前账号全部域名，提交当前账号级目标，预览锁定作用域。
+    bulk_page.locator(".zones-account select").select_option("t1")
+    bulk_page.wait_for_function(
+        "document.querySelector('.zones-account select')?.value === 't1'",
+        timeout=5_000,
+    )
+    bulk_page.wait_for_function(
+        "document.querySelectorAll('[data-zone-row]').length === 29",
+        timeout=10_000,
+    )
+    trigger.click()
+    bulk_page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
+    if "未勾选域名，默认处理当前账号 t1 全部域名" not in bulk_page.locator(
+        ".bulk-tools-context"
+    ).inner_text():
+        raise AssertionError("单账号范围未勾选时菜单默认作用域提示异常")
+    bulk_page.locator('[data-bulk-action="update"]').click()
+    bulk_page.wait_for_selector("[data-zone-bulk-dialog]", timeout=5_000)
+    dialog = bulk_page.locator("[data-zone-bulk-dialog]")
+    if (
+        dialog.get_attribute("data-zone-bulk-scope") != "account"
+        or not bulk_page.locator('[data-zone-bulk-scope-option="account"]')
+        .get_attribute("aria-pressed")
+        == "true"
+    ):
+        raise AssertionError("单账号范围未勾选时默认作用域应为当前账号全部域名")
+    wait_for_animations(bulk_page, ".zone-bulk-modal")
+    bulk_page.screenshot(
+        path=os.path.join(shots, "zones_bulk_tools_form_1440.png"),
+        full_page=False,
+    )
+    bulk_page.locator("#action-update-content").fill("198.51.100.77")
+    job_posts_before = len(job_posts)
+    bulk_page.get_by_role("button", name="预览变更", exact=True).click()
+    bulk_page.wait_for_selector(
+        '[data-zone-bulk-dialog][data-zone-bulk-step="preview"]',
+        timeout=10_000,
+    )
+    if len(job_posts) <= job_posts_before:
+        raise AssertionError("当前账号全部域名预览未提交任务")
+    account_payload = job_posts[-1]
+    if (
+        account_payload.get("accounts") != ["t1"]
+        or account_payload.get("zone_targets") != [{"account": "t1", "zone": ""}]
+        or "domains" in account_payload
+        or "record_ids" in account_payload
+        or account_payload.get("dry_run") is not True
+        or account_payload.get("new_content") != "198.51.100.77"
+    ):
+        raise AssertionError(f"当前账号作用域载荷异常: {account_payload}")
+    if bulk_page.locator(".preview-panel .diff-scope").first.inner_text() != "t1 / example.com":
+        raise AssertionError("跨域名预览行缺少账号/域名上下文")
+    bulk_page.screenshot(
+        path=os.path.join(shots, "zones_bulk_tools_preview_1440.png"),
+        full_page=False,
+    )
+    for option in ("selected", "account", "all"):
+        if not bulk_page.locator(
+            f'[data-zone-bulk-scope-option="{option}"]'
+        ).is_disabled():
+            raise AssertionError(f"预览中作用域 {option} 应禁用")
+    bulk_page.locator(".preview-panel .form-actions").get_by_role(
+        "button", name="返回修改", exact=True
+    ).click()
+    bulk_page.wait_for_selector(
+        '[data-zone-bulk-dialog][data-zone-bulk-step="form"]',
+        timeout=5_000,
+    )
+    if bulk_page.locator("#action-update-content").input_value() != "198.51.100.77":
+        raise AssertionError("切换作用域/返回修改后表单草稿未保留")
+    if bulk_page.locator('[data-zone-bulk-scope-option="all"]').is_disabled():
+        raise AssertionError("返回修改后作用域切换应恢复可用")
+    bulk_page.locator('[data-zone-bulk-scope-option="all"]').click()
+    if dialog.get_attribute("data-zone-bulk-scope") != "all":
+        raise AssertionError("切换全部账号所有域名作用域失败")
+    job_posts_before = len(job_posts)
+    bulk_page.get_by_role("button", name="预览变更", exact=True).click()
+    bulk_page.wait_for_selector(
+        '[data-zone-bulk-dialog][data-zone-bulk-step="preview"]',
+        timeout=10_000,
+    )
+    if len(job_posts) <= job_posts_before:
+        raise AssertionError("切换后全部账号预览未提交任务")
+    all_payload = job_posts[-1]
+    if (
+        all_payload.get("accounts") != ["t1", "t2"]
+        or all_payload.get("zone_targets")
+        != [
+            {"account": "t1", "zone": ""},
+            {"account": "t2", "zone": ""},
+        ]
+        or "domains" in all_payload
+        or "record_ids" in all_payload
+    ):
+        raise AssertionError(f"全部账号作用域载荷异常: {all_payload}")
+    bulk_page.get_by_role("button", name="执行变更", exact=True).click()
+    bulk_page.wait_for_function(
+        "document.querySelector('.toast')?.textContent?.includes('已提交执行任务：job-9003')",
+        timeout=10_000,
+    )
+    bulk_page.wait_for_selector(
+        "[data-zone-bulk-dialog]", state="detached", timeout=5_000
+    )
+    bulk_page.wait_for_function(
+        "document.activeElement?.hasAttribute('data-bulk-tools-trigger')",
+        timeout=2_000,
+    )
+
+    # 已选域名：跨账号同名域名按 (account, zone) 精确提交；预览锁定；关闭保留选择。
+    bulk_page.locator(".zones-account select").select_option("__all__")
+    bulk_page.wait_for_function(
+        "document.querySelector('.zones-account select')?.value === '__all__'",
+        timeout=5_000,
+    )
+    bulk_page.wait_for_function(
+        "document.querySelectorAll('[data-zone-row]').length === 50",
+        timeout=10_000,
+    )
+    bulk_page.locator(
+        '[data-zone-row="zeta.example.com"][data-zone-account="t1"] .check-cell input'
+    ).check()
+    bulk_page.locator(
+        '[data-zone-row="alpha.example.com"][data-zone-account="t2"] .check-cell input'
+    ).check()
+    bulk_page.wait_for_selector(".zones-bulk-bar", timeout=5_000)
+    if "已选 2 个域名（跨 2 个账号）" not in bulk_page.locator(
+        ".zones-bulk-bar"
+    ).inner_text():
+        raise AssertionError("跨账号域名选择计数异常")
+    trigger.click()
+    bulk_page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
+    if "已选 2 个域名（跨 2 个账号），动作默认只处理已选域名" not in bulk_page.locator(
+        ".bulk-tools-context"
+    ).inner_text():
+        raise AssertionError("已选域名默认作用域提示异常")
+    bulk_page.locator('[data-bulk-action="delete_wildcard"]').click()
+    bulk_page.wait_for_selector("[data-zone-bulk-dialog]", timeout=5_000)
+    dialog = bulk_page.locator("[data-zone-bulk-dialog]")
+    if (
+        dialog.get_attribute("data-zone-bulk-scope") != "selected"
+        or "已选域名（2 个，跨 2 个账号）"
+        not in bulk_page.locator(
+            '[data-zone-bulk-scope-option="selected"]'
+        ).inner_text()
+    ):
+        raise AssertionError("已选域名默认作用域异常")
+    if not bulk_page.locator(
+        '[data-zone-bulk-scope-option="account"]'
+    ).is_disabled() or "账号范围为全部账号" not in bulk_page.locator(
+        '[data-zone-bulk-scope-disabled="account"]'
+    ).inner_text():
+        raise AssertionError("全部账号范围时当前账号作用域应禁用并说明原因")
+    danger_text = bulk_page.locator(
+        "[data-zone-bulk-dialog] .danger-box"
+    ).inner_text()
+    if (
+        "已选域名（2 个，跨 2 个账号）" not in danger_text
+        or "不限于当前勾选或筛选" not in danger_text
+    ):
+        raise AssertionError(f"已选域名删除通配符范围提示异常: {danger_text}")
+    wait_for_animations(bulk_page, ".zone-bulk-modal")
+    bulk_page.screenshot(
+        path=os.path.join(shots, "zones_bulk_tools_selected_1440.png"),
+        full_page=False,
+    )
+    job_posts_before = len(job_posts)
+    bulk_page.get_by_role("button", name="预览变更", exact=True).click()
+    bulk_page.wait_for_selector(
+        '[data-zone-bulk-dialog][data-zone-bulk-step="preview"]',
+        timeout=10_000,
+    )
+    if len(job_posts) <= job_posts_before:
+        raise AssertionError("已选域名预览未提交任务")
+    selected_payload = job_posts[-1]
+    selected_targets = sorted(
+        selected_payload.get("zone_targets") or [],
+        key=lambda item: (item.get("account", ""), item.get("zone", "")),
+    )
+    if (
+        selected_payload.get("accounts") != ["t1", "t2"]
+        or selected_targets
+        != [
+            {"account": "t1", "zone": "zeta.example.com"},
+            {"account": "t2", "zone": "alpha.example.com"},
+        ]
+        or "domains" in selected_payload
+        or "record_ids" in selected_payload
+    ):
+        raise AssertionError(f"已选域名作用域载荷异常: {selected_payload}")
+    bulk_page.locator(".preview-panel .form-actions").get_by_role(
+        "button", name="返回修改", exact=True
+    ).click()
+    bulk_page.wait_for_selector(
+        '[data-zone-bulk-dialog][data-zone-bulk-step="form"]',
+        timeout=5_000,
+    )
+    bulk_page.keyboard.press("Escape")
+    bulk_page.wait_for_selector(
+        "[data-zone-bulk-dialog]", state="detached", timeout=5_000
+    )
+    bulk_page.wait_for_function(
+        "document.activeElement?.hasAttribute('data-bulk-tools-trigger')",
+        timeout=2_000,
+    )
+    if bulk_page.locator(".zones-bulk-bar").inner_text().find("已选 2 个域名") < 0:
+        raise AssertionError("关闭弹窗后应保留页面已选域名")
+    # 重新打开会重置为默认作用域。
+    trigger.click()
+    bulk_page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
+    bulk_page.locator('[data-bulk-action="update"]').click()
+    bulk_page.wait_for_selector("[data-zone-bulk-dialog]", timeout=5_000)
+    dialog = bulk_page.locator("[data-zone-bulk-dialog]")
+    if dialog.get_attribute("data-zone-bulk-scope") != "selected":
+        raise AssertionError("重新打开后应重置为已选域名默认作用域")
+    if bulk_page.locator("#action-update-content").input_value() != "":
+        raise AssertionError("重新打开后应重置表单草稿")
+    bulk_page.keyboard.press("Escape")
+    bulk_page.wait_for_selector(
+        "[data-zone-bulk-dialog]", state="detached", timeout=5_000
+    )
+
+    # 范围附件：在作用域区展示并可移除；导航保留全局附件。
+    bulk_page.get_by_role("link", name="范围附件", exact=True).click()
+    bulk_page.wait_for_selector("text=白名单 / 重跑清单", timeout=10_000)
+    file_input = bulk_page.locator(".drop-zone input[type=file]").first
+    with tempfile.NamedTemporaryFile(
+        "w", suffix=".txt", delete=False, encoding="utf-8"
+    ) as handle:
+        handle.write("alpha.example.com\ngamma.example.net\n")
+        whitelist_file = handle.name
+    try:
+        file_input.set_input_files(whitelist_file)
+        bulk_page.wait_for_selector("text=已附加 2 个域名", timeout=10_000)
+    finally:
+        os.unlink(whitelist_file)
+    bulk_page.get_by_role("link", name="域名管理", exact=True).click()
+    bulk_page.wait_for_selector("[data-zones-page]", timeout=10_000)
+    bulk_page.wait_for_function(
+        "document.querySelectorAll('[data-zone-row]').length === 50",
+        timeout=15_000,
+    )
+    trigger = bulk_page.locator("[data-bulk-tools-trigger]")
+    trigger.click()
+    bulk_page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
+    if "范围附件：白名单 2 域" not in bulk_page.locator(
+        ".bulk-tools-context"
+    ).inner_text():
+        raise AssertionError("域名批量工具菜单未显示范围附件摘要")
+    bulk_page.locator('[data-bulk-action="update"]').click()
+    bulk_page.wait_for_selector("[data-zone-bulk-dialog]", timeout=5_000)
+    if "白名单 2 域" not in bulk_page.locator(
+        "[data-zone-bulk-dialog] .zd-scope-attachments"
+    ).inner_text():
+        raise AssertionError("域名批量工具弹窗作用域区未显示白名单附件")
+    bulk_page.locator("#action-update-content").fill("198.51.100.77")
+    job_posts_before = len(job_posts)
+    bulk_page.get_by_role("button", name="预览变更", exact=True).click()
+    bulk_page.wait_for_selector(
+        '[data-zone-bulk-dialog][data-zone-bulk-step="preview"]',
+        timeout=10_000,
+    )
+    if len(job_posts) <= job_posts_before:
+        raise AssertionError("带附件预览未提交任务")
+    attachment_payload = job_posts[-1]
+    if (
+        attachment_payload.get("whitelist_file") != "/tmp/w.txt"
+        or "resume_csv" in attachment_payload
+        or attachment_payload.get("zone_targets")
+        != [
+            {"account": "t1", "zone": "zeta.example.com"},
+            {"account": "t2", "zone": "alpha.example.com"},
+        ]
+    ):
+        raise AssertionError(f"带范围附件预览载荷异常: {attachment_payload}")
+    bulk_page.locator(".preview-panel .form-actions").get_by_role(
+        "button", name="返回修改", exact=True
+    ).click()
+    bulk_page.wait_for_selector(
+        '[data-zone-bulk-dialog][data-zone-bulk-step="form"]',
+        timeout=5_000,
+    )
+    bulk_page.locator(
+        '[data-zone-bulk-dialog] .zd-scope-attachments'
+    ).get_by_role("button", name="移除白名单附件", exact=True).click()
+    bulk_page.wait_for_function(
+        "!document.querySelector('[data-zone-bulk-dialog] .zd-scope-attachments')?.textContent?.includes('白名单 2 域')",
+        timeout=5_000,
+    )
+    bulk_page.wait_for_function(
+        "document.activeElement?.hasAttribute('data-zone-bulk-scope-option') || document.activeElement?.hasAttribute('data-zone-bulk-close')",
+        timeout=2_000,
+    )
+    bulk_page.keyboard.press("Escape")
+    bulk_page.wait_for_selector(
+        "[data-zone-bulk-dialog]", state="detached", timeout=5_000
+    )
+    bulk_page.screenshot(
+        path=os.path.join(shots, "zones_bulk_tools_1440.png"),
+        full_page=False,
+    )
+    bulk_page.close()
+    if bulk_errors:
+        errors.extend(bulk_errors[:3])
 
     timer.mark('按清单勾选：匹配预览、无效/未命中原因、追加与先清空、清筛选与仅看已选、出错保留输入与 390 布局。')
     # 按清单勾选：匹配预览、无效/未命中原因、追加与先清空、清筛选与仅看已选、出错保留输入与 390 布局。

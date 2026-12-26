@@ -316,6 +316,97 @@ class JobsRunnerAdapterTest(unittest.TestCase):
         self.assertIn("dns=ok", job.results[0]["new"])
         self.assertEqual(job.zone_detail("t1")["rows"], [{"zone": "example.com", "state": "done"}])
 
+    def test_run_operation_job_zone_targets_bound_per_account(self):
+        accounts = [
+            {"name": "t1", "auth_method": "token", "token": "dummy-token"},
+            {"name": "t2", "auth_method": "token", "token": "dummy-token"},
+        ]
+        captured_updater: dict[str, dict[str, Any]] = {}
+        captured_batch: dict[str, dict[str, Any]] = {}
+
+        class FakeUpdater:
+            def __init__(self, account_name: str) -> None:
+                self.account_name = account_name
+                self.progress_cb = None
+
+            def batch_update(self, **kwargs: Any) -> Any:
+                captured_batch[self.account_name] = kwargs
+                return engine_adapter.batch_run_result(
+                    [], engine_adapter.operation_stats()
+                )
+
+            def request_anomalies(self) -> list[Any]:
+                return []
+
+        def fake_build_updater(account: dict, **kwargs: Any) -> Any:
+            name = account["name"]
+            captured_updater[name] = kwargs
+            return FakeUpdater(name)
+
+        job = jobs.Job(
+            id="job-zone-targets",
+            label="update",
+            kind="preview",
+            account_names=["t1", "t2"],
+            mode="update",
+        )
+        with mock.patch.object(
+            engine_adapter, "build_updater", side_effect=fake_build_updater
+        ), mock.patch.object(job_runner.db, "audit"):
+            jobs.run_operation_job(
+                job,
+                accounts=accounts,
+                params={
+                    "mode": "update",
+                    "new_content": "192.0.2.20",
+                    "zone_targets": [
+                        {"account": "t1", "zone": ""},
+                        {"account": "t2", "zone": "only2.example"},
+                    ],
+                },
+                speed={"workers": 1, "interval": 0},
+                dry_run=True,
+            )
+        # t1 账号级目标不限制域名，t2 只接收自己的具体域名。
+        self.assertIsNone(captured_updater["t1"]["explicit_domains"])
+        self.assertEqual(captured_updater["t2"]["explicit_domains"], ["only2.example"])
+        self.assertIsNone(captured_batch["t1"]["explicit_domains"])
+        self.assertEqual(captured_batch["t2"]["explicit_domains"], ["only2.example"])
+        self.assertEqual(job.account_status, {"t1": "done", "t2": "done"})
+        self.assertEqual(job.status, "done")
+
+        # 两个账号都有具体目标时互不广播，即使域名同名。
+        captured_updater.clear()
+        captured_batch.clear()
+        job2 = jobs.Job(
+            id="job-zone-targets-2",
+            label="update",
+            kind="preview",
+            account_names=["t1", "t2"],
+            mode="update",
+        )
+        with mock.patch.object(
+            engine_adapter, "build_updater", side_effect=fake_build_updater
+        ), mock.patch.object(job_runner.db, "audit"):
+            jobs.run_operation_job(
+                job2,
+                accounts=accounts,
+                params={
+                    "mode": "update",
+                    "new_content": "192.0.2.20",
+                    "zone_targets": [
+                        {"account": "t1", "zone": "shared.example"},
+                        {"account": "t2", "zone": "other.example"},
+                    ],
+                },
+                speed={"workers": 1, "interval": 0},
+                dry_run=True,
+            )
+        self.assertEqual(captured_updater["t1"]["explicit_domains"], ["shared.example"])
+        self.assertEqual(captured_updater["t2"]["explicit_domains"], ["other.example"])
+        self.assertEqual(captured_batch["t1"]["explicit_domains"], ["shared.example"])
+        self.assertEqual(captured_batch["t2"]["explicit_domains"], ["other.example"])
+
     def test_run_operation_job_forwards_record_ids(self):
         cases = [
             ("update", {"new_content": "198.51.100.10"}),

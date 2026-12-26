@@ -11,9 +11,69 @@ from typing import Any, Optional
 from .. import db, deps, engine_adapter
 from ..errors import InvalidInputError, StateConflictError
 from ..jobs import runner as job_runner
-from ..jobs.contracts import JobSubmit, validate_job_params
+from ..jobs.contracts import JobSubmit, normalize_zone_targets, validate_job_params
 from ..jobs.models import Job
 from .accounts import lookup_accounts
+
+
+def _normalize_zone_name(value: Any) -> str:
+    return value.strip().lower() if isinstance(value, str) else ""
+
+
+def _narrow_zone_targets(
+    zone_targets: list[dict[str, str]],
+    account_names: list[str],
+    failures: list[dict[str, Any]],
+) -> tuple[list[dict[str, str]], list[str]]:
+    """失败重跑时把 zone_targets 收窄到失败行涉及的账号/域名。"""
+    failed_pairs: set[tuple[str, str]] = set()
+    account_level_failed: set[str] = set()
+    for row in failures:
+        account = str(row.get("account") or "").strip()
+        zone = _normalize_zone_name(row.get("zone"))
+        if not account:
+            continue
+        if zone:
+            failed_pairs.add((account, zone))
+        else:
+            account_level_failed.add(account)
+
+    narrowed: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _append(account: str, zone: str) -> None:
+        key = (account, zone)
+        if key in seen:
+            return
+        seen.add(key)
+        narrowed.append({"account": account, "zone": zone})
+
+    for target in zone_targets:
+        account = str(target.get("account") or "").strip()
+        zone = _normalize_zone_name(target.get("zone"))
+        if not account:
+            continue
+        if account in account_level_failed:
+            _append(account, zone)
+            continue
+        failed_zones = sorted(z for a, z in failed_pairs if a == account)
+        if not failed_zones:
+            continue
+        if zone:
+            if zone in failed_zones:
+                _append(account, zone)
+        else:
+            for failed_zone in failed_zones:
+                _append(account, failed_zone)
+
+    kept_accounts = [
+        name
+        for name in account_names
+        if any(item["account"] == name for item in narrowed)
+    ]
+    if not kept_accounts and narrowed:
+        kept_accounts = list(dict.fromkeys(item["account"] for item in narrowed))
+    return narrowed, kept_accounts
 
 
 def build_job_params(body: JobSubmit, matched: list[dict]) -> dict[str, Any]:
@@ -32,6 +92,9 @@ def build_job_params(body: JobSubmit, matched: list[dict]) -> dict[str, Any]:
             if str(item).strip()
         )
     )
+    zone_targets, zone_target_error = normalize_zone_targets(body.zone_targets)
+    if zone_target_error:
+        raise InvalidInputError(zone_target_error)
     params: dict[str, Any] = {
         "mode": body.mode,
         "record_type": body.record_type,
@@ -45,6 +108,7 @@ def build_job_params(body: JobSubmit, matched: list[dict]) -> dict[str, Any]:
         "include_subdomains": body.include_subdomains,
         "whitelist": list(body.whitelist or []),
         "domains": list(body.domains or []),
+        "zone_targets": zone_targets,
         "resume_entries": resume_entries,
         "backup_dir": body.backup_dir,
         "confirm": body.confirm,
@@ -134,8 +198,14 @@ def submit_job(body: JobSubmit, matched: list[dict]) -> str:
     params = build_job_params(body, matched)
     speed = build_speed(body)
     manager = deps.get_manager()
+    zone_target_count = len(params.get("zone_targets") or [])
+    scope_label = (
+        f"x{len(matched)}账号/{zone_target_count}目标"
+        if zone_target_count
+        else f"x{len(matched)}账号"
+    )
     label = body.label or (
-        f"{'预览' if body.dry_run else '执行'} {body.mode} x{len(matched)}账号"
+        f"{'预览' if body.dry_run else '执行'} {body.mode} {scope_label}"
     )
     job_id = manager.submit(
         label,
@@ -180,18 +250,36 @@ def rerun_job(
         failures = list(job.failure_rows or [])
         if not failures:
             raise InvalidInputError("该任务没有可重跑的失败项")
-        failed_zones = sorted(
-            {str(row.get("zone") or "") for row in failures if row.get("zone")}
-        )
-        failed_accounts = sorted(
-            {str(row.get("account") or "") for row in failures if row.get("account")}
-        )
-        if failed_accounts:
-            kept = [name for name in account_names if name in failed_accounts]
-            account_names = kept or account_names
-        params["domains"] = failed_zones
-        params["whitelist"] = []
-        params["resume_entries"] = None
+        zone_targets = list(params.get("zone_targets") or [])
+        if zone_targets:
+            narrowed_targets, kept_accounts = _narrow_zone_targets(
+                zone_targets, account_names, failures
+            )
+            if not narrowed_targets:
+                raise InvalidInputError("该任务没有可重跑的失败项")
+            params["zone_targets"] = narrowed_targets
+            params["domains"] = []
+            params["record_ids"] = []
+            params["whitelist"] = []
+            params["resume_entries"] = None
+            account_names = kept_accounts
+        else:
+            failed_zones = sorted(
+                {str(row.get("zone") or "") for row in failures if row.get("zone")}
+            )
+            failed_accounts = sorted(
+                {
+                    str(row.get("account") or "")
+                    for row in failures
+                    if row.get("account")
+                }
+            )
+            if failed_accounts:
+                kept = [name for name in account_names if name in failed_accounts]
+                account_names = kept or account_names
+            params["domains"] = failed_zones
+            params["whitelist"] = []
+            params["resume_entries"] = None
 
     if dry_run is None:
         dry_run = job.dry_run

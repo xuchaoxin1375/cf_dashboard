@@ -2,6 +2,7 @@ import type {
   ActionDraft,
   Attachments,
   RuntimeSettings,
+  ZoneBulkTarget,
 } from "../types";
 
 type BuildOptions = {
@@ -39,6 +40,61 @@ function basePayload(
     ...(whitelistFile ? { whitelist_file: whitelistFile } : {}),
     ...(resumeCsv ? { resume_csv: resumeCsv } : {}),
   };
+}
+
+export function buildZoneBulkJobPayload(
+  draft: ActionDraft,
+  targets: { accounts: string[]; zoneTargets: ZoneBulkTarget[] },
+  options: BuildOptions = {},
+): Record<string, unknown> {
+  const runtime = options.runtime ?? {
+    speed: "eco",
+    scope: "account",
+    maxRetries: 5,
+  };
+  const whitelistFile = options.attachments?.whitelist?.path ?? null;
+  const resumeCsv = options.attachments?.resume?.path ?? null;
+  const base: Record<string, unknown> = {
+    accounts: targets.accounts,
+    zone_targets: targets.zoneTargets,
+    dry_run: true,
+    mode: draft.mode,
+    record_type: draft.recordType || "auto",
+    speed: runtime.speed,
+    scope: runtime.scope,
+    max_retries: runtime.maxRetries,
+    ...(whitelistFile ? { whitelist_file: whitelistFile } : {}),
+    ...(resumeCsv ? { resume_csv: resumeCsv } : {}),
+  };
+  if (draft.mode === "update") {
+    return {
+      ...base,
+      new_content: draft.newContent?.trim() || null,
+      old_content: draft.oldContent?.trim() || null,
+    };
+  }
+  if (draft.mode === "delete_wildcard") {
+    return base;
+  }
+  if (draft.mode === "delete_ip") {
+    return {
+      ...base,
+      delete_ip: draft.deleteIp?.trim() || null,
+    };
+  }
+  if (draft.mode === "set_attrs") {
+    return {
+      ...base,
+      set_proxied:
+        draft.setProxied === "on"
+          ? "on"
+          : draft.setProxied === "off"
+            ? "off"
+            : null,
+      set_ttl: draft.setTtl ? Number(draft.setTtl) : null,
+    };
+  }
+  return base;
 }
 
 export function buildJobPayload(

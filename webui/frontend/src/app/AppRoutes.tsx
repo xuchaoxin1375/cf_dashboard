@@ -26,6 +26,7 @@ type Props = {
   onOpenDetail: (account: string, zone: string) => void;
   onCloseTasks: () => void;
   onPreview: (draft: ActionDraft) => Promise<string | null>;
+  onZoneBulkPreview: (payload: Record<string, unknown>) => Promise<string | null>;
   onExecutePreview: (jobId: string) => Promise<boolean>;
   onAddZone: () => void;
   onOpenJob: (jobId: string) => void;
@@ -96,6 +97,7 @@ export default function AppRoutes({
   onOpenDetail,
   onCloseTasks,
   onPreview,
+  onZoneBulkPreview,
   onExecutePreview,
   onAddZone,
   onOpenJob,
@@ -113,7 +115,13 @@ export default function AppRoutes({
             <ZonesPage
               account={account}
               runtime={runtime}
+              attachments={attachments}
+              onClearAttachment={(kind) =>
+                setAttachments((current) => ({ ...current, [kind]: null }))
+              }
               onAddZone={onAddZone}
+              onPreview={onZoneBulkPreview}
+              onExecutePreview={onExecutePreview}
               onNotify={notify}
             />
           }

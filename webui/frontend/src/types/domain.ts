@@ -30,6 +30,24 @@ export type RecordActionMode =
 /** 记录级动作作用域：已选记录（精确按 ID）或当前域名全部记录（按条件匹配）。 */
 export type RecordActionScope = "selected" | "zone";
 
+/** 域名管理页跨域名批量工具作用域。 */
+export type ZoneBulkScope = "selected" | "account" | "all";
+
+/** 跨域名任务目标项；zone 为空表示该账号全部域名。 */
+export type ZoneBulkTarget = {
+  account: string;
+  zone: string;
+};
+
+/** 动作表单使用的域名级作用域说明。 */
+export type ActionFormDomainScope = {
+  scope: ZoneBulkScope;
+  label: string;
+  pageAccount: string;
+  accountCount: number;
+  selectedCount: number;
+};
+
 export type DnsRecord = {
   id: string;
   name: string;

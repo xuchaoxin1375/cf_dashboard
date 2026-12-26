@@ -156,6 +156,12 @@ function scopeText(api: ApiJob): string {
   if (api.scope?.add_domain) return api.scope.add_domain;
   if (api.scope?.delete_ip) return `IP ${api.scope.delete_ip}`;
   const accounts = api.scope?.accounts ?? [];
+  const targetCount = api.scope?.zone_targets_count ?? 0;
+  if (targetCount > 0) {
+    return accounts.length > 0
+      ? `${accounts.length} 个账号 · ${targetCount} 个目标`
+      : `${targetCount} 个目标`;
+  }
   return accounts.join(", ") || "—";
 }
 

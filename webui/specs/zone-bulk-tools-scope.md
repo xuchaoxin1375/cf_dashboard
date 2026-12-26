@@ -17,7 +17,7 @@
 
 - 包含：操作栏常驻“批量工具”菜单（更新记录内容、设置代理/TTL、删除通配符记录、删除指向指定 IP）；批量模式移除 4 张动作卡片，仅保留快捷条；动作面板作用域选择（已选记录 / 当前域名全部记录）与作用域提示；`POST /api/v1/jobs` 的 `record_ids` 参数、校验、快照计数与引擎过滤；附件在动作面板作用域区展示；Esc/关闭回焦“批量工具”触发按钮；浏览器验收、后端契约/引擎测试与文档同步。
 - 不包含：跨域名/多账号作用域入口与执行（下一阶段）；不改变快捷条直接写入已选记录的语义；不改变单条新增/编辑/删除；不向真实 Cloudflare 账号写入验收。
-- 后续阶段：跨域名/多账号作用域——入口计划放在域名管理页“批量工具”菜单，作用域为已选域名 / 当前账号全部域名 / 全部账号所有域名；启动条件为单域名作用域验收通过并确认跨域名交互与后端多域名记录范围语义。
+- 后续阶段：跨域名/多账号作用域——入口位于域名管理页页头“批量工具”菜单，作用域为已选域名 / 当前账号全部域名 / 全部账号所有域名；已由 [zones-bulk-tools-scope.md](zones-bulk-tools-scope.md) 实现并验证。
 - 支持范围：现有桌面/移动浏览器验收视口（1440/1280/1024/768/390）；单机单用户模式。
 
 ### 约束与正确结果依据（Oracle）
@@ -86,6 +86,6 @@
   - `powershell -NoProfile -ExecutionPolicy Bypass -File tools/verify.ps1` → 9/9 PASS，`VERIFY PASS`，退出码 0：backend-unittest（290 tests OK）、backend-compile、backend-ruff、backend-pyright、frontend-build、api-smoke、live-service（端口 8600 最新；运行实例路由一致 104 个 METHOD/path；SPA 首页正常）、visual-accept（全组浏览器验收）、whitespace-tracked。
   - `npm --prefix webui/frontend run build` → 入口 JS 362.90 kB（gzip 111.80 kB），预算 450 kB / gzip 140 kB；`ZoneDetailPage` 72.91 kB、`TaskDrawer` 12.18 kB、`ZonesPage` 213.10 kB。
   - 真实实例：`serve-webui.ps1 -Restart` 保持 127.0.0.1:8600、原配置与免口令模式重启（PID 9792）；`serve-webui.ps1 -Status -RequireFresh` 通过；OpenAPI 检查 `JobSubmit.record_ids=True`、`JobScope.record_ids_count=True`；Playwright 只读走查 14/14 PASS，零 console error / pageerror：未勾选时“批量工具”常驻可见、4 个动作、未勾选仅当前域名全部作用域、关闭回焦触发按钮；勾选后批量模式只显示快捷条、菜单提示默认只处理已选记录、动作面板默认“已选记录（1 条）”、可切换“当前域名全部记录”、Esc 关闭并回焦触发按钮、保留已选。未点击任何预览/执行/保存/删除/代理写入按钮。截图位于 `C:\Users\Administrator\AppData\Local\Temp\opencode\real_walkthrough_bulk_tools\`（`01_menu_no_selection.png`、`02_panel_no_selection.png`、`03_menu_selected.png`、`04_panel_selected.png`、`05_panel_zone_scope.png`）。
-- 未运行项与原因：未对真实 Cloudflare 账号执行任何写入/预览/执行（按项目约束只读走查）；跨域名/多账号作用域为下一阶段，本次未实现（已在设计文档与决策记录中登记入口与作用域计划）。
+- 未运行项与原因：未对真实 Cloudflare 账号执行任何写入/预览/执行（按项目约束只读走查）；跨域名/多账号作用域在本阶段未实现，已由后续变更 [zones-bulk-tools-scope.md](zones-bulk-tools-scope.md) 实现并验收。
 - 规格/AC/Oracle/测试/门禁变更记录与旧证据失效：本次为 `zone-detail-page` 的后续行为变更，旧“批量模式 4 张动作卡片”验收证据失效；已重跑受影响浏览器组、后端测试与全量 `tools/verify.ps1` 通过。`webui/specs/zone-detail-page.md` 保留为历史记录并注明后续变更。
 - 反向检查：逐项核对本次变更文件——后端契约/实现（`webui/API_CONTRACT.md`、`webui/backend/jobs/contracts.py`、`webui/backend/services/jobs.py`、`webui/backend/jobs/models.py`、`webui/backend/jobs/runner.py`、`cf_engine/batch_update.py`、`cf_engine/batch_manage.py`）→ AC-04；前端源码（`src/types/domain.ts`、`src/types/api.ts`、`src/shared/actions.ts`、`src/components/inspector/actionConfig.ts`、`src/components/inspector/ActionForm.tsx`、`src/components/zone-detail/BulkMode.tsx`、`src/components/zone-detail/BulkToolsMenu.tsx`、`src/components/zone-detail/RecordActionDrawer.tsx`、`src/pages/ZoneDetailPage.tsx`、`src/styles/zone-detail.css`）→ AC-01..AC-06；测试（`tests/test_webui_extra.py`、`tests/test_jobs_runner.py`、`tests/test_cf_engine.py`、`webui/frontend/tests/browser_accept_lib/suites/{core,directory,responsive}.py`）→ AC-01..AC-06；文档（`webui/ZONE_DETAIL_DESIGN.md`、`webui/DECISIONS.md`、`webui/FEATURES.md`、`webui/USAGE.md`、`webui/frontend/README.md`、`webui/README.md`、`README.md`、`AGENTS.md`、`webui/specs/zone-detail-page.md`）→ AC-07/AC-08 文档同步；`webui/specs/zone-bulk-tools-scope.md` → 本变更记录；`webui/frontend/prototype/site-probes-redesign.html` 为既有未跟踪用户文件，未改动。

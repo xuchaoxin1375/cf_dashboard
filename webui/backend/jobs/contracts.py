@@ -9,6 +9,16 @@ from pydantic import BaseModel, Field
 
 from ..pagination import Page
 
+RECORD_ACTION_MODES = {"update", "set_attrs", "delete_wildcard", "delete_ip"}
+MAX_ZONE_TARGETS = 1000
+
+
+class JobZoneTarget(BaseModel):
+    """记录级任务目标：zone 为空表示该账号全部域名。"""
+
+    account: str
+    zone: str = ""
+
 
 class JobSubmit(BaseModel):
     """提交任务请求体（字段与操作表单同源）。"""
@@ -27,6 +37,7 @@ class JobSubmit(BaseModel):
     whitelist: list[str] = Field(default_factory=list)
     whitelist_file: Optional[str] = None
     domains: list[str] = Field(default_factory=list)
+    zone_targets: list[JobZoneTarget] = Field(default_factory=list)
     resume_csv: Optional[str] = None
     backup_dir: Optional[str] = None
     confirm: Optional[str] = None
@@ -65,6 +76,45 @@ def _non_empty_str(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def normalize_zone_targets(raw_targets: Any) -> tuple[list[dict[str, str]], Optional[str]]:
+    """归一化跨域名目标：(account, zone) 去重保序；zone 为空表示账号全部域名。"""
+    if raw_targets is None:
+        return [], None
+    if not isinstance(raw_targets, (list, tuple)):
+        return [], "zone_targets 必须是目标数组"
+    normalized: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    account_has_all: set[str] = set()
+    account_has_named: set[str] = set()
+    for item in raw_targets:
+        if isinstance(item, JobZoneTarget):
+            account_raw = item.account
+            zone_raw = item.zone
+        elif isinstance(item, dict):
+            account_raw = item.get("account")
+            zone_raw = item.get("zone", "")
+        else:
+            return [], "zone_targets 每项必须包含账号与域名"
+        account = account_raw.strip() if isinstance(account_raw, str) else ""
+        zone = zone_raw.strip().lower() if isinstance(zone_raw, str) else ""
+        if not account:
+            return [], "zone_targets 每项必须包含账号"
+        if zone:
+            account_has_named.add(account)
+        else:
+            account_has_all.add(account)
+        if account in account_has_all and account in account_has_named:
+            return [], f"同一账号不能同时指定全部域名与具体域名: {account}"
+        key = (account, zone)
+        if key in seen:
+            continue
+        seen.add(key)
+        normalized.append({"account": account, "zone": zone})
+        if len(normalized) > MAX_ZONE_TARGETS:
+            return [], f"zone_targets 单次最多 {MAX_ZONE_TARGETS} 项"
+    return normalized, None
+
+
 def validate_job_params(params: dict[str, Any], accounts: list[str]) -> Optional[str]:
     """返回错误信息，无错误返回 None。params 与 runner.run_operation_job 同源。"""
     if not accounts:
@@ -73,15 +123,34 @@ def validate_job_params(params: dict[str, Any], accounts: list[str]) -> Optional
     domains = list(params.get("domains") or [])
     whitelist = list(params.get("whitelist") or [])
     resume_entries = params.get("resume_entries")
-    has_scope = bool(domains or whitelist or resume_entries)
+    zone_targets, zone_target_error = normalize_zone_targets(
+        params.get("zone_targets") or []
+    )
+    if zone_target_error:
+        return zone_target_error
+    has_zone_targets = bool(zone_targets)
+    has_scope = bool(domains or whitelist or resume_entries or zone_targets)
     record_ids = list(params.get("record_ids") or [])
     if record_ids:
-        if mode not in {"update", "set_attrs", "delete_wildcard", "delete_ip"}:
+        if mode not in RECORD_ACTION_MODES:
             return "record_ids 仅支持记录级动作"
+        if has_zone_targets:
+            return "record_ids 不能与 zone_targets 同时使用"
         if not domains:
             return "record_ids 必须同时指定域名范围"
         if len(record_ids) > 500:
             return "record_ids 单次最多 500 条"
+    if has_zone_targets:
+        if mode not in RECORD_ACTION_MODES:
+            return "zone_targets 仅支持记录级动作"
+        if domains:
+            return "zone_targets 不能与 domains 同时使用"
+        target_accounts = {item["account"] for item in zone_targets}
+        selected_accounts = {
+            str(name).strip() for name in accounts if str(name).strip()
+        }
+        if target_accounts != selected_accounts:
+            return "zone_targets 的账号必须与 accounts 一致"
 
     if mode == "update":
         if not _non_empty_str(params.get("new_content")):
@@ -137,6 +206,7 @@ class JobScope(BaseModel):
     domains: list[str]
     whitelist_count: int
     record_ids_count: int = 0
+    zone_targets_count: int = 0
     add_domain: Optional[str] = None
     delete_ip: Optional[str] = None
 

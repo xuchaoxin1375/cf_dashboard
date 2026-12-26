@@ -41,7 +41,21 @@
 - 携带非空 `record_ids` 时必须同时提供非空 `domains`；空字符串项忽略，重复项去重并保持首次出现顺序；去重后最多 500 条，超过返回 `400`。
 - 语义：引擎在对应模式的记录匹配前先按记录 ID 过滤，只处理 ID 命中的记录；未命中的记录不产生变更。`update` 的普通更新、全量替换与 IPv4/IPv6 跨类型迁移路径均按同一规则过滤；`set_attrs`、`delete_wildcard`、`delete_ip` 同样只处理命中记录。未携带 `record_ids` 时保持既有按域名 + 类型/旧内容/IP 匹配的语义。
 - 预览、执行与重跑保留 `record_ids`；任务快照 `scope.record_ids_count` 返回去重后的数量。
-- 前端单域名详情页“批量工具”在“已选记录”作用域下提交 `record_ids`；切换到“当前域名全部记录”时不提交。跨域名/多账号作用域为后续阶段，不在本次契约范围。
+- 前端单域名详情页“批量工具”在“已选记录”作用域下提交 `record_ids`；切换到“当前域名全部记录”时不提交。跨域名/多账号作用域见下文 `zone_targets`。
+
+### 跨域名任务范围参数（zone_targets）
+
+`POST /api/v1/jobs` 请求体新增可选字段 `zone_targets: JobZoneTarget[]`（默认空数组），用于把记录级任务精确绑定到 `(account, zone)` 目标并支持按账号指定全部域名：
+
+- `JobZoneTarget` 字段：`account: string` 必填，`zone: string` 默认空字符串。`account` 去除首尾空白后不能为空；`zone` 去除首尾空白并转小写；`zone` 为空字符串表示该账号下全部域名，非空表示该账号内指定域名。
+- 仅当 `mode` 为 `update`、`set_attrs`、`delete_wildcard` 或 `delete_ip` 时允许携带 `zone_targets`；其他模式返回 `400`。字段缺失或类型错误按现有约定返回 `422`。
+- 携带非空 `zone_targets` 时：`accounts` 必须非空且与 `zone_targets` 中出现的账号集合一致；`domains` 与 `record_ids` 必须为空；同一账号不能同时出现空 `zone` 与非空 `zone` 的目标；空 `account`、同一账号混用账号级与具体域名目标、非法组合及超过上限返回 `400`，`detail` 为中文可读字符串。
+- 规范化：重复 `(account, zone)` 去重并保持首次出现顺序；去重后最多 `1000` 项，超过返回 `400`。空 `zone_targets` 等同于未携带。
+- 执行语义：按账号分别绑定显式域名范围。具体域名目标只把该账号的目标域名传给该账号的 updater 与批量方法；账号级目标（`zone` 为空）不限制该账号域名，处理该账号全部域名；不同账号的目标不互相广播。`whitelist`/`resume_entries` 与 `zone_targets` 同时存在时取交集；四类动作仍按原有条件匹配记录，未命中域名/记录不产生变更。
+- 删除类范围校验：`delete_wildcard`/`delete_ip` 携带非空 `zone_targets` 时视为已显式限定范围，不再要求 `domains` 或白名单；未携带 `zone_targets` 的旧请求仍须提供 `domains` 或白名单/重跑范围。
+- 未携带 `zone_targets` 的请求保持既有语义与校验；`record_ids` 与 `zone_targets` 互斥，不能同时提交。
+- 预览、执行与取消沿用现有任务接口；任务快照 `scope.zone_targets_count` 返回归一化后的目标项数量（旧任务为 `0`）。失败重跑只保留失败行涉及的具体 `(account, zone)` 目标；账号级失败行（`zone` 为空）保留该账号全部目标；收窄后无目标返回 `400`。
+- 前端域名管理页“批量工具”使用 `zone_targets` 表达“已选域名 / 当前账号全部域名 / 全部账号所有域名”；跨域名入口不提交 `record_ids`。
 
 ### 批量建域任务状态模型
 

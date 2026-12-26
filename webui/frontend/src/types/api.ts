@@ -754,6 +754,7 @@ export type ApiJobScope = {
   domains?: string[];
   whitelist_count?: number;
   record_ids_count?: number;
+  zone_targets_count?: number;
   add_domain?: string | null;
   delete_ip?: string | null;
 };
