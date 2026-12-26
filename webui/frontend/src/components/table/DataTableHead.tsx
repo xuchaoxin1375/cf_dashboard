@@ -1,0 +1,140 @@
+import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
+import type { ReactNode } from "react";
+import { ColumnResizer } from "./ColumnResizer";
+import { FillerHeaderCell } from "./TableParts";
+import type { TableColumnSpec } from "./table-geometry";
+import type { ColumnOrderDragController } from "./useColumnOrderDrag";
+
+export type DataTableColumn<K extends string = string> = TableColumnSpec<K> & {
+  sortable?: boolean;
+};
+
+type PrefsLike<K extends string> = {
+  prefs: { widths: Record<K, number> };
+  setWidth(key: K, value: number): void;
+};
+
+export type TableSelectionHead = {
+  allSelected: boolean;
+  partiallySelected?: boolean;
+  disabled?: boolean;
+  onToggleAll?: () => void;
+  label: string;
+};
+
+/** 三张主数据表共用的表头：选择列、排序、列宽把手、列序拖动与操作列。 */
+export function DataTableHead<K extends string>({
+  columns,
+  sortKey = null,
+  sortDesc = false,
+  onSort,
+  prefs,
+  drag,
+  selection,
+  actionLabel = "操作",
+  interactive = true,
+}: {
+  columns: readonly DataTableColumn<K>[];
+  sortKey?: K | null;
+  sortDesc?: boolean;
+  onSort?: (key: K) => void;
+  prefs?: PrefsLike<K>;
+  drag?: ColumnOrderDragController<K>;
+  selection?: TableSelectionHead;
+  actionLabel?: ReactNode;
+  interactive?: boolean;
+}) {
+  return (
+    <thead>
+      <tr>
+        {selection && (
+          <th scope="col" className="check-cell">
+            <label className="checkbox-hit">
+              <input
+                type="checkbox"
+                checked={selection.allSelected}
+                disabled={selection.disabled || !selection.onToggleAll}
+                ref={(element) => {
+                  if (element) {
+                    element.indeterminate = Boolean(selection.partiallySelected);
+                  }
+                }}
+                onChange={() => selection.onToggleAll?.()}
+                aria-label={selection.label}
+              />
+            </label>
+          </th>
+        )}
+        {columns.map((column, index) => {
+          const sortable = interactive && Boolean(onSort && column.sortable);
+          const active = Boolean(sortable && sortKey === column.key);
+          const dragProps = interactive && drag ? drag.getHeaderProps(column.key) : {};
+          return (
+            <th
+              key={column.key}
+              scope="col"
+              aria-sort={
+                sortable
+                  ? active
+                    ? sortDesc
+                      ? "descending"
+                      : "ascending"
+                    : "none"
+                  : undefined
+              }
+              {...dragProps}
+            >
+              {sortable ? (
+                <button
+                  type="button"
+                  className={active ? "th-sort active" : "th-sort"}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onSort?.(column.key);
+                  }}
+                >
+                  <span className="th-label" title={column.label}>
+                    {column.label}
+                  </span>
+                  {active ? (
+                    sortDesc ? (
+                      <ArrowDown size={13} aria-hidden="true" />
+                    ) : (
+                      <ArrowUp size={13} aria-hidden="true" />
+                    )
+                  ) : (
+                    <ArrowUpDown
+                      size={13}
+                      className="muted-icon"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              ) : (
+                <span className="th-label" title={column.label}>
+                  {column.label}
+                </span>
+              )}
+              {interactive && prefs && (
+                <ColumnResizer
+                  column={column.key}
+                  label={column.label}
+                  width={prefs.prefs.widths[column.key] ?? column.width}
+                  min={column.min}
+                  max={column.max}
+                  defaultWidth={column.width}
+                  onChange={(next) => prefs.setWidth(column.key, next)}
+                  isLast={index === columns.length - 1}
+                />
+              )}
+            </th>
+          );
+        })}
+        <FillerHeaderCell />
+        <th scope="col" className="sticky-action zones-actions-head">
+          {actionLabel}
+        </th>
+      </tr>
+    </thead>
+  );
+}

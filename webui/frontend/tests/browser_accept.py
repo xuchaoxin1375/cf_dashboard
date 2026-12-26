@@ -4430,6 +4430,59 @@ def main() -> None:
                     "[data-zone-menu]", state="detached", timeout=5_000
                 )
 
+            def assert_table_baseline(target, table_selector: str) -> None:
+                """量测 40/44/14px 表头与行基线、10px 把手热区与 2×20px 短分隔线。"""
+                info = target.evaluate(
+                    """(selector) => {
+                      const table = document.querySelector(selector);
+                      if (!table) return { error: 'missing-table' };
+                      const thead = table.querySelector('thead');
+                      const dataTh = [...(thead?.querySelectorAll('th') || [])].find(
+                        (th) => Boolean(th.querySelector('.col-resizer')),
+                      );
+                      const row = table.querySelector('tbody tr:not(.skeleton-row)');
+                      const dataTd = row
+                        ? [...row.querySelectorAll('td')].find(
+                            (td) =>
+                              !td.classList.contains('check-cell') &&
+                              !td.classList.contains('filler-cell') &&
+                              !td.classList.contains('sticky-action'),
+                          )
+                        : null;
+                      const resizer = dataTh?.querySelector('.col-resizer');
+                      const before = resizer
+                        ? getComputedStyle(resizer, '::before')
+                        : null;
+                      return {
+                        tableFont: getComputedStyle(table).fontSize,
+                        headerHeight: dataTh ? dataTh.getBoundingClientRect().height : null,
+                        headerFont: dataTh ? getComputedStyle(dataTh).fontSize : null,
+                        headerWeight: dataTh ? getComputedStyle(dataTh).fontWeight : null,
+                        rowHeight: dataTd ? dataTd.getBoundingClientRect().height : null,
+                        resizerWidth: resizer ? resizer.getBoundingClientRect().width : null,
+                        handleWidth: before ? before.width : null,
+                        handleHeight: before ? before.height : null,
+                      };
+                    }""",
+                    table_selector,
+                )
+                if info.get("error"):
+                    raise AssertionError(f"表头基线检查失败: {table_selector} {info}")
+                if info.get("tableFont") != "14px":
+                    raise AssertionError(f"{table_selector} 表格正文字号应为 14px: {info}")
+                if abs((info.get("headerHeight") or 0) - 40) > 1.5:
+                    raise AssertionError(f"{table_selector} 表头高度应为 40px: {info}")
+                if info.get("headerFont") != "14px" or info.get("headerWeight") != "500":
+                    raise AssertionError(f"{table_selector} 表头字号/字重异常: {info}")
+                if abs((info.get("rowHeight") or 0) - 44) > 1.5:
+                    raise AssertionError(f"{table_selector} 行高应为 44px: {info}")
+                if abs((info.get("resizerWidth") or 0) - 10) > 0.5:
+                    raise AssertionError(f"{table_selector} 列宽把手热区应为 10px: {info}")
+                if info.get("handleWidth") != "2px" or info.get("handleHeight") != "20px":
+                    raise AssertionError(
+                        f"{table_selector} 列宽短分隔线应为 2×20px: {info}"
+                    )
+
             page.goto(base, wait_until="networkidle")
             page.wait_for_selector("[data-account-picker]", timeout=10_000)
             if "选择账号" not in page.locator("[data-account-picker]").inner_text():
@@ -4744,7 +4797,7 @@ def main() -> None:
                 )
             saved_width = json.loads(
                 page.evaluate("localStorage.getItem('cf-records-cols')")
-            )["name"]
+            )["widths"]["name"]
             if saved_width != round(width_after):
                 raise AssertionError(
                     f"列宽未持久化: 实际 {width_after}，存储 {saved_width}"
@@ -4754,6 +4807,197 @@ def main() -> None:
             page.wait_for_timeout(80)
             if abs(name_th.bounding_box()["width"] - 220) > 1:
                 raise AssertionError("Enter 未把列宽恢复默认")
+
+            assert_table_baseline(page, ".records-table")
+
+            # 列宽拖动按 Esc 取消并恢复拖动前宽度。
+            name_resizer = page.locator(
+                '.records-table .col-resizer[data-column="name"]'
+            )
+            resizer_box = name_resizer.bounding_box()
+            width_before_cancel = name_th.bounding_box()["width"]
+            page.mouse.move(
+                resizer_box["x"] + resizer_box["width"] / 2,
+                resizer_box["y"] + resizer_box["height"] / 2,
+            )
+            page.mouse.down()
+            page.mouse.move(resizer_box["x"] + 30, resizer_box["y"] + 10, steps=4)
+            page.wait_for_timeout(60)
+            page.keyboard.press("Escape")
+            page.mouse.up()
+            page.wait_for_timeout(80)
+            if abs(name_th.bounding_box()["width"] - width_before_cancel) > 1:
+                raise AssertionError(
+                    f"Esc 未取消列宽拖动: {width_before_cancel} -> {name_th.bounding_box()['width']}"
+                )
+            cancelled_store = json.loads(
+                page.evaluate("localStorage.getItem('cf-records-cols')")
+            )
+            if abs(cancelled_store["widths"]["name"] - width_before_cancel) > 1:
+                raise AssertionError(f"Esc 取消后存储列宽异常: {cancelled_store}")
+
+            # 显示选项：显示列、列顺序、列宽三页签与恢复范围。
+            display_trigger = page.locator(
+                ".records-toolbar [data-table-display-trigger]"
+            )
+            display_trigger.click()
+            panel = page.locator(".popover-panel.display-panel")
+            panel.wait_for(state="visible", timeout=5_000)
+            if panel.get_attribute("role") != "dialog":
+                raise AssertionError("显示选项面板缺少 dialog 角色")
+            page.wait_for_timeout(180)
+            page.screenshot(path=os.path.join(shots, "records_display_panel_1440.png"))
+            tab_labels = [
+                text.strip()
+                for text in panel.locator('[role="tab"]').all_inner_texts()
+            ]
+            if tab_labels != ["显示列", "列顺序", "列宽"]:
+                raise AssertionError(f"显示选项页签异常: {tab_labels}")
+            if (
+                panel.get_by_role("tab", name="显示列", exact=True)
+                .get_attribute("aria-selected")
+                != "true"
+            ):
+                raise AssertionError("显示选项默认页签应为显示列")
+            comment_checkbox = panel.locator(
+                ".display-item", has_text="备注"
+            ).locator("input[type=checkbox]")
+            comment_checkbox.uncheck()
+            page.wait_for_timeout(80)
+            if (
+                page.locator(".records-table thead th .th-label")
+                .filter(has_text="备注")
+                .count()
+                != 0
+            ):
+                raise AssertionError("隐藏备注列后表头仍存在")
+            stored_hidden = json.loads(
+                page.evaluate("localStorage.getItem('cf-records-cols')")
+            )
+            if stored_hidden["columns"].get("comment") is not False:
+                raise AssertionError(f"列隐藏未持久化: {stored_hidden}")
+            comment_checkbox.check()
+            page.wait_for_timeout(80)
+            if (
+                page.locator(".records-table thead th .th-label")
+                .filter(has_text="备注")
+                .count()
+                != 1
+            ):
+                raise AssertionError("重新显示备注列后表头缺失")
+
+            panel.get_by_role("tab", name="列顺序", exact=True).click()
+            order_default = page.locator(
+                ".records-table thead th[data-column-key]"
+            ).evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
+            page.wait_for_timeout(160)
+            page.screenshot(path=os.path.join(shots, "records_display_order_1440.png"))
+            panel.get_by_role("button", name="下移名称", exact=True).click()
+            order_moved = page.locator(
+                ".records-table thead th[data-column-key]"
+            ).evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
+            if order_moved[:2] != ["type", "name"]:
+                raise AssertionError(f"列顺序上移/下移未生效: {order_moved}")
+            if "已将“名称”移动到第 2 列" not in panel.locator(
+                '[role="status"]'
+            ).inner_text():
+                raise AssertionError("列顺序调整未播报")
+            panel.get_by_role("button", name="恢复默认列顺序", exact=True).click()
+            page.wait_for_timeout(60)
+            if (
+                page.locator(".records-table thead th[data-column-key]")
+                .evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
+                != order_default
+            ):
+                raise AssertionError("恢复默认列顺序未生效")
+            if not panel.get_by_role(
+                "button", name="恢复默认列顺序", exact=True
+            ).is_disabled():
+                raise AssertionError("默认列顺序时恢复按钮应禁用")
+            panel.get_by_role("tab", name="列宽", exact=True).click()
+            if "方向键" not in panel.inner_text():
+                raise AssertionError("列宽页签缺少键盘操作说明")
+            if not panel.get_by_role(
+                "button", name="恢复默认列宽", exact=True
+            ).is_disabled():
+                raise AssertionError("默认列宽时恢复按钮应禁用")
+            panel.get_by_role("button", name="完成", exact=True).click()
+            panel.wait_for(state="detached", timeout=5_000)
+            page.wait_for_timeout(60)
+            if not page.evaluate(
+                "document.activeElement?.hasAttribute('data-table-display-trigger')"
+            ):
+                raise AssertionError("完成关闭显示选项后焦点未回到触发按钮")
+
+            # Esc 关闭并回焦；点外部关闭不把焦点抢回触发按钮。
+            display_trigger.click()
+            panel.wait_for(state="visible", timeout=5_000)
+            page.keyboard.press("Escape")
+            panel.wait_for(state="detached", timeout=5_000)
+            page.wait_for_timeout(60)
+            if not page.evaluate(
+                "document.activeElement?.hasAttribute('data-table-display-trigger')"
+            ):
+                raise AssertionError("Esc 关闭显示选项后焦点未回到触发按钮")
+            display_trigger.click()
+            panel.wait_for(state="visible", timeout=5_000)
+            search_input = page.locator(".records-toolbar .search-field input")
+            search_input.click()
+            panel.wait_for(state="detached", timeout=5_000)
+            if page.evaluate(
+                "document.activeElement?.hasAttribute('data-table-display-trigger')"
+            ):
+                raise AssertionError("点外部关闭显示选项不应抢回焦点")
+
+            # 表头整格拖动调整列顺序：只改 columnOrder，不触发排序或列宽变化。
+            widths_before_drag = json.loads(
+                page.evaluate("localStorage.getItem('cf-records-cols')")
+            )["widths"]
+            name_key_th = page.locator(
+                '.records-table thead th[data-column-key="name"]'
+            )
+            content_key_th = page.locator(
+                '.records-table thead th[data-column-key="content"]'
+            )
+            name_box = name_key_th.bounding_box()
+            content_box = content_key_th.bounding_box()
+            start_x = name_box["x"] + name_box["width"] - 24
+            start_y = name_box["y"] + name_box["height"] / 2
+            end_x = content_box["x"] + content_box["width"] - 20
+            page.mouse.move(start_x, start_y)
+            page.mouse.down()
+            page.mouse.move(start_x + 12, start_y, steps=3)
+            page.mouse.move(end_x, start_y, steps=8)
+            page.mouse.up()
+            page.wait_for_timeout(100)
+            dragged_order = page.locator(
+                ".records-table thead th[data-column-key]"
+            ).evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
+            if dragged_order[:3] != ["type", "content", "name"]:
+                raise AssertionError(f"表头拖动列顺序异常: {dragged_order}")
+            stored_dragged = json.loads(
+                page.evaluate("localStorage.getItem('cf-records-cols')")
+            )
+            if stored_dragged["columnOrder"][:3] != ["type", "content", "name"]:
+                raise AssertionError("表头拖动列顺序未持久化")
+            if stored_dragged["widths"] != widths_before_drag:
+                raise AssertionError("表头拖动列顺序不应改变列宽")
+            if name_key_th.get_attribute("aria-sort") != "none":
+                raise AssertionError("表头拖动不应触发排序")
+            display_trigger.click()
+            panel.wait_for(state="visible", timeout=5_000)
+            panel.get_by_role("tab", name="列顺序", exact=True).click()
+            panel.get_by_role("button", name="恢复默认列顺序", exact=True).click()
+            page.wait_for_timeout(60)
+            if (
+                page.locator(".records-table thead th[data-column-key]")
+                .evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
+                != ["name", "type", "content", "proxied", "ttl", "comment"]
+            ):
+                raise AssertionError("表头拖动后恢复默认列顺序失败")
+            page.keyboard.press("Escape")
+            panel.wait_for(state="detached", timeout=5_000)
+            page.wait_for_timeout(60)
 
             page.screenshot(path=os.path.join(shots, "workspace_1440.png"))
             page.get_by_role("button", name="切换到深色主题").click()
@@ -5645,12 +5889,63 @@ def main() -> None:
                 )
             saved_width = json.loads(
                 page.evaluate("localStorage.getItem('cf-zones-cols')")
-            )["name"]
+            )["widths"]["name"]
             if saved_width != round(width_after):
                 raise AssertionError(
                     f"域名表列宽未持久化: 实际 {width_after}，存储 {saved_width}"
                 )
             resized_width = round(width_after)
+            assert_table_baseline(page, ".zones-table")
+
+            zone_display_trigger = page.locator(
+                ".zones-toolbar [data-table-display-trigger]"
+            )
+            zone_display_trigger.click()
+            zone_panel = page.locator(".popover-panel.display-panel")
+            zone_panel.wait_for(state="visible", timeout=5_000)
+            if [
+                text.strip()
+                for text in zone_panel.locator('[role="tab"]').all_inner_texts()
+            ] != ["显示列", "列顺序", "列宽"]:
+                raise AssertionError("域名表显示选项页签异常")
+            nameservers_checkbox = zone_panel.locator(
+                ".display-item", has_text="Nameservers"
+            ).locator("input[type=checkbox]")
+            nameservers_checkbox.uncheck()
+            page.wait_for_timeout(80)
+            if (
+                page.locator(".zones-table thead th").filter(
+                    has=page.get_by_role("button", name="Nameservers", exact=True)
+                ).count()
+                != 0
+            ):
+                raise AssertionError("域名表隐藏 Nameservers 后表头仍存在")
+            if json.loads(
+                page.evaluate("localStorage.getItem('cf-zones-cols')")
+            )["columns"].get("nameservers") is not False:
+                raise AssertionError("域名表列隐藏未持久化")
+            nameservers_checkbox.check()
+            page.wait_for_timeout(80)
+            zone_panel.get_by_role("tab", name="列顺序", exact=True).click()
+            zone_panel.get_by_role("button", name="下移域名", exact=True).click()
+            zone_order_keys = page.locator(
+                ".zones-table thead th[data-column-key]"
+            ).evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
+            if zone_order_keys[:2] != ["status", "name"]:
+                raise AssertionError(f"域名表列顺序调整异常: {zone_order_keys}")
+            zone_panel.get_by_role(
+                "button", name="恢复默认列顺序", exact=True
+            ).click()
+            page.wait_for_timeout(60)
+            zone_panel.get_by_role("button", name="完成", exact=True).click()
+            zone_panel.wait_for(state="detached", timeout=5_000)
+            page.wait_for_timeout(60)
+
+            # 写入旧版平铺列宽，验证刷新后迁移为新偏好结构并保持宽度。
+            page.evaluate(
+                "(width) => localStorage.setItem('cf-zones-cols', JSON.stringify({ name: width }))",
+                resized_width,
+            )
             page.screenshot(path=os.path.join(shots, "zones_table_1440.png"))
             page.reload(wait_until="networkidle")
             page.wait_for_selector("[data-zones-page]", timeout=10_000)
@@ -5662,6 +5957,19 @@ def main() -> None:
             if round(zone_name_header.bounding_box()["width"]) != resized_width:
                 raise AssertionError(
                     f"刷新后域名表列宽未保持: {resized_width} -> {round(zone_name_header.bounding_box()['width'])}"
+                )
+            migrated_zone_store = json.loads(
+                page.evaluate("localStorage.getItem('cf-zones-cols')")
+            )
+            if migrated_zone_store.get("widths", {}).get("name") != resized_width:
+                raise AssertionError(
+                    f"旧版平铺列宽未迁移: {migrated_zone_store}"
+                )
+            if not isinstance(migrated_zone_store.get("columnOrder"), list) or not isinstance(
+                migrated_zone_store.get("columns"), dict
+            ):
+                raise AssertionError(
+                    f"旧版列宽迁移后缺少完整偏好结构: {migrated_zone_store}"
                 )
             page.locator('.zones-table .col-resizer[data-column="name"]').focus()
             page.keyboard.press("Enter")
@@ -7422,6 +7730,33 @@ def main() -> None:
             compact.screenshot(path=os.path.join(shots, "workspace_1024.png"))
             compact.close()
 
+            desktop = browser.new_page(viewport={"width": 1280, "height": 900})
+            desktop.on("pageerror", lambda exc: errors.append(f"1280 pageerror: {exc}"))
+            desktop.route("**/api/v1/**", api)
+            desktop.goto(base, wait_until="networkidle")
+            pick_account(desktop)
+            pick_zone(desktop, selector=".records-table tbody tr:not(.skeleton-row)")
+            desktop.wait_for_selector(".records-table tbody tr", timeout=10_000)
+            desktop_overflow = desktop.evaluate(
+                "document.documentElement.scrollWidth - window.innerWidth"
+            )
+            if desktop_overflow > 1:
+                raise AssertionError(f"1280 页面横滚 {desktop_overflow}px")
+            desktop.locator(".records-toolbar [data-table-display-trigger]").click()
+            desktop_panel = desktop.locator(".popover-panel.display-panel")
+            desktop_panel.wait_for(state="visible", timeout=5_000)
+            desktop.wait_for_timeout(180)
+            desktop_panel_box = desktop_panel.bounding_box()
+            if (
+                desktop_panel_box["x"] < 0
+                or desktop_panel_box["x"] + desktop_panel_box["width"] > 1280
+            ):
+                raise AssertionError(f"1280 显示选项面板越出视口: {desktop_panel_box}")
+            desktop.screenshot(path=os.path.join(shots, "workspace_1280.png"))
+            desktop.keyboard.press("Escape")
+            desktop_panel.wait_for(state="detached", timeout=5_000)
+            desktop.close()
+
             mobile = browser.new_page(viewport={"width": 390, "height": 900})
             mobile.on("pageerror", lambda exc: errors.append(f"mobile pageerror: {exc}"))
             mobile.route("**/api/v1/**", api)
@@ -7435,6 +7770,28 @@ def main() -> None:
             if overflow > 1:
                 raise AssertionError(f"390 页面横滚 {overflow}px")
             mobile.screenshot(path=os.path.join(shots, "workspace_390.png"))
+            mobile.locator(".records-toolbar [data-table-display-trigger]").click()
+            mobile_panel = mobile.locator(".popover-panel.display-panel")
+            mobile_panel.wait_for(state="visible", timeout=5_000)
+            mobile_panel_box = mobile_panel.bounding_box()
+            if (
+                mobile_panel_box["x"] < 0
+                or mobile_panel_box["x"] + mobile_panel_box["width"] > 390
+            ):
+                raise AssertionError(f"390 显示选项面板越出视口: {mobile_panel_box}")
+            mobile_panel.locator(".display-item", has_text="内容").locator(
+                "input[type=checkbox]"
+            ).uncheck()
+            mobile.wait_for_timeout(80)
+            if mobile.locator(".record-card .record-card-content").count() != 0:
+                raise AssertionError("390 卡片视图未同步隐藏内容列")
+            mobile_panel.locator(".display-item", has_text="内容").locator(
+                "input[type=checkbox]"
+            ).check()
+            mobile.wait_for_timeout(80)
+            mobile.screenshot(path=os.path.join(shots, "records_display_panel_390.png"))
+            mobile_panel.get_by_role("button", name="完成", exact=True).click()
+            mobile_panel.wait_for(state="detached", timeout=5_000)
 
             mobile.goto(f"{base}/zones", wait_until="networkidle")
             mobile.wait_for_selector(".zone-card", state="visible", timeout=10_000)
@@ -13107,7 +13464,7 @@ def main() -> None:
             stored_widths = probe_page.evaluate(
                 "JSON.parse(localStorage.getItem('cf-site-probes-cols') || '{}')"
             )
-            if stored_widths.get("host", 0) < 178:
+            if (stored_widths.get("widths") or {}).get("host", 0) < 178:
                 raise AssertionError(f"列宽未写入 localStorage: {stored_widths}")
             probe_page.locator('.col-resizer[data-column="host"]').focus()
             probe_page.keyboard.press("Enter")
@@ -13136,6 +13493,58 @@ def main() -> None:
             )
             if layout_issues:
                 raise AssertionError(f"拨测表格单元格越界: {layout_issues[:6]}")
+
+            assert_table_baseline(probe_page, ".site-probe-table")
+            probe_display_trigger = probe_page.locator(
+                ".site-probe-toolbar [data-table-display-trigger]"
+            )
+            probe_display_trigger.click()
+            probe_panel = probe_page.locator(".popover-panel.display-panel")
+            probe_panel.wait_for(state="visible", timeout=5_000)
+            if [
+                text.strip()
+                for text in probe_panel.locator('[role="tab"]').all_inner_texts()
+            ] != ["显示列", "列顺序", "列宽"]:
+                raise AssertionError("拨测表显示选项页签异常")
+            home_checkbox = probe_panel.locator(
+                ".display-item", has_text="首页"
+            ).locator("input[type=checkbox]")
+            home_checkbox.uncheck()
+            probe_page.wait_for_timeout(80)
+            if (
+                probe_page.locator(".site-probe-table thead th .th-label")
+                .filter(has_text="首页")
+                .count()
+                != 0
+            ):
+                raise AssertionError("拨测表隐藏首页列后表头仍存在")
+            if json.loads(
+                probe_page.evaluate("localStorage.getItem('cf-site-probes-cols')")
+            )["columns"].get("home") is not False:
+                raise AssertionError("拨测表列隐藏未持久化")
+            home_checkbox.check()
+            probe_page.wait_for_timeout(80)
+            if (
+                probe_page.locator(".site-probe-table thead th .th-label")
+                .filter(has_text="首页")
+                .count()
+                != 1
+            ):
+                raise AssertionError("拨测表重新显示首页列失败")
+            probe_panel.get_by_role("tab", name="列顺序", exact=True).click()
+            probe_panel.get_by_role("button", name="下移站点", exact=True).click()
+            probe_order_keys = probe_page.locator(
+                ".site-probe-table thead th[data-column-key]"
+            ).evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
+            if probe_order_keys[:2] != ["verdict", "host"]:
+                raise AssertionError(f"拨测表列顺序调整异常: {probe_order_keys}")
+            probe_panel.get_by_role(
+                "button", name="恢复默认列顺序", exact=True
+            ).click()
+            probe_page.wait_for_timeout(60)
+            probe_panel.get_by_role("button", name="完成", exact=True).click()
+            probe_panel.wait_for(state="detached", timeout=5_000)
+            probe_page.wait_for_timeout(60)
 
             # 设置弹窗：默认值、探测方式、拨测代理快捷填入/连接测试/保存前校验与保存。
             probe_page.locator("[data-site-probe-settings-trigger]").click()

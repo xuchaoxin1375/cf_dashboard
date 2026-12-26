@@ -1,7 +1,4 @@
 import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -15,11 +12,15 @@ import { useEffect, useState } from "react";
 import type { DnsRecord, RecordFilters } from "../types";
 import { shortName, zoneSuffix } from "../shared/names";
 import { recordTypeClass as typeClass } from "../shared/recordTypes";
+import { DataTableHead, type DataTableColumn } from "./table/DataTableHead";
+import { ResizableColgroup } from "./table/TableParts";
+import { TableDisplayControl } from "./table/TableDisplayControl";
 import {
-  ResizeHandle,
-  useColumnWidths,
-  type ColSpec,
-} from "./ColumnResize";
+  headerSafeMinWidth,
+  tableMinWidth,
+} from "./table/table-geometry";
+import { useTablePreferences } from "./table/table-preferences";
+import { useColumnOrderDrag } from "./table/useColumnOrderDrag";
 
 type Props = {
   zone: string;
@@ -43,6 +44,16 @@ type Props = {
 };
 
 type SortKey = "name" | "type" | "content";
+type RecordColumnId =
+  | "name"
+  | "type"
+  | "content"
+  | "proxied"
+  | "ttl"
+  | "comment";
+type RecordOptionalColumn = Exclude<RecordColumnId, "name">;
+
+const RECORDS_COLS_STORAGE_KEY = "cf-records-cols";
 
 const SORTABLE_COLUMNS: Array<{ id: SortKey; label: string }> = [
   { id: "name", label: "名称" },
@@ -59,30 +70,77 @@ const SORT_OPTIONS: Array<{ value: string; label: string }> = [
   ]),
 ];
 
-const COLUMN_SPECS: ColSpec[] = [
-  { id: "name", label: "名称", min: 120, def: 220, max: 520 },
-  { id: "type", label: "类型", min: 64, def: 84, max: 160 },
-  { id: "content", label: "内容", min: 140, def: 280, max: 720 },
-  { id: "proxied", label: "代理", min: 78, def: 96, max: 180 },
-  { id: "ttl", label: "TTL", min: 56, def: 64, max: 120 },
-  { id: "comment", label: "备注", min: 90, def: 120, max: 360 },
+const RECORD_COLUMNS: Array<DataTableColumn<RecordColumnId>> = [
+  {
+    key: "name",
+    label: "名称",
+    width: 220,
+    min: Math.max(120, headerSafeMinWidth("名称", true)),
+    max: 520,
+    required: true,
+    sortable: true,
+  },
+  {
+    key: "type",
+    label: "类型",
+    width: 84,
+    min: Math.max(64, headerSafeMinWidth("类型", true)),
+    max: 160,
+    sortable: true,
+  },
+  {
+    key: "content",
+    label: "内容",
+    width: 280,
+    min: Math.max(140, headerSafeMinWidth("内容", true)),
+    max: 720,
+    sortable: true,
+  },
+  {
+    key: "proxied",
+    label: "代理",
+    width: 96,
+    min: Math.max(78, headerSafeMinWidth("代理")),
+    max: 180,
+  },
+  {
+    key: "ttl",
+    label: "TTL",
+    width: 64,
+    min: Math.max(56, headerSafeMinWidth("TTL")),
+    max: 120,
+  },
+  {
+    key: "comment",
+    label: "备注",
+    width: 120,
+    min: Math.max(90, headerSafeMinWidth("备注")),
+    max: 360,
+  },
 ];
 
-const CHECK_W = 38;
-const ACTION_W = 132;
+const OPTIONAL_RECORD_COLUMNS: ReadonlyArray<RecordOptionalColumn> = [
+  "type",
+  "content",
+  "proxied",
+  "ttl",
+  "comment",
+];
+
+const CHECK_W = 44;
+const ACTION_W = 144;
 const FILLER_MIN = 40;
-const FIXED_EXTRA = CHECK_W + ACTION_W;
 
 function isSortKey(id: string): id is SortKey {
   return SORTABLE_COLUMNS.some((column) => column.id === id);
 }
 
-function SkeletonRows({ count = 6 }: { count?: number }) {
+function SkeletonRows({ count = 6, colSpan }: { count?: number; colSpan: number }) {
   return (
     <>
       {Array.from({ length: count }).map((_, index) => (
         <tr className="skeleton-row" key={index}>
-          <td colSpan={9}>
+          <td colSpan={colSpan}>
             <span className="skeleton-line" />
           </td>
         </tr>
@@ -112,7 +170,24 @@ export default function RecordsTable({
   onRetry,
 }: Props) {
   const [query, setQuery] = useState(filters.search);
-  const colw = useColumnWidths(COLUMN_SPECS, FIXED_EXTRA, FILLER_MIN);
+  const prefs = useTablePreferences({
+    storageKey: RECORDS_COLS_STORAGE_KEY,
+    columns: RECORD_COLUMNS,
+    optionalColumns: OPTIONAL_RECORD_COLUMNS,
+  });
+  const columns = prefs.visibleColumns;
+  const visibleKeys = new Set(columns.map((column) => column.key));
+  const drag = useColumnOrderDrag<RecordColumnId>({
+    getLabel: (key) =>
+      RECORD_COLUMNS.find((column) => column.key === key)?.label ?? key,
+    onMove: (key, targetKey, edge) =>
+      prefs.moveColumnTo(key, targetKey, edge),
+  });
+  const minWidth = tableMinWidth(
+    columns,
+    prefs.prefs.widths,
+    CHECK_W + FILLER_MIN + ACTION_W,
+  );
 
   useEffect(() => {
     setQuery(filters.search);
@@ -145,22 +220,6 @@ export default function RecordsTable({
     // 两态：新列从升序开始，同列在升序/降序间切换；回到默认顺序用“重置排序”。
     const next = sortKey !== key ? key : sortDesc ? key : `-${key}`;
     onFilters({ sort: next });
-  }
-
-  function sortIcon(key: SortKey) {
-    if (sortKey !== key) {
-      return <ArrowUpDown size={13} className="muted-icon" aria-hidden="true" />;
-    }
-    return sortDesc ? (
-      <ArrowDown size={13} aria-hidden="true" />
-    ) : (
-      <ArrowUp size={13} aria-hidden="true" />
-    );
-  }
-
-  function ariaSort(key: SortKey) {
-    if (sortKey !== key) return "none" as const;
-    return sortDesc ? ("descending" as const) : ("ascending" as const);
   }
 
   function clearFilters() {
@@ -248,6 +307,11 @@ export default function RecordsTable({
             <RotateCcw size={14} aria-hidden="true" /> 重置排序
           </button>
         )}
+        <TableDisplayControl
+          prefs={prefs}
+          columns={RECORD_COLUMNS}
+          optionalColumns={OPTIONAL_RECORD_COLUMNS}
+        />
         <span className="fetch-state" aria-live="polite">
           {fetching ? (
             <>
@@ -266,6 +330,10 @@ export default function RecordsTable({
         </button>
       </div>
 
+      <span className="sr-only" role="status" aria-live="polite">
+        {drag.liveMessage}
+      </span>
+
       {error && records.length > 0 && (
         <div className="error-inline">
           刷新失败：{error}
@@ -278,79 +346,36 @@ export default function RecordsTable({
       <div className="table-wrap" role="region" aria-label="DNS 记录列表" tabIndex={0}>
         <table
           className="records-table"
-          ref={colw.tableRef}
-          style={{ minWidth: colw.total }}
+          style={{ minWidth }}
         >
           <caption className="sr-only">
-            DNS 记录列表。拖动表头右缘的分隔条，或聚焦后使用方向键调整列宽。
+            DNS 记录列表。拖动表头整格调整列顺序；拖动表头右缘的短分隔线或聚焦后使用方向键调整列宽；打开“显示选项”管理显示列、列顺序与列宽。
           </caption>
-          <colgroup>
-            <col style={{ width: CHECK_W }} />
-            {COLUMN_SPECS.map((spec) => (
-              <col
-                key={spec.id}
-                ref={colw.colRef(spec.id)}
-                style={{ width: colw.widths[spec.id] }}
-              />
-            ))}
-            <col />
-            <col style={{ width: ACTION_W }} />
-          </colgroup>
-          <thead>
-            <tr>
-              <th className="check-cell">
-                <label className="checkbox-hit">
-                  <input
-                    type="checkbox"
-                    checked={allSelected}
-                    ref={(element) => {
-                      if (element) element.indeterminate = partiallySelected;
-                    }}
-                    onChange={() => onToggleAll(records)}
-                    aria-label="全选当前页记录"
-                  />
-                </label>
-              </th>
-              {COLUMN_SPECS.map((spec) => {
-                const sortableId: SortKey | null = isSortKey(spec.id)
-                  ? spec.id
-                  : null;
-                return (
-                  <th
-                    key={spec.id}
-                    aria-sort={sortableId ? ariaSort(sortableId) : undefined}
-                  >
-                    {sortableId ? (
-                      <button
-                        type="button"
-                        className={sortKey === sortableId ? "active" : undefined}
-                        onClick={() => changeSort(sortableId)}
-                      >
-                        {spec.label} {sortIcon(sortableId)}
-                      </button>
-                    ) : (
-                      <span>{spec.label}</span>
-                    )}
-                    <ResizeHandle
-                      column={spec.id}
-                      label={spec.label}
-                      value={colw.widths[spec.id]}
-                      min={spec.min}
-                      max={spec.max}
-                      onPreview={(width) => colw.preview(spec.id, width)}
-                      onCommit={(width) => colw.commit(spec.id, width)}
-                      onReset={() => colw.reset(spec.id)}
-                    />
-                  </th>
-                );
-              })}
-              <th className="filler-cell" aria-hidden="true" />
-              <th className="sticky-action">操作</th>
-            </tr>
-          </thead>
+          <ResizableColgroup
+            columns={columns}
+            widths={prefs.prefs.widths}
+            leadingWidth={CHECK_W}
+            trailingWidth={ACTION_W}
+          />
+          <DataTableHead
+            columns={columns}
+            sortKey={sortKey}
+            sortDesc={sortDesc}
+            onSort={(key) => {
+              if (isSortKey(key)) changeSort(key);
+            }}
+            prefs={prefs}
+            drag={drag}
+            selection={{
+              allSelected,
+              partiallySelected,
+              onToggleAll: () => onToggleAll(records),
+              label: "全选当前页记录",
+            }}
+          />
           <tbody>
             {loading ? (
-              <SkeletonRows />
+              <SkeletonRows colSpan={columns.length + 3} />
             ) : (
               records.map((record) => {
                 const selected = selectedIds.has(record.id);
@@ -373,43 +398,77 @@ export default function RecordsTable({
                         />
                       </label>
                     </td>
-                    <td className="name-cell">
-                      <span className="record-name" title={record.name}>
-                        {shortName(record.name, zone)}
-                        {zoneSuffix(record.name, zone) && (
-                          <span className="record-zone">
-                            {zoneSuffix(record.name, zone)}
-                          </span>
-                        )}
-                      </span>
-                      {record.name.startsWith("*") &&
-                        shortName(record.name, zone) !== "*" && (
-                          <span className="wildcard-mark">*</span>
-                        )}
-                    </td>
-                    <td>
-                      <span className={`type-pill ${typeClass(record.type)}`}>
-                        {record.type}
-                      </span>
-                    </td>
-                    <td className="content-cell" title={record.content}>
-                      <code>{record.content}</code>
-                    </td>
-                    <td>
-                      {record.proxied ? (
-                        <span className="proxy-on">
-                          <span className="proxy-dot" /> 已代理
-                        </span>
-                      ) : (
-                        <span className="proxy-off">
-                          <span className="proxy-dot" /> 仅 DNS
-                        </span>
-                      )}
-                    </td>
-                    <td>{record.ttl === 1 ? "自动" : record.ttl}</td>
-                    <td className="comment-cell" title={record.comment}>
-                      {record.comment || <span className="muted">—</span>}
-                    </td>
+                    {columns.map((column) => {
+                      switch (column.key) {
+                        case "name":
+                          return (
+                            <td key={column.key} className="name-cell">
+                              <span className="record-name" title={record.name}>
+                                {shortName(record.name, zone)}
+                                {zoneSuffix(record.name, zone) && (
+                                  <span className="record-zone">
+                                    {zoneSuffix(record.name, zone)}
+                                  </span>
+                                )}
+                              </span>
+                              {record.name.startsWith("*") &&
+                                shortName(record.name, zone) !== "*" && (
+                                  <span className="wildcard-mark">*</span>
+                                )}
+                            </td>
+                          );
+                        case "type":
+                          return (
+                            <td key={column.key}>
+                              <span className={`type-pill ${typeClass(record.type)}`}>
+                                {record.type}
+                              </span>
+                            </td>
+                          );
+                        case "content":
+                          return (
+                            <td
+                              key={column.key}
+                              className="content-cell"
+                              title={record.content}
+                            >
+                              <code>{record.content}</code>
+                            </td>
+                          );
+                        case "proxied":
+                          return (
+                            <td key={column.key}>
+                              {record.proxied ? (
+                                <span className="proxy-on">
+                                  <span className="proxy-dot" /> 已代理
+                                </span>
+                              ) : (
+                                <span className="proxy-off">
+                                  <span className="proxy-dot" /> 仅 DNS
+                                </span>
+                              )}
+                            </td>
+                          );
+                        case "ttl":
+                          return (
+                            <td key={column.key}>
+                              {record.ttl === 1 ? "自动" : record.ttl}
+                            </td>
+                          );
+                        case "comment":
+                          return (
+                            <td
+                              key={column.key}
+                              className="comment-cell"
+                              title={record.comment}
+                            >
+                              {record.comment || <span className="muted">—</span>}
+                            </td>
+                          );
+                        default:
+                          return null;
+                      }
+                    })}
                     <td className="filler-cell" aria-hidden="true" />
                     <td
                       className="sticky-action"
@@ -468,6 +527,10 @@ export default function RecordsTable({
         {!loading &&
           records.map((record) => {
             const selected = selectedIds.has(record.id);
+            const showMeta =
+              visibleKeys.has("proxied") ||
+              visibleKeys.has("ttl") ||
+              (visibleKeys.has("comment") && Boolean(record.comment));
             return (
               <article
                 key={record.id}
@@ -489,16 +552,28 @@ export default function RecordsTable({
                   <strong className="record-name">
                     {shortName(record.name, zone)}
                   </strong>
-                  <span className={`type-pill ${typeClass(record.type)}`}>
-                    {record.type}
-                  </span>
+                  {visibleKeys.has("type") && (
+                    <span className={`type-pill ${typeClass(record.type)}`}>
+                      {record.type}
+                    </span>
+                  )}
                 </div>
-                <code className="record-card-content">{record.content}</code>
-                <div className="record-card-meta">
-                  <span>{record.proxied ? "已代理" : "仅 DNS"}</span>
-                  <span>TTL {record.ttl === 1 ? "自动" : record.ttl}</span>
-                  {record.comment && <span>备注 {record.comment}</span>}
-                </div>
+                {visibleKeys.has("content") && (
+                  <code className="record-card-content">{record.content}</code>
+                )}
+                {showMeta && (
+                  <div className="record-card-meta">
+                    {visibleKeys.has("proxied") && (
+                      <span>{record.proxied ? "已代理" : "仅 DNS"}</span>
+                    )}
+                    {visibleKeys.has("ttl") && (
+                      <span>TTL {record.ttl === 1 ? "自动" : record.ttl}</span>
+                    )}
+                    {visibleKeys.has("comment") && record.comment && (
+                      <span>备注 {record.comment}</span>
+                    )}
+                  </div>
+                )}
                 <div className="record-card-actions">
                   <button
                     type="button"

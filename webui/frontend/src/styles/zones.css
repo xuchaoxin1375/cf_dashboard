@@ -99,9 +99,21 @@
 }
 
 .zones-table.records-table .zone-ns-cell {
-  overflow: visible;
-  text-overflow: clip;
-  white-space: normal;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zones-table.records-table .zone-ns-cell .zone-ns-list {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.zones-table.records-table .zone-ns-cell .zone-ns-list code {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .zones-table.records-table tbody tr.zone-row-exit {
@@ -892,7 +904,7 @@
   overflow: hidden;
   color: var(--ink);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -901,7 +913,7 @@
   display: block;
   overflow: hidden;
   color: var(--muted-2);
-  font-size: 10px;
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -915,7 +927,7 @@
   display: block;
   overflow: hidden;
   color: var(--ink);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1810,14 +1822,14 @@
   overflow: hidden;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .zone-card .zone-account-name {
   color: var(--ink);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .zones-pagination {

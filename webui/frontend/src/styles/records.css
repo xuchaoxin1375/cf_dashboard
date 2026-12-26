@@ -89,24 +89,40 @@
 
 .records-table {
   width: 100%;
-  min-width: 980px;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   table-layout: fixed;
-  font-size: 12px;
+  font-size: 14px;
+  line-height: 1.45;
 }
 
 .records-table th,
 .records-table td {
-  padding: 7px 9px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--line);
   overflow: hidden;
   text-align: left;
+  vertical-align: middle;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.records-table td {
+  height: 44px;
+}
+
 .records-table thead th {
-  padding-right: 14px;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 40px;
+  padding-right: 16px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
 }
 
 .records-table .filler-cell {
@@ -114,74 +130,120 @@
   text-overflow: clip;
 }
 
-.records-table thead th {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  background: var(--surface-2);
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+.th-label {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.records-table thead th button {
+.th-sort,
+.records-table thead th button.th-sort {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   max-width: 100%;
+  height: 32px;
   padding: 0;
   overflow: hidden;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
-  text-overflow: ellipsis;
+  letter-spacing: inherit;
+  text-align: left;
   text-transform: inherit;
   white-space: nowrap;
 }
 
-.records-table thead th button.active {
+.th-sort .th-label {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.th-sort svg {
+  flex: none;
+}
+
+.th-sort:hover,
+.records-table thead th button.th-sort:hover {
   color: var(--accent-strong);
+}
+
+.th-sort.active,
+.records-table thead th button.th-sort.active {
+  color: var(--accent-strong);
+}
+
+.th-sort:focus-visible {
+  border-radius: 3px;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .col-resizer {
   position: absolute;
   top: 0;
   right: 0;
-  bottom: 0;
   z-index: 4;
-  width: 8px;
+  width: 10px;
+  height: 100%;
+  background: transparent;
   cursor: col-resize;
   touch-action: none;
 }
 
-.col-resizer::after {
+.col-resizer::before {
   content: "";
   position: absolute;
-  top: 6px;
-  right: 3px;
-  bottom: 6px;
-  width: 1px;
-  background: var(--line);
+  top: 50%;
+  left: 50%;
+  width: 2px;
+  height: 20px;
+  border-radius: 2px;
+  background: var(--line-strong);
+  transform: translate(-50%, -50%);
   transition:
-    width 120ms ease,
-    background 120ms ease;
+    background 120ms ease,
+    opacity 120ms ease;
 }
 
-.col-resizer:hover::after,
-.col-resizer:focus-visible::after,
-.col-resizer[data-active]::after {
-  right: 2px;
-  width: 2px;
+.col-resizer:hover::before,
+.col-resizer:focus-visible::before,
+.col-resizer[data-active]::before {
   background: var(--accent);
+}
+
+.col-resizer.is-last::before {
+  opacity: 0;
+}
+
+.col-resizer.is-last:hover::before,
+.col-resizer.is-last:focus-visible::before,
+.col-resizer.is-last[data-active]::before {
+  background: var(--accent);
+  opacity: 1;
 }
 
 .col-resizer:focus-visible {
   border-radius: 2px;
   outline: 2px solid var(--accent);
-  outline-offset: -3px;
+  outline-offset: -2px;
+}
+
+.records-table thead th[data-column-dragging="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.records-table thead th[data-column-drop="before"] {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.records-table thead th[data-column-drop="after"] {
+  box-shadow: inset -3px 0 0 var(--accent);
 }
 
 body.col-resizing,
@@ -190,13 +252,15 @@ body.col-resizing * {
   user-select: none !important;
 }
 
+body.col-reordering,
+body.col-reordering * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
 @media (pointer: coarse) {
   .col-resizer {
     width: 16px;
-  }
-
-  .col-resizer::after {
-    right: 7px;
   }
 }
 
@@ -220,10 +284,10 @@ body.col-resizing * {
 .zones-table .check-cell {
   position: sticky;
   left: 0;
-  z-index: 1;
-  width: 38px;
-  padding-right: 5px !important;
-  padding-left: 5px !important;
+  z-index: 3;
+  width: 44px;
+  padding-right: 4px !important;
+  padding-left: 8px !important;
   overflow: hidden;
   background: var(--surface);
   text-align: center !important;
@@ -232,8 +296,17 @@ body.col-resizing * {
 
 .records-table thead .check-cell,
 .zones-table thead .check-cell {
-  z-index: 3;
+  z-index: 5;
   background: var(--surface-2);
+}
+
+.records-table tbody tr:hover .check-cell,
+.records-table tbody tr.selected .check-cell {
+  background: var(--surface-2);
+}
+
+.records-table tbody tr.selected .check-cell {
+  background: var(--accent-soft);
 }
 
 .checkbox-hit {
@@ -259,12 +332,12 @@ body.col-resizing * {
 
 .record-name {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .record-zone {
   color: var(--muted-2);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 400;
 }
 
@@ -272,12 +345,12 @@ body.col-resizing * {
   margin-left: 5px;
   color: var(--warning);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .content-cell code {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .type-pill {
@@ -285,11 +358,11 @@ body.col-resizing * {
   align-items: center;
   justify-content: center;
   min-width: 42px;
-  padding: 1px 6px;
+  padding: 2px 7px;
   border: 1px solid var(--line);
   border-radius: 4px;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
 }
 
@@ -356,7 +429,7 @@ body.col-resizing * {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .proxy-on {

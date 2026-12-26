@@ -34,6 +34,7 @@
 
 - API 字段、状态机与错误模型：[webui/API_CONTRACT.md](webui/API_CONTRACT.md)
 - 批量任务进度展示标准、扫描条目有序编号、并发与紧凑表格：[webui/TASK_PROGRESS_DESIGN.md](webui/TASK_PROGRESS_DESIGN.md)
+- 主数据表表头、排序、列宽/列顺序/显示列偏好与显示选项交互：[webui/TABLE_DESIGN.md](webui/TABLE_DESIGN.md)
 - 跨账号域名目录、快照缓存、同步并发与页内进度设计：[webui/CROSS_ACCOUNT_DESIGN.md](webui/CROSS_ACCOUNT_DESIGN.md)
 - 跨账号查找入口迁移与批量域名查找设计（域名管理页弹窗、清单解析、任务与控制语义）：[webui/CROSS_ACCOUNT_FIND_DESIGN.md](webui/CROSS_ACCOUNT_FIND_DESIGN.md)
 - 按清单批量移除域名设计（清单解析、账号匹配、未匹配原因与任务交互）：[webui/ZONE_LIST_REMOVAL_DESIGN.md](webui/ZONE_LIST_REMOVAL_DESIGN.md)

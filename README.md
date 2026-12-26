@@ -120,6 +120,7 @@ uv run --locked playwright install chromium
 | [webui/USAGE.md](webui/USAGE.md) | 页面操作手册 |
 | [webui/API_CONTRACT.md](webui/API_CONTRACT.md) | 后端接口约定、错误模型与跨账号域名目录、目录按清单匹配、批量建域/待迁移域名移除任务状态机、网站拨测接口 |
 | [webui/TASK_PROGRESS_DESIGN.md](webui/TASK_PROGRESS_DESIGN.md) | 批量任务进度展示设计标准、扫描条目有序编号、并发呈现与紧凑表格规范 |
+| [webui/TABLE_DESIGN.md](webui/TABLE_DESIGN.md) | 主数据表表头、排序、列宽、列顺序、显示列偏好与显示选项交互规范 |
 | [webui/CROSS_ACCOUNT_DESIGN.md](webui/CROSS_ACCOUNT_DESIGN.md) | 跨账号域名目录、快照缓存、同步并发策略与页内进度展示规范 |
 | [webui/CROSS_ACCOUNT_FIND_DESIGN.md](webui/CROSS_ACCOUNT_FIND_DESIGN.md) | 跨账号查找移入域名管理页与批量域名查找：清单解析、任务状态、取消/继续与弹窗交互设计 |
 | [webui/ZONE_LIST_REMOVAL_DESIGN.md](webui/ZONE_LIST_REMOVAL_DESIGN.md) | 按清单批量移除域名：清单解析、账号范围匹配、未匹配结算、任务状态与弹窗交互设计 |

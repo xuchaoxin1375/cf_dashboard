@@ -1,7 +1,4 @@
 import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
   ArrowUpRight,
   ChevronLeft,
   ChevronRight,
@@ -56,12 +53,15 @@ import ZoneDirectorySyncPanel from "../components/ZoneDirectorySyncPanel";
 import ZoneExportDialog from "../components/ZoneExportDialog";
 import ZoneListMatchDialog from "../components/ZoneListMatchDialog";
 import ZoneRefreshDialog from "../components/ZoneRefreshDialog";
+import { DataTableHead, type DataTableColumn } from "../components/table/DataTableHead";
+import { ResizableColgroup } from "../components/table/TableParts";
+import { TableDisplayControl } from "../components/table/TableDisplayControl";
 import {
-  ResizeHandle,
-  useColumnWidths,
-  type ColSpec,
-  type ColumnWidths,
-} from "../components/ColumnResize";
+  headerSafeMinWidth,
+  tableMinWidth,
+} from "../components/table/table-geometry";
+import { useTablePreferences } from "../components/table/table-preferences";
+import { useColumnOrderDrag } from "../components/table/useColumnOrderDrag";
 import { copyText } from "../shared/clipboard";
 import { readStoredFindBatchId } from "../shared/findScan";
 import { readStoredListRemovalId } from "../shared/listRemoval";
@@ -86,30 +86,50 @@ import {
 const ZONE_EXIT_MS = 220;
 const ZONES_SELECTION_STORAGE_KEY = "cf-zones-selected";
 const DIRECTORY_SELECTION_STORAGE_KEY = "cf-zones-directory-selected";
-const CHECK_W = 38;
+const CHECK_W = 44;
 const ACTION_W = 248;
 const FILLER_MIN = 40;
-const FIXED_EXTRA = CHECK_W + ACTION_W;
 const ZONES_COLS_STORAGE_KEY = "cf-zones-cols";
+const ZONES_DIRECTORY_COLS_STORAGE_KEY = "cf-zones-directory-cols";
 const PAGE_SIZES = [50, 100, 200] as const;
 const ACTIVATION_CONCURRENCY = 4;
 const MAX_ONLINE_EXPORT_SELECTED = 1000;
 
 type SortKey = "name" | "account" | "status" | "id" | "nameservers";
+type ZoneColumnId = SortKey;
 
-const BASE_COLUMN_SPECS: Array<ColSpec & { id: SortKey }> = [
-  { id: "name", label: "域名", min: 140, def: 210, max: 420 },
-  { id: "status", label: "状态", min: 84, def: 96, max: 160 },
-  { id: "id", label: "Zone ID", min: 150, def: 200, max: 400 },
-  { id: "nameservers", label: "Nameservers", min: 160, def: 220, max: 480 },
+function zoneColumn(
+  key: ZoneColumnId,
+  label: string,
+  width: number,
+  minBase: number,
+  max: number,
+  required = false,
+): DataTableColumn<ZoneColumnId> {
+  return {
+    key,
+    label,
+    width,
+    min: Math.max(minBase, headerSafeMinWidth(label, true)),
+    max,
+    required,
+    sortable: true,
+  };
+}
+
+const BASE_ZONE_COLUMNS: Array<DataTableColumn<ZoneColumnId>> = [
+  zoneColumn("name", "域名", 210, 140, 420, true),
+  zoneColumn("status", "状态", 96, 84, 160),
+  zoneColumn("id", "Zone ID", 200, 150, 400),
+  zoneColumn("nameservers", "Nameservers", 220, 160, 480),
 ];
 
-const ALL_COLUMN_SPECS: Array<ColSpec & { id: SortKey }> = [
-  { id: "name", label: "域名", min: 140, def: 200, max: 420 },
-  { id: "account", label: "账号", min: 84, def: 120, max: 260 },
-  { id: "status", label: "状态", min: 84, def: 96, max: 160 },
-  { id: "id", label: "Zone ID", min: 150, def: 190, max: 400 },
-  { id: "nameservers", label: "Nameservers", min: 160, def: 210, max: 480 },
+const ALL_ZONE_COLUMNS: Array<DataTableColumn<ZoneColumnId>> = [
+  zoneColumn("name", "域名", 210, 140, 420, true),
+  zoneColumn("account", "账号", 120, 84, 260),
+  zoneColumn("status", "状态", 96, 84, 160),
+  zoneColumn("id", "Zone ID", 200, 150, 400),
+  zoneColumn("nameservers", "Nameservers", 220, 160, 480),
 ];
 
 const STATUS_SORT_RANK: Record<string, number> = {
@@ -237,109 +257,21 @@ function writeDirectorySelection(keys: Set<string>): void {
   }
 }
 
-function ZonesTableHead({
-  columns,
-  allSelected = false,
-  partiallySelected = false,
-  disabled = false,
-  onToggleAll,
-  sort = "",
-  onSort,
-  colw,
-}: {
-  columns: Array<ColSpec & { id: SortKey }>;
-  allSelected?: boolean;
-  partiallySelected?: boolean;
-  disabled?: boolean;
-  onToggleAll?: () => void;
-  sort?: string;
-  onSort?: (key: SortKey) => void;
-  colw?: ColumnWidths;
-}) {
-  const rawSort = sort.trim();
-  const rawKey = rawSort.startsWith("-") ? rawSort.slice(1) : rawSort;
-  const sortKey = columns.some((column) => column.id === rawKey)
-    ? (rawKey as SortKey)
-    : null;
-  const sortDesc = rawSort.startsWith("-");
-
-  function sortIcon(key: SortKey) {
-    if (sortKey !== key) {
-      return <ArrowUpDown size={13} className="muted-icon" aria-hidden="true" />;
-    }
-    return sortDesc ? (
-      <ArrowDown size={13} aria-hidden="true" />
-    ) : (
-      <ArrowUp size={13} aria-hidden="true" />
-    );
-  }
-
-  function ariaSort(key: SortKey) {
-    if (!onSort) return undefined;
-    if (sortKey !== key) return "none" as const;
-    return sortDesc ? ("descending" as const) : ("ascending" as const);
-  }
-
-  return (
-    <thead>
-      <tr>
-        <th scope="col" className="check-cell">
-          <label className="checkbox-hit">
-            <input
-              type="checkbox"
-              checked={allSelected}
-              disabled={disabled}
-              ref={(element) => {
-                if (element) element.indeterminate = partiallySelected;
-              }}
-              onChange={() => onToggleAll?.()}
-              aria-label="全选当前筛选结果"
-            />
-          </label>
-        </th>
-        {columns.map((spec) => (
-          <th key={spec.id} scope="col" aria-sort={ariaSort(spec.id)}>
-            {onSort ? (
-              <button
-                type="button"
-                className={sortKey === spec.id ? "active" : undefined}
-                onClick={() => onSort(spec.id)}
-              >
-                {spec.label} {sortIcon(spec.id)}
-              </button>
-            ) : (
-              <span>{spec.label}</span>
-            )}
-            {colw && (
-              <ResizeHandle
-                column={spec.id}
-                label={spec.label}
-                value={colw.widths[spec.id] ?? spec.def}
-                min={spec.min}
-                max={spec.max}
-                onPreview={(width) => colw.preview(spec.id, width)}
-                onCommit={(width) => colw.commit(spec.id, width)}
-                onReset={() => colw.reset(spec.id)}
-              />
-            )}
-          </th>
-        ))}
-        <th className="filler-cell" aria-hidden="true" />
-        <th scope="col" className="sticky-action zones-actions-head">
-          操作
-        </th>
-      </tr>
-    </thead>
-  );
-}
-
 function ZonesLoadingSkeleton({ showAccount }: { showAccount: boolean }) {
-  const columns = showAccount ? ALL_COLUMN_SPECS : BASE_COLUMN_SPECS;
+  const columns = showAccount ? ALL_ZONE_COLUMNS : BASE_ZONE_COLUMNS;
   return (
     <div className="zones-loading" aria-busy="true">
       <div className="table-wrap zones-table-wrap" aria-hidden="true">
         <table className="records-table zones-table zones-skeleton-table">
-          <ZonesTableHead columns={columns} />
+          <DataTableHead
+            columns={columns}
+            interactive={false}
+            selection={{
+              allSelected: false,
+              disabled: true,
+              label: "全选当前筛选结果",
+            }}
+          />
           <tbody>
             {Array.from({ length: 5 }).map((_, index) => (
               <tr className="zone-skeleton-row" key={index}>
@@ -347,12 +279,12 @@ function ZonesLoadingSkeleton({ showAccount }: { showAccount: boolean }) {
                   <span className="skeleton-line skeleton-dot" />
                 </td>
                 {columns.map((column) => (
-                  <td key={column.id}>
+                  <td key={column.key}>
                     <span
                       className={`skeleton-line ${
-                        column.id === "status"
+                        column.key === "status"
                           ? "skeleton-pill"
-                          : column.id === "account"
+                          : column.key === "account"
                             ? "skeleton-w-45"
                             : "skeleton-w-60"
                       }`}
@@ -472,12 +404,27 @@ export default function ZonesPage({
   const settingsPending = settingsQuery.isPending;
   const manualMode = !autoSyncEnabled && !settingsPending;
   const allScope = isAllAccounts(scope);
-  const columns = allScope ? ALL_COLUMN_SPECS : BASE_COLUMN_SPECS;
-  const colw = useColumnWidths(
+  const columnSpecs = allScope ? ALL_ZONE_COLUMNS : BASE_ZONE_COLUMNS;
+  const optionalColumns = columnSpecs
+    .filter((column) => !column.required)
+    .map((column) => column.key);
+  const prefs = useTablePreferences({
+    storageKey: allScope ? ZONES_DIRECTORY_COLS_STORAGE_KEY : ZONES_COLS_STORAGE_KEY,
+    columns: columnSpecs,
+    optionalColumns,
+  });
+  const columns = prefs.visibleColumns;
+  const visibleColumnKeys = new Set(columns.map((column) => column.key));
+  const drag = useColumnOrderDrag<ZoneColumnId>({
+    getLabel: (key) =>
+      columnSpecs.find((column) => column.key === key)?.label ?? key,
+    onMove: (key, targetKey, edge) =>
+      prefs.moveColumnTo(key, targetKey, edge),
+  });
+  const tableWidth = tableMinWidth(
     columns,
-    FIXED_EXTRA,
-    FILLER_MIN,
-    ZONES_COLS_STORAGE_KEY,
+    prefs.prefs.widths,
+    CHECK_W + FILLER_MIN + ACTION_W,
   );
 
   function commitSelection(updater: (current: Set<string>) => Set<string>) {
@@ -665,7 +612,7 @@ export default function ZonesPage({
 
   const rawSort = sort.trim();
   const rawSortKey = rawSort.startsWith("-") ? rawSort.slice(1) : rawSort;
-  const sortKey = columns.some((column) => column.id === rawSortKey)
+  const sortKey = columns.some((column) => column.key === rawSortKey)
     ? (rawSortKey as SortKey)
     : null;
   const sortDesc = rawSort.startsWith("-");
@@ -673,8 +620,8 @@ export default function ZonesPage({
     () => [
       { value: "", label: "默认顺序" },
       ...columns.flatMap((column) => [
-        { value: column.id, label: `${column.label}升序` },
-        { value: `-${column.id}`, label: `${column.label}降序` },
+        { value: column.key, label: `${column.label}升序` },
+        { value: `-${column.key}`, label: `${column.label}降序` },
       ]),
     ],
     [columns],
@@ -1620,6 +1567,12 @@ export default function ZonesPage({
               <ListFilter size={14} aria-hidden="true" />
               仅看已选{selected.size > 0 ? `（${selected.size}）` : ""}
             </button>
+            <TableDisplayControl
+              prefs={prefs}
+              columns={columnSpecs}
+              optionalColumns={optionalColumns}
+              className="button ghost zones-toolbar-action"
+            />
           </div>
           <span className="zones-toolbar-spacer" />
           <span className="zones-count">
@@ -1630,6 +1583,9 @@ export default function ZonesPage({
                 : `显示 ${filtered.length}/${zoneItems.length}`}
           </span>
         </div>
+        <span className="sr-only" role="status" aria-live="polite">
+          {drag.liveMessage}
+        </span>
 
         {!hasScopeReady && !directoryInitialLoading ? (
           <div className="empty-state">
@@ -1762,35 +1718,31 @@ export default function ZonesPage({
             >
               <table
                 className="records-table zones-table"
-                ref={colw.tableRef}
-                style={{ minWidth: colw.total }}
+                style={{ minWidth: tableWidth }}
               >
                 <caption className="sr-only">
-                  域名列表。拖动表头右缘的分隔条，或聚焦后使用方向键调整列宽。
+                  域名列表。拖动表头整格调整列顺序；拖动表头右缘的短分隔线或聚焦后使用方向键调整列宽；打开“显示选项”管理显示列、列顺序与列宽。
                 </caption>
-                <colgroup>
-                  <col style={{ width: CHECK_W }} />
-                  {columns.map((spec) => (
-                    <col
-                      key={spec.id}
-                      ref={colw.colRef(spec.id)}
-                      style={{
-                        width: colw.widths[spec.id] ?? spec.def,
-                      }}
-                    />
-                  ))}
-                  <col />
-                  <col style={{ width: ACTION_W }} />
-                </colgroup>
-                <ZonesTableHead
+                <ResizableColgroup
                   columns={columns}
-                  allSelected={allSelected}
-                  partiallySelected={partiallySelected}
-                  disabled={batchBusy}
-                  onToggleAll={() => toggleAll(pagedZones)}
-                  sort={sort}
+                  widths={prefs.prefs.widths}
+                  leadingWidth={CHECK_W}
+                  trailingWidth={ACTION_W}
+                />
+                <DataTableHead
+                  columns={columns}
+                  sortKey={sortKey}
+                  sortDesc={sortDesc}
                   onSort={changeSort}
-                  colw={colw}
+                  prefs={prefs}
+                  drag={drag}
+                  selection={{
+                    allSelected,
+                    partiallySelected,
+                    disabled: batchBusy,
+                    onToggleAll: () => toggleAll(pagedZones),
+                    label: "全选当前筛选结果",
+                  }}
                 />
                 <tbody>
                   {pagedZones.map((zone) => {
@@ -1820,43 +1772,62 @@ export default function ZonesPage({
                             />
                           </label>
                         </td>
-                        <td>
-                          <span
-                            className="zone-domain-name"
-                            title={zone.name}
-                          >
-                            {zone.name}
-                          </span>
-                        </td>
-                        {allScope && (
-                          <td>
-                            <span
-                              className="zone-account-name"
-                              title={zone.account}
-                            >
-                              {zone.account}
-                            </span>
-                          </td>
-                        )}
-                        <td>
-                          <span
-                            className={`status-badge ${zone.status}`}
-                            title={zone.status}
-                          >
-                            {zoneListStatusLabel(zone.status)}
-                          </span>
-                        </td>
-                        <td>
-                          <code
-                            className="zone-id"
-                            title={zone.id || undefined}
-                          >
-                            {zone.id || "—"}
-                          </code>
-                        </td>
-                        <td className="zone-ns-cell">
-                          {nameservers(zone)}
-                        </td>
+                        {columns.map((column) => {
+                          switch (column.key) {
+                            case "name":
+                              return (
+                                <td key={column.key}>
+                                  <span
+                                    className="zone-domain-name"
+                                    title={zone.name}
+                                  >
+                                    {zone.name}
+                                  </span>
+                                </td>
+                              );
+                            case "account":
+                              return (
+                                <td key={column.key}>
+                                  <span
+                                    className="zone-account-name"
+                                    title={zone.account}
+                                  >
+                                    {zone.account}
+                                  </span>
+                                </td>
+                              );
+                            case "status":
+                              return (
+                                <td key={column.key}>
+                                  <span
+                                    className={`status-badge ${zone.status}`}
+                                    title={zone.status}
+                                  >
+                                    {zoneListStatusLabel(zone.status)}
+                                  </span>
+                                </td>
+                              );
+                            case "id":
+                              return (
+                                <td key={column.key}>
+                                  <code
+                                    className="zone-id"
+                                    title={zone.id || undefined}
+                                  >
+                                    {zone.id || "—"}
+                                  </code>
+                                </td>
+                              );
+                            case "nameservers":
+                              return (
+                                <td key={column.key} className="zone-ns-cell">
+                                  {nameservers(zone)}
+                                </td>
+                              );
+                            default:
+                              return null;
+                          }
+                        })}
                         <td className="filler-cell" aria-hidden="true" />
                         <td className="sticky-action">{actions(zone)}</td>
                       </tr>
@@ -1900,14 +1871,16 @@ export default function ZonesPage({
                       >
                         {zone.name}
                       </span>
-                      <span
-                        className={`status-badge ${zone.status}`}
-                        title={zone.status}
-                      >
-                        {zoneListStatusLabel(zone.status)}
-                      </span>
+                      {visibleColumnKeys.has("status") && (
+                        <span
+                          className={`status-badge ${zone.status}`}
+                          title={zone.status}
+                        >
+                          {zoneListStatusLabel(zone.status)}
+                        </span>
+                      )}
                     </div>
-                    {allScope && (
+                    {allScope && visibleColumnKeys.has("account") && (
                       <div className="zone-card-meta">
                         <span>账号</span>
                         <span className="zone-account-name">
@@ -1915,14 +1888,18 @@ export default function ZonesPage({
                         </span>
                       </div>
                     )}
-                    <div className="zone-card-meta">
-                      <span>Zone ID</span>
-                      <code className="zone-id">{zone.id || "—"}</code>
-                    </div>
-                    <div className="zone-card-ns">
-                      <span className="zone-card-label">Nameservers</span>
-                      {nameservers(zone)}
-                    </div>
+                    {visibleColumnKeys.has("id") && (
+                      <div className="zone-card-meta">
+                        <span>Zone ID</span>
+                        <code className="zone-id">{zone.id || "—"}</code>
+                      </div>
+                    )}
+                    {visibleColumnKeys.has("nameservers") && (
+                      <div className="zone-card-ns">
+                        <span className="zone-card-label">Nameservers</span>
+                        {nameservers(zone)}
+                      </div>
+                    )}
                     {actions(zone)}
                   </article>
                 );

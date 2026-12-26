@@ -214,10 +214,10 @@ flowchart LR
 ### 前端页面与联动
 
 - **入口与路由**：独立页面路由 `/probes`，侧栏主导航在域名入口之后新增“网站拨测”；页面按路由懒加载，接口类型与 hooks 沿用 `webui/frontend/src/types/api.ts`、`webui/frontend/src/api/hooks/` 现有组织。
-- **参考实现与复用**：动手实现前读取项目设计规范与 `admin-console-design`、`frontend-design` 对应 skill，以 [ZonesPage.tsx](frontend/src/pages/ZonesPage.tsx) 的工具栏、批量操作栏、表格协议与列宽持久化，以及 [MovedRemovalDialog.tsx](frontend/src/components/MovedRemovalDialog.tsx) 的进度与阶段展示作为参考模板；复用 `records-table` 表格协议、`ColumnResize`、共享按钮与弹窗焦点管理，不另写近似表格或一次性单元格样式。
+- **参考实现与复用**：动手实现前读取项目设计规范与 `admin-console-design`、`frontend-design` 对应 skill，以 [ZonesPage.tsx](frontend/src/pages/ZonesPage.tsx) 的工具栏、批量操作栏、表格协议与列宽持久化，以及 [MovedRemovalDialog.tsx](frontend/src/components/MovedRemovalDialog.tsx) 的进度与阶段展示作为参考模板；复用 `records-table` 视觉协议、共享主数据表原语（`DataTableHead`、`ResizableColgroup`、`useTablePreferences`、`TableDisplayControl` 与“[显示选项](TABLE_DESIGN.md)”）及共享按钮与弹窗焦点管理，不另写近似表格或一次性单元格样式。
 - **摘要与设置区**：展示站点总数、启用数、未拨测数、各结论计数、最近轮次摘要、当前出口模式与拨测代理可用提示、探测方式、定时拨测状态与间隔；提供“立即拨测”与“拨测设置”弹窗。
 - **运行中进度**：遵循 [TASK_PROGRESS_DESIGN.md](TASK_PROGRESS_DESIGN.md) 的真实进度与紧凑展示规则，展示已完成计数、各结论计数、当前处理站点与取消按钮；不显示虚构百分比；页面刷新后通过站点列表接口返回的活动轮次快照恢复；活动轮次失效（`404`）时保留最后快照并提示重新拨测。
-- **站点表格**：列包含勾选、站点（主机名与备注）、结论与原因摘要、DNS 解析结果、`robots.txt` 状态与耗时、首页状态与耗时、连续异常与最近拨测时间、操作；支持搜索、结论筛选、仅看异常、排序、列宽持久化与 1023px 以下卡片视图；勾选在本地分页间保留，批量操作提供立即拨测所选、启用或暂停、移出清单；悬停阶段详情展示实际请求方法，CSV 导出包含 `probe_mode`。
+- **站点表格**：列包含勾选、站点（主机名与备注）、结论与原因摘要、DNS 解析结果、`robots.txt` 状态与耗时、首页状态与耗时、连续异常与最近拨测时间、操作；支持搜索、结论筛选、仅看异常、排序、列宽拖动/键盘调整（Esc 取消）、表头整格拖动列顺序、工具栏“显示选项”三页签（显示列/列顺序/列宽，偏好保存 `cf-site-probes-cols`）与 1023px 以下卡片视图；勾选在本地分页间保留，批量操作提供立即拨测所选、启用或暂停、移出清单；悬停阶段详情展示实际请求方法，CSV 导出包含 `probe_mode`。详见 [TABLE_DESIGN.md](TABLE_DESIGN.md)。
 - **拨测设置弹窗**：维护定时开关、间隔（5–1440）、探测方式（标准 GET / 轻量 HEAD / 极简仅 DNS 与 `robots.txt`）、出口模式、DoH 主解析器，并在弹窗内直接维护拨测代理列表：批量粘贴添加、单项启用、删除、常见本地 HTTP 代理端口快捷填入、“发现本机代理”展示可用候选并逐个加入草稿、保存前“测试连通性”并逐行显示成功/失败与耗时。保存时先保存拨测代理，再保存设置；代理不可用或当前为 `proxy` 模式但没有启用项时明确提示并拒绝保存。弹窗说明代理仅保存到本机 SQLite、地址脱敏显示、凭据不进入日志、审计、导出与 API 响应，以及发现功能只读、不保存结果。
 - **站点管理弹窗**：添加单个站点；批量导入支持粘贴文本与 `.txt`/`.csv` 文件，展示新增、已存在与无效条目统计；编辑备注；移除站点二次确认并说明同时删除该站点历史。
 - **历史弹窗**：按站点展示最近结果表格（检查时间、触发方式 / 出口 / 探测方式、DNS、`robots.txt`、首页、结论与原因），包含加载、空态与错误重试。
