@@ -118,6 +118,7 @@ uv run --locked playwright install chromium
 | [webui/FEATURES.md](webui/FEATURES.md) | 产品定位、功能清单与边界 |
 | [webui/DEPLOY.md](webui/DEPLOY.md) | 依赖、首次部署、配置、升级、回滚与排障 |
 | [webui/USAGE.md](webui/USAGE.md) | 页面操作手册 |
+| [webui/SPEC_WORKFLOW.md](webui/SPEC_WORKFLOW.md) | 轻量规格驱动交付流程、变更规格/任务/RTM 与测试代码/门禁变更追踪规范（模板 [webui/specs/TEMPLATE.md](webui/specs/TEMPLATE.md)） |
 | [webui/API_CONTRACT.md](webui/API_CONTRACT.md) | 后端接口约定、错误模型与跨账号域名目录、目录按清单匹配、批量建域/待迁移域名移除任务状态机、网站拨测接口 |
 | [webui/TASK_PROGRESS_DESIGN.md](webui/TASK_PROGRESS_DESIGN.md) | 批量任务进度展示设计标准、扫描条目有序编号、并发呈现与紧凑表格规范 |
 | [webui/TABLE_DESIGN.md](webui/TABLE_DESIGN.md) | 主数据表表头、排序、列宽、列顺序、显示列偏好与显示选项交互规范 |

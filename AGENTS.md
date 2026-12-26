@@ -32,6 +32,7 @@
 
 文档地图与唯一归属见 [README.md 的“文档”节](README.md#文档)。开始改动前先看对应正本：
 
+- 轻量规格驱动流程、变更规格/任务/RTM 与测试变更追踪：[webui/SPEC_WORKFLOW.md](webui/SPEC_WORKFLOW.md)
 - API 字段、状态机与错误模型：[webui/API_CONTRACT.md](webui/API_CONTRACT.md)
 - 批量任务进度展示标准、扫描条目有序编号、并发与紧凑表格：[webui/TASK_PROGRESS_DESIGN.md](webui/TASK_PROGRESS_DESIGN.md)
 - 主数据表表头、排序、列宽/列顺序/显示列偏好与显示选项交互：[webui/TABLE_DESIGN.md](webui/TABLE_DESIGN.md)
@@ -50,6 +51,7 @@
 ## 改动约束
 
 - **契约先行**：新增或修改 `/api/v1` 行为，先更新 `webui/API_CONTRACT.md` 与契约测试，再改实现；请求与响应使用 Pydantic 模型，路由声明 `response_model`，422 的 `detail` 保持字符串。
+- **轻量规格驱动**：按 [webui/SPEC_WORKFLOW.md](webui/SPEC_WORKFLOW.md) 定级并维护变更规格记录（模板 [webui/specs/TEMPLATE.md](webui/specs/TEMPLATE.md)）、AC、任务/RTM 与证据；测试文件、断言、fixture 或门禁的修改都需追溯到 AC 或写明测试基础设施理由，不得为通过而删弱必需用例或放宽门禁。
 - **模块边界**：路由只做鉴权、校验与响应映射；业务逻辑放在 `services/` 或独立领域包（如 `jobs/`、`zone_batches/`、`site_probes/`）；引擎调用统一经 `engine_adapter` 或领域网关，其他后端模块不直接导入 `cf_engine`，不访问引擎私有成员；网站拨测只经 `requests` 访问 DoH 与目标站点。
 - **状态归属**：任务管理器、扫描任务、代理配置、缓存、口令与网站拨测活动轮次内存态都假设单进程；不要增加多 worker 部署。长任务使用后台任务 + 快照轮询；如果要做跨重启持久化或多实例，先写设计说明/决策，再引入 SQLite 持久任务或外部队列，不靠全局变量堆锁。
 - **真实账号边界**：自动化测试、验证和浏览器验收一律不向真实 Cloudflare 账号提交写入；只读走查可以，写入验证需明确授权并使用测试域名。真实配置、凭据、`cf_web.db`、日志、导出与快照目录不得提交；示例使用 `example.com` 等保留域名与 RFC 5737 文档地址。

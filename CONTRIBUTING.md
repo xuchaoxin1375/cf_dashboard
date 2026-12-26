@@ -42,4 +42,4 @@ powershell -File tools/verify.ps1
 
 ## 模块边界
 
-根目录 `cf_engine/` 是 Cloudflare 引擎包。新增能力先更新 [webui/API_CONTRACT.md](webui/API_CONTRACT.md) 与契约测试，再按 [webui/BACKEND.md](webui/BACKEND.md) 的模块职责与扩展步骤实现；引擎调用经 `engine_adapter` 或领域网关（如 `webui/backend/zone_batches/`），路由保持鉴权、校验与响应映射。改动引擎后重跑完整验证。
+根目录 `cf_engine/` 是 Cloudflare 引擎包。新增能力先按 [webui/SPEC_WORKFLOW.md](webui/SPEC_WORKFLOW.md) 补变更规格、AC 与任务/验证追踪（测试与门禁修改同样登记归属，不删弱必需用例），再更新 [webui/API_CONTRACT.md](webui/API_CONTRACT.md) 与契约测试，并按 [webui/BACKEND.md](webui/BACKEND.md) 的模块职责与扩展步骤实现；引擎调用经 `engine_adapter` 或领域网关（如 `webui/backend/zone_batches/`），路由保持鉴权、校验与响应映射。改动引擎后重跑完整验证。

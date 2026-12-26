@@ -67,7 +67,7 @@
 
 ### 扩展步骤
 
-1. **先定契约与决策**：更新 `API_CONTRACT.md` 的请求/响应字段、状态、错误码、范围与不变量，必要时更新 `FEATURES.md` 和 `DECISIONS.md`；同步契约测试设计。
+1. **先定规格、契约与决策**：按 [SPEC_WORKFLOW.md](SPEC_WORKFLOW.md) 记录变更范围、AC、Oracle 与任务/验证追踪（已有设计文档与契约直接引用）；更新 `API_CONTRACT.md` 的请求/响应字段、状态、错误码、范围与不变量，必要时更新 `FEATURES.md` 和 `DECISIONS.md`；同步契约测试设计。
 2. **后端实现**：新领域建独立包(模型与校验、网关、状态/执行、管理器)；已有领域扩展放入对应 `services/`、领域包与路由。需要新引擎能力时先在 `cf_engine/` 对应领域模块实现并导出，再在 `engine_adapter` 或领域 `gateway` 中补受控方法，不把逻辑写进路由或引擎调用方。
 3. **错误、状态与恢复**：明确失败分类、可重试语义、取消/继续行为、缓存失效、审计和重启后的外部表现；后台任务对外提供可轮询快照，不伪造进度或结果。
 4. **测试与前端接线**：补后端单测(假客户端/假 updater、错误与状态边界、契约不变量)；新增或修改前端调用时更新 `webui/frontend/src/types/api.ts` 与 `webui/frontend/src/api/hooks/` 对应模块，并让 `tests/test_webui_api_paths.py` 通过；需要界面状态时补 `webui/frontend/tests/browser_accept.py` 的路由拦截场景。
