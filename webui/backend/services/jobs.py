@@ -25,12 +25,20 @@ def build_job_params(body: JobSubmit, matched: list[dict]) -> dict[str, Any]:
         except engine_adapter.EngineError as exc:
             raise InvalidInputError(str(exc)) from exc
 
+    record_ids = list(
+        dict.fromkeys(
+            str(item).strip()
+            for item in (body.record_ids or [])
+            if str(item).strip()
+        )
+    )
     params: dict[str, Any] = {
         "mode": body.mode,
         "record_type": body.record_type,
         "old_content": body.old_content,
         "new_content": body.new_content,
         "delete_ip": body.delete_ip,
+        "record_ids": record_ids,
         "delete_zone_mode": body.delete_zone_mode,
         "set_proxied": body.set_proxied,
         "set_ttl": body.set_ttl,

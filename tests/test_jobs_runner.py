@@ -316,6 +316,70 @@ class JobsRunnerAdapterTest(unittest.TestCase):
         self.assertIn("dns=ok", job.results[0]["new"])
         self.assertEqual(job.zone_detail("t1")["rows"], [{"zone": "example.com", "state": "done"}])
 
+    def test_run_operation_job_forwards_record_ids(self):
+        cases = [
+            ("update", {"new_content": "198.51.100.10"}),
+            ("set_attrs", {"set_proxied": "on"}),
+            ("delete_wildcard", {}),
+            ("delete_ip", {"delete_ip": "198.51.100.10"}),
+        ]
+        for mode, extra in cases:
+            with self.subTest(mode=mode):
+                captured: dict[str, Any] = {}
+
+                class FakeUpdater:
+                    def __init__(self) -> None:
+                        self.progress_cb = None
+
+                    def _record(self, name: str, **kwargs: Any) -> Any:
+                        captured[name] = kwargs
+                        return engine_adapter.batch_run_result(
+                            [], engine_adapter.operation_stats()
+                        )
+
+                    def batch_update(self, **kwargs: Any) -> Any:
+                        return self._record("batch_update", **kwargs)
+
+                    def batch_set_attrs(self, **kwargs: Any) -> Any:
+                        return self._record("batch_set_attrs", **kwargs)
+
+                    def batch_delete_wildcard(self, **kwargs: Any) -> Any:
+                        return self._record("batch_delete_wildcard", **kwargs)
+
+                    def batch_delete_ip(self, **kwargs: Any) -> Any:
+                        return self._record("batch_delete_ip", **kwargs)
+
+                    def request_anomalies(self) -> list[dict[str, Any]]:
+                        return []
+
+                job = jobs.Job(
+                    id=f"job-record-ids-{mode}",
+                    label=mode,
+                    kind="preview",
+                    account_names=["t1"],
+                    mode=mode,
+                )
+                with mock.patch.object(
+                    engine_adapter,
+                    "build_updater",
+                    return_value=FakeUpdater(),
+                ), mock.patch.object(job_runner.db, "audit"):
+                    jobs.run_operation_job(
+                        job,
+                        accounts=[ACCOUNT],
+                        params={
+                            "mode": mode,
+                            "domains": ["example.com"],
+                            "record_ids": ["r1", "r2"],
+                            **extra,
+                        },
+                        speed={"workers": 1, "interval": 0},
+                        dry_run=True,
+                    )
+                method = f"batch_{mode}"
+                self.assertEqual(captured[method]["record_ids"], {"r1", "r2"})
+                self.assertEqual(job.status, "done")
+
     def test_backend_modules_access_engine_only_through_adapter(self):
         backend_dir = Path(engine_adapter.__file__).resolve().parent
         offenders: list[str] = []

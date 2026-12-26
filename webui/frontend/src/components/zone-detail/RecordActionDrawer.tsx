@@ -1,6 +1,12 @@
 import { X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ActionDraft, DnsRecord, RecordActionMode } from "../../types";
+import type {
+  ActionDraft,
+  Attachments,
+  DnsRecord,
+  RecordActionMode,
+  RecordActionScope,
+} from "../../types";
 import { apiErrorText } from "../../shared/errors";
 import { shortName } from "../../shared/names";
 import { useJob, useJobResults } from "../../api/hooks";
@@ -14,11 +20,13 @@ type DrawerShellProps = {
   account: string;
   zone: string;
   selectedRecords: DnsRecord[];
+  attachments: Attachments;
+  onClearAttachment: (kind: "whitelist" | "resume") => void;
   onClose: () => void;
 };
 
 /**
- * 域名详情弹窗内右侧动作抽屉外壳：桌面推挤记录区，<=1024px 在弹窗正文内覆盖。
+ * 域名详情页内右侧动作面板外壳：桌面推挤记录区，<=1024px 在记录区内覆盖。
  */
 export default function RecordActionDrawer({
   open,
@@ -28,6 +36,8 @@ export default function RecordActionDrawer({
   zone,
   selectedRecords,
   selectedCount,
+  attachments,
+  onClearAttachment,
   onClose,
   onPreview,
   onExecutePreview,
@@ -44,7 +54,7 @@ export default function RecordActionDrawer({
       className="zone-detail-action-drawer"
       id="zone-detail-action-drawer"
       role="region"
-      aria-label="记录级批量动作抽屉"
+      aria-label="记录批量动作面板"
       aria-hidden={!open || undefined}
     >
       {open && mode ? (
@@ -55,6 +65,8 @@ export default function RecordActionDrawer({
           zone={zone}
           selectedRecords={selectedRecords}
           selectedCount={selectedCount}
+          attachments={attachments}
+          onClearAttachment={onClearAttachment}
           onClose={onClose}
           onPreview={onPreview}
           onExecutePreview={onExecutePreview}
@@ -71,6 +83,8 @@ function DrawerContent({
   zone,
   selectedRecords,
   selectedCount,
+  attachments,
+  onClearAttachment,
   onClose,
   onPreview,
   onExecutePreview,
@@ -87,14 +101,19 @@ function DrawerContent({
   const [previewPage, setPreviewPage] = useState(1);
   const [submitting, setSubmitting] = useState(false);
   const [executing, setExecuting] = useState(false);
+  const [scope, setScope] = useState<RecordActionScope>(
+    selectedCount > 0 ? "selected" : "zone",
+  );
   const submittingRef = useRef(false);
   const executingRef = useRef(false);
   const shellRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const card = ACTION_CARDS.find((item) => item.mode === mode);
-  const title = card?.title ?? "记录级批量动作";
+  const title = card?.title ?? "记录批量动作";
   const isDanger = card?.tone === "danger";
+  const scopeLocked = previewOpen || submitting || executing;
+  const hasAttachments = Boolean(attachments.whitelist || attachments.resume);
 
   const previewJobQuery = useJob(
     previewJobId,
@@ -153,12 +172,28 @@ function DrawerContent({
     }
   }, [previewJob, previewJobId, previewPage, previewResults.data?.total]);
 
+  function changeScope(next: RecordActionScope) {
+    if (scopeLocked || next === scope) return;
+    if (next === "selected" && selectedCount === 0) return;
+    setScope(next);
+    setPreviewOpen(false);
+    setPreviewJobId(null);
+    setPreviewPage(1);
+  }
+
   async function handlePreview(draft: ActionDraft) {
     if (submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
     try {
-      const jobId = await onPreview(draft);
+      const jobId = await onPreview({
+        ...draft,
+        scope,
+        recordIds:
+          scope === "selected"
+            ? selectedRecords.map((record) => record.id)
+            : undefined,
+      });
       if (!jobId) return;
       setPreviewJobId(jobId);
       setPreviewPage(1);
@@ -213,8 +248,8 @@ function DrawerContent({
           type="button"
           className="icon-button"
           onClick={onClose}
-          aria-label="关闭动作抽屉（保留已选）"
-          title="关闭（保留已选）"
+          aria-label="关闭动作面板"
+          title="关闭"
           data-action-drawer-close
         >
           <X size={18} aria-hidden="true" />
@@ -228,20 +263,90 @@ function DrawerContent({
             {account} / {zone}
           </strong>
         </div>
-        <div className="zd-drawer-selected">
-          <span>
-            已选 <strong>{selectedCount}</strong> 条
-          </span>
-          {selectedChips}
-          {selectedRecords.length > 3 && (
-            <span className="zd-drawer-chip">
-              +{selectedRecords.length - 3}
-            </span>
-          )}
+        <div
+          className="zd-scope-switch"
+          role="group"
+          aria-label="动作作用域"
+        >
+          <button
+            type="button"
+            className={`zd-scope-option ${
+              scope === "selected" ? "active" : ""
+            }`}
+            aria-pressed={scope === "selected"}
+            disabled={selectedCount === 0 || scopeLocked}
+            title={
+              selectedCount === 0
+                ? "未勾选记录，无法使用已选作用域"
+                : undefined
+            }
+            onClick={() => changeScope("selected")}
+          >
+            已选记录（{selectedCount} 条）
+          </button>
+          <button
+            type="button"
+            className={`zd-scope-option ${scope === "zone" ? "active" : ""}`}
+            aria-pressed={scope === "zone"}
+            disabled={scopeLocked}
+            onClick={() => changeScope("zone")}
+          >
+            当前域名全部记录
+          </button>
         </div>
+        {selectedCount > 0 && (
+          <div className="zd-drawer-selected">
+            <span>
+              {scope === "selected" ? "已选记录" : "已选参考"}{" "}
+              <strong>{selectedCount}</strong> 条
+            </span>
+            {selectedChips}
+            {selectedRecords.length > 3 && (
+              <span className="zd-drawer-chip">
+                +{selectedRecords.length - 3}
+              </span>
+            )}
+          </div>
+        )}
         <span className="zd-drawer-scope-note">
-          已选记录仅用于预填与核对；动作按当前域名匹配执行，先生成预览再确认。
+          {scope === "selected"
+            ? `仅处理已选 ${selectedCount} 条记录；按动作条件筛选，不匹配的已选记录会跳过。先生成预览再确认。`
+            : selectedCount > 0
+              ? "按当前域名全部记录匹配；已选记录仅用于预填与核对，不限制执行范围。先生成预览再确认。"
+              : "按当前域名全部记录匹配；先生成预览再确认。"}
         </span>
+        {hasAttachments && (
+          <div className="zd-scope-attachments">
+            <span>范围附件：</span>
+            {attachments.whitelist && (
+              <span className="zd-scope-chip">
+                白名单 {attachments.whitelist.count} 域
+                <button
+                  type="button"
+                  onClick={() => onClearAttachment("whitelist")}
+                  aria-label="移除白名单附件"
+                >
+                  <X size={11} aria-hidden="true" />
+                </button>
+              </span>
+            )}
+            {attachments.resume && (
+              <span className="zd-scope-chip">
+                重跑清单 {attachments.resume.rows} 行
+                <button
+                  type="button"
+                  onClick={() => onClearAttachment("resume")}
+                  aria-label="移除重跑清单附件"
+                >
+                  <X size={11} aria-hidden="true" />
+                </button>
+              </span>
+            )}
+            <span className="zd-scope-attachments-note">
+              只随下一次任务使用
+            </span>
+          </div>
+        )}
       </div>
 
       <div className="zd-drawer-scroll" ref={scrollRef}>
@@ -250,6 +355,7 @@ function DrawerContent({
             mode={mode}
             account={account}
             zone={zone}
+            scope={scope}
             selectedCount={selectedCount}
             selectedRecords={selectedRecords}
             submitting={submitting}

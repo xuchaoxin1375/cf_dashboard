@@ -286,16 +286,33 @@ def run(ctx) -> None:
     if mobile.locator(".app.nav-open").count() != 0:
         raise AssertionError("390 代理弹窗关闭后侧栏未关闭")
 
-    timer.mark('390 域名详情弹窗：卡片视图、批量动作折叠与弹窗内动作抽屉覆盖。')
-    # 390 域名详情弹窗：卡片视图、批量动作折叠与弹窗内动作抽屉覆盖。
+    timer.mark('390 域名详情页：卡片视图、批量工具菜单与动作面板覆盖。')
+    # 390 域名详情页：卡片视图、批量工具菜单与动作面板覆盖。
     mobile.locator('[data-open-zone-detail="example.com"]:visible').first.click()
     mobile.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
     mobile.wait_for_selector(".record-card", state="visible", timeout=10_000)
     mobile.locator(".record-card input[type=checkbox]").first.check()
     mobile.wait_for_selector("[data-bulk-zone]", timeout=5_000)
-    if not mobile.locator(".zd-bulk-actions").is_hidden():
-        raise AssertionError("390 批量动作默认应收起")
-    mobile.locator(".zd-bulk-actions-toggle").click()
+    if mobile.locator(".zd-bulk-action-card").count() != 0:
+        raise AssertionError("390 批量模式不应再包含动作卡片")
+    mobile.locator("[data-bulk-tools-trigger]").click()
+    mobile.wait_for_selector(".bulk-tools-menu", timeout=5_000)
+    menu_box = mobile.locator(".bulk-tools-popover").bounding_box()
+    if (
+        not menu_box
+        or menu_box["x"] < 0
+        or menu_box["x"] + menu_box["width"] > 391
+    ):
+        raise AssertionError(f"390 批量工具菜单超出视口: {menu_box}")
+    if (
+        mobile.evaluate(
+            "document.documentElement.scrollWidth - window.innerWidth"
+        )
+        > 1
+    ):
+        raise AssertionError("390 批量工具菜单出现页面横滚")
+    mobile.wait_for_timeout(180)
+    mobile.screenshot(path=os.path.join(shots, "bulk_tools_menu_390.png"))
     mobile.locator('[data-bulk-action="update"]').click()
     mobile.wait_for_selector("#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000)
     mobile.wait_for_timeout(280)
@@ -307,22 +324,22 @@ def run(ctx) -> None:
         or abs(drawer_box["width"] - workspace_box["width"]) > 1
     ):
         raise AssertionError(
-            f"390 动作抽屉未占满内容区: drawer={drawer_box} workspace={workspace_box}"
+            f"390 动作面板未占满内容区: drawer={drawer_box} workspace={workspace_box}"
         )
     if not mobile.locator(".zone-detail-inner-backdrop").is_visible():
-        raise AssertionError("390 动作抽屉缺少内遮罩")
+        raise AssertionError("390 动作面板缺少内遮罩")
     if (
         mobile.evaluate(
             "document.documentElement.scrollWidth - window.innerWidth"
         )
         > 1
     ):
-        raise AssertionError("390 动作抽屉出现页面横滚")
+        raise AssertionError("390 动作面板出现页面横滚")
     mobile.screenshot(path=os.path.join(shots, "action_drawer_390.png"))
     mobile.locator("[data-action-drawer-close]").click()
     mobile.wait_for_timeout(260)
     if mobile.locator("#zone-detail-action-drawer").is_visible():
-        raise AssertionError("390 动作抽屉未关闭")
+        raise AssertionError("390 动作面板未关闭")
     mobile.locator("[data-zone-detail-back]").click()
     mobile.wait_for_selector("[data-zone-detail-page]", state="detached", timeout=10_000)
     mobile.wait_for_selector("[data-zones-page]", timeout=10_000)

@@ -35,6 +35,7 @@ class BatchUpdateOperations(BatchCoreOperations):
         include_subdomains: bool,
         whitelist_active: bool,
         stats: OperationStats,
+        record_ids: Optional[set[str]] = None,
     ) -> list[DNSOperationResult]:
         """处理单个 zone 的更新逻辑。"""
         zone_name = zone["name"]
@@ -82,6 +83,9 @@ class BatchUpdateOperations(BatchCoreOperations):
             r_proxied = bool(record.get("proxied", False))
             r_ttl = int(record.get("ttl", 1) or 1)
             r_type = record.get("type", record_type)
+
+            if record_ids is not None and str(r_id) not in record_ids:
+                continue
 
             # 白名单模式下，include_subdomains=False 表示只处理 zone 根记录，不处理子域名记录。
             if (
@@ -225,6 +229,7 @@ class BatchUpdateOperations(BatchCoreOperations):
         include_subdomains: bool,
         whitelist_active: bool,
         stats: "OperationStats",
+        record_ids: Optional[set[str]] = None,
     ) -> list["DNSOperationResult"]:
         """未指定旧内容过滤时的全量替换处理：处理当前类型 + 对立类型记录。
 
@@ -279,6 +284,17 @@ class BatchUpdateOperations(BatchCoreOperations):
             )
             for record in target_records
         }
+        if record_ids is not None:
+            target_records = [
+                record
+                for record in target_records
+                if str(record.get("id", "")) in record_ids
+            ]
+            opposite_records = [
+                record
+                for record in opposite_records
+                if str(record.get("id", "")) in record_ids
+            ]
         normalized_new = normalize_content_for_compare(new_content)
         handled = 0
 
@@ -653,6 +669,7 @@ class BatchUpdateOperations(BatchCoreOperations):
         include_subdomains: bool,
         whitelist_active: bool,
         stats: OperationStats,
+        record_ids: Optional[set[str]] = None,
     ) -> list[DNSOperationResult]:
         """处理单个 zone 的 IPv4 <-> IPv6 跨类型迁移。"""
         zone_name = zone["name"]
@@ -690,6 +707,12 @@ class BatchUpdateOperations(BatchCoreOperations):
             )
             for record in target_records
         }
+        if record_ids is not None:
+            old_records = [
+                record
+                for record in old_records
+                if str(record.get("id", "")) in record_ids
+            ]
         normalized_new = normalize_content_for_compare(new_content)
         matched = 0
 
@@ -860,6 +883,7 @@ class BatchUpdateOperations(BatchCoreOperations):
         include_subdomains: bool = True,
         explicit_domains: Optional[list[str]] = None,
         resume_zones: Optional[set[str]] = None,
+        record_ids: Optional[set[str]] = None,
     ) -> BatchRunResult:
         """当前账号下批量更新 DNS 记录。"""
         self._check_stop()
@@ -935,6 +959,7 @@ class BatchUpdateOperations(BatchCoreOperations):
                         include_subdomains,
                         whitelist_active=whitelist_set is not None,
                         stats=stats,
+                        record_ids=record_ids,
                     )
                 elif full_replace:
                     future = executor.submit(
@@ -950,6 +975,7 @@ class BatchUpdateOperations(BatchCoreOperations):
                         include_subdomains,
                         whitelist_active=whitelist_set is not None,
                         stats=stats,
+                        record_ids=record_ids,
                     )
                 else:
                     future = executor.submit(
@@ -965,6 +991,7 @@ class BatchUpdateOperations(BatchCoreOperations):
                         include_subdomains,
                         whitelist_active=whitelist_set is not None,
                         stats=stats,
+                        record_ids=record_ids,
                     )
                 future_to_zone[future] = zone
 

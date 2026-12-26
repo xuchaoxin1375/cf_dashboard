@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from cf_engine import (  # noqa: E402
     ApiRateLimiter,
     CloudflareDNSUpdater,
+    OperationStats,
     ProxyPool,
     build_final_verdict,
     classify_failure,
@@ -165,6 +166,180 @@ class EnginePrimitivesTest(unittest.TestCase):
         anomalies = updater.request_anomalies()
         self.assertEqual(len(anomalies), 1)
         self.assertEqual(anomalies[0]["resolved"], "yes")
+
+
+class RecordIdsFilterTest(unittest.TestCase):
+    def _updater(self) -> CloudflareDNSUpdater:
+        return CloudflareDNSUpdater(
+            auth_method="token",
+            api_token="dummy-token",
+            api_max_retries=0,
+        )
+
+    def _patch_fetch(
+        self, updater: CloudflareDNSUpdater, mapping: dict[Any, list[dict[str, Any]]]
+    ) -> Any:
+        def fake_fetch(
+            zone_id: str,
+            zone_name: str,
+            record_type: Any,
+            stats: OperationStats,
+            results: list[Any],
+            action: str = "",
+        ) -> list[dict[str, Any]]:
+            return list(mapping.get(record_type, []))
+
+        return mock.patch.object(
+            updater, "_fetch_records_with_retry", side_effect=fake_fetch
+        )
+
+    def _records(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": "r1",
+                "name": "*.dev.example.com",
+                "type": "A",
+                "content": "192.0.2.10",
+                "proxied": False,
+                "ttl": 300,
+            },
+            {
+                "id": "r2",
+                "name": "*.old.example.com",
+                "type": "A",
+                "content": "192.0.2.10",
+                "proxied": False,
+                "ttl": 300,
+            },
+            {
+                "id": "r3",
+                "name": "www.example.com",
+                "type": "A",
+                "content": "192.0.2.10",
+                "proxied": False,
+                "ttl": 300,
+            },
+        ]
+
+    def test_delete_wildcard_filters_record_ids(self) -> None:
+        updater = self._updater()
+        zone = {"id": "z1", "name": "example.com"}
+        with self._patch_fetch(updater, {None: self._records()}):
+            results = updater._process_zone_delete_wildcard(
+                zone,
+                1,
+                1,
+                1,
+                "ALL",
+                None,
+                True,
+                OperationStats(),
+                record_ids={"r1"},
+            )
+        self.assertEqual([row.name for row in results], ["*.dev.example.com"])
+
+    def test_delete_ip_filters_record_ids(self) -> None:
+        updater = self._updater()
+        zone = {"id": "z1", "name": "example.com"}
+        with self._patch_fetch(updater, {"A": self._records()}):
+            results = updater._process_zone_delete_ip(
+                zone,
+                1,
+                1,
+                1,
+                "192.0.2.10",
+                "A",
+                True,
+                True,
+                False,
+                OperationStats(),
+                record_ids={"r2"},
+            )
+        self.assertEqual([row.name for row in results], ["*.old.example.com"])
+
+    def test_set_attrs_filters_record_ids(self) -> None:
+        updater = self._updater()
+        zone = {"id": "z1", "name": "example.com"}
+        with self._patch_fetch(updater, {"A": self._records()}):
+            results = updater._process_zone_set_attrs(
+                zone,
+                1,
+                1,
+                1,
+                ["A"],
+                True,
+                None,
+                None,
+                True,
+                True,
+                False,
+                OperationStats(),
+                record_ids={"r3"},
+            )
+        self.assertEqual([row.name for row in results], ["www.example.com"])
+
+    def test_update_filters_record_ids(self) -> None:
+        updater = self._updater()
+        zone = {"id": "z1", "name": "example.com"}
+        with self._patch_fetch(updater, {"A": self._records()}):
+            results = updater._process_zone_update(
+                zone,
+                1,
+                1,
+                1,
+                "198.51.100.10",
+                None,
+                "A",
+                True,
+                True,
+                False,
+                OperationStats(),
+                record_ids={"r1"},
+            )
+        self.assertEqual([row.name for row in results], ["*.dev.example.com"])
+
+    def test_full_replace_filters_record_ids(self) -> None:
+        updater = self._updater()
+        zone = {"id": "z1", "name": "example.com"}
+        records = self._records()
+        with self._patch_fetch(updater, {"A": records, "AAAA": []}):
+            results = updater._process_zone_full_replace(
+                zone,
+                1,
+                1,
+                1,
+                "198.51.100.10",
+                "A",
+                "AAAA",
+                True,
+                True,
+                False,
+                OperationStats(),
+                record_ids={"r2"},
+            )
+        self.assertEqual([row.name for row in results], ["*.old.example.com"])
+
+    def test_migrate_ip_family_filters_record_ids(self) -> None:
+        updater = self._updater()
+        zone = {"id": "z1", "name": "example.com"}
+        records = self._records()
+        with self._patch_fetch(updater, {"A": records, "AAAA": []}):
+            results = updater._process_zone_migrate_ip_family(
+                zone,
+                1,
+                1,
+                1,
+                "192.0.2.10",
+                "2001:db8::10",
+                "A",
+                "AAAA",
+                True,
+                True,
+                False,
+                OperationStats(),
+                record_ids={"r3"},
+            )
+        self.assertEqual([row.name for row in results], ["www.example.com"])
 
 
 if __name__ == "__main__":

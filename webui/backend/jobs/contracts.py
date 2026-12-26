@@ -19,6 +19,7 @@ class JobSubmit(BaseModel):
     old_content: Optional[str] = None
     new_content: Optional[str] = None
     delete_ip: Optional[str] = None
+    record_ids: list[str] = Field(default_factory=list)
     delete_zone_mode: str = "dns"
     set_proxied: Optional[str] = None
     set_ttl: Optional[int] = None
@@ -73,6 +74,14 @@ def validate_job_params(params: dict[str, Any], accounts: list[str]) -> Optional
     whitelist = list(params.get("whitelist") or [])
     resume_entries = params.get("resume_entries")
     has_scope = bool(domains or whitelist or resume_entries)
+    record_ids = list(params.get("record_ids") or [])
+    if record_ids:
+        if mode not in {"update", "set_attrs", "delete_wildcard", "delete_ip"}:
+            return "record_ids 仅支持记录级动作"
+        if not domains:
+            return "record_ids 必须同时指定域名范围"
+        if len(record_ids) > 500:
+            return "record_ids 单次最多 500 条"
 
     if mode == "update":
         if not _non_empty_str(params.get("new_content")):
@@ -127,6 +136,7 @@ class JobScope(BaseModel):
     accounts: list[str]
     domains: list[str]
     whitelist_count: int
+    record_ids_count: int = 0
     add_domain: Optional[str] = None
     delete_ip: Optional[str] = None
 

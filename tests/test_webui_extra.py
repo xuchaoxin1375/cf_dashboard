@@ -169,6 +169,7 @@ class ExtraContractTest(unittest.TestCase):
                 "mode": "update",
                 "domains": ["example.com"],
                 "whitelist": ["a.example", "b.example"],
+                "record_ids": ["r1", "r2"],
             },
             dry_run=True,
         )
@@ -176,7 +177,69 @@ class ExtraContractTest(unittest.TestCase):
         self.assertTrue(snapshot["dry_run"])
         self.assertEqual(snapshot["scope"]["domains"], ["example.com"])
         self.assertEqual(snapshot["scope"]["whitelist_count"], 2)
+        self.assertEqual(snapshot["scope"]["record_ids_count"], 2)
         self.assertEqual(snapshot["anomaly_count"], 0)
+
+    def test_job_record_ids_validation_and_normalization(self):
+        from webui.backend.jobs.contracts import JobSubmit
+        from webui.backend.services import jobs as svc
+
+        base = {
+            "accounts": ["t1"],
+            "domains": ["example.com"],
+            "dry_run": True,
+            "mode": "update",
+            "new_content": "198.51.100.10",
+        }
+        # 仅记录级动作允许 record_ids。
+        r = self.c.post(
+            "/api/v1/jobs",
+            json={
+                **base,
+                "mode": "delete_zone",
+                "delete_zone_mode": "dns",
+                "backup_dir": "C:/tmp/backup",
+                "confirm": "DELETE",
+                "record_ids": ["r1"],
+            },
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("record_ids", r.json()["detail"])
+        # 携带 record_ids 必须指定域名范围。
+        r = self.c.post(
+            "/api/v1/jobs",
+            json={**base, "domains": [], "record_ids": ["r1"]},
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("域名", r.json()["detail"])
+        # 去重后最多 500 条。
+        r = self.c.post(
+            "/api/v1/jobs",
+            json={
+                **base,
+                "record_ids": [f"r{i}" for i in range(501)],
+            },
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("500", r.json()["detail"])
+        # 空项忽略、重复去重并保持顺序。
+        params = svc.build_job_params(
+            JobSubmit(
+                **base,
+                record_ids=[" r2 ", "r1", "r2", " "],
+            ),
+            [{"name": "t1"}],
+        )
+        self.assertEqual(params["record_ids"], ["r2", "r1"])
+        # 合法请求可提交，快照返回去重后的数量。
+        r = self.c.post(
+            "/api/v1/jobs",
+            json={**base, "record_ids": [" r1 ", "r1", "r2"]},
+        )
+        self.assertEqual(r.status_code, 200)
+        job_id = r.json()["job_id"]
+        snapshot = self.c.get(f"/api/v1/jobs/{job_id}").json()
+        self.assertEqual(snapshot["scope"]["record_ids_count"], 2)
 
     def test_rerun_job_reuses_params_and_overrides_dry_run(self):
         from unittest import mock

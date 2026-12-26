@@ -33,6 +33,16 @@
 - 最多 5 条条件、单值最多 500 字符、忽略空字符串查询项、重复条件去重；非法字段、操作符、枚举值、空值、`match` 或格式返回 `400`，`detail` 为中文可读字符串。
 - 受影响接口：`GET /api/v1/records`（查询参数 `condition`/`match`）、`POST /api/v1/records/export`（请求体 `conditions: string[]` 与 `match`）、`GET /api/v1/zones`、`GET /api/v1/zones.csv`、`GET /api/v1/zones/directory.csv`、`GET /api/v1/zones/directory/export-offline.csv`（查询参数 `condition`/`match`）。导出选中项时只按显式 `ids`/选择集合导出，不受条件筛选影响。
 
+### 记录级任务范围参数（record_ids）
+
+`POST /api/v1/jobs` 请求体新增可选字段 `record_ids: string[]`（默认空数组），用于把记录级任务精确限定到指定 DNS 记录 ID：
+
+- 仅当 `mode` 为 `update`、`set_attrs`、`delete_wildcard` 或 `delete_ip` 时允许携带；其他模式携带返回 `400`，`detail` 为中文可读字符串。
+- 携带非空 `record_ids` 时必须同时提供非空 `domains`；空字符串项忽略，重复项去重并保持首次出现顺序；去重后最多 500 条，超过返回 `400`。
+- 语义：引擎在对应模式的记录匹配前先按记录 ID 过滤，只处理 ID 命中的记录；未命中的记录不产生变更。`update` 的普通更新、全量替换与 IPv4/IPv6 跨类型迁移路径均按同一规则过滤；`set_attrs`、`delete_wildcard`、`delete_ip` 同样只处理命中记录。未携带 `record_ids` 时保持既有按域名 + 类型/旧内容/IP 匹配的语义。
+- 预览、执行与重跑保留 `record_ids`；任务快照 `scope.record_ids_count` 返回去重后的数量。
+- 前端单域名详情页“批量工具”在“已选记录”作用域下提交 `record_ids`；切换到“当前域名全部记录”时不提交。跨域名/多账号作用域为后续阶段，不在本次契约范围。
+
 ### 批量建域任务状态模型
 
 批量建域任务是异步后台任务：创建接口立即返回初始快照，前端按固定间隔轮询快照，直到进入终态。任务与其逐项结果保存在进程内存中，服务重启后失效并返回 `404`。

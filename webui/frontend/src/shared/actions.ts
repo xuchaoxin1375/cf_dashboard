@@ -22,6 +22,10 @@ function basePayload(
   };
   const whitelistFile = options.attachments?.whitelist?.path ?? null;
   const resumeCsv = options.attachments?.resume?.path ?? null;
+  const recordIds =
+    draft.scope === "selected"
+      ? Array.from(new Set(draft.recordIds ?? []))
+      : [];
   return {
     accounts: [account],
     domains: [zone],
@@ -31,6 +35,7 @@ function basePayload(
     speed: runtime.speed,
     scope: runtime.scope,
     max_retries: runtime.maxRetries,
+    ...(recordIds.length ? { record_ids: recordIds } : {}),
     ...(whitelistFile ? { whitelist_file: whitelistFile } : {}),
     ...(resumeCsv ? { resume_csv: resumeCsv } : {}),
   };

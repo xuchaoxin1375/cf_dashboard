@@ -34,6 +34,7 @@ class BatchManageOperations(BatchUpdateOperations):
         include_subdomains: bool,
         whitelist_active: bool,
         stats: OperationStats,
+        record_ids: Optional[set[str]] = None,
     ) -> list[DNSOperationResult]:
         """处理单个 zone 中所有指向指定 IP 的 A/AAAA 记录删除。"""
         zone_name = zone["name"]
@@ -76,6 +77,9 @@ class BatchManageOperations(BatchUpdateOperations):
             r_content = record.get("content", "")
             r_id = record.get("id", "")
             r_type = record.get("type", record_type)
+
+            if record_ids is not None and str(r_id) not in record_ids:
+                continue
 
             if (
                 whitelist_active
@@ -152,6 +156,7 @@ class BatchManageOperations(BatchUpdateOperations):
         old_content: Optional[str],
         dry_run: bool,
         stats: OperationStats,
+        record_ids: Optional[set[str]] = None,
     ) -> list[DNSOperationResult]:
         """处理单个 zone 的“删除以 * 开头的 DNS 记录”逻辑。"""
         zone_name = zone["name"]
@@ -196,11 +201,13 @@ class BatchManageOperations(BatchUpdateOperations):
                 return results
 
             r_name = record.get("name", "")
+            r_id = record.get("id", "")
+            if record_ids is not None and str(r_id) not in record_ids:
+                continue
             if not is_wildcard_record_name(r_name):
                 continue
 
             r_content = record.get("content", "")
-            r_id = record.get("id", "")
             r_type = record.get("type", "")
             matched += 1
 
@@ -276,6 +283,7 @@ class BatchManageOperations(BatchUpdateOperations):
         include_subdomains: bool,
         whitelist_active: bool,
         stats: OperationStats,
+        record_ids: Optional[set[str]] = None,
     ) -> list[DNSOperationResult]:
         """处理单个 zone 的代理状态/TTL 批量设置（内容保持不变）。"""
         zone_name = zone["name"]
@@ -322,6 +330,9 @@ class BatchManageOperations(BatchUpdateOperations):
             r_type = record.get("type", "")
             r_proxied = bool(record.get("proxied", False))
             r_ttl = int(record.get("ttl", 1) or 1)
+
+            if record_ids is not None and str(r_id) not in record_ids:
+                continue
 
             if (
                 whitelist_active
@@ -411,6 +422,7 @@ class BatchManageOperations(BatchUpdateOperations):
         dry_run: bool = False,
         explicit_domains: Optional[list[str]] = None,
         resume_zones: Optional[set[str]] = None,
+        record_ids: Optional[set[str]] = None,
     ) -> BatchRunResult:
         """当前账号下批量删除所有名称以 * 开头的 DNS 记录。"""
         self._check_stop()
@@ -455,6 +467,7 @@ class BatchManageOperations(BatchUpdateOperations):
                     old_content,
                     dry_run,
                     stats,
+                    record_ids=record_ids,
                 ): zone
                 for zone_index, zone in enumerate(zones, start=1)
             }
@@ -736,6 +749,7 @@ class BatchManageOperations(BatchUpdateOperations):
         include_subdomains: bool = True,
         explicit_domains: Optional[list[str]] = None,
         resume_zones: Optional[set[str]] = None,
+        record_ids: Optional[set[str]] = None,
     ) -> BatchRunResult:
         """当前账号下批量设置 DNS 记录的代理状态/TTL（内容不变）。"""
         self._check_stop()
@@ -795,6 +809,7 @@ class BatchManageOperations(BatchUpdateOperations):
                     include_subdomains,
                     whitelist_set is not None,
                     stats,
+                    record_ids=record_ids,
                 )
                 future_to_zone[future] = zone
 
@@ -997,6 +1012,7 @@ class BatchManageOperations(BatchUpdateOperations):
         include_subdomains: bool = True,
         explicit_domains: Optional[list[str]] = None,
         resume_zones: Optional[set[str]] = None,
+        record_ids: Optional[set[str]] = None,
     ) -> BatchRunResult:
         """当前账号下批量删除所有指向指定 IP 的 A/AAAA 记录。"""
         self._check_stop()
@@ -1044,6 +1060,7 @@ class BatchManageOperations(BatchUpdateOperations):
                     include_subdomains,
                     whitelist_active=whitelist_set is not None,
                     stats=stats,
+                    record_ids=record_ids,
                 ): zone
                 for zone_index, zone in enumerate(zones, start=1)
             }

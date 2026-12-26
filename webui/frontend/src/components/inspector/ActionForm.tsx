@@ -1,6 +1,11 @@
 import { AlertTriangle, Asterisk, Loader2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import type { ActionDraft, DnsRecord, RecordActionMode } from "../../types";
+import type {
+  ActionDraft,
+  DnsRecord,
+  RecordActionMode,
+  RecordActionScope,
+} from "../../types";
 import { ACTION_CARDS } from "./actionConfig";
 import Field from "./Field";
 
@@ -48,6 +53,7 @@ function focusField(id: string) {
 
 export default function ActionForm({
   mode,
+  scope,
   selectedCount,
   selectedRecords,
   submitting,
@@ -57,6 +63,7 @@ export default function ActionForm({
   mode: RecordActionMode;
   account: string;
   zone: string;
+  scope: RecordActionScope;
   selectedCount: number;
   selectedRecords: DnsRecord[];
   submitting: boolean;
@@ -215,7 +222,9 @@ export default function ActionForm({
       {mode === "update" && (
         <>
           <p className="form-hint">
-            把当前域名下匹配的 <strong>A / AAAA / CNAME</strong> 记录指向新内容；不改名称与代理状态。
+            {scope === "selected"
+              ? "仅更新已选记录中匹配的 A / AAAA / CNAME 记录指向新内容；不改名称与代理状态。"
+              : "把当前域名下匹配的 A / AAAA / CNAME 记录指向新内容；不改名称与代理状态。"}
           </p>
           <Field label="新内容（必填）" hint="A / AAAA 填 IP；CNAME 填目标域名。">
             <input
@@ -257,11 +266,15 @@ export default function ActionForm({
             </Field>
           </div>
           <p className="form-hint">
-            {selectedCount === 0
-              ? "未勾选记录；可按类型与旧内容匹配当前域名记录。"
-              : sharedContent
-                ? "已用所选记录的共同内容预填旧内容；清空表示不按旧内容过滤。"
-                : "所选记录内容不一致，未自动预填旧内容；留空表示只按类型匹配。"}
+            {scope === "selected"
+              ? sharedContent
+                ? "已用所选记录的共同内容预填旧内容；清空表示匹配已选记录中所有同类型记录。"
+                : "所选记录内容不一致，未自动预填旧内容；留空表示匹配已选记录中所有同类型记录。"
+              : selectedCount === 0
+                ? "未勾选记录；可按类型与旧内容匹配当前域名记录。"
+                : sharedContent
+                  ? "已用所选记录的共同内容预填旧内容；清空表示不按旧内容过滤。"
+                  : "所选记录内容不一致，未自动预填旧内容；留空表示只按类型匹配。"}
           </p>
           {nonProxiableCount > 0 && (
             <div className="inline-warning" role="note">
@@ -277,7 +290,9 @@ export default function ActionForm({
       {mode === "set_attrs" && (
         <>
           <p className="form-hint">
-            批量修改当前域名的<strong>代理状态与 TTL</strong>，不改记录内容；仅支持 A / AAAA / CNAME。
+            {scope === "selected"
+              ? "仅修改已选记录中 A / AAAA / CNAME 的代理状态与 TTL，不改记录内容。"
+              : "批量修改当前域名的代理状态与 TTL，不改记录内容；仅支持 A / AAAA / CNAME。"}
           </p>
           <div className="form-grid">
             <Field label="记录类型范围">
@@ -344,11 +359,23 @@ export default function ActionForm({
             至少修改代理状态或 TTL 中的一项；启用代理时 TTL 固定为自动（1）；TTL 仅允许 1（自动）或 60–86400 秒。
           </p>
           <div className="scope-note compact">
-            <span className="scope-note-title">已选对照</span>
+            <span className="scope-note-title">
+              {scope === "selected" ? "已选作用域" : "已选对照"}
+            </span>
             <span>
-              已选 {selectedCount} 条，其中{" "}
-              {selectedRecords.filter((record) => isProxiableType(record.type)).length}{" "}
-              条属于可设置类型（A / AAAA / CNAME）。已选仅用于核对，不限制执行范围。
+              {scope === "selected"
+                ? `已选 ${selectedCount} 条，其中 ${
+                    selectedRecords.filter((record) =>
+                      isProxiableType(record.type),
+                    ).length
+                  } 条属于可设置类型（A / AAAA / CNAME）；仅处理这些记录中符合条件且需要变更的记录。`
+                : selectedCount > 0
+                  ? `已选 ${selectedCount} 条，其中 ${
+                      selectedRecords.filter((record) =>
+                        isProxiableType(record.type),
+                      ).length
+                    } 条属于可设置类型（A / AAAA / CNAME）。已选仅用于核对，不限制执行范围。`
+                  : "未勾选记录；按当前域名全部记录匹配。"}
             </span>
           </div>
         </>
@@ -359,14 +386,20 @@ export default function ActionForm({
           <div className="inline-warning" role="note">
             <Asterisk size={15} aria-hidden="true" />
             <span>
-              将删除当前域名下名称以 <code>*</code> 开头的全部记录，不限于已选记录；请先生成预览核对命中列表。
+              {scope === "selected"
+                ? `将仅删除已选记录中名称以 * 开头的记录；不匹配的已选记录会跳过。请先生成预览核对命中列表。`
+                : "将删除当前域名下名称以 * 开头的全部记录，不限于已选记录；请先生成预览核对命中列表。"}
             </span>
           </div>
           <p className="form-hint">
             名称以 <code>*</code> 开头（例如 <code>*.dev</code>、<code>*.old</code>）的记录会被匹配；普通子域名与根域名不受影响。
           </p>
           <p className="form-hint">
-            已选 {selectedCount} 条仅用于核对，实际匹配以当前域名记录为准。
+            {scope === "selected"
+              ? `已选 ${selectedCount} 条中仅名称以 * 开头的记录会被处理。`
+              : selectedCount > 0
+                ? `已选 ${selectedCount} 条仅用于核对，实际匹配以当前域名记录为准。`
+                : "未勾选记录，按当前域名全部记录匹配。"}
           </p>
         </div>
       )}
@@ -374,7 +407,15 @@ export default function ActionForm({
       {mode === "delete_ip" && (
         <>
           <p className="form-hint">
-            删除当前域名下<strong>内容完全等于该 IP</strong> 的 A / AAAA 记录；不限于已选记录。
+            {scope === "selected" ? (
+              <>
+                仅删除已选记录中<strong>内容完全等于该 IP</strong> 的 A / AAAA 记录；不匹配的已选记录会跳过。
+              </>
+            ) : (
+              <>
+                删除当前域名下<strong>内容完全等于该 IP</strong> 的 A / AAAA 记录；不限于已选记录。
+              </>
+            )}
           </p>
           <Field label="要删除的 IP（必填）" hint="IPv4 扫描 A 记录，IPv6 扫描 AAAA 记录。">
             <input
@@ -409,11 +450,19 @@ export default function ActionForm({
             </div>
           )}
           <div className="scope-note compact">
-            <span className="scope-note-title">已选对照</span>
+            <span className="scope-note-title">
+              {scope === "selected" ? "已选作用域" : "已选对照"}
+            </span>
             <span>
-              {ipCandidates.length > 0
-                ? `已选记录中有 ${ipCandidates.length} 个不同的 A / AAAA 内容，可快速填入。`
-                : "已选中没有 A / AAAA 记录；如需从已选预填，请先勾选对应记录。"}
+              {scope === "selected"
+                ? ipCandidates.length > 0
+                  ? `已选记录中有 ${ipCandidates.length} 个不同的 A / AAAA 内容，可快速填入；仅处理已选记录中匹配该 IP 的记录。`
+                  : "已选记录中没有 A / AAAA 记录；仅处理已选记录中匹配该 IP 的记录。"
+                : selectedCount > 0
+                  ? ipCandidates.length > 0
+                    ? `已选记录中有 ${ipCandidates.length} 个不同的 A / AAAA 内容，可快速填入。`
+                    : "已选中没有 A / AAAA 记录；如需从已选预填，请先勾选对应记录。"
+                  : "未勾选记录；按当前域名全部记录匹配。"}
             </span>
           </div>
         </>

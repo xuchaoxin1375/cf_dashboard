@@ -20,12 +20,15 @@ export type DirectoryZone = Zone & {
   account: string;
 };
 
-/** DNS 记录级批量动作（详情页动作抽屉只承载这四类）。 */
+/** DNS 记录级批量动作（详情页动作面板只承载这四类）。 */
 export type RecordActionMode =
   | "update"
   | "set_attrs"
   | "delete_wildcard"
   | "delete_ip";
+
+/** 记录级动作作用域：已选记录（精确按 ID）或当前域名全部记录（按条件匹配）。 */
+export type RecordActionScope = "selected" | "zone";
 
 export type DnsRecord = {
   id: string;
@@ -115,6 +118,8 @@ export type JobStatus = "pending" | "running" | "done" | "failed" | "cancelled";
 
 export type ActionDraft = {
   mode: ActionMode;
+  scope?: RecordActionScope;
+  recordIds?: string[];
   newContent?: string;
   oldContent?: string;
   recordType?: string;

@@ -2,7 +2,7 @@
 
 ### 状态
 
-- 状态：VERIFIED
+- 状态：VERIFIED（历史记录；后续变更见 [zone-bulk-tools-scope.md](zone-bulk-tools-scope.md)：4 个记录级动作已移出勾选触发的批量模式，改为操作栏“批量工具”常驻菜单并支持已选/当前域名全部作用域）
 - 日期：2026-12-26
 - 风险/等级：T2 / L2；理由与影响面：前端路由、全局范围同步、记录表与批量动作交互、任务抽屉与文档/浏览器验收；不修改 `/api/v1` 契约与后端。
 - 采用方式：轻量；复用设计文档/契约：[ZONE_DETAIL_DESIGN.md](../ZONE_DETAIL_DESIGN.md)、[TABLE_DESIGN.md](../TABLE_DESIGN.md)、[API_CONTRACT.md](../API_CONTRACT.md)、[DECISIONS.md](../DECISIONS.md)

@@ -274,6 +274,8 @@ def run(ctx) -> None:
             ".zone-detail-page .records-table tbody tr .checkbox-hit input"
         ).first.check()
         loading.wait_for_selector("[data-bulk-zone]", timeout=5_000)
+        loading.locator("[data-bulk-tools-trigger]").click()
+        loading.wait_for_selector(".bulk-tools-menu", timeout=5_000)
         loading.locator('[data-bulk-action="update"]').click()
         loading.wait_for_selector("#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000)
         loading.locator("#action-update-content").fill("198.51.100.77")

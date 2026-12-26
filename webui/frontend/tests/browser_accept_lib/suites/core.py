@@ -972,94 +972,230 @@ def run(ctx) -> None:
             f"快捷设为已代理参数异常: {quick_proxy_payload}"
         )
 
-    timer.mark('复选框触发弹窗内批量模式：4 个记录级动作卡片，无独立批量入口。')
-    # 复选框触发弹窗内批量模式：4 个记录级动作卡片，无独立批量入口。
-    boxes.nth(0).check()
-    boxes.nth(1).check()
-    page.wait_for_selector("[data-bulk-zone]", timeout=5_000)
-    if page.locator(".zd-bulk-action-card").count() != 4:
-        raise AssertionError("批量模式应只显示 4 个记录级动作卡片")
-    card_titles = page.locator(".zd-bulk-action-card strong").all_inner_texts()
-    if card_titles != [
+    timer.mark('批量工具常驻菜单：未勾选也可直接打开 4 个动作；批量模式只保留快捷条。')
+    # 未勾选记录时“批量工具”菜单常驻可见，4 个动作无需勾选即可打开。
+    trigger = page.locator("[data-bulk-tools-trigger]")
+    if not trigger.is_visible():
+        raise AssertionError("未勾选记录时批量工具入口应常驻可见")
+    trigger.click()
+    page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
+    menu_titles = page.locator(".bulk-tools-item strong").all_inner_texts()
+    if menu_titles != [
         "更新记录内容",
         "设置代理 / TTL",
         "删除通配符记录",
         "删除指向指定 IP",
     ]:
-        raise AssertionError(f"批量动作卡片异常: {card_titles}")
+        raise AssertionError(f"批量工具菜单动作异常: {menu_titles}")
+    page.keyboard.press("Escape")
+    page.wait_for_selector(".bulk-tools-menu", state="detached", timeout=5_000)
+    if not page.evaluate(
+        "document.activeElement?.hasAttribute('data-bulk-tools-trigger')"
+    ):
+        raise AssertionError("Esc 关闭批量工具菜单后焦点未回到触发按钮")
+    trigger.focus()
+    page.keyboard.press("ArrowDown")
+    page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
+    try:
+        page.wait_for_function(
+            "document.activeElement?.getAttribute('data-bulk-action') === 'update'",
+            timeout=2_000,
+        )
+    except Exception as exc:
+        raise AssertionError("批量工具菜单 ArrowDown 未聚焦首项") from exc
+    page.keyboard.press("End")
+    try:
+        page.wait_for_function(
+            "document.activeElement?.getAttribute('data-bulk-action') === 'delete_ip'",
+            timeout=2_000,
+        )
+    except Exception as exc:
+        raise AssertionError("批量工具菜单 End 未聚焦末项") from exc
+    page.keyboard.press("Escape")
+    page.wait_for_selector(".bulk-tools-menu", state="detached", timeout=5_000)
+    trigger.focus()
+    page.keyboard.press("ArrowUp")
+    page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
+    try:
+        page.wait_for_function(
+            "document.activeElement?.getAttribute('data-bulk-action') === 'delete_ip'",
+            timeout=2_000,
+        )
+    except Exception as exc:
+        raise AssertionError("批量工具菜单 ArrowUp 未聚焦末项") from exc
+    page.keyboard.press("Escape")
+    page.wait_for_selector(".bulk-tools-menu", state="detached", timeout=5_000)
+    # 未勾选直接打开删除通配符：仅当前域名全部作用域可用。
+    trigger.click()
+    page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
+    page.locator('[data-bulk-action="delete_wildcard"]').click()
+    page.wait_for_selector(
+        "#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000
+    )
+    page.wait_for_timeout(120)
+    if "不限于已选记录" not in page.locator(
+        "#zone-detail-action-drawer"
+    ).inner_text():
+        raise AssertionError("未勾选时删除通配符应提示按当前域名全部记录匹配")
+    if not page.locator(".zd-scope-option").first.is_disabled():
+        raise AssertionError("未勾选记录时已选作用域选项应禁用")
+    if (
+        page.locator(".zd-scope-option.active").inner_text().strip()
+        != "当前域名全部记录"
+    ):
+        raise AssertionError("未勾选记录时默认作用域应为当前域名全部记录")
+    page.locator("[data-action-drawer-close]").click()
+    page.wait_for_timeout(300)
+    if not page.evaluate(
+        "document.activeElement?.hasAttribute('data-bulk-tools-trigger')"
+    ):
+        raise AssertionError("关闭动作面板后焦点未回到批量工具触发按钮")
+
+    # 勾选两条记录：批量模式只保留快捷条，不再包含动作卡片。
+    boxes.nth(0).check()
+    boxes.nth(1).check()
+    page.wait_for_selector("[data-bulk-zone]", timeout=5_000)
+    if page.locator(".zd-bulk-action-card").count() != 0:
+        raise AssertionError("批量模式不应再包含动作卡片")
+    if page.locator(".zd-bulk-actions").count() != 0:
+        raise AssertionError("批量模式不应再包含动作卡片区")
     if page.locator(".zone-detail-page").get_by_role(
         "button", name="批量操作", exact=True
     ).count():
-        raise AssertionError("详情弹窗不应保留独立批量操作按钮")
+        raise AssertionError("详情页不应保留独立批量操作按钮")
     if page.locator(".sidebar").get_by_role(
         "button", name="批量操作", exact=True
     ).count():
         raise AssertionError("侧栏不应新增批量操作入口")
     page.screenshot(path=os.path.join(shots, "bulk_mode_1440.png"))
 
-    timer.mark('动作卡片打开弹窗内右侧动作抽屉：推挤记录区，不替换弹窗。')
-    # 动作卡片打开弹窗内右侧动作抽屉：推挤记录区，不替换弹窗。
+    timer.mark('批量工具菜单打开动作面板：已选作用域默认精确按 record_ids，可切换当前域名全部。')
     dialog_box_before = page.locator("[data-zone-detail-page]").bounding_box()
+    trigger.click()
+    page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
+    page.wait_for_timeout(180)
+    page.screenshot(path=os.path.join(shots, "bulk_tools_menu_1440.png"))
     page.locator('[data-bulk-action="update"]').click()
     page.wait_for_selector("#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000)
     page.wait_for_timeout(280)
     if not page.locator(".zone-detail-dns").is_visible():
-        raise AssertionError("动作抽屉打开时 DNS 记录表应保持可见")
+        raise AssertionError("动作面板打开时 DNS 记录表应保持可见")
     if page.locator("[data-bulk-zone]").count() != 0:
-        raise AssertionError("动作抽屉打开时批量区应收起")
+        raise AssertionError("动作面板打开时批量区应收起")
     if page.locator(".records-panel").get_attribute("data-locked") != "true":
-        raise AssertionError("动作抽屉打开时记录表应锁定交互")
+        raise AssertionError("动作面板打开时记录表应锁定交互")
     dialog_box_after = page.locator("[data-zone-detail-page]").bounding_box()
     if abs(dialog_box_after["width"] - dialog_box_before["width"]) > 1:
-        raise AssertionError("动作抽屉不应改变弹窗宽度")
+        raise AssertionError("动作面板不应改变详情页宽度")
     drawer_box = page.locator("#zone-detail-action-drawer").bounding_box()
     if abs(drawer_box["width"] - 400) > 1:
-        raise AssertionError(f"动作抽屉宽度异常: {drawer_box}")
+        raise AssertionError(f"动作面板宽度异常: {drawer_box}")
     if page.evaluate("document.activeElement?.id") != "action-update-content":
-        raise AssertionError("动作抽屉首焦不在首个表单字段")
+        raise AssertionError("动作面板首焦不在首个表单字段")
+    if (
+        page.locator(".zd-scope-option.active").inner_text().strip()
+        != "已选记录（2 条）"
+    ):
+        raise AssertionError("已勾选记录时默认作用域应为已选记录")
+    if "仅处理已选 2 条记录" not in page.locator(
+        "#zone-detail-action-drawer"
+    ).inner_text():
+        raise AssertionError("已选作用域缺少精确范围说明")
+    job_posts_before = len(job_posts)
     page.locator("#action-update-content").fill("198.51.100.77")
     page.get_by_role("button", name="预览变更").click()
     page.wait_for_selector("text=预览 · 尚未执行", timeout=10_000)
     page.wait_for_selector("text=预览任务返回 3 条变更", timeout=10_000)
     if "job-9002" not in page.locator(".preview-job").inner_text():
         raise AssertionError("预览任务 ID 未显示")
+    if len(job_posts) <= job_posts_before:
+        raise AssertionError("已选作用域预览未提交任务")
+    selected_preview_payload = job_posts[-1]
+    if selected_preview_payload.get("record_ids") != ["r2", "r3"]:
+        raise AssertionError(
+            f"已选作用域预览未携带 record_ids: {selected_preview_payload}"
+        )
+    if not page.locator(".zd-scope-option").nth(1).is_disabled():
+        raise AssertionError("预览中作用域切换应禁用")
     page.screenshot(path=os.path.join(shots, "preview_1440.png"))
     page.get_by_role("button", name="返回修改").first.click()
     page.wait_for_timeout(120)
     if page.locator("#action-update-content").input_value() != "198.51.100.77":
         raise AssertionError("预览返回修改后未保留表单草稿")
+    page.locator(".zd-scope-option").nth(1).click()
+    page.wait_for_timeout(120)
+    if (
+        page.locator(".zd-scope-option.active").inner_text().strip()
+        != "当前域名全部记录"
+    ):
+        raise AssertionError("切换当前域名全部作用域失败")
+    if "不限制执行范围" not in page.locator(
+        "#zone-detail-action-drawer"
+    ).inner_text():
+        raise AssertionError("当前域名全部作用域缺少范围说明")
+    job_posts_before = len(job_posts)
+    page.get_by_role("button", name="预览变更").click()
+    page.wait_for_selector("text=预览 · 尚未执行", timeout=10_000)
+    page.wait_for_timeout(200)
+    if len(job_posts) <= job_posts_before:
+        raise AssertionError("当前域名全部作用域预览未提交任务")
+    zone_preview_payload = job_posts[-1]
+    if "record_ids" in zone_preview_payload:
+        raise AssertionError(
+            f"当前域名全部作用域不应携带 record_ids: {zone_preview_payload}"
+        )
+    page.get_by_role("button", name="返回修改").first.click()
+    page.wait_for_timeout(120)
     page.locator("[data-action-drawer-close]").click()
     page.wait_for_timeout(300)
     if page.locator("#zone-detail-action-drawer").is_visible():
-        raise AssertionError("动作抽屉未关闭")
+        raise AssertionError("动作面板未关闭")
     if not page.locator("[data-bulk-zone]").is_visible():
-        raise AssertionError("关闭动作抽屉后批量区未恢复")
+        raise AssertionError("关闭动作面板后批量区未恢复")
     if page.locator(".zone-detail-page .records-table tbody input[type=checkbox]:checked").count() != 2:
-        raise AssertionError("关闭动作抽屉应保留已选记录")
-    if page.evaluate("document.activeElement?.getAttribute('data-bulk-action')") != "update":
-        raise AssertionError("关闭动作抽屉后焦点未回到触发卡片")
+        raise AssertionError("关闭动作面板应保留已选记录")
+    if not page.evaluate(
+        "document.activeElement?.hasAttribute('data-bulk-tools-trigger')"
+    ):
+        raise AssertionError("关闭动作面板后焦点未回到批量工具触发按钮")
+    trigger.click()
+    page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
     page.locator('[data-bulk-action="update"]').click()
     page.wait_for_selector("#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000)
     page.wait_for_timeout(120)
     if page.locator("#action-update-content").input_value() != "":
-        raise AssertionError("重新打开动作抽屉应重置未提交草稿")
+        raise AssertionError("重新打开动作面板应重置未提交草稿")
+    if (
+        page.locator(".zd-scope-option.active").inner_text().strip()
+        != "已选记录（2 条）"
+    ):
+        raise AssertionError("重新打开动作面板应重置默认作用域为已选记录")
     page.locator("[data-action-drawer-close]").click()
     page.wait_for_timeout(300)
 
-    timer.mark('删除通配符记录：危险提示与不依赖参数；删除指定 IP：必填/IP 校验与已选快速填。')
-    # 删除通配符记录：危险提示与不依赖参数；删除指定 IP：必填/IP 校验与已选快速填。
+    timer.mark('删除通配符记录：已选作用域提示与切换当前域名全部；删除指定 IP：必填/IP 校验与已选快速填。')
+    trigger.click()
+    page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
     page.locator('[data-bulk-action="delete_wildcard"]').click()
     page.wait_for_selector(
         "#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000
     )
-    if "不限于已选" not in page.locator(
+    page.wait_for_timeout(120)
+    if "仅删除已选记录中名称以 * 开头" not in page.locator(
         "#zone-detail-action-drawer"
     ).inner_text():
-        raise AssertionError("删除通配符记录缺少作用域与危险提示")
+        raise AssertionError("已选作用域删除通配符缺少精确范围提示")
+    page.locator(".zd-scope-option").nth(1).click()
     page.wait_for_timeout(120)
+    if "不限于已选记录" not in page.locator(
+        "#zone-detail-action-drawer"
+    ).inner_text():
+        raise AssertionError("当前域名全部作用域删除通配符缺少范围提示")
     page.locator("[data-action-drawer-close]").click()
     page.wait_for_timeout(300)
 
+    trigger.click()
+    page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
     page.locator('[data-bulk-action="delete_ip"]').click()
     page.wait_for_selector(
         "#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000
@@ -1090,25 +1226,23 @@ def run(ctx) -> None:
             "删除指定 IP 未从已选记录填入内容: "
             + str(page.locator("#action-delete-ip").input_value())
         ) from exc
-    # Esc 只关闭动作抽屉并回焦触发卡片，详情弹窗与已选保留。
+    # Esc 只关闭动作面板并回焦批量工具触发按钮，详情页与已选保留。
     page.keyboard.press("Escape")
     page.wait_for_timeout(300)
     if page.locator("#zone-detail-action-drawer").is_visible():
-        raise AssertionError("Esc 未关闭动作抽屉")
+        raise AssertionError("Esc 未关闭动作面板")
     if page.locator("[data-zone-detail-page]").count() != 1:
-        raise AssertionError("动作抽屉打开时 Esc 不应关闭域名详情弹窗")
-    if (
-        page.evaluate(
-            "document.activeElement?.getAttribute('data-bulk-action')"
-        )
-        != "delete_ip"
+        raise AssertionError("动作面板打开时 Esc 不应关闭域名详情页")
+    if not page.evaluate(
+        "document.activeElement?.hasAttribute('data-bulk-tools-trigger')"
     ):
-        raise AssertionError("Esc 关闭动作抽屉后焦点未回到触发卡片")
+        raise AssertionError("Esc 关闭动作面板后焦点未回到批量工具触发按钮")
     if page.locator(".zone-detail-page .records-table tbody input[type=checkbox]:checked").count() != 2:
-        raise AssertionError("Esc 关闭动作抽屉后应保留已选记录")
+        raise AssertionError("Esc 关闭动作面板后应保留已选记录")
 
-    timer.mark('设置代理 / TTL：至少改一项校验、启用代理锁定 TTL、预览执行。')
-    # 设置代理 / TTL：至少改一项校验、启用代理锁定 TTL、预览执行。
+    timer.mark('设置代理 / TTL：至少改一项校验、启用代理锁定 TTL、已选作用域预览执行。')
+    trigger.click()
+    page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
     page.locator('[data-bulk-action="set_attrs"]').click()
     page.wait_for_selector("#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000)
     page.wait_for_timeout(120)
@@ -1120,14 +1254,21 @@ def run(ctx) -> None:
     page.locator("#action-attrs-proxy").select_option("on")
     if not page.locator(".action-form select").nth(2).is_disabled():
         raise AssertionError("启用代理时 TTL 控件应禁用并固定自动")
+    job_posts_before = len(job_posts)
     page.get_by_role("button", name="预览变更").click()
     page.wait_for_selector("text=预览 · 尚未执行", timeout=10_000)
     page.wait_for_timeout(200)
+    if len(job_posts) <= job_posts_before:
+        raise AssertionError("设置代理 / TTL 预览未提交任务")
+    if job_posts[-1].get("record_ids") != ["r2", "r3"]:
+        raise AssertionError(
+            f"设置代理 / TTL 已选作用域未携带 record_ids: {job_posts[-1]}"
+        )
     page.get_by_role("button", name="执行变更").click()
     page.wait_for_selector("text=已提交执行任务：job-9003", timeout=10_000)
     page.wait_for_timeout(300)
     if page.locator("#zone-detail-action-drawer").is_visible():
-        raise AssertionError("执行成功后动作抽屉应关闭")
+        raise AssertionError("执行成功后动作面板应关闭")
     if page.locator("[data-bulk-zone]").count() != 0:
         raise AssertionError("执行成功后应清空已选并退出批量模式")
     if page.locator(".zone-detail-page .records-table tbody input[type=checkbox]:checked").count() != 0:
@@ -1139,11 +1280,12 @@ def run(ctx) -> None:
     page.screenshot(path=os.path.join(shots, "after_action_execute_1440.png"))
 
     timer.mark('全局任务抽屉：任意页面可开，与详情页共存，任务详情与日志保留。')
-    # 全局任务抽屉：任意页面可开，与详情页共存，任务详情与日志保留。
     page.locator(
         ".zone-detail-page .records-table tbody input[type=checkbox]"
     ).first.check()
     page.wait_for_selector("[data-bulk-zone]", timeout=5_000)
+    trigger.click()
+    page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
     page.locator('[data-bulk-action="update"]').click()
     page.wait_for_selector(
         "#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000
@@ -1154,7 +1296,7 @@ def run(ctx) -> None:
     if not page.locator("[data-task-drawer]").is_visible():
         raise AssertionError("全局任务抽屉未打开")
     if page.locator("#zone-detail-action-drawer").is_visible():
-        raise AssertionError("打开任务抽屉应收起页面内动作抽屉")
+        raise AssertionError("打开任务抽屉应收起页面内动作面板")
     if not page.locator("[data-zone-detail-page]").is_visible():
         raise AssertionError("打开任务抽屉不应离开域名详情页")
     if page.evaluate("window.location.pathname") != "/zones/t1/example.com":
@@ -1697,8 +1839,23 @@ def run(ctx) -> None:
     page.locator(
         ".zone-detail-page .records-table tbody input[type=checkbox]"
     ).first.check()
+    page.wait_for_selector("[data-bulk-zone]", timeout=5_000)
+    page.locator("[data-bulk-tools-trigger]").click()
+    page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
+    page.locator('[data-bulk-action="update"]').click()
+    page.wait_for_selector(
+        "#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000
+    )
     page.wait_for_selector("text=白名单 2 域", timeout=10_000)
     page.screenshot(path=os.path.join(shots, "attachment_1440.png"))
+    page.locator("#zone-detail-action-drawer").get_by_role(
+        "button", name="移除白名单附件"
+    ).click()
+    page.wait_for_timeout(120)
+    if "白名单 2 域" in page.locator("#zone-detail-action-drawer").inner_text():
+        raise AssertionError("移除白名单附件后仍显示附件")
+    page.locator("[data-action-drawer-close]").click()
+    page.wait_for_timeout(300)
 
     resize_handle = page.locator('.zone-detail-page .col-resizer[data-column="name"]')
     resize_handle.focus()

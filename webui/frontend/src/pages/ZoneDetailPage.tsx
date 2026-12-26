@@ -34,6 +34,7 @@ import type { ZoneDetailRouteState } from "../shared/zoneDetail";
 import RecordsTable from "../components/RecordsTable";
 import { AddRecordDialog, RecordEditDialog } from "../components/RecordDialogs";
 import BulkMode from "../components/zone-detail/BulkMode";
+import BulkToolsMenu from "../components/zone-detail/BulkToolsMenu";
 import BulkContentDialog from "../components/zone-detail/BulkContentDialog";
 import BulkDeleteDialog from "../components/zone-detail/BulkDeleteDialog";
 import RecordActionDrawer from "../components/zone-detail/RecordActionDrawer";
@@ -83,7 +84,7 @@ export default function ZoneDetailPage({
   const pageRef = useRef<HTMLDivElement>(null);
   const refreshRef = useRef<HTMLButtonElement>(null);
   const actionSessionRef = useRef(0);
-  const pendingFocusModeRef = useRef<RecordActionMode | null>(null);
+  const pendingFocusReturnRef = useRef(false);
 
   const [filters, setFilters] = useState<RecordFilters>(DEFAULT_FILTERS);
   const [selected, setSelected] = useState<Map<string, DnsRecord>>(new Map());
@@ -98,7 +99,6 @@ export default function ZoneDetailPage({
   const [bulkProxyBusy, setBulkProxyBusy] = useState<
     "proxied" | "dnsonly" | null
   >(null);
-  const [bulkActionsExpanded, setBulkActionsExpanded] = useState(false);
   const [actionDrawer, setActionDrawer] = useState<{
     mode: RecordActionMode;
     session: number;
@@ -172,7 +172,6 @@ export default function ZoneDetailPage({
 
   function clearSelection() {
     setSelected(new Map());
-    setBulkActionsExpanded(false);
   }
 
   function toggleRecord(record: DnsRecord) {
@@ -200,14 +199,13 @@ export default function ZoneDetailPage({
 
   function openActionDrawer(mode: RecordActionMode) {
     actionSessionRef.current += 1;
-    setBulkActionsExpanded(false);
     setActionDrawer({ mode, session: actionSessionRef.current });
     if (taskDrawerOpen) onCloseTasks();
   }
 
   function closeActionDrawer(restoreFocus = true) {
     setActionDrawer((current) => {
-      if (current && restoreFocus) pendingFocusModeRef.current = current.mode;
+      if (current && restoreFocus) pendingFocusReturnRef.current = true;
       return null;
     });
   }
@@ -442,16 +440,11 @@ export default function ZoneDetailPage({
   }, [filters.page, pageCount]);
 
   useEffect(() => {
-    if (selected.size === 0) setBulkActionsExpanded(false);
-  }, [selected.size]);
-
-  useEffect(() => {
-    if (actionDrawer || !pendingFocusModeRef.current) return;
-    const mode = pendingFocusModeRef.current;
-    pendingFocusModeRef.current = null;
+    if (actionDrawer || !pendingFocusReturnRef.current) return;
+    pendingFocusReturnRef.current = false;
     const frame = window.requestAnimationFrame(() => {
       const trigger = pageRef.current?.querySelector<HTMLElement>(
-        `[data-bulk-action="${mode}"]`,
+        "[data-bulk-tools-trigger]",
       );
       if (trigger && trigger.getClientRects().length > 0) trigger.focus();
       else refreshRef.current?.focus();
@@ -522,16 +515,11 @@ export default function ZoneDetailPage({
   const bulkSlot = showBulk ? (
     <BulkMode
       selectedRecords={selectedRecords}
-      attachments={attachments}
-      actionsExpanded={bulkActionsExpanded}
       proxyBusy={bulkProxyBusy}
-      onToggleActions={() => setBulkActionsExpanded((value) => !value)}
-      onClearAttachment={onClearAttachment}
       onProxy={(proxied) => void handleBulkProxy(proxied)}
       onContent={openContentDialog}
       onDelete={() => setDeletingRecords(selectedRecords)}
       onClearSelection={clearSelection}
-      onOpenAction={openActionDrawer}
     />
   ) : undefined;
 
@@ -602,6 +590,11 @@ export default function ZoneDetailPage({
                 <strong>{zone}</strong>
               </span>
               <div className="zone-detail-actionbar-actions">
+                <BulkToolsMenu
+                  selectedCount={selected.size}
+                  attachments={attachments}
+                  onSelect={openActionDrawer}
+                />
                 <button
                   type="button"
                   className="button ghost"
@@ -693,6 +686,8 @@ export default function ZoneDetailPage({
             zone={zone}
             selectedRecords={selectedRecords}
             selectedCount={selected.size}
+            attachments={attachments}
+            onClearAttachment={onClearAttachment}
             onClose={() => closeActionDrawer(true)}
             onPreview={onPreview}
             onExecutePreview={onExecutePreview}

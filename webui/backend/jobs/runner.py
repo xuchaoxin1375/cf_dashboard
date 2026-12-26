@@ -196,6 +196,12 @@ def _run_single_account(
     old_content = params.get("old_content")
     new_content = params.get("new_content")
     backup_dir = params.get("backup_dir")
+    raw_record_ids = params.get("record_ids") or []
+    record_ids = (
+        {str(item) for item in raw_record_ids if str(item).strip()}
+        if raw_record_ids
+        else None
+    )
 
     mutating = mode in {
         "update",
@@ -225,6 +231,7 @@ def _run_single_account(
             include_subdomains=include_sub,
             explicit_domains=domains or None,
             resume_zones=resume_zones,
+            record_ids=record_ids,
         )
     if mode == "delete_wildcard":
         return updater.batch_delete_wildcard(
@@ -234,6 +241,7 @@ def _run_single_account(
             dry_run=dry_run,
             explicit_domains=domains or None,
             resume_zones=resume_zones,
+            record_ids=record_ids,
         )
     if mode == "delete_ip":
         return updater.batch_delete_ip(
@@ -244,6 +252,7 @@ def _run_single_account(
             include_subdomains=include_sub,
             explicit_domains=domains or None,
             resume_zones=resume_zones,
+            record_ids=record_ids,
         )
     if mode == "delete_zone":
         return updater.batch_delete_zone(
@@ -277,6 +286,7 @@ def _run_single_account(
             include_subdomains=include_sub,
             explicit_domains=domains or None,
             resume_zones=resume_zones,
+            record_ids=record_ids,
         )
     if mode == "export":
         return updater.batch_export(
