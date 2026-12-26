@@ -22,7 +22,10 @@
   只运行指定浏览器验收组（传给 browser_accept.py --only），如 export 或 settings,export。
 
 .PARAMETER NoShots
-  浏览器验收跳过分段截图（传给 browser_accept.py --no-shots）。
+  兼容保留：浏览器验收跳过分段截图（默认已跳过）；与 -Shots 同时使用时以 -NoShots 为准。
+
+.PARAMETER Shots
+  浏览器验收采集分段截图（默认跳过，仅做功能回归）；需要视觉证据时使用。
 
 .PARAMETER LivePort
   常驻 WebUI 检查端口，默认 8600。只读检查，不重启或修改服务。
@@ -31,7 +34,10 @@
   powershell -File tools/verify.ps1 -SkipVisual
 
 .EXAMPLE
-  powershell -File tools/verify.ps1 -VisualSuites export -NoShots
+  powershell -File tools/verify.ps1 -VisualSuites export
+
+.EXAMPLE
+  powershell -File tools/verify.ps1 -VisualSuites export -Shots
 
 .EXAMPLE
   powershell -File tools/verify.ps1
@@ -45,6 +51,7 @@ param(
   [switch]$SkipVisual,
   [string]$VisualSuites = '',
   [switch]$NoShots,
+  [switch]$Shots,
   [int]$LivePort = 8600
 )
 
@@ -173,7 +180,7 @@ try {
     Invoke-Step 'visual-accept' {
       $visualArgs = @('-X', 'utf8', (Join-Path $root 'webui/frontend/tests/browser_accept.py'))
       if ($VisualSuites) { $visualArgs += @('--only', $VisualSuites) }
-      if ($NoShots) { $visualArgs += '--no-shots' }
+      if (-not $Shots -or $NoShots) { $visualArgs += '--no-shots' }
       & uv run --locked python @visualArgs
     }
   }

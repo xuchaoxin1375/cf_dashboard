@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 
 from urllib.parse import parse_qs, urlparse
 
@@ -22,6 +23,9 @@ def run(ctx) -> None:
     selected = ctx.selected
     shots = ctx.shots
     timer = ctx.timer
+    wait_for_animations = ctx.wait_for_animations
+    wait_for_layout = ctx.wait_for_layout
+    wait_for_shot = ctx.wait_for_shot
 
     timer.mark("响应式、顶栏导航与 390 布局。")
     if "core" in selected:
@@ -51,7 +55,10 @@ def run(ctx) -> None:
     if not tablet.locator(".zone-detail-page .sort-select").is_visible():
         raise AssertionError("768 卡片视图缺少工具栏排序入口")
     tablet.locator(".zone-detail-page .sort-select select").select_option("-name")
-    tablet.wait_for_timeout(120)
+    tablet.wait_for_function(
+        "document.querySelector('.record-card .record-name')?.textContent?.trim() === 'www'",
+        timeout=5_000,
+    )
     first_card = tablet.locator(".record-card .record-name").first.inner_text()
     if first_card != "www":
         raise AssertionError(f"卡片视图按名称降序后首条应为 www，实际 {first_card}")
@@ -96,7 +103,7 @@ def run(ctx) -> None:
     desktop.locator(".zone-detail-page .records-toolbar [data-table-display-trigger]").click()
     desktop_panel = desktop.locator(".popover-panel.display-panel")
     desktop_panel.wait_for(state="visible", timeout=5_000)
-    desktop.wait_for_timeout(180)
+    wait_for_animations(desktop, ".popover-panel.display-panel")
     desktop_panel_box = desktop_panel.bounding_box()
     if (
         desktop_panel_box["x"] < 0
@@ -135,13 +142,19 @@ def run(ctx) -> None:
     mobile_panel.locator(".display-item", has_text="内容").locator(
         "input[type=checkbox]"
     ).uncheck()
-    mobile.wait_for_timeout(80)
+    mobile.wait_for_function(
+        "document.querySelectorAll('.record-card .record-card-content').length === 0",
+        timeout=5_000,
+    )
     if mobile.locator(".record-card .record-card-content").count() != 0:
         raise AssertionError("390 卡片视图未同步隐藏内容列")
     mobile_panel.locator(".display-item", has_text="内容").locator(
         "input[type=checkbox]"
     ).check()
-    mobile.wait_for_timeout(80)
+    mobile.wait_for_function(
+        "document.querySelectorAll('.record-card .record-card-content').length > 0",
+        timeout=5_000,
+    )
     mobile.screenshot(path=os.path.join(shots, "records_display_panel_390.png"))
     mobile_panel.get_by_role("button", name="完成", exact=True).click()
     mobile_panel.wait_for(state="detached", timeout=5_000)
@@ -153,7 +166,7 @@ def run(ctx) -> None:
         ".popover-panel.filter-conditions-panel"
     )
     mobile_condition_panel.wait_for(state="visible", timeout=5_000)
-    mobile.wait_for_timeout(180)
+    wait_for_animations(mobile, ".popover-panel.filter-conditions-panel")
     mobile_condition_box = mobile_condition_panel.bounding_box()
     if (
         mobile_condition_box["x"] < 0
@@ -197,7 +210,7 @@ def run(ctx) -> None:
     if not mobile.locator(".zones-sort select").is_visible():
         raise AssertionError("390 域名卡片视图缺少排序下拉")
     mobile.locator(".zones-sort select").select_option("-name")
-    mobile.wait_for_timeout(80)
+    wait_for_layout(mobile)
     if mobile.locator(".zones-sort select").input_value() != "-name":
         raise AssertionError("390 域名排序下拉选择未生效")
     mobile.locator(".zones-sort select").select_option("")
@@ -215,7 +228,7 @@ def run(ctx) -> None:
         "button", name="移除域名", exact=True
     ).click()
     mobile.wait_for_selector(".remove-zones-modal", timeout=5_000)
-    mobile.wait_for_timeout(220)
+    wait_for_animations(mobile, ".remove-zones-modal")
     mobile_modal_overflow = mobile.evaluate(
         "document.documentElement.scrollWidth - window.innerWidth"
     )
@@ -238,7 +251,9 @@ def run(ctx) -> None:
     pick_zone(mobile)
 
     mobile.get_by_role("button", name="打开导航", exact=True).click()
-    mobile.wait_for_timeout(220)
+    mobile.wait_for_function(
+        "document.querySelector('.app.nav-open') !== null", timeout=5_000
+    )
     if mobile.locator(".app.nav-open").count() != 1:
         raise AssertionError("390 侧栏未打开")
     if not mobile.get_by_role(
@@ -247,7 +262,10 @@ def run(ctx) -> None:
         raise AssertionError("390 侧栏展开后导航链接不可见")
     mobile.screenshot(path=os.path.join(shots, "nav_390.png"))
     mobile.get_by_role("button", name="关闭导航", exact=True).click()
-    mobile.wait_for_timeout(220)
+    mobile.wait_for_function(
+        "document.querySelector('.app.nav-open') === null && getComputedStyle(document.querySelector('.sidebar')).visibility === 'hidden'",
+        timeout=5_000,
+    )
     if mobile.locator(".app.nav-open").count() != 0:
         raise AssertionError("390 侧栏未关闭")
     if (
@@ -259,7 +277,9 @@ def run(ctx) -> None:
         raise AssertionError("390 侧栏关闭后仍可见")
 
     mobile.get_by_role("button", name="打开导航", exact=True).click()
-    mobile.wait_for_timeout(220)
+    mobile.wait_for_function(
+        "document.querySelector('.app.nav-open') !== null", timeout=5_000
+    )
     mobile.locator('[data-proxy-trigger="sidebar"]').click()
     mobile.wait_for_selector("#proxy-settings-title", timeout=10_000)
     mobile.screenshot(path=os.path.join(shots, "proxy_dialog_390.png"))
@@ -282,7 +302,10 @@ def run(ctx) -> None:
         "#proxy-settings-title", state="detached", timeout=5_000
     )
     mobile.get_by_role("button", name="关闭导航", exact=True).click()
-    mobile.wait_for_timeout(220)
+    mobile.wait_for_function(
+        "document.querySelector('.app.nav-open') === null && getComputedStyle(document.querySelector('.sidebar')).visibility === 'hidden'",
+        timeout=5_000,
+    )
     if mobile.locator(".app.nav-open").count() != 0:
         raise AssertionError("390 代理弹窗关闭后侧栏未关闭")
 
@@ -311,11 +334,11 @@ def run(ctx) -> None:
         > 1
     ):
         raise AssertionError("390 批量工具菜单出现页面横滚")
-    mobile.wait_for_timeout(180)
+    wait_for_shot(ctx, mobile, 180)
     mobile.screenshot(path=os.path.join(shots, "bulk_tools_menu_390.png"))
     mobile.locator('[data-bulk-action="update"]').click()
     mobile.wait_for_selector("#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000)
-    mobile.wait_for_timeout(280)
+    wait_for_animations(mobile, "#zone-detail-action-drawer")
     drawer_box = mobile.locator("#zone-detail-action-drawer").bounding_box()
     workspace_box = mobile.locator(".zone-detail-workspace").bounding_box()
     if (
@@ -337,7 +360,7 @@ def run(ctx) -> None:
         raise AssertionError("390 动作面板出现页面横滚")
     mobile.screenshot(path=os.path.join(shots, "action_drawer_390.png"))
     mobile.locator("[data-action-drawer-close]").click()
-    mobile.wait_for_timeout(260)
+    mobile.locator("#zone-detail-action-drawer").wait_for(state="hidden", timeout=5_000)
     if mobile.locator("#zone-detail-action-drawer").is_visible():
         raise AssertionError("390 动作面板未关闭")
     mobile.locator("[data-zone-detail-back]").click()
@@ -425,7 +448,9 @@ def run(ctx) -> None:
     mobile.wait_for_selector("[data-zones-page]", timeout=10_000)
 
     mobile.get_by_role("button", name="打开导航", exact=True).click()
-    mobile.wait_for_timeout(220)
+    mobile.wait_for_function(
+        "document.querySelector('.app.nav-open') !== null", timeout=5_000
+    )
     mobile.get_by_role("link", name="运行参数", exact=True).click()
     mobile.wait_for_function(
         "window.location.pathname === '/advanced/runtime'", timeout=10_000
@@ -435,7 +460,10 @@ def run(ctx) -> None:
         "document.querySelector('.sidebar .nav-link[aria-current=\"page\"]')?.textContent?.includes('运行参数')",
         timeout=10_000,
     )
-    mobile.wait_for_timeout(220)
+    mobile.wait_for_function(
+        "document.querySelector('.app.nav-open') === null && getComputedStyle(document.querySelector('.sidebar')).visibility === 'hidden'",
+        timeout=5_000,
+    )
     if mobile.locator(".app.nav-open").count() != 0:
         raise AssertionError("390 选择高级工具后侧栏未收起")
     active_nav = (
@@ -449,13 +477,15 @@ def run(ctx) -> None:
     )
 
     mobile.get_by_role("button", name="打开导航", exact=True).click()
-    mobile.wait_for_timeout(220)
+    mobile.wait_for_function(
+        "document.querySelector('.app.nav-open') !== null", timeout=5_000
+    )
     mobile.get_by_role("link", name="邮箱转发", exact=True).click()
     mobile.wait_for_function(
         "window.location.pathname === '/advanced/email-routing'", timeout=10_000
     )
     mobile.wait_for_selector("text=邮箱转发（Email Routing）", timeout=10_000)
-    mobile.wait_for_timeout(220)
+    wait_for_layout(mobile)
     mobile_email_overflow = mobile.evaluate(
         "document.documentElement.scrollWidth - window.innerWidth"
     )
@@ -563,7 +593,17 @@ def run(ctx) -> None:
         if method == "GET" and path.endswith("/api/v1/records")
     )
     large.get_by_role("button", name="名称", exact=True).click()
-    large.wait_for_timeout(300)
+    deadline = time.time() + 5
+    while (
+        sum(
+            1
+            for method, path in data_requests
+            if method == "GET" and path.endswith("/api/v1/records")
+        )
+        <= before_large_sort
+        and time.time() < deadline
+    ):
+        large.wait_for_timeout(20)
     after_large_sort = sum(
         1
         for method, path in data_requests

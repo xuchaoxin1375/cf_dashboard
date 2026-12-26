@@ -19,6 +19,8 @@ def run(ctx) -> None:
     errors = ctx.errors
     shots = ctx.shots
     timer = ctx.timer
+    wait_for_layout = ctx.wait_for_layout
+    wait_for_shot = ctx.wait_for_shot
     zone_directory_settings = ctx.zone_directory_settings
 
     timer.mark('独立设置页、严格手动模式与所选域名刷新任务。')
@@ -722,7 +724,7 @@ def run(ctx) -> None:
             manual_page.wait_for_selector(
                 "[data-zones-manual-empty]", timeout=10_000
             )
-            manual_page.wait_for_timeout(500)
+            manual_page.wait_for_timeout(300)
             sync_posts = [
                 payload
                 for method, path, payload in directory_requests
@@ -740,7 +742,7 @@ def run(ctx) -> None:
             ):
                 raise AssertionError(f"手动空态文案异常: {empty_text}")
             manual_page.locator(".zones-account select").select_option("t1")
-            manual_page.wait_for_timeout(250)
+            wait_for_layout(manual_page)
             manual_page.locator("[data-zone-picker]").click()
             manual_page.wait_for_selector(
                 "[data-zone-menu]", timeout=10_000
@@ -766,7 +768,7 @@ def run(ctx) -> None:
                 != 1
             ):
                 raise AssertionError("选择器缺少手动同步模式提示")
-            manual_page.wait_for_timeout(300)
+            manual_page.wait_for_timeout(200)
             sync_posts = [
                 payload
                 for method, path, payload in directory_requests
@@ -1355,7 +1357,10 @@ def run(ctx) -> None:
             ):
                 raise AssertionError("刷新弹窗打开后焦点未进入弹窗")
             refresh_page.keyboard.press("Escape")
-            refresh_page.wait_for_timeout(100)
+            refresh_page.wait_for_function(
+                "() => document.querySelector('.zone-refresh-modal')?.textContent?.includes('暂不能关闭')",
+                timeout=5_000,
+            )
             if refresh_modal.count() != 1 or "暂不能关闭" not in (
                 refresh_modal.inner_text()
             ):
@@ -1564,7 +1569,7 @@ def run(ctx) -> None:
             refresh_page.wait_for_selector(".zones-bulk-bar", timeout=5_000)
             refresh_page.set_viewport_size({"width": 390, "height": 900})
             refresh_page.emulate_media(reduced_motion="reduce")
-            refresh_page.wait_for_timeout(120)
+            wait_for_layout(refresh_page)
             refresh_page.locator("[data-zone-refresh-selected]").click()
             refresh_page.wait_for_selector(
                 "[data-zone-refresh-dialog]", timeout=10_000

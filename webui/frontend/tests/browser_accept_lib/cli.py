@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import socket
 import time
 import urllib.request
@@ -71,6 +72,20 @@ SUITES = (
     "auth",
 )
 FULL_SUITES = tuple(name for name in SUITES if name != "smoke")
+MAX_AUTO_JOBS = 4
+# 并行调度顺序：长 suite 先启动，缩短整体墙钟；仅影响调度，不改变覆盖集合。
+SUITE_COST_ORDER = (
+    "core",
+    "directory",
+    "removal",
+    "export",
+    "responsive",
+    "settings",
+    "probe",
+    "auth",
+    "link",
+    "smoke",
+)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -82,6 +97,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "  uv run --locked python -X utf8 webui/frontend/tests/browser_accept.py --no-shots --only export\n"
             "  uv run --locked python -X utf8 webui/frontend/tests/browser_accept.py --smoke --no-shots\n"
             "  uv run --locked python -X utf8 webui/frontend/tests/browser_accept.py --no-shots --timing\n"
+            "  uv run --locked python -X utf8 webui/frontend/tests/browser_accept.py --jobs 4 --no-shots\n"
             "  uv run --locked python -X utf8 webui/frontend/tests/browser_accept.py --cleanup-shots"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -114,7 +130,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="只运行快速冒烟组（等价 --only smoke），用于核心链路改动反馈。",
     )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=0,
+        metavar="N",
+        help="并行 worker 数；0=自动（按 CPU 上限 4），1=串行；默认 0。",
+    )
     return parser.parse_args(argv)
+
+
+def resolve_jobs(args: argparse.Namespace, suite_count: int) -> int:
+    if args.jobs < 0:
+        raise SystemExit("--jobs 必须 >= 0")
+    if args.jobs == 0:
+        jobs = min(MAX_AUTO_JOBS, max(1, (os.cpu_count() or 4) // 4))
+    else:
+        jobs = args.jobs
+    return max(1, min(jobs, max(1, suite_count)))
 
 
 def resolve_suites(args: argparse.Namespace) -> set[str]:

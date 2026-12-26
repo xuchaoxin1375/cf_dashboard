@@ -17,6 +17,7 @@ def run(ctx) -> None:
     meta_state = ctx.meta_state
     shots = ctx.shots
     timer = ctx.timer
+    wait_for_layout = ctx.wait_for_layout
 
     timer.mark('局域网口令：401 -> 口令页；错误口令提示；正确口令进入；刷新免输；页面修改口令。')
     # 局域网口令：401 -> 口令页；错误口令提示；正确口令进入；刷新免输；页面修改口令。
@@ -157,7 +158,7 @@ def run(ctx) -> None:
         raise AssertionError("刷新后新令牌丢失")
     auth_page.screenshot(path=os.path.join(shots, "auth_after_1440.png"))
     auth_page.set_viewport_size({"width": 390, "height": 844})
-    auth_page.wait_for_timeout(200)
+    wait_for_layout(auth_page)
     if auth_page.evaluate(
         "document.documentElement.scrollWidth > window.innerWidth + 1"
     ):

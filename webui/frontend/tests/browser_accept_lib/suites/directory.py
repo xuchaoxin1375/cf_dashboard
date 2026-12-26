@@ -39,6 +39,7 @@ def run(ctx) -> None:
     render_detail_csv = ctx.render_detail_csv
     shots = ctx.shots
     timer = ctx.timer
+    wait_for_layout = ctx.wait_for_layout
     zone_batch_state = ctx.zone_batch_state
 
     timer.mark('加载态：域名列表（选择器/管理页）、批量建域、批量设代理、预览转执行。')
@@ -299,7 +300,9 @@ def run(ctx) -> None:
             "/api/v1/jobs/job-9002/execute", {"job_id": "job-9001"}
         )
         loading.wait_for_selector("text=已提交执行任务：job-9001", timeout=10_000)
-        loading.wait_for_timeout(300)
+        loading.locator("#zone-detail-action-drawer").wait_for(
+            state="hidden", timeout=5_000
+        )
         if loading.locator("#zone-detail-action-drawer").is_visible():
             raise AssertionError("预览执行提交成功后动作抽屉未关闭")
     finally:
@@ -375,7 +378,7 @@ def run(ctx) -> None:
         )
 
         batch_retry.set_viewport_size({"width": 390, "height": 844})
-        batch_retry.wait_for_timeout(250)
+        wait_for_layout(batch_retry)
         modal_box = batch_retry.locator(".zone-add-modal").bounding_box()
         if (
             not modal_box
@@ -2203,7 +2206,7 @@ def run(ctx) -> None:
         raise AssertionError("同步日志缺少可访问名称")
     for width in (1024, 768, 390):
         cross_page.set_viewport_size({"width": width, "height": 900})
-        cross_page.wait_for_timeout(150)
+        wait_for_layout(cross_page)
         overflow = cross_page.evaluate(
             "document.documentElement.scrollWidth - window.innerWidth"
         )

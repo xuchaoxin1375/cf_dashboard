@@ -6,6 +6,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import time
 
 
 def run(ctx) -> None:
@@ -18,6 +19,9 @@ def run(ctx) -> None:
     shots = ctx.shots
     site_probe_state = ctx.site_probe_state
     timer = ctx.timer
+    wait_for_attr = ctx.wait_for_attr
+    wait_for_layout = ctx.wait_for_layout
+    wait_for_shot = ctx.wait_for_shot
 
     timer.mark('网站拨测：空态、添加与批量导入、设置、运行/历史/筛选/导出、取消、刷新恢复与 404 失效、窄屏卡片。')
     # 网站拨测：空态、添加与批量导入、设置、运行/历史/筛选/导出、取消、刷新恢复与 404 失效、窄屏卡片。
@@ -207,7 +211,7 @@ def run(ctx) -> None:
         raise AssertionError("移除拨测条件后 chips 行未隐藏")
     probe_page.locator('.col-resizer[data-column="host"]').focus()
     probe_page.keyboard.press("ArrowRight")
-    probe_page.wait_for_timeout(80)
+    wait_for_layout(probe_page)
     stored_widths = probe_page.evaluate(
         "JSON.parse(localStorage.getItem('cf-site-probes-cols') || '{}')"
     )
@@ -215,7 +219,7 @@ def run(ctx) -> None:
         raise AssertionError(f"列宽未写入 localStorage: {stored_widths}")
     probe_page.locator('.col-resizer[data-column="host"]').focus()
     probe_page.keyboard.press("Enter")
-    probe_page.wait_for_timeout(60)
+    wait_for_layout(probe_page)
     layout_issues = probe_page.evaluate(
         """() => {
           const bad = [];
@@ -257,7 +261,10 @@ def run(ctx) -> None:
         ".display-item", has_text="首页"
     ).locator("input[type=checkbox]")
     home_checkbox.uncheck()
-    probe_page.wait_for_timeout(80)
+    probe_page.wait_for_function(
+        "() => !Array.from(document.querySelectorAll('.site-probe-table thead th .th-label')).some((el) => el.textContent?.includes('首页'))",
+        timeout=5_000,
+    )
     if (
         probe_page.locator(".site-probe-table thead th .th-label")
         .filter(has_text="首页")
@@ -270,7 +277,10 @@ def run(ctx) -> None:
     )["columns"].get("home") is not False:
         raise AssertionError("拨测表列隐藏未持久化")
     home_checkbox.check()
-    probe_page.wait_for_timeout(80)
+    probe_page.wait_for_function(
+        "() => Array.from(document.querySelectorAll('.site-probe-table thead th .th-label')).some((el) => el.textContent?.includes('首页'))",
+        timeout=5_000,
+    )
     if (
         probe_page.locator(".site-probe-table thead th .th-label")
         .filter(has_text="首页")
@@ -288,10 +298,9 @@ def run(ctx) -> None:
     probe_panel.get_by_role(
         "button", name="恢复默认列顺序", exact=True
     ).click()
-    probe_page.wait_for_timeout(60)
+    wait_for_layout(probe_page)
     probe_panel.get_by_role("button", name="完成", exact=True).click()
     probe_panel.wait_for(state="detached", timeout=5_000)
-    probe_page.wait_for_timeout(60)
 
     timer.mark('设置弹窗：默认值、探测方式、拨测代理快捷填入/连接测试/保存前校验与保存。')
     # 设置弹窗：默认值、探测方式、拨测代理快捷填入/连接测试/保存前校验与保存。
@@ -483,21 +492,27 @@ def run(ctx) -> None:
         ".site-probe-table thead th button", has_text="站点"
     ).first
     site_header_button.click()
-    probe_page.wait_for_timeout(80)
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-row]')?.getAttribute('data-site-row') === 'dns.example.org'",
+        timeout=5_000,
+    )
     first_row = probe_page.locator("[data-site-row]").first.get_attribute(
         "data-site-row"
     )
     if first_row != "dns.example.org":
         raise AssertionError(f"站点升序排序异常: {first_row}")
     site_header_button.click()
-    probe_page.wait_for_timeout(80)
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-row]')?.getAttribute('data-site-row') === 'shop.example.net'",
+        timeout=5_000,
+    )
     first_row = probe_page.locator("[data-site-row]").first.get_attribute(
         "data-site-row"
     )
     if first_row != "shop.example.net":
         raise AssertionError(f"站点降序排序异常: {first_row}")
     probe_page.get_by_role("button", name="重置排序", exact=True).click()
-    probe_page.wait_for_timeout(80)
+    wait_for_layout(probe_page)
 
     with probe_page.expect_download() as probe_download_info:
         probe_page.locator("[data-site-probe-export]").click()
@@ -575,7 +590,9 @@ def run(ctx) -> None:
     probe_page.locator(".site-probe-bulk-bar").get_by_role(
         "button", name="启用所选", exact=True
     ).click()
-    probe_page.wait_for_timeout(250)
+    deadline = time.time() + 5
+    while not file_site["enabled"] and time.time() < deadline:
+        probe_page.wait_for_timeout(20)
     if not file_site["enabled"]:
         raise AssertionError("批量启用未生效")
     probe_page.locator(".site-probe-bulk-bar").get_by_role(
@@ -667,7 +684,7 @@ def run(ctx) -> None:
     timer.mark('390/1024 窄屏卡片、无页面横滚与设置弹窗不横滚。')
     # 390/1024 窄屏卡片、无页面横滚与设置弹窗不横滚。
     probe_page.set_viewport_size({"width": 390, "height": 900})
-    probe_page.wait_for_timeout(150)
+    wait_for_layout(probe_page)
     if probe_page.locator(".site-probe-table-wrap").is_visible():
         raise AssertionError("390 网站拨测不应显示桌面表格")
     if not probe_page.locator(".site-probe-cards .zone-card").first.is_visible():

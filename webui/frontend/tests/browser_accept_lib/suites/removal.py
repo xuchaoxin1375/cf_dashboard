@@ -17,6 +17,9 @@ def run(ctx) -> None:
     pick_account = ctx.pick_account
     shots = ctx.shots
     timer = ctx.timer
+    wait_for_animations = ctx.wait_for_animations
+    wait_for_layout = ctx.wait_for_layout
+    wait_for_shot = ctx.wait_for_shot
 
     timer.mark('按清单移除域名：解析预览、扫描匹配、确认勾选、删除重试、取消、恢复与失效。')
     # 按清单移除域名：解析预览、扫描匹配、确认勾选、删除重试、取消、恢复与失效。
@@ -203,7 +206,7 @@ def run(ctx) -> None:
     timer.mark('390 窄屏：弹窗不撑宽页面，表格与日志在容器内滚动。')
     # 390 窄屏：弹窗不撑宽页面，表格与日志在容器内滚动。
     list_page.set_viewport_size({"width": 390, "height": 900})
-    list_page.wait_for_timeout(160)
+    wait_for_layout(list_page)
     list_scan_mobile = list_page.evaluate(
         """() => {
           const modal = document.querySelector('.list-removal-modal').getBoundingClientRect();
@@ -231,7 +234,7 @@ def run(ctx) -> None:
         path=os.path.join(shots, "zones_list_scanning_390.png")
     )
     list_page.set_viewport_size({"width": 1440, "height": 1000})
-    list_page.wait_for_timeout(120)
+    wait_for_layout(list_page)
 
     timer.mark('扫描完成：预览、未匹配原因、默认全选与按账号勾选。')
     # 扫描完成：预览、未匹配原因、默认全选与按账号勾选。
@@ -309,7 +312,7 @@ def run(ctx) -> None:
         timeout=5_000,
     )
     list_page.set_viewport_size({"width": 390, "height": 900})
-    list_page.wait_for_timeout(160)
+    wait_for_layout(list_page)
     list_preview_mobile = list_page.evaluate(
         """() => {
           const modal = document.querySelector('.list-removal-modal').getBoundingClientRect();
@@ -338,7 +341,8 @@ def run(ctx) -> None:
         path=os.path.join(shots, "zones_list_preview_390.png")
     )
     list_page.set_viewport_size({"width": 1440, "height": 1000})
-    list_page.wait_for_timeout(120)
+    wait_for_layout(list_page)
+    wait_for_shot(ctx, list_page, 120)
     list_page.screenshot(
         path=os.path.join(shots, "zones_list_preview_ready_1440.png")
     )
@@ -575,7 +579,7 @@ def run(ctx) -> None:
         or "请先在域名管理页选择账号" not in setup_text
     ):
         raise AssertionError(f"待迁移范围选择页异常: {setup_text[:400]}")
-    moved_page.wait_for_timeout(220)
+    wait_for_animations(moved_page, ".moved-removal-modal")
     account_scope_radio = moved_modal.locator(
         'input[name="moved-removal-scope"][value="account"]'
     )
@@ -713,7 +717,7 @@ def run(ctx) -> None:
         path=os.path.join(shots, "zones_moved_scanning_1440.png")
     )
     moved_page.set_viewport_size({"width": 390, "height": 900})
-    moved_page.wait_for_timeout(160)
+    wait_for_layout(moved_page)
     scan_mobile = moved_page.evaluate(
         """() => {
           const modal = document.querySelector('.moved-removal-modal').getBoundingClientRect();
@@ -741,7 +745,7 @@ def run(ctx) -> None:
         path=os.path.join(shots, "zones_moved_scanning_390.png")
     )
     moved_page.set_viewport_size({"width": 1440, "height": 1000})
-    moved_page.wait_for_timeout(120)
+    wait_for_layout(moved_page)
     moved_state["tasks"]["zr-0001"]["_release_scan"] = True
     moved_page.wait_for_selector(
         '[data-moved-account="t1"]', timeout=10_000
@@ -824,7 +828,7 @@ def run(ctx) -> None:
         path=os.path.join(shots, "zones_moved_preview_1440.png")
     )
     moved_page.set_viewport_size({"width": 390, "height": 900})
-    moved_page.wait_for_timeout(160)
+    wait_for_layout(moved_page)
     moved_preview_mobile = moved_page.evaluate(
         """() => {
           const modal = document.querySelector('.moved-removal-modal').getBoundingClientRect();
@@ -851,7 +855,7 @@ def run(ctx) -> None:
         path=os.path.join(shots, "zones_moved_preview_390.png")
     )
     moved_page.set_viewport_size({"width": 1440, "height": 1000})
-    moved_page.wait_for_timeout(120)
+    wait_for_layout(moved_page)
     moved_modal.get_by_role(
         "button", name="移除所选 3 个域名", exact=True
     ).click()
@@ -969,7 +973,7 @@ def run(ctx) -> None:
         != "removed"
     ):
         raise AssertionError("重试失败项后未移除成功")
-    moved_page.wait_for_timeout(260)
+    wait_for_shot(ctx, moved_page, 260)
     moved_page.screenshot(
         path=os.path.join(shots, "zones_moved_done_1440.png")
     )
@@ -1102,7 +1106,7 @@ def run(ctx) -> None:
         path=os.path.join(shots, "zones_moved_many_1440.png")
     )
     moved_page.set_viewport_size({"width": 390, "height": 900})
-    moved_page.wait_for_timeout(160)
+    wait_for_layout(moved_page)
     many_mobile = moved_page.evaluate(
         """() => {
           const wrap = document.querySelector('.moved-removal-table-wrap-preview');

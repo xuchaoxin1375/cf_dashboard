@@ -13,7 +13,7 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File tools/verify.ps1
   ```
 
-- 局部改动按触达范围选测（未触达的浏览器组不重跑）：`tools/verify.ps1 -VisualSuites <组> -NoShots`（如 `export`、`settings,export`，组见 `webui/frontend/README.md`）；改共享布局、路由、全局状态、契约或测试基础层，以及提交/发布前再跑全量。
+- 局部改动按触达范围选测（未触达的浏览器组不重跑）：`tools/verify.ps1 -VisualSuites <组>`（如 `export`、`settings,export`，组见 `webui/frontend/README.md`；默认跳过截图，需要视觉证据时加 `-Shots`）；改共享布局、路由、全局状态、契约或测试基础层，以及提交/发布前再跑全量。
 
 - 无法运行 Playwright 时：
 
@@ -54,6 +54,7 @@
 ## 改动约束
 
 - **契约先行**：新增或修改 `/api/v1` 行为，先更新 `webui/API_CONTRACT.md` 与契约测试，再改实现；请求与响应使用 Pydantic 模型，路由声明 `response_model`，422 的 `detail` 保持字符串。
+- **测试与门禁改动**：编写或修改测试、测试脚本/运行器、测试分组或验证门禁前，按 `web-app-testing` 核对测试范围、编写合理性与执行效率（快速/完整模式、进度与耗时输出、并行前提）；脚本实现按 `scripting-best-practices`。
 - **轻量规格驱动**：按 [webui/SPEC_WORKFLOW.md](webui/SPEC_WORKFLOW.md) 定级并维护变更规格记录（模板 [webui/specs/TEMPLATE.md](webui/specs/TEMPLATE.md)）、AC、任务/RTM 与证据；测试文件、断言、fixture 或门禁的修改都需追溯到 AC 或写明测试基础设施理由，不得为通过而删弱必需用例或放宽门禁。
 - **模块边界**：路由只做鉴权、校验与响应映射；业务逻辑放在 `services/` 或独立领域包（如 `jobs/`、`zone_batches/`、`site_probes/`）；引擎调用统一经 `engine_adapter` 或领域网关，其他后端模块不直接导入 `cf_engine`，不访问引擎私有成员；网站拨测只经 `requests` 访问 DoH 与目标站点。
 - **状态归属**：任务管理器、扫描任务、代理配置、缓存、口令与网站拨测活动轮次内存态都假设单进程；不要增加多 worker 部署。长任务使用后台任务 + 快照轮询；如果要做跨重启持久化或多实例，先写设计说明/决策，再引入 SQLite 持久任务或外部队列，不靠全局变量堆锁。

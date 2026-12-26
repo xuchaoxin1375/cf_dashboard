@@ -150,7 +150,7 @@ uv run --locked python -X utf8 -m unittest tests.test_webui_email_routing tests.
 它验证界面状态与交互，不验证运行中的后端是否存在这些路由，也不访问 Cloudflare。
 `test_webui_api_paths.py` 比对前端源码里的 `/api/v1` 路径与后端 OpenAPI 路由表；
 `serve-webui.ps1 -Status` 会提示后端进程早于代码更新的情况。
-浏览器验收默认采集截图并保留临时目录；快速回归可加 `--no-shots` 跳过截图，`--timing` 输出逐分段耗时，`--cleanup-shots` 在成功后清理截图目录（失败时保留）；默认输出总耗时与最慢 5 段。所有 `/api/v1` 请求由路由拦截返回固定 JSON，不访问真实 Cloudflare 账号或外网。
+浏览器验收默认采集截图并保留临时目录；快速回归可加 `--no-shots` 跳过截图，`--timing` 输出逐分段耗时，`--cleanup-shots` 在成功后清理截图目录（失败时保留）；默认输出总耗时与最慢 5 段。多 suite 默认按 suite 多进程并行（`--jobs N`，0=自动按 CPU 上限 4，`--jobs 1` 回退串行），每个 worker 使用独立服务、浏览器与夹具；`verify.ps1` 默认传 `--no-shots`，需要截图时加 `-Shots`。所有 `/api/v1` 请求由路由拦截返回固定 JSON，不访问真实 Cloudflare 账号或外网。
 
 用例按业务域分层，可用 `--only core,export` 只跑本次改动触达的组，`--smoke` 跑约 3 秒的核心冒烟：`smoke`、`core`（详情页/记录/批量/查找/域名表）、`removal`（按清单与待迁移移除）、`responsive`（响应式/390/大列表）、`directory`（加载态/查找详情/跨账号目录/按清单勾选）、`settings`、`export`、`probe`、`link`、`auth`；默认不加 `--only` 运行除 `smoke` 外的全部组。改共享布局、路由、契约或测试基础设施时再跑 `all`。
 

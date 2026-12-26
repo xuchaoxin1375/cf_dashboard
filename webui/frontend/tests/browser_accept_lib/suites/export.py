@@ -24,6 +24,7 @@ def run(ctx) -> None:
     render_detail_csv = ctx.render_detail_csv
     shots = ctx.shots
     timer = ctx.timer
+    wait_for_layout = ctx.wait_for_layout
 
     timer.mark('域名详细导出：split button、离线导出、在线任务进度/重试/下载/取消/恢复与 404。')
     # 域名详细导出：split button、离线导出、在线任务进度/重试/下载/取消/恢复与 404。
@@ -759,7 +760,10 @@ def run(ctx) -> None:
         ):
             raise AssertionError("导出弹窗打开后焦点未进入弹窗")
         export_page.keyboard.press("Escape")
-        export_page.wait_for_timeout(100)
+        export_page.wait_for_function(
+            "() => document.querySelector('.zone-export-modal')?.textContent?.includes('暂不能关闭')",
+            timeout=5_000,
+        )
         if (
             export_modal.count() != 1
             or "暂不能关闭" not in export_modal.inner_text()
@@ -1013,7 +1017,7 @@ def run(ctx) -> None:
 
         # 1024 视口下 split button 菜单保持在视口内且不撑宽页面。
         export_page.set_viewport_size({"width": 1024, "height": 900})
-        export_page.wait_for_timeout(100)
+        wait_for_layout(export_page)
         header_toggle.click()
         header_split.locator(".split-button-menu").wait_for(timeout=5_000)
         menu_metrics = export_page.evaluate(

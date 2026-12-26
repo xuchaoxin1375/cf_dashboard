@@ -36,6 +36,48 @@ def pick_zone(
         "[data-zone-menu]", state="detached", timeout=5_000
     )
 
+def wait_for_layout(target) -> None:
+    """等待两帧渲染，替代固定 sleep 等待视口/布局变化。"""
+    target.evaluate(
+        "() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
+    )
+
+
+def wait_for_shot(ctx, target, ms: int) -> None:
+    """截图前等待过渡稳定；--no-shots 时跳过。"""
+    if ctx.shots_enabled:
+        target.wait_for_timeout(ms)
+
+
+def wait_for_animations(target, selector: str) -> None:
+    """等待目标元素上的 CSS 动画/过渡结束，替代固定 sleep。"""
+    target.wait_for_function(
+        "(selector) => {"
+        " const el = document.querySelector(selector);"
+        " return !el || el.getAnimations().every((a) => a.playState === 'finished');"
+        " }",
+        arg=selector,
+        timeout=5_000,
+    )
+
+
+def wait_for_theme(target, theme: str) -> None:
+    target.wait_for_function(
+        "(theme) => document.documentElement.getAttribute('data-theme') === theme",
+        arg=theme,
+        timeout=5_000,
+    )
+
+
+def wait_for_attr(target, selector: str, attr: str, value: str) -> None:
+    target.wait_for_function(
+        "([selector, attr, value]) => "
+        "document.querySelector(selector)?.getAttribute(attr) === value",
+        arg=[selector, attr, value],
+        timeout=5_000,
+    )
+
+
 def assert_table_baseline(target, table_selector: str) -> None:
     """量测 40/44/14px 表头与行基线、10px 把手热区与 2×20px 短分隔线。"""
     info = target.evaluate(

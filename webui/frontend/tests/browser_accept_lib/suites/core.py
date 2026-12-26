@@ -39,6 +39,10 @@ def run(ctx) -> None:
     record_posts = ctx.record_posts
     shots = ctx.shots
     timer = ctx.timer
+    wait_for_attr = ctx.wait_for_attr
+    wait_for_layout = ctx.wait_for_layout
+    wait_for_shot = ctx.wait_for_shot
+    wait_for_theme = ctx.wait_for_theme
     zone_batch_state = ctx.zone_batch_state
     zone_delete_fail_zones = ctx.zone_delete_fail_zones
     zone_delete_requests = ctx.zone_delete_requests
@@ -121,7 +125,7 @@ def run(ctx) -> None:
     ):
         raise AssertionError("首个 Tab 未聚焦跳到主要内容")
     page.keyboard.press("Enter")
-    page.wait_for_timeout(50)
+    page.wait_for_function("document.activeElement?.id === 'main'", timeout=5_000)
     if not page.evaluate("document.activeElement?.id === 'main'"):
         raise AssertionError("跳到主要内容未把焦点移到 main")
     page.locator("[data-account-picker]").click()
@@ -209,7 +213,11 @@ def run(ctx) -> None:
     page.locator(".proxy-edit-item .switch").nth(1).click()
     page.locator(".proxy-master .switch").click()
     page.locator("#proxy-mode").select_option("failover")
-    page.wait_for_timeout(100)
+    page.wait_for_function(
+        "() => document.querySelector('.proxy-master input[type=checkbox]')?.checked === true"
+        " && document.querySelectorAll('.proxy-edit-item input[type=checkbox]')[1]?.checked === false",
+        timeout=5_000,
+    )
     if not page.locator(".proxy-master input[type=checkbox]").is_checked():
         raise AssertionError("总开关未打开")
     if page.locator(".proxy-edit-item input[type=checkbox]").nth(1).is_checked():
@@ -347,21 +355,24 @@ def run(ctx) -> None:
         raise AssertionError("初始未排序时 aria-sort 应为 none")
     if page.locator(".zone-detail-page .sort-select").is_visible():
         raise AssertionError("桌面表头存在时不应重复显示工具栏排序下拉")
+    name_header_selector = (
+        '.zone-detail-page .records-table thead th[data-column-key="name"]'
+    )
     name_button.click()
-    page.wait_for_timeout(80)
+    wait_for_attr(page, name_header_selector, "aria-sort", "ascending")
     if name_header.get_attribute("aria-sort") != "ascending":
         raise AssertionError("第一次点击排序应为升序")
     page.screenshot(path=os.path.join(shots, "records_sorted_asc_1440.png"))
     name_button.click()
-    page.wait_for_timeout(80)
+    wait_for_attr(page, name_header_selector, "aria-sort", "descending")
     if name_header.get_attribute("aria-sort") != "descending":
         raise AssertionError("第二次点击排序应为降序")
     name_button.click()
-    page.wait_for_timeout(80)
+    wait_for_attr(page, name_header_selector, "aria-sort", "ascending")
     if name_header.get_attribute("aria-sort") != "ascending":
         raise AssertionError("第三次点击排序应切回升序（两态，不回未排序）")
     page.get_by_role("button", name="重置排序").click()
-    page.wait_for_timeout(80)
+    wait_for_attr(page, name_header_selector, "aria-sort", "none")
     if name_header.get_attribute("aria-sort") != "none":
         raise AssertionError("重置排序后 aria-sort 应回到 none")
     records_after_sort = sum(
@@ -379,7 +390,7 @@ def run(ctx) -> None:
     width_before = name_th.bounding_box()["width"]
     resize_handle.focus()
     page.keyboard.press("ArrowRight")
-    page.wait_for_timeout(80)
+    wait_for_layout(page)
     width_after = name_th.bounding_box()["width"]
     if width_after < width_before + 7:
         raise AssertionError(
@@ -394,7 +405,7 @@ def run(ctx) -> None:
         )
     resize_handle.focus()
     page.keyboard.press("Enter")
-    page.wait_for_timeout(80)
+    wait_for_layout(page)
     if abs(name_th.bounding_box()["width"] - 220) > 1:
         raise AssertionError("Enter 未把列宽恢复默认")
 
@@ -413,7 +424,7 @@ def run(ctx) -> None:
     )
     page.mouse.down()
     page.mouse.move(resizer_box["x"] + 30, resizer_box["y"] + 10, steps=4)
-    page.wait_for_timeout(60)
+    wait_for_layout(page)
     preview_width = name_th.bounding_box()["width"]
     if preview_width < width_before_cancel + 10:
         raise AssertionError(
@@ -426,7 +437,7 @@ def run(ctx) -> None:
         raise AssertionError(f"拖动预览阶段不应写入列宽: {preview_store}")
     page.keyboard.press("Escape")
     page.mouse.up()
-    page.wait_for_timeout(80)
+    wait_for_layout(page)
     if abs(name_th.bounding_box()["width"] - width_before_cancel) > 1:
         raise AssertionError(
             f"Esc 未取消列宽拖动: {width_before_cancel} -> {name_th.bounding_box()['width']}"
@@ -445,7 +456,7 @@ def run(ctx) -> None:
     )
     page.mouse.down()
     page.mouse.move(resizer_box["x"] + 30, resizer_box["y"] + 10, steps=4)
-    page.wait_for_timeout(60)
+    wait_for_layout(page)
     dragged_width = name_th.bounding_box()["width"]
     drag_preview_store = json.loads(
         page.evaluate("localStorage.getItem('cf-records-cols')")
@@ -453,7 +464,7 @@ def run(ctx) -> None:
     if abs(drag_preview_store["widths"]["name"] - width_before_cancel) > 1:
         raise AssertionError(f"列宽预览阶段不应提交存储: {drag_preview_store}")
     page.mouse.up()
-    page.wait_for_timeout(80)
+    wait_for_layout(page)
     committed_store = json.loads(
         page.evaluate("localStorage.getItem('cf-records-cols')")
     )
@@ -463,7 +474,7 @@ def run(ctx) -> None:
         )
     name_resizer.focus()
     page.keyboard.press("Enter")
-    page.wait_for_timeout(80)
+    wait_for_layout(page)
     if abs(name_th.bounding_box()["width"] - 220) > 1:
         raise AssertionError("恢复列宽后未回到默认 220")
     timer.mark('显示选项：显示列、列顺序、列宽三页签与恢复范围。')
@@ -476,7 +487,7 @@ def run(ctx) -> None:
     panel.wait_for(state="visible", timeout=5_000)
     if panel.get_attribute("role") != "dialog":
         raise AssertionError("显示选项面板缺少 dialog 角色")
-    page.wait_for_timeout(180)
+    wait_for_shot(ctx, page, 180)
     page.screenshot(path=os.path.join(shots, "records_display_panel_1440.png"))
     tab_labels = [
         text.strip()
@@ -503,7 +514,10 @@ def run(ctx) -> None:
         ".display-item", has_text="备注"
     ).locator("input[type=checkbox]")
     comment_checkbox.uncheck()
-    page.wait_for_timeout(80)
+    page.wait_for_function(
+        "() => !Array.from(document.querySelectorAll('.zone-detail-page .records-table thead th .th-label')).some((el) => el.textContent?.includes('备注'))",
+        timeout=5_000,
+    )
     if (
         page.locator(".zone-detail-page .records-table thead th .th-label")
         .filter(has_text="备注")
@@ -517,7 +531,10 @@ def run(ctx) -> None:
     if stored_hidden["columns"].get("comment") is not False:
         raise AssertionError(f"列隐藏未持久化: {stored_hidden}")
     comment_checkbox.check()
-    page.wait_for_timeout(80)
+    page.wait_for_function(
+        "() => Array.from(document.querySelectorAll('.zone-detail-page .records-table thead th .th-label')).some((el) => el.textContent?.includes('备注'))",
+        timeout=5_000,
+    )
     if (
         page.locator(".zone-detail-page .records-table thead th .th-label")
         .filter(has_text="备注")
@@ -530,7 +547,7 @@ def run(ctx) -> None:
     order_default = page.locator(
         ".zone-detail-page .records-table thead th[data-column-key]"
     ).evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
-    page.wait_for_timeout(160)
+    wait_for_shot(ctx, page, 160)
     page.screenshot(path=os.path.join(shots, "records_display_order_1440.png"))
     panel.get_by_role("button", name="下移名称", exact=True).click()
     order_moved = page.locator(
@@ -543,7 +560,11 @@ def run(ctx) -> None:
     ).inner_text():
         raise AssertionError("列顺序调整未播报")
     panel.get_by_role("button", name="恢复默认列顺序", exact=True).click()
-    page.wait_for_timeout(60)
+    page.wait_for_function(
+        "(expected) => JSON.stringify(Array.from(document.querySelectorAll('.zone-detail-page .records-table thead th[data-column-key]')).map((el) => el.dataset.columnKey)) === JSON.stringify(expected)",
+        arg=order_default,
+        timeout=5_000,
+    )
     if (
         page.locator(".zone-detail-page .records-table thead th[data-column-key]")
         .evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
@@ -571,7 +592,10 @@ def run(ctx) -> None:
         raise AssertionError("默认列宽时恢复按钮应禁用")
     panel.get_by_role("button", name="完成", exact=True).click()
     panel.wait_for(state="detached", timeout=5_000)
-    page.wait_for_timeout(60)
+    page.wait_for_function(
+        "document.activeElement?.hasAttribute('data-table-display-trigger')",
+        timeout=5_000,
+    )
     if not page.evaluate(
         "document.activeElement?.hasAttribute('data-table-display-trigger')"
     ):
@@ -583,7 +607,10 @@ def run(ctx) -> None:
     panel.wait_for(state="visible", timeout=5_000)
     page.keyboard.press("Escape")
     panel.wait_for(state="detached", timeout=5_000)
-    page.wait_for_timeout(60)
+    page.wait_for_function(
+        "document.activeElement?.hasAttribute('data-table-display-trigger')",
+        timeout=5_000,
+    )
     if not page.evaluate(
         "document.activeElement?.hasAttribute('data-table-display-trigger')"
     ):
@@ -619,7 +646,10 @@ def run(ctx) -> None:
     page.mouse.move(start_x + 12, start_y, steps=3)
     page.mouse.move(end_x, start_y, steps=8)
     page.mouse.up()
-    page.wait_for_timeout(100)
+    page.wait_for_function(
+        "() => Array.from(document.querySelectorAll('.zone-detail-page .records-table thead th[data-column-key]')).slice(0, 3).map((el) => el.dataset.columnKey).join(',') === 'type,content,name'",
+        timeout=5_000,
+    )
     dragged_order = page.locator(
         ".zone-detail-page .records-table thead th[data-column-key]"
     ).evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
@@ -638,7 +668,10 @@ def run(ctx) -> None:
     panel.wait_for(state="visible", timeout=5_000)
     panel.get_by_role("tab", name="列顺序", exact=True).click()
     panel.get_by_role("button", name="恢复默认列顺序", exact=True).click()
-    page.wait_for_timeout(60)
+    page.wait_for_function(
+        "() => Array.from(document.querySelectorAll('.zone-detail-page .records-table thead th[data-column-key]')).map((el) => el.dataset.columnKey).join(',') === 'name,type,content,proxied,ttl,comment'",
+        timeout=5_000,
+    )
     if (
         page.locator(".zone-detail-page .records-table thead th[data-column-key]")
         .evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
@@ -647,7 +680,6 @@ def run(ctx) -> None:
         raise AssertionError("表头拖动后恢复默认列顺序失败")
     page.keyboard.press("Escape")
     panel.wait_for(state="detached", timeout=5_000)
-    page.wait_for_timeout(60)
 
     timer.mark('分页底栏：弹窗内固定在面板底部，含每页条数和页码按钮。')
     # 分页底栏：弹窗内固定在面板底部，含每页条数和页码按钮。
@@ -658,7 +690,7 @@ def run(ctx) -> None:
         raise AssertionError("DNS 记录分页底栏缺少每页条数选择")
     if records_footer.locator('.page-btn[aria-current="page"]').inner_text().strip() != "1":
         raise AssertionError("DNS 记录分页底栏缺少当前页按钮")
-    page.wait_for_timeout(220)
+    wait_for_layout(page)
     panel_box = page.locator(".zone-detail-page .records-panel").bounding_box()
     footer_box = records_footer.bounding_box()
     if abs((footer_box["y"] + footer_box["height"]) - (panel_box["y"] + panel_box["height"])) > 3:
@@ -672,7 +704,7 @@ def run(ctx) -> None:
     condition_trigger.click()
     condition_panel = page.locator(".popover-panel.filter-conditions-panel")
     condition_panel.wait_for(state="visible", timeout=5_000)
-    page.wait_for_timeout(180)
+    wait_for_shot(ctx, page, 180)
     page.screenshot(path=os.path.join(shots, "records_condition_panel_1440.png"))
     if not condition_panel.get_by_role("button", name="应用筛选", exact=True).is_disabled():
         raise AssertionError("无有效条件时应用按钮应禁用")
@@ -705,7 +737,6 @@ def run(ctx) -> None:
     condition_panel.get_by_label("第 1 条筛选值").fill("api")
     page.keyboard.press("Escape")
     condition_panel.wait_for(state="detached", timeout=5_000)
-    page.wait_for_timeout(60)
     if page.locator(".zone-detail-page .records-table tbody tr").count() != 3:
         raise AssertionError("Esc 关闭条件面板不应应用草稿")
     if not page.locator("[data-zone-detail-page]").is_visible():
@@ -723,7 +754,7 @@ def run(ctx) -> None:
     page.wait_for_function(
         "document.querySelectorAll('[data-zone-row]').length === 2", timeout=5_000
     )
-    page.wait_for_timeout(150)
+    wait_for_layout(page)
 
     # 直接打开详情深链：刷新可恢复，元信息从账号域名列表补全；顶栏切换域名导航到新详情。
     deep_page = browser.new_page(viewport={"width": 1440, "height": 900})
@@ -765,14 +796,18 @@ def run(ctx) -> None:
         deep_page.close()
 
     page.get_by_role("button", name="切换到深色主题").click()
-    page.wait_for_timeout(160)
+    wait_for_theme(page, "dark")
+    wait_for_shot(ctx, page, 160)
     page.screenshot(path=os.path.join(shots, "zones_dark_1440.png"))
     page.get_by_role("button", name="切换到浅色主题").click()
 
     page.get_by_role("button", name="收起侧栏").click(
         position={"x": 18, "y": 19}
     )
-    page.wait_for_timeout(320)
+    page.wait_for_function(
+        "document.querySelector('.app.rail') !== null && document.querySelector('.sidebar')?.getAttribute('data-state') === 'rail' && Math.round(document.querySelector('.sidebar').getBoundingClientRect().width) <= 80 && Math.abs(document.querySelector('.main').getBoundingClientRect().x - 64) <= 0.5",
+        timeout=5_000,
+    )
     if page.locator(".app.rail").count() != 1:
         raise AssertionError("页脚收起侧栏失败")
     if page.locator(".sidebar").get_attribute("data-state") != "rail":
@@ -833,9 +868,13 @@ def run(ctx) -> None:
         raise AssertionError(f"Rail 组间缺少可见分隔线: {rail_groups}")
 
     page.mouse.move(900, 700)
-    page.wait_for_timeout(80)
+    wait_for_layout(page)
     page.locator(".sidebar").hover()
-    page.wait_for_timeout(480)
+    page.wait_for_function(
+        "() => document.querySelector('.sidebar')?.getAttribute('data-state') === 'peek' && Math.round(document.querySelector('.sidebar').getBoundingClientRect().width) >= 260",
+        timeout=5_000,
+    )
+    wait_for_layout(page)
     if page.locator(".sidebar").get_attribute("data-state") != "peek":
         raise AssertionError("Rail 悬停未进入临时展开")
     peek_width = page.locator(".sidebar").evaluate(
@@ -843,8 +882,11 @@ def run(ctx) -> None:
     )
     if peek_width < 240:
         raise AssertionError(f"悬停展开宽度异常: {peek_width}")
-    if abs(page.locator(".main").bounding_box()["x"] - rail_main_left) > 1:
-        raise AssertionError("悬停展开推挤了主内容槽宽")
+    main_left = page.locator(".main").bounding_box()["x"]
+    if abs(main_left - rail_main_left) > 1:
+        raise AssertionError(
+            f"悬停展开推挤了主内容槽宽: {rail_main_left} -> {main_left}"
+        )
     peek_icon_y = page.locator(".sidebar .nav-link .nav-icon").first.evaluate(
         "el => el.getBoundingClientRect().y"
     )
@@ -865,12 +907,17 @@ def run(ctx) -> None:
     page.locator("#main").focus()
 
     page.mouse.move(900, 700)
-    page.wait_for_timeout(320)
+    page.wait_for_function(
+        "document.querySelector('.sidebar')?.getAttribute('data-state') === 'rail'",
+        timeout=5_000,
+    )
     if page.locator(".sidebar").get_attribute("data-state") != "rail":
         raise AssertionError("指针离开后侧栏未回到 Rail")
 
     page.get_by_role("button", name="保持展开").click()
-    page.wait_for_timeout(320)
+    page.wait_for_function(
+        "document.querySelector('.app.rail') === null", timeout=5_000
+    )
     if page.locator(".app.rail").count() != 0:
         raise AssertionError("页脚保持展开失败")
     page.get_by_role("link", name="运行参数", exact=True).click()
@@ -886,18 +933,26 @@ def run(ctx) -> None:
         raise AssertionError("固定展开时点击导航不应收起侧栏")
 
     page.keyboard.press("[")
-    page.wait_for_timeout(320)
+    page.wait_for_function(
+        "document.querySelector('.app.rail') !== null", timeout=5_000
+    )
     if page.locator(".app.rail").count() != 1:
         raise AssertionError("快捷键 [ 未收起侧栏")
 
     page.evaluate("document.activeElement?.blur()")
     page.locator(".sidebar-collapse").focus()
-    page.wait_for_timeout(100)
+    page.wait_for_function(
+        "document.querySelector('.sidebar')?.getAttribute('data-state') === 'peek'",
+        timeout=5_000,
+    )
     if page.locator(".sidebar").get_attribute("data-state") != "peek":
         raise AssertionError("键盘进入 Rail 未临时展开")
 
     page.keyboard.press("Escape")
-    page.wait_for_timeout(120)
+    page.wait_for_function(
+        "document.querySelector('.sidebar')?.getAttribute('data-state') === 'rail'",
+        timeout=5_000,
+    )
     if page.locator(".sidebar").get_attribute("data-state") != "rail":
         raise AssertionError("Esc 未收起临时展开")
     if not page.evaluate(
@@ -906,7 +961,9 @@ def run(ctx) -> None:
         raise AssertionError("Esc 收起后焦点未回到侧栏折叠按钮")
 
     page.get_by_role("button", name="保持展开").click()
-    page.wait_for_timeout(320)
+    page.wait_for_function(
+        "document.querySelector('.app.rail') === null", timeout=5_000
+    )
     if page.locator(".app.rail").count() != 0:
         raise AssertionError("恢复展开侧栏失败")
 
@@ -918,14 +975,18 @@ def run(ctx) -> None:
     )
     page.get_by_role("button", name="新增记录").click()
     page.wait_for_selector("#add-record-title", timeout=10_000)
-    page.wait_for_timeout(80)
+    page.wait_for_function(
+        'document.activeElement?.id === "add-record-name"', timeout=5_000
+    )
     if not page.evaluate(
         'document.activeElement?.id === "add-record-name"'
     ):
         raise AssertionError("新增记录弹窗首焦不在名称输入框")
     page.keyboard.press("Escape")
     page.wait_for_selector("#add-record-title", state="detached", timeout=5_000)
-    page.wait_for_timeout(80)
+    page.wait_for_function(
+        'document.activeElement?.hasAttribute("data-add-record")', timeout=5_000
+    )
     if not page.evaluate(
         'document.activeElement?.hasAttribute("data-add-record")'
     ):
@@ -1032,7 +1093,7 @@ def run(ctx) -> None:
     page.wait_for_selector(
         "#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000
     )
-    page.wait_for_timeout(120)
+    wait_for_layout(page)
     if "不限于已选记录" not in page.locator(
         "#zone-detail-action-drawer"
     ).inner_text():
@@ -1045,7 +1106,10 @@ def run(ctx) -> None:
     ):
         raise AssertionError("未勾选记录时默认作用域应为当前域名全部记录")
     page.locator("[data-action-drawer-close]").click()
-    page.wait_for_timeout(300)
+    page.wait_for_function(
+        "document.activeElement?.hasAttribute('data-bulk-tools-trigger')",
+        timeout=5_000,
+    )
     if not page.evaluate(
         "document.activeElement?.hasAttribute('data-bulk-tools-trigger')"
     ):
@@ -1073,11 +1137,14 @@ def run(ctx) -> None:
     dialog_box_before = page.locator("[data-zone-detail-page]").bounding_box()
     trigger.click()
     page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
-    page.wait_for_timeout(180)
+    wait_for_shot(ctx, page, 180)
     page.screenshot(path=os.path.join(shots, "bulk_tools_menu_1440.png"))
     page.locator('[data-bulk-action="update"]').click()
     page.wait_for_selector("#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000)
-    page.wait_for_timeout(280)
+    page.wait_for_function(
+        "() => Math.abs(document.querySelector('#zone-detail-action-drawer').getBoundingClientRect().width - 400) <= 1",
+        timeout=5_000,
+    )
     if not page.locator(".zone-detail-dns").is_visible():
         raise AssertionError("动作面板打开时 DNS 记录表应保持可见")
     if page.locator("[data-bulk-zone]").count() != 0:
@@ -1119,11 +1186,17 @@ def run(ctx) -> None:
         raise AssertionError("预览中作用域切换应禁用")
     page.screenshot(path=os.path.join(shots, "preview_1440.png"))
     page.get_by_role("button", name="返回修改").first.click()
-    page.wait_for_timeout(120)
+    page.wait_for_function(
+        "document.querySelector('#action-update-content')?.value === '198.51.100.77'",
+        timeout=5_000,
+    )
     if page.locator("#action-update-content").input_value() != "198.51.100.77":
         raise AssertionError("预览返回修改后未保留表单草稿")
     page.locator(".zd-scope-option").nth(1).click()
-    page.wait_for_timeout(120)
+    page.wait_for_function(
+        "document.querySelector('.zd-scope-option.active')?.textContent?.includes('当前域名全部记录')",
+        timeout=5_000,
+    )
     if (
         page.locator(".zd-scope-option.active").inner_text().strip()
         != "当前域名全部记录"
@@ -1136,7 +1209,6 @@ def run(ctx) -> None:
     job_posts_before = len(job_posts)
     page.get_by_role("button", name="预览变更").click()
     page.wait_for_selector("text=预览 · 尚未执行", timeout=10_000)
-    page.wait_for_timeout(200)
     if len(job_posts) <= job_posts_before:
         raise AssertionError("当前域名全部作用域预览未提交任务")
     zone_preview_payload = job_posts[-1]
@@ -1145,9 +1217,9 @@ def run(ctx) -> None:
             f"当前域名全部作用域不应携带 record_ids: {zone_preview_payload}"
         )
     page.get_by_role("button", name="返回修改").first.click()
-    page.wait_for_timeout(120)
+    wait_for_layout(page)
     page.locator("[data-action-drawer-close]").click()
-    page.wait_for_timeout(300)
+    page.locator("#zone-detail-action-drawer").wait_for(state="hidden", timeout=5_000)
     if page.locator("#zone-detail-action-drawer").is_visible():
         raise AssertionError("动作面板未关闭")
     if not page.locator("[data-bulk-zone]").is_visible():
@@ -1162,7 +1234,10 @@ def run(ctx) -> None:
     page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
     page.locator('[data-bulk-action="update"]').click()
     page.wait_for_selector("#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000)
-    page.wait_for_timeout(120)
+    page.wait_for_function(
+        "document.querySelector('#action-update-content')?.value === ''",
+        timeout=5_000,
+    )
     if page.locator("#action-update-content").input_value() != "":
         raise AssertionError("重新打开动作面板应重置未提交草稿")
     if (
@@ -1171,7 +1246,7 @@ def run(ctx) -> None:
     ):
         raise AssertionError("重新打开动作面板应重置默认作用域为已选记录")
     page.locator("[data-action-drawer-close]").click()
-    page.wait_for_timeout(300)
+    page.locator("#zone-detail-action-drawer").wait_for(state="hidden", timeout=5_000)
 
     timer.mark('删除通配符记录：已选作用域提示与切换当前域名全部；删除指定 IP：必填/IP 校验与已选快速填。')
     trigger.click()
@@ -1180,19 +1255,22 @@ def run(ctx) -> None:
     page.wait_for_selector(
         "#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000
     )
-    page.wait_for_timeout(120)
+    wait_for_layout(page)
     if "仅删除已选记录中名称以 * 开头" not in page.locator(
         "#zone-detail-action-drawer"
     ).inner_text():
         raise AssertionError("已选作用域删除通配符缺少精确范围提示")
     page.locator(".zd-scope-option").nth(1).click()
-    page.wait_for_timeout(120)
+    page.wait_for_function(
+        "document.querySelector('#zone-detail-action-drawer')?.textContent?.includes('不限于已选记录')",
+        timeout=5_000,
+    )
     if "不限于已选记录" not in page.locator(
         "#zone-detail-action-drawer"
     ).inner_text():
         raise AssertionError("当前域名全部作用域删除通配符缺少范围提示")
     page.locator("[data-action-drawer-close]").click()
-    page.wait_for_timeout(300)
+    page.locator("#zone-detail-action-drawer").wait_for(state="hidden", timeout=5_000)
 
     trigger.click()
     page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
@@ -1200,7 +1278,7 @@ def run(ctx) -> None:
     page.wait_for_selector(
         "#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000
     )
-    page.wait_for_timeout(120)
+    wait_for_layout(page)
     page.get_by_role("button", name="预览变更").click()
     if "请填写要删除的 IP" not in page.locator(
         ".action-form .inline-warning"
@@ -1228,7 +1306,7 @@ def run(ctx) -> None:
         ) from exc
     # Esc 只关闭动作面板并回焦批量工具触发按钮，详情页与已选保留。
     page.keyboard.press("Escape")
-    page.wait_for_timeout(300)
+    page.locator("#zone-detail-action-drawer").wait_for(state="hidden", timeout=5_000)
     if page.locator("#zone-detail-action-drawer").is_visible():
         raise AssertionError("Esc 未关闭动作面板")
     if page.locator("[data-zone-detail-page]").count() != 1:
@@ -1245,7 +1323,7 @@ def run(ctx) -> None:
     page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
     page.locator('[data-bulk-action="set_attrs"]').click()
     page.wait_for_selector("#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000)
-    page.wait_for_timeout(120)
+    wait_for_layout(page)
     page.get_by_role("button", name="预览变更").click()
     if "至少修改代理状态或 TTL 中的一项" not in page.locator(
         ".action-form .inline-warning"
@@ -1257,7 +1335,6 @@ def run(ctx) -> None:
     job_posts_before = len(job_posts)
     page.get_by_role("button", name="预览变更").click()
     page.wait_for_selector("text=预览 · 尚未执行", timeout=10_000)
-    page.wait_for_timeout(200)
     if len(job_posts) <= job_posts_before:
         raise AssertionError("设置代理 / TTL 预览未提交任务")
     if job_posts[-1].get("record_ids") != ["r2", "r3"]:
@@ -1266,7 +1343,7 @@ def run(ctx) -> None:
         )
     page.get_by_role("button", name="执行变更").click()
     page.wait_for_selector("text=已提交执行任务：job-9003", timeout=10_000)
-    page.wait_for_timeout(300)
+    page.locator("#zone-detail-action-drawer").wait_for(state="hidden", timeout=5_000)
     if page.locator("#zone-detail-action-drawer").is_visible():
         raise AssertionError("执行成功后动作面板应关闭")
     if page.locator("[data-bulk-zone]").count() != 0:
@@ -1292,7 +1369,7 @@ def run(ctx) -> None:
     )
     page.locator(".sidebar [aria-label='任务与日志']").click()
     page.wait_for_selector("[data-task-drawer].open", timeout=10_000)
-    page.wait_for_timeout(200)
+    wait_for_layout(page)
     if not page.locator("[data-task-drawer]").is_visible():
         raise AssertionError("全局任务抽屉未打开")
     if page.locator("#zone-detail-action-drawer").is_visible():
@@ -1311,7 +1388,7 @@ def run(ctx) -> None:
     page.wait_for_selector("text=原始日志", timeout=10_000)
     page.screenshot(path=os.path.join(shots, "task_1440.png"))
     page.locator("[data-task-drawer-close]").click()
-    page.wait_for_timeout(250)
+    page.locator("[data-task-drawer]").wait_for(state="hidden", timeout=5_000)
 
     # 面包屑返回域名管理，再重新进入详情继续单条编辑。
     page.locator("[data-zone-detail-back]").click()
@@ -1332,7 +1409,9 @@ def run(ctx) -> None:
     )
     page.locator(".zone-detail-page .records-table tbody .row-action").first.click()
     page.wait_for_selector("#edit-record-title", timeout=10_000)
-    page.wait_for_timeout(80)
+    page.wait_for_function(
+        'document.activeElement?.id === "edit-record-name"', timeout=5_000
+    )
     if not page.evaluate(
         'document.activeElement?.id === "edit-record-name"'
     ):
@@ -1340,7 +1419,7 @@ def run(ctx) -> None:
     page.get_by_role("button", name="保存记录").click()
     page.wait_for_selector("text=记录已保存", timeout=10_000)
     page.wait_for_selector("#edit-record-title", state="detached", timeout=5_000)
-    page.wait_for_timeout(80)
+    wait_for_layout(page)
     records_after_edit = sum(
         1
         for method, path in data_requests
@@ -1661,7 +1740,10 @@ def run(ctx) -> None:
     ).is_visible():
         raise AssertionError("未启用的域名未阻止待验证目标")
     email_panel.get_by_text("owner@example.com", exact=True).first.click()
-    page.wait_for_timeout(120)
+    page.wait_for_function(
+        "() => document.querySelector('input[type=radio][aria-label=\"选择 owner@example.com\"]')?.checked === true",
+        timeout=5_000,
+    )
     if not email_panel.get_by_role(
         "radio", name="选择 owner@example.com"
     ).is_checked():
@@ -1681,11 +1763,16 @@ def run(ctx) -> None:
     pending_details = email_panel.locator("details.email-routing-more")
     if not pending_details.evaluate("el => el.open"):
         email_panel.get_by_text("账号内待验证地址（2）").click()
-        page.wait_for_timeout(100)
+        page.wait_for_function(
+            "document.querySelector('details.email-routing-more')?.open === true",
+            timeout=5_000,
+        )
     email_panel.get_by_role(
         "radio", name="选择 new@example.com"
     ).check()
-    page.wait_for_timeout(120)
+    email_panel.get_by_text(
+        "尚未验证；验证完成前不会改动当前 catch-all。"
+    ).wait_for(state="visible", timeout=5_000)
     if not email_panel.get_by_text(
         "尚未验证；验证完成前不会改动当前 catch-all。"
     ).is_visible():
@@ -1696,7 +1783,7 @@ def run(ctx) -> None:
         raise AssertionError("待验证目标邮箱未保留当前 catch-all 状态")
     for width in (1024, 768):
         page.set_viewport_size({"width": width, "height": 900})
-        page.wait_for_timeout(140)
+        wait_for_layout(page)
         panel_overflow = page.evaluate(
             "document.documentElement.scrollWidth - window.innerWidth"
         )
@@ -1721,15 +1808,15 @@ def run(ctx) -> None:
             full_page=True,
         )
     page.set_viewport_size({"width": 1440, "height": 900})
-    page.wait_for_timeout(140)
+    wait_for_layout(page)
     email_panel.scroll_into_view_if_needed()
-    page.wait_for_timeout(120)
+    wait_for_shot(ctx, page, 120)
     page.screenshot(path=os.path.join(shots, "email_routing_view_1440.png"))
     page.screenshot(
         path=os.path.join(shots, "email_routing_1440.png"), full_page=True
     )
     page.get_by_role("button", name="切换到深色主题").click()
-    page.wait_for_timeout(160)
+    wait_for_theme(page, "dark")
     if page.locator("html").get_attribute("data-theme") != "dark":
         raise AssertionError("邮箱转发面板深色主题未生效")
     page.screenshot(
@@ -1737,7 +1824,7 @@ def run(ctx) -> None:
         full_page=True,
     )
     page.get_by_role("button", name="切换到浅色主题").click()
-    page.wait_for_timeout(160)
+    wait_for_theme(page, "light")
     if page.locator("html").get_attribute("data-theme") != "light":
         raise AssertionError("邮箱转发面板浅色主题未恢复")
 
@@ -1851,17 +1938,20 @@ def run(ctx) -> None:
     page.locator("#zone-detail-action-drawer").get_by_role(
         "button", name="移除白名单附件"
     ).click()
-    page.wait_for_timeout(120)
+    page.wait_for_function(
+        "!document.querySelector('#zone-detail-action-drawer')?.textContent?.includes('白名单 2 域')",
+        timeout=5_000,
+    )
     if "白名单 2 域" in page.locator("#zone-detail-action-drawer").inner_text():
         raise AssertionError("移除白名单附件后仍显示附件")
     page.locator("[data-action-drawer-close]").click()
-    page.wait_for_timeout(300)
+    page.locator("#zone-detail-action-drawer").wait_for(state="hidden", timeout=5_000)
 
     resize_handle = page.locator('.zone-detail-page .col-resizer[data-column="name"]')
     resize_handle.focus()
     page.keyboard.press("ArrowRight")
     page.keyboard.press("ArrowRight")
-    page.wait_for_timeout(80)
+    wait_for_layout(page)
     resized_width = round(
         page.locator(".zone-detail-page .records-table thead th").nth(1).bounding_box()["width"]
     )
@@ -1871,7 +1961,7 @@ def run(ctx) -> None:
         ".zone-detail-page .records-table tbody tr:not(.skeleton-row)",
         timeout=10_000,
     )
-    page.wait_for_timeout(220)
+    wait_for_layout(page)
     reloaded_width = round(
         page.locator(".zone-detail-page .records-table thead th").nth(1).bounding_box()["width"]
     )
@@ -1881,7 +1971,7 @@ def run(ctx) -> None:
         )
     page.locator('.zone-detail-page .col-resizer[data-column="name"]').focus()
     page.keyboard.press("Enter")
-    page.wait_for_timeout(80)
+    wait_for_layout(page)
     page.locator("[data-zone-detail-back]").click()
     page.wait_for_selector("[data-zone-detail-page]", state="detached", timeout=10_000)
     page.wait_for_selector("[data-zones-page]", timeout=10_000)
@@ -1941,8 +2031,9 @@ def run(ctx) -> None:
         raise AssertionError("域名表初始 aria-sort 应为 none")
     if page.locator(".zones-sort").is_visible():
         raise AssertionError("桌面域名表头存在时不应显示工具栏排序下拉")
+    zone_name_selector = '.zones-table thead th[data-column-key="name"]'
     zone_name_button.click()
-    page.wait_for_timeout(80)
+    wait_for_attr(page, zone_name_selector, "aria-sort", "ascending")
     if zone_name_header.get_attribute("aria-sort") != "ascending":
         raise AssertionError("域名表首次点击排序应为升序")
     zone_order = page.locator("[data-zone-row]").evaluate_all(
@@ -1951,7 +2042,7 @@ def run(ctx) -> None:
     if zone_order != ["example.com", "new.example.org", "shop.example.net"]:
         raise AssertionError(f"域名按名称升序结果异常: {zone_order}")
     zone_name_button.click()
-    page.wait_for_timeout(80)
+    wait_for_attr(page, zone_name_selector, "aria-sort", "descending")
     if zone_name_header.get_attribute("aria-sort") != "descending":
         raise AssertionError("域名表第二次点击排序应为降序")
     zone_order = page.locator("[data-zone-row]").evaluate_all(
@@ -1960,11 +2051,11 @@ def run(ctx) -> None:
     if zone_order != ["shop.example.net", "new.example.org", "example.com"]:
         raise AssertionError(f"域名按名称降序结果异常: {zone_order}")
     zone_name_button.click()
-    page.wait_for_timeout(80)
+    wait_for_attr(page, zone_name_selector, "aria-sort", "ascending")
     if zone_name_header.get_attribute("aria-sort") != "ascending":
         raise AssertionError("域名表第三次点击应切回升序（两态）")
     page.get_by_role("button", name="重置排序", exact=True).click()
-    page.wait_for_timeout(80)
+    wait_for_attr(page, zone_name_selector, "aria-sort", "none")
     if zone_name_header.get_attribute("aria-sort") != "none":
         raise AssertionError("域名表重置排序后 aria-sort 应回到 none")
     zone_order = page.locator("[data-zone-row]").evaluate_all(
@@ -1978,14 +2069,16 @@ def run(ctx) -> None:
         .first.get_by_role("button", name="状态", exact=True)
     )
     zone_status_button.click()
-    page.wait_for_timeout(80)
+    wait_for_attr(
+        page, '.zones-table thead th[data-column-key="status"]', "aria-sort", "ascending"
+    )
     zone_order = page.locator("[data-zone-row]").evaluate_all(
         "(els) => els.map((el) => el.getAttribute('data-zone-row'))"
     )
     if zone_order != ["example.com", "shop.example.net", "new.example.org"]:
         raise AssertionError(f"域名按状态升序结果异常: {zone_order}")
     page.get_by_role("button", name="重置排序", exact=True).click()
-    page.wait_for_timeout(80)
+    wait_for_attr(page, zone_name_selector, "aria-sort", "none")
     if (
         page.locator(".zones-table thead .check-cell").evaluate(
             "el => getComputedStyle(el).position"
@@ -2006,7 +2099,7 @@ def run(ctx) -> None:
     width_before = zone_name_header.bounding_box()["width"]
     resize_handle.focus()
     page.keyboard.press("ArrowRight")
-    page.wait_for_timeout(80)
+    wait_for_layout(page)
     width_after = zone_name_header.bounding_box()["width"]
     if width_after < width_before + 7:
         raise AssertionError(
@@ -2037,7 +2130,10 @@ def run(ctx) -> None:
         ".display-item", has_text="Nameservers"
     ).locator("input[type=checkbox]")
     nameservers_checkbox.uncheck()
-    page.wait_for_timeout(80)
+    page.wait_for_function(
+        "() => !Array.from(document.querySelectorAll('.zones-table thead th .th-label')).some((el) => el.textContent?.includes('Nameservers'))",
+        timeout=5_000,
+    )
     if (
         page.locator(".zones-table thead th").filter(
             has=page.get_by_role("button", name="Nameservers", exact=True)
@@ -2050,7 +2146,10 @@ def run(ctx) -> None:
     )["columns"].get("nameservers") is not False:
         raise AssertionError("域名表列隐藏未持久化")
     nameservers_checkbox.check()
-    page.wait_for_timeout(80)
+    page.wait_for_function(
+        "() => Array.from(document.querySelectorAll('.zones-table thead th .th-label')).some((el) => el.textContent?.includes('Nameservers'))",
+        timeout=5_000,
+    )
     zone_panel.get_by_role("tab", name="列顺序", exact=True).click()
     zone_panel.get_by_role("button", name="下移域名", exact=True).click()
     zone_order_keys = page.locator(
@@ -2061,10 +2160,9 @@ def run(ctx) -> None:
     zone_panel.get_by_role(
         "button", name="恢复默认列顺序", exact=True
     ).click()
-    page.wait_for_timeout(60)
+    wait_for_layout(page)
     zone_panel.get_by_role("button", name="完成", exact=True).click()
     zone_panel.wait_for(state="detached", timeout=5_000)
-    page.wait_for_timeout(60)
 
     timer.mark('域名表条件筛选：按域名过滤、chips 移除恢复。')
     # 域名表条件筛选：按域名过滤、chips 移除恢复。
@@ -2128,7 +2226,7 @@ def run(ctx) -> None:
         )
     page.locator('.zones-table .col-resizer[data-column="name"]').focus()
     page.keyboard.press("Enter")
-    page.wait_for_timeout(80)
+    wait_for_layout(page)
     if abs(zone_name_header.bounding_box()["width"] - 210) > 1:
         raise AssertionError("域名表 Enter 未把列宽恢复默认")
 
@@ -2170,7 +2268,7 @@ def run(ctx) -> None:
         )
         column_handle.focus()
         page.keyboard.press("Home")
-        page.wait_for_timeout(60)
+        wait_for_layout(page)
         min_issues = zone_table_layout_issues()
         if min_issues:
             raise AssertionError(
@@ -2178,7 +2276,7 @@ def run(ctx) -> None:
             )
         column_handle.focus()
         page.keyboard.press("Enter")
-        page.wait_for_timeout(60)
+        wait_for_layout(page)
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     page.locator('[data-zone-row="new.example.org"] .check-cell input').check()
     page.wait_for_selector(".zones-bulk-bar", timeout=5_000)
@@ -2326,7 +2424,7 @@ def run(ctx) -> None:
         == "none"
     ):
         raise AssertionError("移除弹窗缺少入场过渡动画")
-    page.wait_for_timeout(200)
+    wait_for_shot(ctx, page, 200)
     page.screenshot(path=os.path.join(shots, "zones_remove_confirm_1440.png"))
     remove_submit = remove_modal.get_by_role(
         "button", name="移除 2 个域名", exact=True
@@ -2526,7 +2624,7 @@ def run(ctx) -> None:
     ).click()
     stress_modal = stress_page.locator(".remove-zones-modal")
     stress_modal.wait_for(timeout=10_000)
-    stress_page.wait_for_timeout(220)
+    wait_for_shot(ctx, stress_page, 220)
     many_confirm = stress_page.evaluate(
         """() => {
           const list = document.querySelector('.remove-zones-list');
@@ -2558,12 +2656,12 @@ def run(ctx) -> None:
         ".remove-zones-modal", state="detached", timeout=5_000
     )
     stress_page.set_viewport_size({"width": 390, "height": 900})
-    stress_page.wait_for_timeout(120)
+    wait_for_layout(stress_page)
     stress_page.locator(".zones-bulk-bar").get_by_role(
         "button", name="移除域名", exact=True
     ).click()
     stress_modal.wait_for(timeout=10_000)
-    stress_page.wait_for_timeout(220)
+    wait_for_shot(ctx, stress_page, 220)
     many_confirm_mobile = stress_page.evaluate(
         """() => {
           const list = document.querySelector('.remove-zones-list');
@@ -2599,12 +2697,12 @@ def run(ctx) -> None:
         ".remove-zones-modal", state="detached", timeout=5_000
     )
     stress_page.set_viewport_size({"width": 1440, "height": 1000})
-    stress_page.wait_for_timeout(120)
+    wait_for_layout(stress_page)
     stress_page.locator(".zones-bulk-bar").get_by_role(
         "button", name="移除域名", exact=True
     ).click()
     stress_modal.wait_for(timeout=10_000)
-    stress_page.wait_for_timeout(200)
+    wait_for_shot(ctx, stress_page, 200)
     stress_modal.get_by_role(
         "button", name="移除 21 个域名", exact=True
     ).click()
