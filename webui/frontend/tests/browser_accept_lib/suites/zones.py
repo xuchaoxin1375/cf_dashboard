@@ -1,0 +1,1144 @@
+# -*- coding: utf-8 -*-
+"""域名管理列表：卡片视图、单行自适应工具栏与行/卡片摘要抽屉。"""
+
+from __future__ import annotations
+
+import os
+
+
+def run(ctx) -> None:
+    api = ctx.api
+    base = ctx.base
+    browser = ctx.browser
+    data_requests = ctx.data_requests
+    errors = ctx.errors
+    shots = ctx.shots
+    timer = ctx.timer
+    wait_for_animations = ctx.wait_for_animations
+    wait_for_layout = ctx.wait_for_layout
+    ZONES = ctx.ZONES
+    activation_requests = ctx.activation_requests
+    activation_failures = ctx.activation_failures
+    records_failures = ctx.records_failures
+
+    timer.mark("域名卡片视图、单行工具栏与摘要抽屉。")
+    saved_items = [dict(item) for item in ZONES["items"]]
+    saved_total = ZONES["total"]
+    ZONES["items"] = saved_items + [
+        {
+            "name": "pending.example.org",
+            "status": "pending",
+            "id": "z3",
+            "name_servers": [
+                "ns1.pending.example.org",
+                "ns2.pending.example.org",
+            ],
+        }
+    ]
+    ZONES["total"] = len(ZONES["items"])
+
+    zone_errors: list[str] = []
+
+    def new_page(width: int, height: int = 1000):
+        page = browser.new_page(viewport={"width": width, "height": height})
+        page.on("pageerror", lambda exc: zone_errors.append(f"{width}px pageerror: {exc}"))
+        page.route("**/api/v1/**", api)
+        return page
+
+    def open_more(page):
+        page.locator(".zones-toolbar [data-toolbar-more-trigger]").click()
+        sheet = page.locator("dialog.table-sheet.toolbar-sheet")
+        sheet.wait_for(timeout=5_000)
+        return sheet
+
+    def close_sheet(page, sheet) -> None:
+        page.keyboard.press("Escape")
+        sheet.wait_for(state="detached", timeout=5_000)
+
+    def card_labels(page, name: str) -> list[str]:
+        return [
+            text.strip()
+            for text in page.locator(
+                f'[data-zone-card="{name}"] .zones-card-fields dt'
+            ).all_inner_texts()
+        ]
+
+    def assert_toolbar_single_row(page, width: int) -> str:
+        metrics = page.evaluate(
+            """() => {
+              const toolbar = document.querySelector('.zones-toolbar');
+              if (!toolbar) return { error: 'missing-toolbar' };
+              const box = toolbar.getBoundingClientRect();
+              const children = [...toolbar.children]
+                .filter((el) => {
+                  const style = getComputedStyle(el);
+                  const rect = el.getBoundingClientRect();
+                  return style.display !== 'none' && rect.width > 0 && rect.height > 0;
+                })
+                .map((el) => {
+                  const rect = el.getBoundingClientRect();
+                  return {
+                    tag: el.tagName,
+                    cls: el.className,
+                    left: rect.left,
+                    right: rect.right,
+                    top: rect.top,
+                    bottom: rect.bottom,
+                    height: rect.height,
+                  };
+                });
+              const more = toolbar.querySelector('[data-toolbar-more-trigger]');
+              const moreRect = more ? more.getBoundingClientRect() : null;
+              const account = toolbar.querySelector('.zones-account select');
+              const accountRect = account ? account.getBoundingClientRect() : null;
+              return {
+                tier: toolbar.getAttribute('data-toolbar-tier'),
+                box: { left: box.left, right: box.right, top: box.top, bottom: box.bottom, height: box.height },
+                scrollWidth: toolbar.scrollWidth,
+                clientWidth: toolbar.clientWidth,
+                children,
+                moreRight: moreRect ? moreRect.right : null,
+                moreVisible: Boolean(moreRect && moreRect.width > 0),
+                accountWidth: accountRect ? accountRect.width : null,
+                pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+              };
+            }"""
+        )
+        if metrics.get("error"):
+            raise AssertionError(f"{width} 工具栏缺失: {metrics}")
+        if metrics["pageOverflow"] > 1:
+            raise AssertionError(f"{width} 页面出现横向溢出: {metrics['pageOverflow']}px")
+        if metrics["scrollWidth"] > metrics["clientWidth"] + 1:
+            raise AssertionError(
+                f"{width} 工具栏内容横向溢出: {metrics['scrollWidth']} > {metrics['clientWidth']}"
+            )
+        if metrics["box"]["height"] > 60:
+            raise AssertionError(f"{width} 工具栏不是单行: 高度 {metrics['box']['height']}")
+        for child in metrics["children"]:
+            if (
+                child["left"] < metrics["box"]["left"] - 1
+                or child["right"] > metrics["box"]["right"] + 1
+                or child["top"] < metrics["box"]["top"] - 1
+                or child["bottom"] > metrics["box"]["bottom"] + 1
+            ):
+                raise AssertionError(f"{width} 工具栏子项越界: {child}")
+        if not metrics["moreVisible"]:
+            raise AssertionError(f"{width} 工具栏缺少更多操作入口")
+        if metrics["moreRight"] is None or metrics["moreRight"] > metrics["box"]["right"] + 1:
+            raise AssertionError(f"{width} 更多操作未对齐工具栏右侧: {metrics}")
+        if metrics["accountWidth"] is None or metrics["accountWidth"] < 60:
+            raise AssertionError(f"{width} 账号范围过窄: {metrics['accountWidth']}")
+        return str(metrics["tier"])
+
+    try:
+        # ---------------- 1. 1440 桌面：单行工具栏、视图切换、卡片密度、摘要抽屉 ----------------
+        page = new_page(1440)
+        page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        page.goto(base + "/zones", wait_until="domcontentloaded")
+        page.wait_for_selector("[data-zones-page]", timeout=10_000)
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 3",
+            timeout=10_000,
+        )
+        wait_for_layout(page)
+        if page.locator(".zones-table").count() != 1 or page.locator(".zone-card").count() != 0:
+            raise AssertionError("1440 默认应仅挂载表格视图")
+        if page.evaluate("localStorage.getItem('cf-zones-view-mode')") is not None:
+            raise AssertionError("默认视图不应写入显式偏好")
+        tier = assert_toolbar_single_row(page, 1440)
+        if tier != "wide":
+            raise AssertionError(f"1440 工具栏应为宽档，实际 {tier}")
+        if not page.locator(".zones-toolbar .filter-trigger").is_visible():
+            raise AssertionError("1440 宽档未内联条件筛选")
+        if not page.locator(".zones-toolbar [data-table-display-trigger]").is_visible():
+            raise AssertionError("1440 宽档未内联显示选项")
+        if not page.locator(".toolbar-inline-view-switch").is_visible():
+            raise AssertionError("1440 宽档未内联视图切换")
+        if page.locator(".zones-toolbar select[aria-label='状态筛选']").count() != 0:
+            raise AssertionError("状态筛选不应常驻工具栏")
+        if not page.get_by_label("过滤域名", exact=True).is_visible():
+            raise AssertionError("1440 缺少内联域名搜索框")
+
+        # 切换视图保留搜索、页码等状态，不发起额外请求，不渲染旧卡片容器。
+        page.get_by_label("过滤域名", exact=True).fill("shop")
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 1",
+            timeout=5_000,
+        )
+        requests_before_switch = len(data_requests)
+        page.locator(".toolbar-inline-view-switch").get_by_role(
+            "button", name="卡片视图", exact=True
+        ).click()
+        page.wait_for_selector(".zones-card-grid", timeout=5_000)
+        if page.locator(".zones-table").count() != 0 or page.locator(".zone-card").count() != 1:
+            raise AssertionError("切换到卡片视图后应只挂载卡片 DOM")
+        if page.evaluate("localStorage.getItem('cf-zones-view-mode')") != "card":
+            raise AssertionError("切换卡片视图未写入显式偏好")
+        if page.get_by_label("过滤域名", exact=True).input_value() != "shop":
+            raise AssertionError("切换视图丢失搜索条件")
+        if len(data_requests) != requests_before_switch:
+            raise AssertionError("切换视图不应发起额外 API 请求")
+        if page.locator(".zones-sort").count() != 0:
+            raise AssertionError("卡片视图不应保留旧版顶部排序控制条")
+        if card_labels(page, "shop.example.net") != [
+            "账号",
+            "状态",
+            "Zone ID",
+            "Nameservers",
+        ]:
+            raise AssertionError(
+                f"简洁卡片摘要字段/键名异常: {card_labels(page, 'shop.example.net')}"
+            )
+        if page.locator('[data-zone-card="shop.example.net"] [data-card-field="rawStatus"]').count() != 0:
+            raise AssertionError("简洁卡片不应展示原始状态")
+        if not page.locator('[data-zone-card="shop.example.net"] .zone-card-expand').is_visible():
+            raise AssertionError("简洁卡片缺少“更多字段与操作”入口")
+        page.screenshot(path=os.path.join(shots, "zones_card_wide_1440.png"))
+
+        # 宽档卡片视图“更多操作”包含列表头等价入口，且不重复行内动作/视图切换。
+        sheet = open_more(page)
+        sheet_text = sheet.inner_text()
+        if "显示 1/3" not in sheet_text or "全部账号" not in sheet_text:
+            raise AssertionError(f"更多弹窗摘要缺少计数: {sheet_text[:200]}")
+        if sheet.locator('[data-toolbar-action="condition-filter"]').count() != 0:
+            raise AssertionError("行内条件筛选不应在更多弹窗重复")
+        if sheet.locator('[data-toolbar-action="display-options"]').count() != 0:
+            raise AssertionError("行内显示选项不应在更多弹窗重复")
+        if "列表视图" in sheet.locator(".toolbar-sheet-extra").inner_text():
+            raise AssertionError("宽档行内视图切换不应在更多弹窗重复")
+        if sheet.locator('select[aria-label="状态筛选"]').count() != 1:
+            raise AssertionError("更多弹窗缺少状态分区")
+        if sheet.locator('select[aria-label="排序"]').count() != 1:
+            raise AssertionError("卡片视图更多弹窗缺少排序分区")
+        card_display = sheet.locator('[aria-label="卡片显示模式"]')
+        if (
+            card_display.get_by_role("button", name="简洁", exact=True).get_attribute("aria-pressed")
+            != "true"
+        ):
+            raise AssertionError("卡片默认应为简洁模式")
+        card_display.get_by_role("button", name="详细", exact=True).click()
+        sheet.wait_for(state="detached", timeout=5_000)
+        if page.evaluate("localStorage.getItem('cf-zones-card-display-mode')") != "detailed":
+            raise AssertionError("卡片详细模式未持久化")
+        if (
+            page.locator('[data-zone-card="shop.example.net"]').get_attribute("data-display-mode")
+            != "detailed"
+        ):
+            raise AssertionError("卡片未切换到详细模式")
+        if card_labels(page, "shop.example.net") != [
+            "账号",
+            "状态",
+            "Zone ID",
+            "Nameservers",
+            "原始状态",
+        ]:
+            raise AssertionError(
+                f"详细卡片字段顺序异常: {card_labels(page, 'shop.example.net')}"
+            )
+        if page.locator('[data-zone-card="shop.example.net"] .zone-card-expand').count() != 0:
+            raise AssertionError("详细卡片不应显示展开按钮")
+
+        # 简洁模式遵循显示选项列显隐；详细模式忽略列显隐。
+        sheet = open_more(page)
+        sheet.locator('[aria-label="卡片显示模式"]').get_by_role(
+            "button", name="简洁", exact=True
+        ).click()
+        sheet.wait_for(state="detached", timeout=5_000)
+        page.locator(".zones-toolbar [data-table-display-trigger]").click()
+        display_panel = page.locator(".popover-panel.display-panel")
+        display_panel.wait_for(state="visible", timeout=5_000)
+        for label in ("Zone ID", "Nameservers"):
+            display_panel.locator(".display-item", has_text=label).locator(
+                "input[type=checkbox]"
+            ).uncheck()
+        display_panel.get_by_role("button", name="完成", exact=True).click()
+        display_panel.wait_for(state="detached", timeout=5_000)
+        wait_for_layout(page)
+        if card_labels(page, "shop.example.net") != ["账号", "状态"]:
+            raise AssertionError(
+                f"简洁卡片未遵循显示选项列显隐: {card_labels(page, 'shop.example.net')}"
+            )
+        sheet = open_more(page)
+        sheet.locator('[aria-label="卡片显示模式"]').get_by_role(
+            "button", name="详细", exact=True
+        ).click()
+        sheet.wait_for(state="detached", timeout=5_000)
+        if card_labels(page, "shop.example.net") != [
+            "账号",
+            "状态",
+            "Zone ID",
+            "Nameservers",
+            "原始状态",
+        ]:
+            raise AssertionError(
+                f"详细卡片未忽略显示选项列显隐: {card_labels(page, 'shop.example.net')}"
+            )
+        page.locator(".zones-toolbar [data-table-display-trigger]").click()
+        display_panel = page.locator(".popover-panel.display-panel")
+        display_panel.wait_for(state="visible", timeout=5_000)
+        for label in ("Zone ID", "Nameservers"):
+            display_panel.locator(".display-item", has_text=label).locator(
+                "input[type=checkbox]"
+            ).check()
+        display_panel.get_by_role("button", name="完成", exact=True).click()
+        display_panel.wait_for(state="detached", timeout=5_000)
+
+        # 清除搜索后卡片排序与选择本页。
+        page.get_by_label("过滤域名", exact=True).fill("")
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-card]').length === 3",
+            timeout=5_000,
+        )
+        sheet = open_more(page)
+        sheet.locator('select[aria-label="排序"]').select_option("-name")
+        sheet.wait_for(state="detached", timeout=5_000)
+        wait_for_layout(page)
+        if (
+            page.locator(".zone-card .zone-name-button").first.inner_text().strip()
+            != "shop.example.net"
+        ):
+            raise AssertionError("卡片排序未按名称降序生效")
+        sheet = open_more(page)
+        sheet.locator('select[aria-label="排序"]').select_option("")
+        sheet.wait_for(state="detached", timeout=5_000)
+        sheet = open_more(page)
+        sheet.get_by_role("button", name="选择本页全部域名", exact=True).click()
+        sheet.wait_for(state="detached", timeout=5_000)
+        page.wait_for_selector(".zones-bulk-bar", timeout=5_000)
+        if "已选 3 个域名" not in page.locator(".zones-bulk-bar").inner_text():
+            raise AssertionError("卡片选择本页全部未生效")
+        page.locator(".zones-bulk-bar").get_by_role(
+            "button", name="清除", exact=True
+        ).click()
+        page.wait_for_selector(".zones-bulk-bar", state="detached", timeout=5_000)
+
+        # 切回表格视图并验证摘要抽屉（宽屏非模态分层覆盖）。
+        page.locator(".toolbar-inline-view-switch").get_by_role(
+            "button", name="表格视图", exact=True
+        ).click()
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 3",
+            timeout=5_000,
+        )
+        if page.locator(".zone-card").count() != 0 or page.locator(".zones-table").count() != 1:
+            raise AssertionError("切回表格后应只挂载表格 DOM")
+        if page.evaluate("localStorage.getItem('cf-zones-view-mode')") != "table":
+            raise AssertionError("切换表格视图未写入显式偏好")
+        wait_for_layout(page)
+        layout_before = page.evaluate(
+            """() => ({
+              main: document.querySelector('.main').getBoundingClientRect().width,
+              bodyClass: document.body.className,
+            })"""
+        )
+        page.locator('[data-zone-row="example.com"] td').nth(4).click()
+        drawer = page.locator(".side-summary-drawer")
+        drawer.wait_for(state="visible", timeout=5_000)
+        wait_for_animations(page, ".side-summary-drawer")
+        drawer_metrics = page.evaluate(
+            """() => {
+              const drawer = document.querySelector('.side-summary-drawer');
+              if (!drawer) return { error: 'missing-drawer' };
+              const style = getComputedStyle(drawer);
+              const box = drawer.getBoundingClientRect();
+              const active = document.activeElement;
+              return {
+                role: drawer.getAttribute('role'),
+                modal: drawer.getAttribute('aria-modal'),
+                presentation: drawer.getAttribute('data-presentation'),
+                position: style.position,
+                top: box.top,
+                right: document.documentElement.clientWidth - box.right,
+                width: box.width,
+                boxShadow: style.boxShadow,
+                borderLeftWidth: style.borderLeftWidth,
+                overflowX: document.documentElement.scrollWidth - window.innerWidth,
+                activeInside: Boolean(active && drawer.contains(active)),
+                mainWidth: document.querySelector('.main').getBoundingClientRect().width,
+                bodyClass: document.body.className,
+                backdropCount: document.querySelectorAll('.modal-backdrop').length,
+              };
+            }"""
+        )
+        if drawer_metrics.get("error"):
+            raise AssertionError(f"摘要抽屉未挂载: {drawer_metrics}")
+        if (
+            drawer_metrics["role"] != "dialog"
+            or drawer_metrics["modal"] != "false"
+            or drawer_metrics["presentation"] != "overlay"
+            or drawer_metrics["position"] != "fixed"
+            or abs(drawer_metrics["top"] - 56) > 1
+            or drawer_metrics["right"] < -1
+            or drawer_metrics["right"] > 16
+            or not (300 <= drawer_metrics["width"] <= 360)
+            or drawer_metrics["boxShadow"] == "none"
+            or drawer_metrics["borderLeftWidth"] != "1px"
+            or drawer_metrics["activeInside"]
+            or abs(drawer_metrics["mainWidth"] - layout_before["main"]) > 1
+            or drawer_metrics["bodyClass"] != layout_before["bodyClass"]
+            or drawer_metrics["backdropCount"] != 0
+            or drawer_metrics["overflowX"] > 1
+        ):
+            raise AssertionError(f"宽屏摘要抽屉形态不符合非模态分层覆盖: {drawer_metrics}")
+        drawer_text = drawer.inner_text()
+        for expected in (
+            "example.com",
+            "t1",
+            "已激活",
+            "active",
+            "z1",
+            "ns1.example.com",
+            "套餐",
+            "Free",
+            "类型",
+            "full",
+            "暂停",
+            "未暂停",
+            "开发模式",
+            "关闭",
+            "创建时间",
+            "激活时间",
+            "修改时间",
+            "原始 Nameservers",
+            "orig.example.com",
+            "Cloudflare 账号",
+            "CF t1",
+        ):
+            if expected not in drawer_text:
+                raise AssertionError(f"摘要抽屉缺少字段 {expected}: {drawer_text[:400]}")
+        for field in ("createdOn", "activatedOn", "modifiedOn", "originalNameServers"):
+            if drawer.locator(f'[data-summary-field="{field}"]').count() != 1:
+                raise AssertionError(f"摘要抽屉缺少快照字段: {field}")
+
+        # 只读邮箱转发与 DNS 摘要：缓存缺失时只读加载，展示摘要字段与预览。
+        email_section = drawer.locator('[data-summary-section="email"]')
+        dns_section = drawer.locator('[data-summary-section="dns"]')
+        email_section.locator(
+            '[data-summary-section-field="emailStatus"]'
+        ).wait_for(timeout=5_000)
+        dns_section.locator(
+            '[data-summary-section-field="dnsTotal"]'
+        ).wait_for(timeout=5_000)
+        email_expected = {
+            "emailStatus": "未启用",
+            "emailSubaddress": "未启用",
+            "emailCatchAll": "未开启",
+            "emailRules": "3 条（3 条启用）",
+            "emailMx": "1 条 Cloudflare MX",
+        }
+        for field, expected in email_expected.items():
+            actual = email_section.locator(
+                f'[data-summary-section-field="{field}"]'
+            ).inner_text().strip()
+            if actual != expected:
+                raise AssertionError(
+                    f"邮箱摘要字段 {field} 异常: {actual!r} != {expected!r}"
+                )
+        dns_expected = {
+            "dnsTotal": "3 条",
+            "dnsTypes": "A 2 · CNAME 1",
+            "dnsProxied": "2 条",
+        }
+        for field, expected in dns_expected.items():
+            actual = dns_section.locator(
+                f'[data-summary-section-field="{field}"]'
+            ).inner_text().strip()
+            if actual != expected:
+                raise AssertionError(
+                    f"DNS 摘要字段 {field} 异常: {actual!r} != {expected!r}"
+                )
+        record_rows = dns_section.locator("[data-summary-record]")
+        if record_rows.count() != 3:
+            raise AssertionError(f"DNS 预览条数异常: {record_rows.count()}")
+        first_record_text = record_rows.first.inner_text()
+        for expected in ("A", "example.com", "203.0.113.10", "已代理"):
+            if expected not in first_record_text:
+                raise AssertionError(
+                    f"DNS 预览首条缺少 {expected}: {first_record_text!r}"
+                )
+        third_record_text = record_rows.nth(2).inner_text()
+        if "CNAME" not in third_record_text or "origin.example.net" not in third_record_text:
+            raise AssertionError(f"DNS 预览缺少 CNAME 记录: {third_record_text!r}")
+        if "已代理" in third_record_text:
+            raise AssertionError("未代理 DNS 记录不应标注已代理")
+        for path in ("/api/v1/records", "/api/v1/email-routing/status"):
+            if ("GET", path) not in data_requests:
+                raise AssertionError(f"摘要抽屉未发起只读加载: {path}")
+            if any(
+                method != "GET" and request_path == path
+                for method, request_path in data_requests
+            ):
+                raise AssertionError(f"摘要抽屉不应写入 {path}")
+
+        if drawer.locator('[data-summary-action="detail"]').count() != 1:
+            raise AssertionError("摘要抽屉缺少详情动作")
+        if drawer.locator('[data-summary-action="email"]').count() != 1:
+            raise AssertionError("摘要抽屉缺少邮箱动作")
+        if drawer.locator('[data-summary-action="copy-ns"]').count() != 1:
+            raise AssertionError("摘要抽屉缺少复制 NS 动作")
+        if drawer.locator('[data-summary-action="copy-id"]').count() != 1:
+            raise AssertionError("摘要抽屉缺少复制 Zone ID 动作")
+        if drawer.locator('[data-summary-action="activate"]').count() != 0:
+            raise AssertionError("已激活域名不应显示催激活动作")
+        if page.locator('[data-zone-row="example.com"]').get_attribute("data-active") != "true":
+            raise AssertionError("摘要抽屉打开后当前行缺少活动标识")
+        detail_href = drawer.locator('[data-summary-action="detail"]').get_attribute("href")
+        email_href = drawer.locator('[data-summary-action="email"]').get_attribute("href")
+        if detail_href != "/zones/t1/example.com" or email_href != "/zones/t1/example.com":
+            raise AssertionError(f"摘要抽屉详情/邮箱链接异常: {detail_href} / {email_href}")
+        active_row_marker = page.evaluate(
+            """() => {
+              const cell = document.querySelector('[data-zone-row="example.com"] td');
+              return cell ? getComputedStyle(cell).boxShadow : '';
+            }"""
+        )
+        if active_row_marker in {"", "none"}:
+            raise AssertionError(f"活动行缺少视觉强调: {active_row_marker!r}")
+        # 允许适度阴影与聚焦层次；焦点进入抽屉仅做视觉强调，不阻断外部点击（下文点击另一行验证）。
+        drawer.locator(".side-summary-close").focus()
+        page.wait_for_function(
+            """(baseline) => {
+              const drawer = document.querySelector('.side-summary-drawer');
+              return Boolean(
+                drawer
+                && drawer.matches(':focus-within')
+                && getComputedStyle(drawer).boxShadow !== baseline
+              );
+            }""",
+            arg=drawer_metrics["boxShadow"],
+            timeout=3_000,
+        )
+        focused_shadow = page.evaluate(
+            "getComputedStyle(document.querySelector('.side-summary-drawer')).boxShadow"
+        )
+        if focused_shadow in {"", "none"} or focused_shadow == drawer_metrics["boxShadow"]:
+            raise AssertionError(f"摘要抽屉 focus-within 缺少聚焦层次: {focused_shadow!r}")
+        page.screenshot(path=os.path.join(shots, "zones_summary_drawer_1440.png"))
+
+        # 点击另一行直接切换内容，不重挂载抽屉元素。
+        page.evaluate(
+            "window.__zoneSummaryNode = document.querySelector('.side-summary-drawer'); true"
+        )
+        page.locator('[data-zone-row="shop.example.net"] td').nth(4).click()
+        page.wait_for_function(
+            "document.querySelector('.side-summary-drawer h2')?.textContent?.trim() === 'shop.example.net'",
+            timeout=5_000,
+        )
+        if not page.evaluate(
+            "document.querySelector('.side-summary-drawer') === window.__zoneSummaryNode"
+        ):
+            raise AssertionError("切换到另一行不应重新挂载摘要抽屉")
+        if page.locator('[data-zone-row="shop.example.net"]').get_attribute("data-active") != "true":
+            raise AssertionError("切换摘要后新行缺少活动标识")
+        if page.locator('[data-zone-row="example.com"]').get_attribute("data-active") is not None:
+            raise AssertionError("切换摘要后旧行仍保留活动标识")
+
+        drawer.locator('[data-summary-action="copy-ns"]').click()
+        page.wait_for_function(
+            "document.querySelector('.toast')?.textContent.includes('已复制 shop.example.net 的 2 个 NS')",
+            timeout=5_000,
+        )
+        copied_ns = page.evaluate("navigator.clipboard.readText()").replace(
+            "\r\n", "\n"
+        )
+        if copied_ns != "ns1.example.net\nns2.example.net":
+            raise AssertionError(f"摘要抽屉复制 NS 内容异常: {copied_ns!r}")
+        drawer.locator('[data-summary-action="copy-id"]').click()
+        page.wait_for_function(
+            "document.querySelector('.toast')?.textContent.includes('已复制 shop.example.net 的 Zone ID')",
+            timeout=5_000,
+        )
+        if page.evaluate("navigator.clipboard.readText()").strip() != "z2":
+            raise AssertionError("摘要抽屉复制 Zone ID 内容异常")
+        if drawer.count() != 1:
+            raise AssertionError("复制动作不应关闭摘要抽屉")
+
+        # Esc 关闭并回焦当前行名称按钮。
+        page.keyboard.press("Escape")
+        drawer.wait_for(state="detached", timeout=5_000)
+        wait_for_layout(page)
+        if not page.evaluate(
+            "document.activeElement?.classList.contains('zone-name-button') && document.activeElement?.closest('[data-zone-row]')?.getAttribute('data-zone-row') === 'shop.example.net'"
+        ):
+            raise AssertionError("Esc 关闭摘要后焦点未回到当前行名称按钮")
+
+        # 键盘名称按钮打开待激活域名抽屉；DNS 摘要失败可就地重试后展示，再催激活。
+        records_failures["remaining"] = 2
+        page.locator('[data-zone-row="pending.example.org"] .zone-name-button').click()
+        drawer.wait_for(state="visible", timeout=5_000)
+        if "pending.example.org" not in drawer.locator("h2").inner_text():
+            raise AssertionError("名称按钮未打开对应域名摘要")
+        dns_error = drawer.locator(
+            '[data-summary-section="dns"] [data-summary-section-state="error"]'
+        )
+        dns_error.wait_for(timeout=8_000)
+        if "读取失败" not in dns_error.inner_text():
+            raise AssertionError(f"DNS 摘要错误态文案异常: {dns_error.inner_text()!r}")
+        drawer.locator('[data-summary-retry="dns"]').click()
+        drawer.locator(
+            '[data-summary-section="dns"] [data-summary-section-field="dnsTotal"]'
+        ).wait_for(timeout=5_000)
+        if "3 条" not in drawer.locator(
+            '[data-summary-section="dns"] [data-summary-section-field="dnsTotal"]'
+        ).inner_text():
+            raise AssertionError("DNS 摘要重试后未恢复数据")
+        activate_action = drawer.locator('[data-summary-action="activate"]')
+        if activate_action.count() != 1:
+            raise AssertionError("待激活域名摘要缺少催激活动作")
+        activation_requests.clear()
+        activate_action.click()
+        page.wait_for_function(
+            "document.querySelector('.toast')?.textContent.includes('已请求催激活：pending.example.org')",
+            timeout=5_000,
+        )
+        if activation_requests != [{"account": "t1", "zone": "pending.example.org"}]:
+            raise AssertionError(f"摘要抽屉催激活请求异常: {activation_requests}")
+        if drawer.count() != 1:
+            raise AssertionError("催激活后摘要抽屉应保持打开")
+
+        # 宽屏点击抽屉外部默认关闭且不抢走实际点击目标焦点。
+        search_input = page.get_by_label("过滤域名", exact=True)
+        search_input.click()
+        drawer.wait_for(state="detached", timeout=5_000)
+        wait_for_layout(page)
+        if not page.evaluate(
+            "document.activeElement?.getAttribute('aria-label') === '过滤域名'"
+        ):
+            raise AssertionError("宽屏点外关闭摘要不应抢走实际点击目标焦点")
+
+        # 重新打开：点击抽屉内部不关闭，关闭按钮关闭后回焦当前行。
+        page.locator('[data-zone-row="pending.example.org"] .zone-name-button').click()
+        drawer.wait_for(state="visible", timeout=5_000)
+        drawer.locator('[data-summary-field="zoneId"]').click()
+        if drawer.count() != 1:
+            raise AssertionError("点击抽屉内部不应关闭摘要")
+        drawer.locator(".side-summary-close").click()
+        drawer.wait_for(state="detached", timeout=5_000)
+        wait_for_layout(page)
+        if not page.evaluate(
+            "document.activeElement?.closest('[data-zone-row]')?.getAttribute('data-zone-row') === 'pending.example.org'"
+        ):
+            raise AssertionError("关闭按钮关闭摘要后焦点未回到当前行")
+
+        # 点击勾选框与文本选择不触发摘要抽屉。
+        page.locator('[data-zone-row="example.com"] .check-cell input').check()
+        page.wait_for_selector(".zones-bulk-bar", timeout=5_000)
+        if page.locator(".side-summary-drawer").count() != 0:
+            raise AssertionError("点击勾选框不应触发摘要抽屉")
+        page.locator('[data-zone-row="example.com"] .check-cell input').uncheck()
+        page.wait_for_selector(".zones-bulk-bar", state="detached", timeout=5_000)
+        page.evaluate(
+            """() => {
+              const el = document.querySelector('[data-zone-row="example.com"] .zone-name-button');
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              const selection = window.getSelection();
+              selection.removeAllRanges();
+              selection.addRange(range);
+            }"""
+        )
+        page.locator('[data-zone-row="example.com"] td').nth(4).evaluate(
+            "el => el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))"
+        )
+        page.wait_for_timeout(80)
+        if page.locator(".side-summary-drawer").count() != 0:
+            raise AssertionError("已有文本选区时点击行不应触发摘要抽屉")
+        page.evaluate("window.getSelection().removeAllRanges()")
+
+        # 摘要详情动作沿用 zoneDetailPath 与列表视图状态。
+        page.get_by_label("过滤域名", exact=True).fill("shop")
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 1",
+            timeout=5_000,
+        )
+        page.locator('[data-zone-row="shop.example.net"] .zone-name-button').click()
+        drawer.wait_for(state="visible", timeout=5_000)
+        drawer.locator('[data-summary-action="detail"]').click()
+        page.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
+        if page.evaluate("window.location.pathname") != "/zones/t1/shop.example.net":
+            raise AssertionError("摘要详情动作未导航到统一详情路由")
+        page.locator("[data-zone-detail-back]").click()
+        page.wait_for_selector("[data-zone-detail-page]", state="detached", timeout=10_000)
+        page.wait_for_selector("[data-zones-page]", timeout=10_000)
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 1",
+            timeout=5_000,
+        )
+        if page.get_by_label("过滤域名", exact=True).input_value() != "shop":
+            raise AssertionError("从摘要进入详情返回后未恢复列表搜索")
+        if page.locator(".side-summary-drawer").count() != 0:
+            raise AssertionError("返回列表后摘要抽屉不应残留")
+        page.get_by_label("过滤域名", exact=True).fill("")
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 3",
+            timeout=5_000,
+        )
+
+        # 表格宽档：更多操作包含状态筛选与重置排序，不含行内项。
+        page.locator(".zones-table thead th").filter(
+            has=page.get_by_role("button", name="域名", exact=True)
+        ).first.get_by_role("button", name="域名", exact=True).click()
+        wait_for_layout(page)
+        sheet = open_more(page)
+        if sheet.locator('[data-toolbar-action="condition-filter"]').count() != 0:
+            raise AssertionError("表格宽档更多弹窗重复条件筛选")
+        if sheet.locator('[data-toolbar-action="display-options"]').count() != 0:
+            raise AssertionError("表格宽档更多弹窗重复显示选项")
+        if sheet.locator('select[aria-label="排序"]').count() != 0:
+            raise AssertionError("表格视图更多弹窗不应显示卡片排序")
+        sheet.get_by_role("button", name="重置排序", exact=True).click()
+        sheet.wait_for(state="detached", timeout=5_000)
+        sheet = open_more(page)
+        sheet.locator('select[aria-label="状态筛选"]').select_option("pending")
+        sheet.wait_for(state="detached", timeout=5_000)
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 1 && !!document.querySelector('[data-zone-row=\"pending.example.org\"]')",
+            timeout=5_000,
+        )
+        if page.locator(".zones-toolbar [data-toolbar-more-trigger]").get_attribute(
+            "aria-label"
+        ) != "更多操作，1 项筛选已生效":
+            raise AssertionError("状态筛选生效后更多入口缺少计数提示")
+        sheet = open_more(page)
+        sheet.locator('select[aria-label="状态筛选"]').select_option("all")
+        sheet.wait_for(state="detached", timeout=5_000)
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 3",
+            timeout=5_000,
+        )
+
+        # 内联条件筛选与显示选项仍可用。
+        page.locator(".zones-toolbar .filter-trigger").click()
+        panel = page.locator(".popover-panel.filter-conditions-panel")
+        panel.wait_for(state="visible", timeout=5_000)
+        page.keyboard.press("Escape")
+        panel.wait_for(state="detached", timeout=5_000)
+        page.locator(".zones-toolbar [data-table-display-trigger]").click()
+        panel = page.locator(".popover-panel.display-panel")
+        panel.wait_for(state="visible", timeout=5_000)
+        panel.get_by_role("button", name="完成", exact=True).click()
+        panel.wait_for(state="detached", timeout=5_000)
+
+        # 深色主题与减少动效下摘要/更多弹窗仍可关闭并回焦。
+        page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
+        page.locator('[data-zone-row="example.com"] .zone-name-button').click()
+        drawer.wait_for(state="visible", timeout=5_000)
+        dark_bg = drawer.evaluate("el => getComputedStyle(el).backgroundColor")
+        if dark_bg == "rgb(255, 255, 255)":
+            raise AssertionError("深色主题下摘要抽屉背景仍为浅色")
+        page.keyboard.press("Escape")
+        drawer.wait_for(state="detached", timeout=5_000)
+        page.evaluate("document.documentElement.removeAttribute('data-theme')")
+        page.emulate_media(reduced_motion="reduce")
+        page.locator('[data-zone-row="example.com"] .zone-name-button').click()
+        drawer.wait_for(state="visible", timeout=5_000)
+        page.keyboard.press("Escape")
+        drawer.wait_for(state="detached", timeout=5_000)
+        sheet = open_more(page)
+        page.keyboard.press("Escape")
+        sheet.wait_for(state="detached", timeout=5_000)
+        if not page.evaluate(
+            "document.activeElement?.hasAttribute('data-toolbar-more-trigger')"
+        ):
+            raise AssertionError("减少动效下关闭更多弹窗未回焦触发按钮")
+        page.emulate_media(reduced_motion="no-preference")
+
+        # 卡片/详细模式持久化与卡片多列。
+        page.set_viewport_size({"width": 1440, "height": 1000})
+        page.locator(".toolbar-inline-view-switch").get_by_role(
+            "button", name="卡片视图", exact=True
+        ).click()
+        page.wait_for_selector(".zones-card-grid", timeout=5_000)
+        card_x_positions = page.locator(".zone-card").evaluate_all(
+            "(els) => [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().left)))]"
+        )
+        if len(card_x_positions) < 2:
+            raise AssertionError(f"宽屏卡片视图应为多列: {card_x_positions}")
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_selector("[data-zones-page]", timeout=10_000)
+        page.wait_for_selector(".zone-card", timeout=10_000)
+        if page.locator(".zones-table").count() != 0:
+            raise AssertionError("刷新后应恢复卡片视图且不挂载表格")
+        if (
+            page.evaluate("localStorage.getItem('cf-zones-card-display-mode')") != "detailed"
+            or page.locator(".zone-card").first.get_attribute("data-display-mode")
+            != "detailed"
+        ):
+            raise AssertionError("刷新后未恢复卡片详细模式")
+        page.close()
+
+        # ---------------- 2. 390 窄屏：搜索弹窗、卡片单列、模态抽屉与显式视图 ----------------
+        mobile = new_page(390, 900)
+        mobile.goto(base + "/zones", wait_until="domcontentloaded")
+        mobile.wait_for_selector("[data-zones-page]", timeout=10_000)
+        mobile.wait_for_selector(".zone-card", timeout=10_000)
+        if mobile.locator(".zone-card").count() != 3:
+            raise AssertionError("390 默认卡片视图应展示全部 3 个域名")
+        if mobile.locator(".zones-table").count() != 0:
+            raise AssertionError("390 默认卡片视图不应挂载表格")
+        if assert_toolbar_single_row(mobile, 390) != "compact":
+            raise AssertionError("390 工具栏应为紧凑档")
+        if mobile.locator(".toolbar-inline-view-switch").count() != 0:
+            raise AssertionError("390 工具栏不应内联视图切换")
+        if mobile.locator(".zones-search input").count() != 0:
+            raise AssertionError("390 工具栏不应内联搜索框")
+        search_trigger = mobile.locator("[data-zones-search-trigger]")
+        if not search_trigger.is_visible():
+            raise AssertionError("390 缺少搜索图标按钮")
+        card_x = mobile.locator(".zone-card").evaluate_all(
+            "(els) => [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().left)))]"
+        )
+        if len(card_x) != 1:
+            raise AssertionError(f"390 卡片应为单列: {card_x}")
+
+        search_trigger.click()
+        search_sheet = mobile.locator("dialog.table-sheet.zones-search-sheet")
+        search_sheet.wait_for(timeout=5_000)
+        if "搜索域名" not in search_sheet.inner_text():
+            raise AssertionError("搜索弹窗缺少标题")
+        mobile.wait_for_function(
+            "document.activeElement?.getAttribute('aria-label') === '过滤域名'",
+            timeout=2_000,
+        )
+        search_sheet.get_by_label("过滤域名", exact=True).fill("shop")
+        mobile.wait_for_function(
+            "document.querySelectorAll('[data-zone-card]').length === 1",
+            timeout=5_000,
+        )
+        search_sheet.locator(".table-sheet-footer").get_by_role(
+            "button", name="清除搜索", exact=True
+        ).click()
+        mobile.wait_for_function(
+            "document.querySelectorAll('[data-zone-card]').length === 3",
+            timeout=5_000,
+        )
+        if mobile.evaluate("document.activeElement?.getAttribute('aria-label')") != "过滤域名":
+            raise AssertionError("清除搜索后未回焦搜索输入框")
+        search_sheet.get_by_label("过滤域名", exact=True).fill("pending")
+        mobile.wait_for_function(
+            "document.querySelectorAll('[data-zone-card]').length === 1",
+            timeout=5_000,
+        )
+        search_sheet.get_by_label("过滤域名", exact=True).press("Enter")
+        search_sheet.wait_for(state="detached", timeout=5_000)
+        if mobile.evaluate("document.activeElement?.hasAttribute('data-zones-search-trigger')") is False:
+            raise AssertionError("搜索弹窗 Enter 关闭后未回焦搜索按钮")
+        if search_trigger.get_attribute("aria-label") != "搜索域名，已有搜索条件":
+            raise AssertionError("搜索激活后搜索按钮可访问名异常")
+        if search_trigger.get_attribute("data-active") != "true":
+            raise AssertionError("搜索激活后搜索按钮缺少激活态")
+        search_trigger.click()
+        search_sheet = mobile.locator("dialog.table-sheet.zones-search-sheet")
+        search_sheet.wait_for(timeout=5_000)
+        mobile.keyboard.press("Escape")
+        search_sheet.wait_for(state="detached", timeout=5_000)
+        if not mobile.evaluate(
+            "document.activeElement?.hasAttribute('data-zones-search-trigger')"
+        ):
+            raise AssertionError("搜索弹窗 Esc 关闭后未回焦搜索按钮")
+        search_trigger.click()
+        search_sheet = mobile.locator("dialog.table-sheet.zones-search-sheet")
+        search_sheet.wait_for(timeout=5_000)
+        search_sheet.get_by_role("button", name="完成", exact=True).click()
+        search_sheet.wait_for(state="detached", timeout=5_000)
+        search_trigger.click()
+        search_sheet = mobile.locator("dialog.table-sheet.zones-search-sheet")
+        search_sheet.wait_for(timeout=5_000)
+        mobile.mouse.click(10, 10)
+        search_sheet.wait_for(state="detached", timeout=5_000)
+        if not mobile.evaluate(
+            "document.activeElement?.hasAttribute('data-zones-search-trigger')"
+        ):
+            raise AssertionError("搜索弹窗遮罩关闭后未回焦搜索按钮")
+        search_trigger.click()
+        search_sheet = mobile.locator("dialog.table-sheet.zones-search-sheet")
+        search_sheet.wait_for(timeout=5_000)
+        search_sheet.locator(".table-sheet-footer").get_by_role(
+            "button", name="清除搜索", exact=True
+        ).click()
+        search_sheet.get_by_role("button", name="完成", exact=True).click()
+        search_sheet.wait_for(state="detached", timeout=5_000)
+        mobile.wait_for_function(
+            "document.querySelectorAll('[data-zone-card]').length === 3",
+            timeout=5_000,
+        )
+
+        # 390 紧凑档更多弹窗：分区与动作完整、可滚动、视口内。
+        sheet = open_more(mobile)
+        if sheet.get_attribute("aria-modal") != "true":
+            raise AssertionError("更多操作弹窗应为模态 dialog")
+        if sheet.locator('[data-toolbar-action="condition-filter"]').count() != 1:
+            raise AssertionError("390 更多弹窗缺少条件筛选")
+        if sheet.locator('[data-toolbar-action="display-options"]').count() != 1:
+            raise AssertionError("390 更多弹窗缺少显示选项")
+        if sheet.locator("[data-zone-list-select-trigger]").count() != 1:
+            raise AssertionError("390 更多弹窗缺少按清单勾选")
+        if sheet.locator("[data-zones-selected-only]").count() != 1:
+            raise AssertionError("390 更多弹窗缺少仅看已选")
+        if sheet.locator('[data-toolbar-action="select-page"]').count() != 1:
+            raise AssertionError("390 更多弹窗缺少选择本页全部")
+        if sheet.locator('select[aria-label="状态筛选"]').count() != 1:
+            raise AssertionError("390 更多弹窗缺少状态分区")
+        if sheet.locator('select[aria-label="排序"]').count() != 1:
+            raise AssertionError("390 更多弹窗缺少排序分区")
+        if sheet.locator('[aria-label="卡片显示模式"]').count() != 1:
+            raise AssertionError("390 更多弹窗缺少卡片显示分区")
+        if sheet.locator('[aria-label="列表视图"]').count() != 1:
+            raise AssertionError("390 更多弹窗缺少列表视图分区")
+        sheet_metrics = mobile.evaluate(
+            """() => {
+              const sheet = document.querySelector('dialog.table-sheet.toolbar-sheet');
+              const body = sheet?.querySelector('.table-sheet-body');
+              const box = sheet?.getBoundingClientRect();
+              return {
+                within: Boolean(box && box.left >= -1 && box.right <= window.innerWidth + 1),
+                overflow: document.documentElement.scrollWidth - window.innerWidth,
+                bodyOverflowY: body ? getComputedStyle(body).overflowY : '',
+              };
+            }"""
+        )
+        if (
+            not sheet_metrics["within"]
+            or sheet_metrics["overflow"] > 1
+            or sheet_metrics["bodyOverflowY"] not in {"auto", "scroll"}
+        ):
+            raise AssertionError(f"390 更多操作弹窗布局异常: {sheet_metrics}")
+        mobile.screenshot(path=os.path.join(shots, "zones_more_sheet_390.png"))
+        close_sheet(mobile, sheet)
+        if not mobile.evaluate(
+            "document.activeElement?.hasAttribute('data-toolbar-more-trigger')"
+        ):
+            raise AssertionError("关闭更多弹窗后未回焦更多按钮")
+
+        # 卡片密度在刷新后保持；切回简洁便于测试展开按钮。
+        sheet = open_more(mobile)
+        sheet.locator('[aria-label="卡片显示模式"]').get_by_role(
+            "button", name="详细", exact=True
+        ).click()
+        sheet.wait_for(state="detached", timeout=5_000)
+        mobile.reload(wait_until="domcontentloaded")
+        mobile.wait_for_selector("[data-zones-page]", timeout=10_000)
+        mobile.wait_for_selector(".zone-card", timeout=10_000)
+        if mobile.locator(".zone-card").first.get_attribute("data-display-mode") != "detailed":
+            raise AssertionError("390 刷新后未保持卡片详细模式")
+        sheet = open_more(mobile)
+        sheet.locator('[aria-label="卡片显示模式"]').get_by_role(
+            "button", name="简洁", exact=True
+        ).click()
+        sheet.wait_for(state="detached", timeout=5_000)
+
+        # 390 摘要抽屉为模态底部弹窗：遮罩、焦点圈定、正文可滚、关闭回焦。
+        example_card = mobile.locator('[data-zone-card="example.com"]')
+        example_card.locator(".zones-card-fields dd").first.click()
+        modal = mobile.locator("dialog.table-sheet.side-summary-sheet")
+        modal.wait_for(state="visible", timeout=5_000)
+        if modal.get_attribute("aria-modal") != "true":
+            raise AssertionError("窄屏摘要抽屉应为模态底部弹窗")
+        if not modal.evaluate("el => el.matches(':modal')"):
+            raise AssertionError("窄屏摘要抽屉未通过 showModal 打开")
+        if "example.com" not in modal.inner_text():
+            raise AssertionError("窄屏摘要弹窗缺少域名标题")
+        modal.locator(
+            '[data-summary-section="email"] [data-summary-section-field="emailStatus"]'
+        ).wait_for(timeout=5_000)
+        modal.locator(
+            '[data-summary-section="dns"] [data-summary-section-field="dnsTotal"]'
+        ).wait_for(timeout=5_000)
+        if modal.locator("[data-summary-section]").count() != 2:
+            raise AssertionError("窄屏摘要弹窗缺少邮箱或 DNS 摘要分区")
+        wait_for_animations(mobile, "dialog.side-summary-sheet")
+        modal_metrics = mobile.evaluate(
+            """() => {
+              const modal = document.querySelector('dialog.table-sheet.side-summary-sheet');
+              const body = modal?.querySelector('.table-sheet-body');
+              const box = modal?.getBoundingClientRect();
+              const active = document.activeElement;
+              return {
+                within: Boolean(box && box.left >= -1 && box.right <= window.innerWidth + 1),
+                bottom: box ? Math.round(window.innerHeight - box.bottom) : null,
+                overflow: document.documentElement.scrollWidth - window.innerWidth,
+                bodyOverflowY: body ? getComputedStyle(body).overflowY : '',
+                activeInside: Boolean(active && modal.contains(active)),
+                footerActions: modal.querySelectorAll('.side-summary-action').length,
+              };
+            }"""
+        )
+        if (
+            not modal_metrics["within"]
+            or modal_metrics["bottom"] != 0
+            or modal_metrics["overflow"] > 1
+            or modal_metrics["bodyOverflowY"] not in {"auto", "scroll"}
+            or not modal_metrics["activeInside"]
+            or modal_metrics["footerActions"] < 4
+        ):
+            raise AssertionError(f"窄屏摘要弹窗形态异常: {modal_metrics}")
+        for _ in range(6):
+            mobile.keyboard.press("Tab")
+            if not mobile.evaluate(
+                "() => { const modal = document.querySelector('dialog.side-summary-sheet'); return Boolean(modal && document.activeElement && modal.contains(document.activeElement)); }"
+            ):
+                raise AssertionError("窄屏摘要弹窗焦点未圈定在弹窗内")
+        mobile.screenshot(path=os.path.join(shots, "zones_summary_sheet_390.png"))
+        modal.locator(".table-sheet-close").click()
+        modal.wait_for(state="detached", timeout=5_000)
+        wait_for_layout(mobile)
+        if not mobile.evaluate(
+            "document.activeElement?.classList.contains('zone-name-button') && document.activeElement?.closest('[data-zone-card]')?.getAttribute('data-zone-card') === 'example.com'"
+        ):
+            raise AssertionError("窄屏摘要关闭后未回焦卡片名称按钮")
+
+        # 简洁卡片展开按钮打开同一抽屉，Esc 回焦展开按钮；遮罩点击关闭回焦名称按钮。
+        expand_button = example_card.locator(".zone-card-expand")
+        expand_button.click()
+        modal = mobile.locator("dialog.table-sheet.side-summary-sheet")
+        modal.wait_for(state="visible", timeout=5_000)
+        mobile.keyboard.press("Escape")
+        modal.wait_for(state="detached", timeout=5_000)
+        if not mobile.evaluate(
+            "document.activeElement?.classList.contains('zone-card-expand') && document.activeElement?.closest('[data-zone-card]')?.getAttribute('data-zone-card') === 'example.com'"
+        ):
+            raise AssertionError("窄屏摘要 Esc 关闭后未回焦展开按钮")
+        expand_button.click()
+        modal = mobile.locator("dialog.table-sheet.side-summary-sheet")
+        modal.wait_for(state="visible", timeout=5_000)
+        mobile.mouse.click(10, 10)
+        modal.wait_for(state="detached", timeout=5_000)
+        if not mobile.evaluate(
+            "document.activeElement?.closest('[data-zone-card]')?.getAttribute('data-zone-card') === 'example.com'"
+        ):
+            raise AssertionError("窄屏摘要遮罩关闭后未回焦卡片触发元素")
+
+        # 宽窄切换只切换展现形态，保留同一摘要内容。
+        example_card.locator(".zone-name-button").click()
+        modal = mobile.locator("dialog.table-sheet.side-summary-sheet")
+        modal.wait_for(state="visible", timeout=5_000)
+        mobile.set_viewport_size({"width": 1440, "height": 900})
+        drawer = mobile.locator(".side-summary-drawer")
+        drawer.wait_for(state="visible", timeout=5_000)
+        modal.wait_for(state="detached", timeout=5_000)
+        if "example.com" not in drawer.locator("h2").inner_text():
+            raise AssertionError("宽窄切换后摘要内容丢失")
+        if mobile.evaluate(
+            "document.documentElement.scrollWidth - window.innerWidth"
+        ) > 1:
+            raise AssertionError("宽窄切换后页面出现横向溢出")
+        mobile.set_viewport_size({"width": 390, "height": 900})
+        modal = mobile.locator("dialog.table-sheet.side-summary-sheet")
+        modal.wait_for(state="visible", timeout=5_000)
+        drawer.wait_for(state="detached", timeout=5_000)
+        if "example.com" not in modal.inner_text():
+            raise AssertionError("切回窄屏后摘要内容丢失")
+        mobile.keyboard.press("Escape")
+        modal.wait_for(state="detached", timeout=5_000)
+
+        # 显式表格偏好跨断点保持；窄屏表格只在自身容器内横滚。
+        sheet = open_more(mobile)
+        sheet.locator('[aria-label="列表视图"]').get_by_role(
+            "button", name="表格视图", exact=True
+        ).click()
+        sheet.wait_for(state="detached", timeout=5_000)
+        mobile.wait_for_selector(".zones-table", timeout=5_000)
+        if mobile.locator(".zone-card").count() != 0:
+            raise AssertionError("窄屏显式表格视图不应挂载卡片")
+        if mobile.evaluate("localStorage.getItem('cf-zones-view-mode')") != "table":
+            raise AssertionError("窄屏更多弹窗切换表格未持久化")
+        table_wrap_metrics = mobile.locator(".zones-table-wrap").evaluate(
+            """(el) => ({
+              display: getComputedStyle(el).display,
+              overflowX: getComputedStyle(el).overflowX,
+              scrollWidth: el.scrollWidth,
+              clientWidth: el.clientWidth,
+              pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+            })"""
+        )
+        if (
+            table_wrap_metrics["display"] == "none"
+            or table_wrap_metrics["overflowX"] not in {"auto", "scroll"}
+            or table_wrap_metrics["scrollWidth"] <= table_wrap_metrics["clientWidth"]
+            or table_wrap_metrics["pageOverflow"] > 1
+        ):
+            raise AssertionError(f"窄屏显式表格视图横滚异常: {table_wrap_metrics}")
+        mobile.screenshot(path=os.path.join(shots, "zones_table_explicit_390.png"))
+        mobile.set_viewport_size({"width": 1440, "height": 900})
+        mobile.wait_for_selector(".zones-table", timeout=5_000)
+        if mobile.locator(".zone-card").count() != 0:
+            raise AssertionError("显式表格偏好未跨到宽屏保持")
+        mobile.set_viewport_size({"width": 390, "height": 900})
+        mobile.wait_for_selector(".zones-table", timeout=5_000)
+        mobile.evaluate("localStorage.removeItem('cf-zones-view-mode')")
+        mobile.reload(wait_until="domcontentloaded")
+        mobile.wait_for_selector("[data-zones-page]", timeout=10_000)
+        mobile.wait_for_selector(".zone-card", timeout=10_000)
+        if mobile.locator(".zones-table").count() != 0:
+            raise AssertionError("清除视图偏好后窄屏未回退默认卡片视图")
+        mobile.close()
+
+        # ---------------- 3. 断点宽度：单行工具栏分档、无横滚、搜索切换 ----------------
+        expected_tiers = {
+            1594: "wide",
+            1440: "wide",
+            1280: "wide",
+            1024: "wide",
+            801: "medium",
+            800: "compact",
+            390: "compact",
+            320: "compact",
+        }
+        for width, expected_tier in expected_tiers.items():
+            probe = new_page(width, 900)
+            probe.goto(base + "/zones", wait_until="domcontentloaded")
+            probe.wait_for_selector("[data-zones-page]", timeout=10_000)
+            probe.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 3 || document.querySelectorAll('[data-zone-card]').length === 3",
+                timeout=10_000,
+            )
+            wait_for_layout(probe)
+            actual_tier = assert_toolbar_single_row(probe, width)
+            if actual_tier != expected_tier:
+                raise AssertionError(
+                    f"{width} 工具栏分档应为 {expected_tier}，实际 {actual_tier}"
+                )
+            if width <= 800:
+                if probe.locator(".zone-card").count() != 3 or probe.locator(".zones-table").count() != 0:
+                    raise AssertionError(f"{width} 默认应为卡片视图")
+                card_columns = probe.locator(".zone-card").evaluate_all(
+                    "(els) => [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().left)))]"
+                )
+                if len(card_columns) != 1:
+                    raise AssertionError(f"{width} 卡片视图应为单列: {card_columns}")
+                if probe.locator(".zones-search-trigger").count() != 1:
+                    raise AssertionError(f"{width} 应显示搜索图标按钮")
+            else:
+                if probe.locator(".zones-table").count() != 1 or probe.locator(".zone-card").count() != 0:
+                    raise AssertionError(f"{width} 默认应为表格视图")
+                if probe.locator(".zones-search input").count() != 1:
+                    raise AssertionError(f"{width} 应显示内联搜索框")
+            medium_or_wide = expected_tier in {"medium", "wide"}
+            if probe.locator(".zones-toolbar .filter-trigger").count() != (1 if medium_or_wide else 0):
+                raise AssertionError(f"{width} 条件筛选内联状态与档位不符")
+            if probe.locator(".zones-toolbar [data-table-display-trigger]").count() != (
+                1 if medium_or_wide else 0
+            ):
+                raise AssertionError(f"{width} 显示选项内联状态与档位不符")
+            if probe.locator(".toolbar-inline-view-switch").count() != (
+                1 if expected_tier == "wide" else 0
+            ):
+                raise AssertionError(f"{width} 视图切换内联状态与档位不符")
+            if width == 801:
+                sheet = open_more(probe)
+                if sheet.locator('[data-toolbar-action="condition-filter"]').count() != 0:
+                    raise AssertionError("801 中档更多弹窗不应重复条件筛选")
+                if sheet.locator('[data-toolbar-action="display-options"]').count() != 0:
+                    raise AssertionError("801 中档更多弹窗不应重复显示选项")
+                if sheet.locator('[aria-label="列表视图"]').count() != 1:
+                    raise AssertionError("801 中档更多弹窗缺少列表视图切换")
+                close_sheet(probe, sheet)
+            probe.close()
+
+        page.close()
+    finally:
+        ZONES["items"] = saved_items
+        ZONES["total"] = saved_total
+        ZONES["items"] = [dict(item) for item in ZONES["items"]]
+        if zone_errors:
+            errors.extend(zone_errors[:3])

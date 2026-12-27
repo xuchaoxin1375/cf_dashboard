@@ -12,20 +12,27 @@
 - 数据列默认单行主值；长域名、Zone ID、URL、中文说明与徽标在内容盒内省略或换行，完整值经 `title`、展开或详情取得。
 - 选择列固定 `44px` 并粘左；操作列粘右，两列背景不透明并跟随 hover 与选中态；数据列与操作列之间保留无宽度填充列吸收容器剩余宽度。
 - 操作列宽度按本项目文字按钮保留：DNS 记录 `144px`、网站拨测 `176px`、域名管理 `248px`。这是相对 skill 默认 `76px` 图标操作列的明确差异，因为三张表均提供带文字的行操作；如果后续收敛为图标操作，再同步调整列宽与布局验收。
-- `1023px` 及以下切卡片视图，卡片视图同步应用显示列偏好；桌面表格只在自身 `.table-wrap` 内滚动，页面不横向溢出。
+- DNS 记录表与网站拨测表在 `1023px` 及以下切卡片视图，卡片视图同步应用显示列偏好；域名管理列表改为断点默认 + 手动持久化：未保存显式偏好时 `≤800px` 默认卡片、`>800px` 默认表格，手动切换后写入 `cf-zones-view-mode` 并跨断点保持；只挂载一种视图 DOM。表格视图只在自身 `.table-wrap` / `.zones-table-wrap` 内滚动，页面不横向溢出。
 
 ### 表头与交互能力
 
 | 能力 | 交互与边界 | 持久化与无障碍 |
 | --- | --- | --- |
-| 排序 | 可排序列的表头提供 `.th-sort` 按钮，两态切换（新列升序，同列升序/降序切换），回到默认顺序用工具栏“重置排序”；窄屏卡片视图使用工具栏排序下拉 | `aria-sort` 标在 `th`；按钮可访问名称为列名；排序状态不写入偏好存储 |
+| 排序 | 可排序列的表头提供 `.th-sort` 按钮，两态切换（新列升序，同列升序/降序切换）；DNS 记录表与网站拨测表用工具栏“重置排序”/窄屏排序下拉，域名管理列表的表格视图在“更多操作”弹窗提供“重置排序”，卡片视图在“更多操作”弹窗“排序”分区选择升序/降序/默认顺序 | `aria-sort` 标在 `th`；按钮可访问名称为列名；排序状态不写入偏好存储 |
 | 列宽调整 | 拖动通过 `onPreview` 直接改写 `<col>` 宽度与表格 `min-width` 即时预览，不触发整表重渲染或逐帧写入存储；松手才提交到偏好状态与存储；只修改目标列；每个可调列右缘为 `10px` 热区与常驻 `2×20px` 短分隔线，最后数据列常驻时隐藏短分隔线；触屏粗指针下热区扩到 `16px`；键盘 `←/→` 每次 `8px`、`Shift` 每次 `32px`、`Home/End` 到最小/最大、`Enter` 或双击恢复默认、`Esc` 取消拖动；指针取消、丢失捕获、窗口失焦或页面隐藏恢复起始宽度 | 按列 `key` 保存到 localStorage；最小值由 `headerSafeMinWidth` 保证表头文案、排序图标与把手安全区；把手 `role="separator"` 并提供 `aria-valuemin/max/now` |
 | 列顺序拖动 | 在数据列表头空白区域按下并横向移动 `≥5px` 进入拖动；排序按钮、列宽把手、表单控件与链接不参与拖动；拖动结束抑制一次误触 click；`Esc`、失焦或指针取消不提交；靠近滚动容器边缘自动横滚；触屏不启用表头拖动 | 更新 `columnOrder` 且不改变列宽；调整完成后 `aria-live` 播报移动结果；显示选项的列顺序页签提供上移/下移等价入口 |
 | 显示选项 | 工具栏“显示选项”按钮打开锚定气泡 `DisplayPanel`，按“显示列 / 列顺序 / 列宽”三页签组织；默认“显示列”；固定列只读，可选列复选框即时生效；隐藏列保留在顺序列表并标注“（隐藏）”；操作说明默认收起，点击标题右侧信息图标展开/收起，随当前页签显示对应说明；列宽页签列出各列当前宽度与允许范围；底栏左侧为当前页签恢复按钮（显示列页签为“恢复默认显示列”），右侧“恢复全部默认”（全默认时禁用）与“完成”（主按钮），按钮均带图标 | 锚定触发按钮 `aria-haspopup="dialog"` 与 `aria-expanded`；操作说明按钮 `aria-expanded`/`aria-controls`；面板 `role="dialog"`，渲染到 `body` 以避免表卡裁切；点外/Esc/完成/再次点击触发按钮关闭；Esc 与完成回焦触发按钮，点外关闭不抢焦点；页签支持方向键、`Home/End` 与 roving tabindex |
-| 列显隐 | 隐藏列从桌面表头、表体与卡片视图同步移除，可随时恢复；固定列（`required`）不可隐藏；全部账号范围与当前账号范围分别保存偏好 | `columns` 记录按可选列 key 布尔值保存 |
+| 列显隐 | 隐藏列从桌面表头、表体与卡片视图同步移除，可随时恢复（域名卡片详细模式固定展示全部业务字段并忽略列显隐与列顺序）；固定列（`required`）不可隐藏；全部账号范围与当前账号范围分别保存偏好 | `columns` 记录按可选列 key 布尔值保存 |
 | 吸顶表头与粘性列 | 表头在 `.table-wrap` 内 `position: sticky; top: 0`；宽度或横向滚动变化后仍保持表头与表体列对齐 | 粘性选择列与操作列背景不透明，hover/选中/表头状态均有对应背景 |
 | 分页底栏与吸底 | 三张主表共用 `TableFooter` + `TablePagination`：范围统计、每页条数（`50/100/200`）、页码按钮（首末页常驻、中间省略号）、上一页/下一页与跳页表单同栏；表卡 `.records-panel`/`.zones-panel` 使用 `overflow: clip`，页面级表尾在卡片进入可吸底区域后追加 `table-footer-sticky` 并 `position: sticky; bottom: 0`，卡片整块在视口下方时保持流内；`ZonesPage`/`SiteProbesPage` 写入 `--sticky-footer-height` 使批量条停靠在表尾上方。`ZoneDetailPage` 内记录面板为纵向 flex，通过 `RecordsTable` 的批量槽位与固定底栏协议把表尾固定在页面记录面板底部，不依赖页面级吸底测量 | 表尾背景不透明并含底部安全区；`TablePagination` 当前页 `aria-current="page"`，上一页/下一页有可访问名称；无分页不渲染假表尾 |
 | 条件筛选 | 工具栏“条件筛选”按钮（带生效数量徽标）打开 560px 锚定三段式 `FilterConditionsPanel`；固定标题含 AND/OR 切换、唯一滚动条件区、固定底栏（添加条件/清除全部/应用筛选）；字段配置为文本/枚举，切换字段重置操作符与值、枚举显式选择、最多 5 条且至少保留 1 行、空值忽略、无有效条件禁用应用；草稿修改不改结果，点“应用筛选”或文本输入非组合 Enter 才提交；关闭/Esc/点外丢弃草稿并分别回焦触发按钮/不抢焦点；生效条件以 `FilterConditionChips` 显示，chip 文本可点击编辑并聚焦对应行、独立移除按钮即时生效、末尾“清除全部”只清条件层 | 与搜索及既有快捷筛选（类型/代理/状态/结论等）取 AND；同字段重叠时面板显示可见说明；清除条件后回第 1 页；记录条件字段 `名称/类型/内容/代理/备注`，域名条件字段 `域名/账号/状态/Zone ID/Nameservers`，拨测条件字段 `站点/备注/结论/启用状态`；记录查询/导出与域名目录导出支持 `condition=field:operator:value` 与 `match=all|any`（见 [API_CONTRACT.md](API_CONTRACT.md)），页面筛选状态不写 URL |
+
+### 域名管理列表：卡片视图、单行工具栏与摘要抽屉
+
+- **视图与卡片密度**：`useViewMode("cf-zones-view-mode", "(max-width: 800px)")` 决定表格/卡片，`useCardDisplayMode("cf-zones-card-display-mode")` 决定简洁/详细；两类偏好独立于列偏好与界面保存。切换视图/密度保留范围、搜索、状态、条件、排序、页码、每页条数、选择、仅看已选与列偏好，不发额外请求、不写 URL；非法值/读写异常按断点默认（密度回退简洁）。卡片视图在 `>800px` 为响应式多列网格、`≤800px` 单列（`@media (max-width: 800px)`），不渲染顶部控制条；简洁卡片按当前可见列生成带键名摘要，底部“更多字段与操作”与行/卡片点击共用摘要抽屉；详细卡片固定顺序展示账号、状态、Zone ID、Nameservers、原始状态并隐藏展开按钮。
+- **单行自适应工具栏（仅域名管理）**：工具栏 `flex-wrap: nowrap`，按容器 `clientWidth` 三档（`<740px` 紧凑、`740–919px` 中档、`≥920px` 宽档；视口 `≤800px` 强制紧凑）；常驻账号范围、内联搜索（`≤800px` 为搜索图标按钮 + 原生 `<dialog>` 底部搜索弹窗）与右对齐“更多”。中/宽档内联条件筛选与显示选项，宽档再内联表格/卡片视图切换；行内项不在“更多操作”弹窗重复。状态快捷筛选位于弹窗“状态”分区；卡片视图在弹窗内提供排序与卡片显示分区；动作列表承载未内联的条件筛选/显示选项、按清单勾选、仅看已选、重置排序（排序激活时）与卡片视图的选择/取消本页。`planToolbarOverflow` 负责无内容不渲染“更多”、无附加分区且仅剩一个动作时用 `ToolbarInlineAction` 回放行内。计数显示在范围摘要与“更多操作”弹窗摘要。
+- **摘要抽屉（中间抽屉）**：点击表格行/卡片非交互区域、名称按钮或简洁卡片“更多字段与操作”在右侧打开 `SideSummaryDrawer`；`>800px` 为非模态分层覆盖层（`role="dialog" aria-modal="false"`、固定右侧、`z-index: 65` 低于锚定气泡 `86` 与模态 `200/300`、无遮罩、无 body 让位、不抢/不困焦点，主内容与侧栏保持可点击），允许适度阴影与聚焦层次（阴影令牌、`:focus-within` 描边、活动行左侧强调条/活动卡片描边）；宽屏点击抽屉外部非触发区域默认关闭且不抢焦点（焦点留在实际点击目标），点击内部不关闭；点击另一行/卡片摘要触发器只替换内容并更新活动行标识，不重挂载、不重播动画；`≤800px` 切换为模态底部弹窗（原生 `<dialog>`、遮罩、焦点圈定、正文内滚）。Esc/关闭按钮（窄屏含遮罩）关闭后回焦当前行/卡片触发元素，宽屏点外关闭不强制回焦；被删除或切换范围自动关闭，仅被筛选临时隐藏时保留并在恢复时重新标出活动行。抽屉展示域名、账号、状态、原始状态、Zone ID、Nameservers 与目录快照已有字段（Cloudflare 账号/ID、套餐、类型、暂停、开发模式、创建/激活/修改时间、原始 Nameservers；缺失省略），字段区下方追加两块只读摘要分区（`ZoneSummarySections`，随正文滚动）：邮箱转发（启用状态、子地址、catch-all、转发规则数与启用数、MX/非 Cloudflare MX 提醒）与 DNS 记录（记录总数、类型分布、代理记录数、前 3 条预览）；优先复用与域名详情页共用的 React Query 会话缓存，缺失或过期时只读 GET 并缓存，加载/失败可重试，刷新失败保留缓存并标注；不写 Cloudflare。操作含详情、邮箱、复制 NS、复制 Zone ID、催激活（仅 `pending`/`moved`），与行操作同源复用路由与 Toast。
+- **点击与可访问性**：行/卡片点击忽略 `a`、`button`、`input`、`label`、`select`、`textarea` 与文本选区；域名名称为 `<button>`，与简洁卡片“更多字段与操作”均带 `aria-haspopup="dialog"`/`aria-expanded`；抽屉动作与关闭按钮可键盘到达；保留 `data-zone-row`/`data-zone-card` 与行操作 data 属性。
 
 ### 三张主表的列定义
 
@@ -47,6 +54,7 @@
 - 三种主表统一保存结构：`{ "columns": { "<可选列 key>": boolean }, "columnOrder": ["<全部数据列 key>"], "widths": { "<列 key>": number } }`。
 - 读取到旧版平铺列宽结构（例如 `{ "name": 230 }`）时自动迁移为上述结构，保留旧列宽并补齐默认列顺序、显示列与其余宽度；损坏 JSON、未知列 key 或非法宽度回退默认并夹取到最小/最大范围。
 - 旧版只保存 `optionalOrder` 的结构继续迁移为完整 `columnOrder`；隐藏列保留相对顺序。
+- 域名管理列表另有独立的两项展示偏好：`cf-zones-view-mode`（`"table"`/`"card"`，显式选择优先于 `≤800px` 断点默认）、`cf-zones-card-display-mode`（`"compact"`/`"detailed"`，默认简洁）；两者与列偏好互不影响，清除键即回到断点默认视图/简洁密度。
 - 偏好写入失败（隐私模式或存储不可用）时仅在内存生效，不阻断交互。
 
 ### 共享原语与扩展规则
@@ -63,8 +71,11 @@
 | [TableFooter.tsx](frontend/src/components/table/TableFooter.tsx)、[TablePagination.tsx](frontend/src/components/table/TablePagination.tsx)、[pagination.ts](frontend/src/components/table/pagination.ts)、[useStickyFooterHeight.ts](frontend/src/components/table/useStickyFooterHeight.ts) | 共享吸底分页表尾、页码/跳页分页器、页码纯函数与表尾高度测量；表尾仅在进入可吸底区域后启用 sticky |
 | [FilterConditionsPanel.tsx](frontend/src/components/table/FilterConditionsPanel.tsx)、[FilterConditionChips.tsx](frontend/src/components/table/FilterConditionChips.tsx)、[FilterConditionsTrigger.tsx](frontend/src/components/table/FilterConditionsTrigger.tsx)、[useFilterConditions.ts](frontend/src/components/table/useFilterConditions.ts)、[filter-condition-model.ts](frontend/src/components/table/filter-condition-model.ts)、[filter-conditions.ts](frontend/src/components/table/filter-conditions.ts) | 条件筛选触发按钮、三段式条件面板、生效 chips、宿主草稿/应用 Hook 与通用条件模型 |
 | [AnchoredPopover.tsx](frontend/src/components/table/AnchoredPopover.tsx)、[useAnchoredPopover.ts](frontend/src/components/table/useAnchoredPopover.ts)、[popover-position.ts](frontend/src/components/table/popover-position.ts) | 非模态锚定气泡外壳、定位、翻转、避免抽屉遮挡与关闭/回焦；默认 `z-index: 86` 高于应用外壳，`elevated` 可提升到 `z-index: 180` 供模态内场景使用 |
-| [DisplayPanel.tsx](frontend/src/components/table/DisplayPanel.tsx)、[TableDisplayControl.tsx](frontend/src/components/table/TableDisplayControl.tsx) | 三页签显示选项面板（含可收起操作说明与带图标底栏）与工具栏触发按钮 |
-| [records.css](frontend/src/styles/records.css)、[table-tools.css](frontend/src/styles/table-tools.css)、[table-footer.css](frontend/src/styles/table-footer.css)、[table-filters.css](frontend/src/styles/table-filters.css) | 主数据表视觉基线、把手/列序拖动状态、显示选项气泡、吸底分页表尾与条件筛选面板/ chips 样式 |
+| [DisplayPanel.tsx](frontend/src/components/table/DisplayPanel.tsx)、[TableDisplayControl.tsx](frontend/src/components/table/TableDisplayControl.tsx) | 三页签显示选项面板（含可收起操作说明与带图标底栏）与工具栏触发按钮；支持受控 `open`/`onOpenChange`、`triggerRef`/`anchorRef` 与 `hideTrigger`，供“更多操作”弹窗展开后锚定打开 |
+| [view-mode.ts](frontend/src/components/table/view-mode.ts)、[useViewMode.ts](frontend/src/components/table/useViewMode.ts)、[ViewModeToggle.tsx](frontend/src/components/table/ViewModeToggle.tsx)、[card-display-mode.ts](frontend/src/components/table/card-display-mode.ts)、[useCardDisplayMode.ts](frontend/src/components/table/useCardDisplayMode.ts)、[CardDisplayModeToggle.tsx](frontend/src/components/table/CardDisplayModeToggle.tsx)、[CardListOptions.tsx](frontend/src/components/table/CardListOptions.tsx)、[useMediaQuery.ts](frontend/src/shared/useMediaQuery.ts) | 表格/卡片视图偏好解析与持久化、两态切换、卡片简洁/详细密度切换与“更多操作”弹窗内排序/卡片显示分区、断点媒体查询订阅 |
+| [toolbar-tier.ts](frontend/src/components/table/toolbar-tier.ts)、[useToolbarTier.ts](frontend/src/components/table/useToolbarTier.ts)、[toolbar-overflow.ts](frontend/src/components/table/toolbar-overflow.ts)、[ToolbarMoreSheet.tsx](frontend/src/components/table/ToolbarMoreSheet.tsx)、[BottomSheetDialog.tsx](frontend/src/components/table/BottomSheetDialog.tsx) | 按工具栏实际宽度三档阈值（`740/920`）、单动作回放/空内容隐藏决策、工具栏“更多操作”底部弹窗与行内动作、原生 `<dialog>` 模态底部弹窗外壳（焦点圈定、退出动画与 `onExited`） |
+| [SideSummaryDrawer.tsx](frontend/src/components/table/SideSummaryDrawer.tsx)、[ZoneSummarySections.tsx](frontend/src/components/ZoneSummarySections.tsx) | 行/卡片摘要抽屉外壳：宽屏非模态分层右侧覆盖（无遮罩/不抢焦点，允许适度阴影与聚焦层次，点外关闭不抢焦点）与窄屏模态底部弹窗共用字段、附加 `sections` 分区与动作；退出动画后回调宿主回焦。`ZoneSummarySections` 提供只读“邮箱转发”与“DNS 记录”摘要分区（缓存优先、缺失只读加载、失败可重试） |
+| [records.css](frontend/src/styles/records.css)、[table-tools.css](frontend/src/styles/table-tools.css)、[table-sheets.css](frontend/src/styles/table-sheets.css)、[table-footer.css](frontend/src/styles/table-footer.css)、[table-filters.css](frontend/src/styles/table-filters.css) | 主数据表视觉基线、把手/列序拖动状态、显示选项气泡、视图切换/底部弹窗/摘要抽屉/域名卡片视图样式、吸底分页表尾与条件筛选面板/ chips 样式 |
 | [recordFilterSpec.ts](frontend/src/shared/recordFilterSpec.ts)、[zoneFilterSpec.ts](frontend/src/shared/zoneFilterSpec.ts)、[siteProbeFilterSpec.ts](frontend/src/shared/siteProbeFilterSpec.ts) | 三张主表的条件字段配置、取值映射与本地匹配辅助；字段新增时同步更新后端条件校验与验收 |
 
 - `RecordsTable` 为详情页场景提供扩展：`bulkSlot` 在表格与底栏之间插入批量操作区；`locked` 由 `data-locked` 与禁用控件锁定记录表交互（仅保留滚动）；`footerSticky` 可关闭页面级吸底以使用面板固定底栏；`elevatedPopovers` 可提升显示选项与条件筛选气泡层级（详情页使用默认层级）。扩展只改变组合方式，不另写表头、列宽或显示选项实现。
@@ -82,5 +93,8 @@
 - 显示选项操作说明默认收起，标题右侧信息按钮可展开/收起且 `aria-expanded` 同步；底栏按钮均有图标并保持当前页签恢复、恢复全部默认与完成三类动作；全默认时恢复按钮禁用。
 - 分页底栏在三张主表与单账号/全部账号范围复用同一吸底结构；页面级主表卡片进入可吸底区域后计算样式为 `sticky` 且 `bottom: 0`，详情页记录面板通过 flex 固定底栏（`footerSticky={false}`），均显示范围统计、每页条数、页码与跳页；批量条停靠表尾上方且不遮挡最后一行；390 窄屏表尾可换行且页面无横向溢出。
 - 条件筛选草稿与应用隔离：修改字段/操作符/值/行/Match 不改变结果与 chips；应用后徽标、chips 与结果一致并回第 1 页；关闭/Esc/点外丢弃草稿；chip 编辑聚焦对应行、移除与清除全部只清条件层；条件面板 560px 锚定、窄屏条件行两行布局、390 不越出视口；快捷筛选与条件层同字段重叠显示说明；记录/域名导出条件参数与后端过滤语义一致。
-- 卡片视图与隐藏列偏好一致；`1023px` 切卡片；`1280/1024/768/390` 无页面横向溢出；显示选项气泡不越出视口；深色主题与 `prefers-reduced-motion` 下可用。
+- DNS 记录表与网站拨测表在 `1023px` 及以下切卡片、卡片同步列显隐；`1280/1024/768/390` 无页面横向溢出；显示选项气泡不越出视口；深色主题与 `prefers-reduced-motion` 下可用。
+- 域名管理列表：无显式偏好时 `≤800px` 默认卡片、`>800px` 默认表格；手动切换写入 `cf-zones-view-mode` 并跨断点/刷新保持，只挂载一种视图；切换视图/密度不重置筛选、排序、分页、选择与列偏好且不发额外请求；卡片简洁遵循列偏好、详细固定顺序展示账号/状态/Zone ID/Nameservers/原始状态并忽略列偏好且无展开按钮。
+- 域名管理列表在 `320/390/801/800/1024/1280/1440/1594` 视口工具栏保持单行且无横向溢出，按容器宽度分档内联条件筛选/显示选项/视图切换且不在“更多操作”弹窗重复；`≤800px` 搜索图标打开底部搜索弹窗（自动聚焦、实时过滤、清除回焦、Enter/完成/Esc/遮罩关闭回焦、激活态）；状态筛选在弹窗“状态”分区并保持清选择/回第 1 页；计数在范围摘要与弹窗摘要可见。
+- 域名管理摘要抽屉：宽屏 `>800px` 为非模态右侧覆盖层（无遮罩/无 body 让位/不抢焦点，带适度阴影、`:focus-within` 强调与活动行/卡片层次但不得阻断抽屉外部点击，主内容与侧栏可点击），宽屏点击抽屉外部非触发区域默认关闭且不抢焦点（点击内部不关闭），点击另一行替换内容不重挂载，Esc/关闭回焦当前行/卡片触发元素；`≤800px` 为模态底部弹窗（`:modal`、遮罩、焦点圈定、正文内滚、关闭回焦）；点击勾选框/链接/按钮/标签或存在文本选区不触发；被删除/换范围自动关闭，筛选临时隐藏保留；抽屉字段与详情/邮箱/复制 NS/复制 Zone ID/催激活动作与行入口同源，缺失快照字段省略；字段下方“邮箱转发”与“DNS 记录”只读分区在有会话缓存时直接展示、无缓存/过期时只读 GET 并缓存，DNS 失败态可就地重试恢复，不发起写请求，390 底部弹窗随正文滚动且不撑宽页面。
 - 使用真实入口验证最新构建加载，区分隔离 Playwright 拦截验收与真实实例只读走查；触屏硬件、读屏软件与 Firefox/Safari 未实测时在交付中注明。

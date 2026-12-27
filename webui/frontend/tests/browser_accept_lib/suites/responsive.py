@@ -207,13 +207,31 @@ def run(ctx) -> None:
         raise AssertionError(f"390 域名管理横滚 {zones_overflow}px")
     if mobile.locator(".zones-table-wrap").is_visible():
         raise AssertionError("390 域名管理不应显示桌面表格")
-    if not mobile.locator(".zones-sort select").is_visible():
-        raise AssertionError("390 域名卡片视图缺少排序下拉")
-    mobile.locator(".zones-sort select").select_option("-name")
+    more_trigger = mobile.locator(".zones-toolbar [data-toolbar-more-trigger]")
+    if not more_trigger.is_visible():
+        raise AssertionError("390 域名工具栏缺少更多操作入口")
+    more_trigger.click()
+    more_sheet = mobile.locator("dialog.table-sheet.toolbar-sheet")
+    more_sheet.wait_for(timeout=5_000)
+    sort_select = more_sheet.locator('select[aria-label="排序"]')
+    if sort_select.count() != 1:
+        raise AssertionError("390 域名卡片视图更多弹窗缺少排序下拉")
+    sort_select.select_option("-name")
+    more_sheet.wait_for(state="detached", timeout=5_000)
     wait_for_layout(mobile)
-    if mobile.locator(".zones-sort select").input_value() != "-name":
+    if (
+        mobile.locator(".zone-card .zone-name-button").first.inner_text().strip()
+        != "shop.example.net"
+    ):
+        raise AssertionError("390 域名卡片按名称降序结果异常")
+    more_trigger.click()
+    more_sheet = mobile.locator("dialog.table-sheet.toolbar-sheet")
+    more_sheet.wait_for(timeout=5_000)
+    sort_select = more_sheet.locator('select[aria-label="排序"]')
+    if sort_select.input_value() != "-name":
         raise AssertionError("390 域名排序下拉选择未生效")
-    mobile.locator(".zones-sort select").select_option("")
+    sort_select.select_option("")
+    more_sheet.wait_for(state="detached", timeout=5_000)
     if mobile.locator(".zone-card .checkbox-hit input").first.is_hidden():
         raise AssertionError("390 域名卡片缺少勾选框")
     mobile.locator(".zone-card .checkbox-hit input").first.check()

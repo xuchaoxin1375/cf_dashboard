@@ -71,6 +71,7 @@ SUITES = (
     "probe",
     "link",
     "auth",
+    "zones",
 )
 FULL_SUITES = tuple(name for name in SUITES if name != "smoke")
 MAX_AUTO_JOBS = 4
@@ -82,6 +83,7 @@ SUITE_COST_ORDER = (
     "removal",
     "export",
     "responsive",
+    "zones",
     "settings",
     "probe",
     "auth",

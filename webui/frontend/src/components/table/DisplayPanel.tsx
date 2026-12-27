@@ -46,7 +46,7 @@ export function DisplayPanel<
   prefs: TablePrefsController<C, O>;
   columns: readonly C[];
   optionalColumns: readonly O[];
-  anchorRef?: RefObject<HTMLButtonElement | null>;
+  anchorRef?: RefObject<HTMLElement | null>;
   elevated?: boolean;
   onClose: () => void;
 }) {

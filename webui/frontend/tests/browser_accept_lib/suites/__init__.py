@@ -15,6 +15,7 @@ from . import (
     responsive,
     settings,
     smoke,
+    zones,
 )
 
 SUITE_RUNNERS = {
@@ -29,4 +30,5 @@ SUITE_RUNNERS = {
     "probe": probe.run,
     "link": link.run,
     "auth": auth.run,
+    "zones": zones.run,
 }

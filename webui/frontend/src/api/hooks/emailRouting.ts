@@ -59,7 +59,11 @@ export function useEmailRoutingAddresses(account: string, enabled = true) {
   });
 }
 
-export function useEmailRoutingStatus(account: string, zone: string) {
+export function useEmailRoutingStatus(
+  account: string,
+  zone: string,
+  enabled = true,
+) {
   return useQuery({
     queryKey: ["email-routing-status", account, zone] as const,
     queryFn: async ({ signal }): Promise<ApiEmailRoutingStatus> =>
@@ -67,7 +71,7 @@ export function useEmailRoutingStatus(account: string, zone: string) {
         `/api/v1/email-routing/status?account=${encodeURIComponent(account)}&zone=${encodeURIComponent(zone)}`,
         { signal, timeoutMs: 60_000 },
       ),
-    enabled: Boolean(account && zone),
+    enabled: Boolean(account && zone) && enabled,
     staleTime: 15_000,
   });
 }

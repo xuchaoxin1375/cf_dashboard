@@ -2032,6 +2032,14 @@ def run(ctx) -> None:
     if page.locator(".zones-sort").is_visible():
         raise AssertionError("桌面域名表头存在时不应显示工具栏排序下拉")
     zone_name_selector = '.zones-table thead th[data-column-key="name"]'
+
+    def reset_zone_sort() -> None:
+        page.locator(".zones-toolbar [data-toolbar-more-trigger]").click()
+        more_sheet = page.locator("dialog.table-sheet.toolbar-sheet")
+        more_sheet.wait_for(timeout=5_000)
+        more_sheet.get_by_role("button", name="重置排序", exact=True).click()
+        more_sheet.wait_for(state="detached", timeout=5_000)
+
     zone_name_button.click()
     wait_for_attr(page, zone_name_selector, "aria-sort", "ascending")
     if zone_name_header.get_attribute("aria-sort") != "ascending":
@@ -2054,7 +2062,7 @@ def run(ctx) -> None:
     wait_for_attr(page, zone_name_selector, "aria-sort", "ascending")
     if zone_name_header.get_attribute("aria-sort") != "ascending":
         raise AssertionError("域名表第三次点击应切回升序（两态）")
-    page.get_by_role("button", name="重置排序", exact=True).click()
+    reset_zone_sort()
     wait_for_attr(page, zone_name_selector, "aria-sort", "none")
     if zone_name_header.get_attribute("aria-sort") != "none":
         raise AssertionError("域名表重置排序后 aria-sort 应回到 none")
@@ -2077,7 +2085,7 @@ def run(ctx) -> None:
     )
     if zone_order != ["example.com", "shop.example.net", "new.example.org"]:
         raise AssertionError(f"域名按状态升序结果异常: {zone_order}")
-    page.get_by_role("button", name="重置排序", exact=True).click()
+    reset_zone_sort()
     wait_for_attr(page, zone_name_selector, "aria-sort", "none")
     if (
         page.locator(".zones-table thead .check-cell").evaluate(
@@ -2375,9 +2383,17 @@ def run(ctx) -> None:
     )
     if not zone_header_check.is_checked():
         raise AssertionError("域名表头全选未选中筛选内全部域名")
-    page.locator(".zones-status select").select_option("pending")
+
+    def choose_zone_status(value: str) -> None:
+        page.locator(".zones-toolbar [data-toolbar-more-trigger]").click()
+        status_sheet = page.locator("dialog.table-sheet.toolbar-sheet")
+        status_sheet.wait_for(timeout=5_000)
+        status_sheet.locator('select[aria-label="状态筛选"]').select_option(value)
+        status_sheet.wait_for(state="detached", timeout=5_000)
+
+    choose_zone_status("pending")
     page.wait_for_selector(".zones-bulk-bar", state="detached", timeout=5_000)
-    page.locator(".zones-status select").select_option("all")
+    choose_zone_status("all")
     page.wait_for_selector("[data-zone-row]", timeout=5_000)
     page.screenshot(path=os.path.join(shots, "zones_1440.png"))
 

@@ -18,6 +18,17 @@ export type Zone = {
 
 export type DirectoryZone = Zone & {
   account: string;
+  /** 以下为目录快照已有的可选字段，供行/卡片摘要抽屉展示。 */
+  cfAccountId?: string;
+  cfAccountName?: string;
+  planName?: string;
+  zoneType?: string;
+  paused?: boolean | null;
+  developmentMode?: string;
+  createdOn?: string;
+  activatedOn?: string;
+  modifiedOn?: string;
+  originalNameServers?: string[];
 };
 
 /** DNS 记录级批量动作（详情页动作面板只承载这四类）。 */

@@ -2772,8 +2772,11 @@ def run(ctx) -> None:
             "document.querySelectorAll('[data-zone-row]').length === 4",
             timeout=10_000,
         )
-        if match_page.locator("[data-zone-list-select-trigger]").count() != 1:
-            raise AssertionError("域名管理页工具栏缺少“按清单勾选”入口")
+        def open_zones_more(target):
+            target.locator(".zones-toolbar [data-toolbar-more-trigger]").click()
+            sheet = target.locator("dialog.table-sheet.toolbar-sheet")
+            sheet.wait_for(timeout=5_000)
+            return sheet
 
         # 先在筛选状态下勾选 alpha，验证匹配不受筛选影响且应用后清除筛选。
         match_page.locator('[aria-label="过滤域名"]').fill("alpha")
@@ -2785,14 +2788,17 @@ def run(ctx) -> None:
             '[data-zone-row="alpha.example.com"] .check-cell input'
         ).check()
         match_page.wait_for_selector(".zones-bulk-bar", timeout=5_000)
+        match_more = open_zones_more(match_page)
+        if match_more.locator("[data-zone-list-select-trigger]").count() != 1:
+            raise AssertionError("域名管理页更多操作缺少“按清单勾选”入口")
         if (
-            match_page.locator("[data-zones-selected-only]")
+            match_more.locator("[data-zones-selected-only]")
             .get_attribute("aria-pressed")
             != "false"
         ):
             raise AssertionError("初始仅看已选应为关闭")
-
-        match_page.locator("[data-zone-list-select-trigger]").click()
+        match_more.locator("[data-zone-list-select-trigger]").click()
+        match_more.wait_for(state="detached", timeout=5_000)
         match_dialog = match_page.locator("[data-zone-match-dialog]")
         match_dialog.wait_for(timeout=10_000)
         setup_text = match_dialog.inner_text()
@@ -2955,8 +2961,6 @@ def run(ctx) -> None:
         )
         if match_page.locator('[aria-label="过滤域名"]').input_value() != "":
             raise AssertionError("应用按清单勾选后未清空搜索")
-        if match_page.locator('[aria-label="状态筛选"]').input_value() != "all":
-            raise AssertionError("应用按清单勾选后未恢复全部状态")
         match_page.wait_for_function(
             "document.querySelectorAll('[data-zone-row]').length === 3",
             timeout=5_000,
@@ -2974,19 +2978,28 @@ def run(ctx) -> None:
             ".zones-bulk-bar"
         ).inner_text():
             raise AssertionError("按清单勾选后批量条计数异常")
-        selected_only = match_page.locator("[data-zones-selected-only]")
+        match_more = open_zones_more(match_page)
+        if match_more.locator('select[aria-label="状态筛选"]').input_value() != "all":
+            raise AssertionError("应用按清单勾选后未恢复全部状态")
+        selected_only = match_more.locator("[data-zones-selected-only]")
         if (
             selected_only.get_attribute("aria-pressed") != "true"
             or "仅看已选（3）" not in selected_only.inner_text()
         ):
             raise AssertionError("应用后未进入仅看已选")
+        match_page.keyboard.press("Escape")
+        match_more.wait_for(state="detached", timeout=5_000)
 
         # 退出仅看已选保留选择，重新进入仍只显示所选。
-        selected_only.click()
+        match_more = open_zones_more(match_page)
+        match_more.locator("[data-zones-selected-only]").click()
+        match_more.wait_for(state="detached", timeout=5_000)
         match_page.wait_for_function(
             "document.querySelectorAll('[data-zone-row]').length === 4",
             timeout=5_000,
         )
+        match_more = open_zones_more(match_page)
+        selected_only = match_more.locator("[data-zones-selected-only]")
         if (
             selected_only.get_attribute("aria-pressed") != "false"
             or "已选 3 个域名"
@@ -2994,6 +3007,7 @@ def run(ctx) -> None:
         ):
             raise AssertionError("退出仅看已选后选择未保留")
         selected_only.click()
+        match_more.wait_for(state="detached", timeout=5_000)
         match_page.wait_for_function(
             "document.querySelectorAll('[data-zone-row]').length === 3",
             timeout=5_000,
@@ -3011,11 +3025,15 @@ def run(ctx) -> None:
         )
         if match_page.locator(".zones-bulk-bar").count() != 0:
             raise AssertionError("修改搜索后未清空选择")
+        match_more = open_zones_more(match_page)
+        selected_only = match_more.locator("[data-zones-selected-only]")
         if (
             selected_only.get_attribute("aria-pressed") != "false"
             or not selected_only.is_disabled()
         ):
             raise AssertionError("清空选择后仅看已选未退出或仍可点击")
+        match_page.keyboard.press("Escape")
+        match_more.wait_for(state="detached", timeout=5_000)
         match_page.locator('[aria-label="过滤域名"]').fill("")
         match_page.wait_for_function(
             "document.querySelectorAll('[data-zone-row]').length === 4",
@@ -3030,7 +3048,9 @@ def run(ctx) -> None:
         )
         if match_page.locator(".zones-bulk-bar").count() != 0:
             raise AssertionError("切换账号范围后应恢复该范围选择")
-        match_page.locator("[data-zone-list-select-trigger]").click()
+        match_more = open_zones_more(match_page)
+        match_more.locator("[data-zone-list-select-trigger]").click()
+        match_more.wait_for(state="detached", timeout=5_000)
         match_dialog = match_page.locator("[data-zone-match-dialog]")
         match_dialog.wait_for(timeout=10_000)
         if "当前账号 t1" not in match_dialog.inner_text():
@@ -3095,7 +3115,9 @@ def run(ctx) -> None:
         # 390 窄屏：弹窗、底栏与内容不超出视口，页面无横向滚动。
         directory_match_state["response"] = full_match_response
         match_page.set_viewport_size({"width": 390, "height": 900})
-        match_page.locator("[data-zone-list-select-trigger]").click()
+        match_more = open_zones_more(match_page)
+        match_more.locator("[data-zone-list-select-trigger]").click()
+        match_more.wait_for(state="detached", timeout=5_000)
         match_dialog = match_page.locator("[data-zone-match-dialog]")
         match_dialog.wait_for(timeout=10_000)
         match_dialog.locator("[data-zone-match-input]").fill(

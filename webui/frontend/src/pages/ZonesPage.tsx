@@ -1,8 +1,11 @@
 import {
   ArrowUpRight,
+  ChevronRight,
+  Columns3,
   Copy,
   Download,
   FileText,
+  Filter,
   Globe2,
   ListChecks,
   ListFilter,
@@ -18,7 +21,10 @@ import {
   X,
 } from "lucide-react";
 import {
+  Fragment,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -63,9 +69,29 @@ import ZoneExportDialog from "../components/ZoneExportDialog";
 import BulkToolsMenu from "../components/zone-detail/BulkToolsMenu";
 import ZoneListMatchDialog from "../components/ZoneListMatchDialog";
 import ZoneRefreshDialog from "../components/ZoneRefreshDialog";
+import ZoneSummarySections from "../components/ZoneSummarySections";
 import { DataTableHead, type DataTableColumn } from "../components/table/DataTableHead";
 import { ResizableColgroup } from "../components/table/TableParts";
 import { TableDisplayControl } from "../components/table/TableDisplayControl";
+import { BottomSheetDialog } from "../components/table/BottomSheetDialog";
+import { CardListOptions } from "../components/table/CardListOptions";
+import {
+  SideSummaryDrawer,
+  type SideDrawerAction,
+  type SideDrawerField,
+  type SideSummaryCloseReason,
+} from "../components/table/SideSummaryDrawer";
+import {
+  ToolbarInlineAction,
+  ToolbarMoreSheet,
+  type ToolbarMoreSheetItem,
+} from "../components/table/ToolbarMoreSheet";
+import { ViewModeToggle } from "../components/table/ViewModeToggle";
+import { useCardDisplayMode } from "../components/table/useCardDisplayMode";
+import { useToolbarTier } from "../components/table/useToolbarTier";
+import { useViewMode } from "../components/table/useViewMode";
+import { planToolbarOverflow } from "../components/table/toolbar-overflow";
+import type { ListViewMode } from "../components/table/view-mode";
 import { TableFooter } from "../components/table/TableFooter";
 import { TablePagination } from "../components/table/TablePagination";
 import { TABLE_PAGE_SIZES } from "../components/table/pagination";
@@ -120,6 +146,9 @@ import {
 const ZONE_EXIT_MS = 220;
 const ZONES_SELECTION_STORAGE_KEY = "cf-zones-selected";
 const DIRECTORY_SELECTION_STORAGE_KEY = "cf-zones-directory-selected";
+const ZONES_VIEW_MODE_STORAGE_KEY = "cf-zones-view-mode";
+const ZONES_CARD_DISPLAY_MODE_STORAGE_KEY = "cf-zones-card-display-mode";
+const ZONES_SEARCH_SHEET_ID = "zones-search-sheet";
 const CHECK_W = 44;
 const ACTION_W = 248;
 const FILLER_MIN = 40;
@@ -226,6 +255,43 @@ function selectionKeyFor(zone: DirectoryZone, allScope: boolean): string {
   return zoneSelectionKey(zone, allScope);
 }
 
+function formatSummaryDateTime(value: string | undefined): string {
+  const raw = (value ?? "").trim();
+  if (!raw) return "";
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return raw;
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
+    date.getDate(),
+  )} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(
+    date.getSeconds(),
+  )}`;
+}
+
+function developmentModeLabel(value: string | undefined): string {
+  const raw = (value ?? "").trim();
+  if (!raw) return "";
+  if (raw === "on") return "开启";
+  if (raw === "off") return "关闭";
+  return raw;
+}
+
+function isInteractiveZoneTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    Boolean(
+      target.closest(
+        "a, button, input, label, select, textarea, [role='button']",
+      ),
+    )
+  );
+}
+
+function hasTextSelection(): boolean {
+  const selection = window.getSelection();
+  return Boolean(selection && selection.toString().trim().length > 0);
+}
+
 function readStoredSelection(account: string): Set<string> {
   if (!account) return new Set();
   try {
@@ -304,8 +370,38 @@ function writeDirectorySelection(keys: Set<string>): void {
   }
 }
 
-function ZonesLoadingSkeleton({ showAccount }: { showAccount: boolean }) {
+function ZonesLoadingSkeleton({
+  showAccount,
+  viewMode,
+}: {
+  showAccount: boolean;
+  viewMode: ListViewMode;
+}) {
   const columns = showAccount ? ALL_ZONE_COLUMNS : BASE_ZONE_COLUMNS;
+  if (viewMode === "card") {
+    return (
+      <div className="zones-loading" aria-busy="true">
+        <div
+          className="zones-card-grid zones-card-grid-skeleton"
+          aria-hidden="true"
+        >
+          {Array.from({ length: 3 }).map((_, index) => (
+            <div
+              className="zone-card zones-card-skeleton zone-card-skeleton"
+              key={index}
+            >
+              <div className="zone-skeleton-card-head">
+                <span className="skeleton-line skeleton-w-55" />
+                <span className="skeleton-line skeleton-pill" />
+              </div>
+              <span className="skeleton-line skeleton-w-45" />
+              <span className="skeleton-line skeleton-w-70" />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="zones-loading" aria-busy="true">
       <div className="table-wrap zones-table-wrap" aria-hidden="true">
@@ -350,18 +446,6 @@ function ZonesLoadingSkeleton({ showAccount }: { showAccount: boolean }) {
           </tbody>
         </table>
       </div>
-      <div className="zone-cards zone-cards-skeleton" aria-hidden="true">
-        {Array.from({ length: 3 }).map((_, index) => (
-          <div className="zone-card-skeleton" key={index}>
-            <div className="zone-skeleton-card-head">
-              <span className="skeleton-line skeleton-w-55" />
-              <span className="skeleton-line skeleton-pill" />
-            </div>
-            <span className="skeleton-line skeleton-w-45 skeleton-second" />
-            <span className="skeleton-line skeleton-w-70 skeleton-second" />
-          </div>
-        ))}
-      </div>
     </div>
   );
 }
@@ -388,6 +472,18 @@ export default function ZonesPage({
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
+  const { viewMode, setViewMode, isNarrow } = useViewMode(
+    ZONES_VIEW_MODE_STORAGE_KEY,
+  );
+  const { cardDisplayMode, setCardDisplayMode } = useCardDisplayMode(
+    ZONES_CARD_DISPLAY_MODE_STORAGE_KEY,
+  );
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const toolbarTier = useToolbarTier(toolbarRef);
+  const effectiveToolbarTier = isNarrow ? "compact" : toolbarTier;
+  const showInlineToolbarActions = effectiveToolbarTier !== "compact";
+  const showInlineViewSwitch = effectiveToolbarTier === "wide";
+  const cardView = viewMode === "card";
   const restoredView = readZonesViewState(
     (location.state as ZoneDetailRouteState | null)?.zonesView,
   );
@@ -426,6 +522,17 @@ export default function ZonesPage({
   const pageStyle = {
     "--sticky-footer-height": `${stickyFooterHeight}px`,
   } as CSSProperties;
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
+  const [searchPanelOpen, setSearchPanelOpen] = useState(false);
+  const searchTriggerRef = useRef<HTMLButtonElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [displayOpen, setDisplayOpen] = useState(false);
+  const [summaryKey, setSummaryKey] = useState<string | null>(null);
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [summaryZone, setSummaryZone] = useState<DirectoryZone | null>(null);
+  const summaryReturnRef = useRef<HTMLElement | null>(null);
+  const summaryRestoreFocusRef = useRef(true);
   const [activating, setActivating] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() =>
     isAllAccounts(initialScope)
@@ -644,6 +751,18 @@ export default function ZonesPage({
         name: item.name,
         status: item.status,
         nameservers: item.name_servers ?? [],
+        cfAccountId: item.cf_account_id?.trim() || undefined,
+        cfAccountName: item.cf_account_name?.trim() || undefined,
+        planName: item.plan_name?.trim() || undefined,
+        zoneType: item.zone_type?.trim() || undefined,
+        paused: item.paused ?? null,
+        developmentMode: item.development_mode?.trim() || undefined,
+        createdOn: item.created_on?.trim() || undefined,
+        activatedOn: item.activated_on?.trim() || undefined,
+        modifiedOn: item.modified_on?.trim() || undefined,
+        originalNameServers: item.original_name_servers?.length
+          ? item.original_name_servers.filter(Boolean)
+          : undefined,
       }));
   }, [directory, allScope, scope]);
 
@@ -774,22 +893,40 @@ export default function ZonesPage({
 
   const rawSort = sort.trim();
   const rawSortKey = rawSort.startsWith("-") ? rawSort.slice(1) : rawSort;
-  const sortKey = columns.some((column) => column.key === rawSortKey)
+  const sortKey = columnSpecs.some((column) => column.key === rawSortKey)
     ? (rawSortKey as SortKey)
     : null;
   const sortDesc = rawSort.startsWith("-");
   const sortOptions = useMemo(
     () => [
       { value: "", label: "默认顺序" },
-      ...columns.flatMap((column) => [
+      ...columnSpecs.flatMap((column) => [
         { value: column.key, label: `${column.label}升序` },
         { value: `-${column.key}`, label: `${column.label}降序` },
       ]),
     ],
-    [columns],
+    [columnSpecs],
   );
 
   const effectiveSelectedOnly = selectedOnly && selected.size > 0;
+  const liveSummaryZone = useMemo<DirectoryZone | null>(() => {
+    if (!summaryKey) return null;
+    return (
+      zoneItems.find(
+        (zone) => selectionKeyFor(zone, allScope) === summaryKey,
+      ) ?? null
+    );
+  }, [zoneItems, summaryKey, allScope]);
+
+  useEffect(() => {
+    if (!summaryOpen || !summaryKey) return;
+    if (!liveSummaryZone) setSummaryOpen(false);
+  }, [summaryOpen, summaryKey, liveSummaryZone]);
+
+  useEffect(() => {
+    if (!isNarrow) setSearchPanelOpen(false);
+  }, [isNarrow]);
+
   const filtered = useMemo(() => {
     const keyword = filter.trim().toLowerCase();
     const rows = zoneItems.filter((zone) => {
@@ -925,9 +1062,200 @@ export default function ZonesPage({
   const scopeNeedsSync = needsSyncAccounts.length > 0;
   const hasScopeCache = scopeAccountRows.some((row) => Boolean(row.synced_at));
 
+  const moreSummary = !hasScopeReady
+    ? "未选择账号"
+    : zonesInitialLoading
+      ? "读取中…"
+      : `显示 ${filtered.length}/${zoneItems.length}${
+          allScope ? " · 全部账号" : ""
+        }${selected.size > 0 ? ` · 已选 ${selected.size}` : ""}`;
+  const activeMoreFilterCount =
+    conditionCount + (status !== "all" ? 1 : 0);
+  const moreLabel =
+    activeMoreFilterCount > 0
+      ? `更多操作，${activeMoreFilterCount} 项筛选已生效`
+      : "更多操作";
+  const moreItems: ToolbarMoreSheetItem[] = [];
+  if (!showInlineToolbarActions) {
+    moreItems.push({
+      id: "condition-filter",
+      label: "条件筛选",
+      icon: <Filter size={17} aria-hidden="true" />,
+      description: "按字段、操作符和值组合筛选域名",
+      badge: conditionCount,
+      ariaLabel:
+        conditionCount > 0
+          ? `条件筛选，${conditionCount} 条条件已生效`
+          : "条件筛选",
+      disabled: !hasScopeReady || zonesInitialLoading,
+      onSelect: () => {
+        setDisplayOpen(false);
+        conditionFilter.triggerRef.current = moreTriggerRef.current;
+        conditionFilter.openPanel();
+      },
+    });
+    moreItems.push({
+      id: "display-options",
+      label: "显示选项",
+      icon: <Columns3 size={17} aria-hidden="true" />,
+      description: "列显隐、列顺序与列宽",
+      ariaLabel: "显示选项",
+      disabled: !hasScopeReady || zonesInitialLoading,
+      onSelect: () => {
+        conditionFilter.closePanel("outside");
+        setDisplayOpen(true);
+      },
+    });
+  }
+  moreItems.push({
+    id: "paste-zones",
+    label: "按清单勾选",
+    icon: <ListChecks size={17} aria-hidden="true" />,
+    description: "粘贴或导入域名清单，批量勾选",
+    ariaLabel: "按清单勾选",
+    disabled: !hasScopeReady || zonesInitialLoading,
+    dataAttribute: "data-zone-list-select-trigger",
+    onSelect: () => setListMatchOpen(true),
+  });
+  moreItems.push({
+    id: "selected-only",
+    label: `仅看已选${selected.size > 0 ? `（${selected.size}）` : ""}`,
+    icon: <ListFilter size={17} aria-hidden="true" />,
+    description: effectiveSelectedOnly
+      ? "退出仅看已选，显示当前范围全部域名"
+      : "只显示已勾选的域名",
+    pressed: effectiveSelectedOnly,
+    ariaLabel:
+      effectiveSelectedOnly
+        ? `仅看已选，已选 ${selected.size} 个域名，当前已开启`
+        : selected.size > 0
+          ? `仅看已选，已选 ${selected.size} 个域名`
+          : "仅看已选",
+    disabled:
+      !hasScopeReady || zonesInitialLoading || selected.size === 0,
+    dataAttribute: "data-zones-selected-only",
+    onSelect: () => setSelectedOnly((current) => !current),
+  });
+  if (sortKey) {
+    moreItems.push({
+      id: "reset-sort",
+      label: "重置排序",
+      icon: <RotateCcw size={17} aria-hidden="true" />,
+      description: "按默认顺序排列域名",
+      ariaLabel: "重置排序",
+      onSelect: () => setSort(""),
+    });
+  }
+  if (cardView && pagedZones.length > 0) {
+    moreItems.push({
+      id: "select-page",
+      label: allSelected ? "取消本页已选" : "选择本页全部域名",
+      icon: <ListChecks size={17} aria-hidden="true" />,
+      description: `当前页 ${pagedZones.length} 个域名，不影响其他页已选`,
+      ariaLabel: allSelected ? "取消本页已选" : "选择本页全部域名",
+      onSelect: () => toggleAll(pagedZones),
+    });
+  }
+  const morePlan = planToolbarOverflow(moreItems, true);
+
   function changeSort(key: SortKey) {
     const next = sortKey !== key ? key : sortDesc ? key : `-${key}`;
     setSort(next);
+  }
+
+  function handleViewModeChange(mode: ListViewMode) {
+    setViewMode(mode);
+    setMoreOpen(false);
+    setSearchPanelOpen(false);
+    setDisplayOpen(false);
+    conditionFilter.closePanel("outside");
+  }
+
+  function handleDisplayOpenChange(next: boolean) {
+    if (next) conditionFilter.closePanel("outside");
+    setDisplayOpen(next);
+  }
+
+  function handleConditionTriggerClick() {
+    if (conditionFilter.open) {
+      conditionFilter.closePanel("close");
+      return;
+    }
+    setDisplayOpen(false);
+    conditionFilter.openPanel();
+  }
+
+  function openZoneSummary(zone: DirectoryZone, trigger: HTMLElement | null) {
+    const key = selectionKeyFor(zone, allScope);
+    summaryReturnRef.current =
+      trigger ?? findCurrentZoneNameButton(key) ?? null;
+    summaryRestoreFocusRef.current = true;
+    setSummaryKey(key);
+    setSummaryZone(zone);
+    setSummaryOpen(true);
+  }
+
+  function closeZoneSummary(reason?: SideSummaryCloseReason) {
+    // 宽屏点外关闭保持实际点击目标焦点；窄屏模态遮罩、Esc 与关闭按钮关闭后回焦触发元素。
+    summaryRestoreFocusRef.current = reason !== "outside" || isNarrow;
+    setSummaryOpen(false);
+  }
+
+  function findCurrentZoneNameButton(key: string): HTMLButtonElement | null {
+    const zone = pagedZones.find(
+      (item) => selectionKeyFor(item, allScope) === key,
+    );
+    if (!zone) return null;
+    const holders = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-zone-row], [data-zone-card]"),
+    );
+    const holder = holders.find(
+      (node) =>
+        (node.getAttribute("data-zone-row") === zone.name ||
+          node.getAttribute("data-zone-card") === zone.name) &&
+        node.getAttribute("data-zone-account") === zone.account,
+    );
+    return (
+      holder?.querySelector<HTMLButtonElement>(".zone-name-button") ?? null
+    );
+  }
+
+  function handleSummaryExited() {
+    const key = summaryKey;
+    const stored = summaryReturnRef.current;
+    const restoreFocus = summaryRestoreFocusRef.current;
+    summaryRestoreFocusRef.current = true;
+    summaryReturnRef.current = null;
+    setSummaryOpen(false);
+    setSummaryKey(null);
+    setSummaryZone(null);
+    if (!restoreFocus) return;
+    window.requestAnimationFrame(() => {
+      const fallback = key ? findCurrentZoneNameButton(key) : null;
+      const target =
+        stored && stored.isConnected && stored.getClientRects().length > 0
+          ? stored
+          : fallback;
+      if (
+        target &&
+        target.isConnected &&
+        target.getClientRects().length > 0
+      ) {
+        target.focus({ preventScroll: true });
+      }
+    });
+  }
+
+  function handleZoneItemClick(
+    event: ReactMouseEvent<HTMLElement>,
+    zone: DirectoryZone,
+  ) {
+    if (isInteractiveZoneTarget(event.target) || hasTextSelection()) return;
+    const nameButton =
+      event.currentTarget.querySelector<HTMLButtonElement>(
+        ".zone-name-button",
+      );
+    openZoneSummary(zone, nameButton);
   }
 
   function toggleZone(zone: DirectoryZone) {
@@ -1144,6 +1472,17 @@ export default function ZonesPage({
       ok
         ? `已复制 ${zone.name} 的 ${nameservers.length} 个 NS`
         : "复制失败，请手动选择",
+    );
+  }
+
+  async function copyZoneId(zone: DirectoryZone) {
+    if (!zone.id) {
+      onNotify("该域名缺少 Zone ID");
+      return;
+    }
+    const ok = await copyText(zone.id);
+    onNotify(
+      ok ? `已复制 ${zone.name} 的 Zone ID` : "复制失败，请手动选择",
     );
   }
 
@@ -1513,13 +1852,205 @@ export default function ZonesPage({
     );
   }
 
+  function zoneColumnContent(zone: DirectoryZone, key: SortKey): ReactNode {
+    switch (key) {
+      case "name":
+        return zone.name;
+      case "account":
+        return (
+          <span className="zone-account-name" title={zone.account}>
+            {zone.account}
+          </span>
+        );
+      case "status":
+        return (
+          <span className={`status-badge ${zone.status}`} title={zone.status}>
+            {zoneListStatusLabel(zone.status)}
+          </span>
+        );
+      case "id":
+        return (
+          <code className="zone-id" title={zone.id || undefined}>
+            {zone.id || "—"}
+          </code>
+        );
+      case "nameservers":
+        return nameservers(zone);
+    }
+  }
+
+  function buildSummaryFields(zone: DirectoryZone): SideDrawerField[] {
+    const fields: SideDrawerField[] = [
+      { key: "name", label: "域名", content: zone.name, mono: true },
+      { key: "account", label: "账号", content: zone.account, mono: true },
+      {
+        key: "status",
+        label: "状态",
+        content: (
+          <span className={`status-badge ${zone.status}`} title={zone.status}>
+            {zoneListStatusLabel(zone.status)}
+          </span>
+        ),
+      },
+      {
+        key: "rawStatus",
+        label: "原始状态",
+        content: zone.status || "—",
+        mono: true,
+      },
+      {
+        key: "zoneId",
+        label: "Zone ID",
+        content: zone.id || "—",
+        mono: true,
+      },
+      {
+        key: "nameservers",
+        label: "Nameservers",
+        content: zone.nameservers?.length ? (
+          nameservers(zone)
+        ) : (
+          <span className="zone-muted">—</span>
+        ),
+      },
+    ];
+    const pushText = (
+      key: string,
+      label: string,
+      value: string | undefined,
+      mono = false,
+    ) => {
+      const text = (value ?? "").trim();
+      if (!text) return;
+      fields.push({ key, label, content: text, mono });
+    };
+    pushText("cfAccountName", "Cloudflare 账号", zone.cfAccountName);
+    pushText("cfAccountId", "Cloudflare 账号 ID", zone.cfAccountId, true);
+    pushText("planName", "套餐", zone.planName);
+    pushText("zoneType", "类型", zone.zoneType, true);
+    if (zone.paused !== undefined && zone.paused !== null) {
+      fields.push({
+        key: "paused",
+        label: "暂停",
+        content: zone.paused ? "已暂停" : "未暂停",
+      });
+    }
+    pushText(
+      "developmentMode",
+      "开发模式",
+      developmentModeLabel(zone.developmentMode),
+    );
+    pushText("createdOn", "创建时间", formatSummaryDateTime(zone.createdOn));
+    pushText(
+      "activatedOn",
+      "激活时间",
+      formatSummaryDateTime(zone.activatedOn),
+    );
+    pushText(
+      "modifiedOn",
+      "修改时间",
+      formatSummaryDateTime(zone.modifiedOn),
+    );
+    if (zone.originalNameServers?.length) {
+      fields.push({
+        key: "originalNameServers",
+        label: "原始 Nameservers",
+        content: (
+          <span className="zone-ns-list">
+            {zone.originalNameServers.map((ns) => (
+              <code key={ns} title={ns}>
+                {ns}
+              </code>
+            ))}
+          </span>
+        ),
+      });
+    }
+    return fields;
+  }
+
+  function buildSummaryActions(zone: DirectoryZone): SideDrawerAction[] {
+    const key = selectionKeyFor(zone, allScope);
+    const activationBusy = activating === key;
+    const zoneMeta = {
+      status: zone.status,
+      zoneId: zone.id,
+      nameservers: zone.nameservers,
+    };
+    const actions: SideDrawerAction[] = [
+      {
+        key: "detail",
+        label: "详情",
+        icon: <ArrowUpRight size={14} aria-hidden="true" />,
+        to: zoneDetailPath(zone.account, zone.name),
+        state: {
+          zoneMeta,
+          zonesView: viewSnapshot,
+        } satisfies ZoneDetailRouteState,
+        primary: true,
+        ariaLabel: `详情：${zone.account} / ${zone.name}`,
+      },
+      {
+        key: "email",
+        label: "邮箱",
+        icon: <Mail size={14} aria-hidden="true" />,
+        to: zoneDetailPath(zone.account, zone.name),
+        state: {
+          zoneMeta,
+          zonesView: viewSnapshot,
+          openEmail: true,
+        } satisfies ZoneDetailRouteState,
+        ariaLabel: `邮箱：${zone.account} / ${zone.name}`,
+      },
+      {
+        key: "copy-ns",
+        label: "复制 NS",
+        icon: <Copy size={14} aria-hidden="true" />,
+        onClick: () => void copyNameservers(zone),
+        disabled: !zone.nameservers?.length,
+        title: zone.nameservers?.length
+          ? "复制该域名的全部 nameserver"
+          : "该域名还没有 nameserver 信息",
+      },
+      {
+        key: "copy-id",
+        label: "复制 Zone ID",
+        icon: <Copy size={14} aria-hidden="true" />,
+        onClick: () => void copyZoneId(zone),
+        disabled: !zone.id,
+        title: zone.id ? "复制 Zone ID" : "该域名缺少 Zone ID",
+      },
+    ];
+    if (zone.status === "pending" || zone.status === "moved") {
+      actions.push({
+        key: "activate",
+        label: activationBusy ? "催激活中…" : "催激活",
+        icon: activationBusy ? (
+          <Loader2 size={14} className="spin" aria-hidden="true" />
+        ) : (
+          <ShieldCheck size={14} aria-hidden="true" />
+        ),
+        onClick: () => void triggerActivation(zone),
+        disabled: activationBusy || batchBusy,
+        busy: activationBusy,
+        title: activationBusy ? "正在请求催激活" : "向 Cloudflare 请求催激活该域名",
+      });
+    }
+    return actions;
+  }
+
   const contextLoadingText =
     directoryInitialLoading && hasScopeReady
       ? "正在读取账号域名…"
       : "";
 
   return (
-    <div className="zones-page" data-zones-page style={pageStyle}>
+    <div
+      className="zones-page"
+      data-zones-page
+      data-view-mode={viewMode}
+      style={pageStyle}
+    >
       <header className="page-head zones-head">
         <div className="page-head-copy">
           <div className="eyebrow">DOMAINS</div>
@@ -1678,6 +2209,13 @@ export default function ZonesPage({
             ) : null}
           </>
         )}
+        <span className="zones-count">
+          {!hasScopeReady
+            ? "未选择账号"
+            : zonesInitialLoading
+              ? "读取中…"
+              : `显示 ${filtered.length}/${zoneItems.length}`}
+        </span>
         <span className="strip-spacer" />
         <span
           className="refresh-note inline-loading"
@@ -1711,9 +2249,15 @@ export default function ZonesPage({
           zonesInitialLoading || refreshingWithData || undefined
         }
       >
-        <div className="zones-toolbar">
-          <label className="field zones-account">
-            <span className="field-label">账号范围</span>
+        <div
+          ref={toolbarRef}
+          className={`zones-toolbar zones-toolbar-single${
+            isNarrow ? " zones-toolbar-narrow" : ""
+          }`}
+          data-toolbar-tier={effectiveToolbarTier}
+        >
+          <label className="zones-account">
+            <span className="sr-only">账号范围</span>
             <select
               value={scope}
               onChange={(event) => setScope(event.target.value)}
@@ -1738,117 +2282,251 @@ export default function ZonesPage({
               ))}
             </select>
           </label>
-          <label className="field zones-search">
-            <span className="field-label">搜索域名</span>
-            <span className="zones-search-input">
-              <Search size={14} aria-hidden="true" />
-              <input
-                value={filter}
-                onChange={(event) => handleFilterChange(event.target.value)}
-                placeholder={
-                  zonesInitialLoading ? "正在读取域名…" : "过滤域名"
+          {isNarrow ? (
+            <button
+              ref={searchTriggerRef}
+              type="button"
+              className="button ghost zones-search-trigger"
+              aria-label={
+                filter ? "搜索域名，已有搜索条件" : "搜索域名"
+              }
+              aria-haspopup="dialog"
+              aria-expanded={searchPanelOpen}
+              aria-controls={
+                searchPanelOpen ? ZONES_SEARCH_SHEET_ID : undefined
+              }
+              title={
+                filter ? `搜索域名（当前：${filter}）` : "搜索域名"
+              }
+              data-active={filter ? "true" : undefined}
+              data-zones-search-trigger
+              onClick={() => {
+                if (searchPanelOpen) {
+                  setSearchPanelOpen(false);
+                  return;
                 }
-                aria-label="过滤域名"
-                autoComplete="off"
-                spellCheck={false}
+                setMoreOpen(false);
+                setSearchPanelOpen(true);
+              }}
+            >
+              <Search size={15} aria-hidden="true" />
+            </button>
+          ) : (
+            <label className="zones-search">
+              <span className="sr-only">搜索域名</span>
+              <span className="zones-search-input">
+                <Search size={14} aria-hidden="true" />
+                <input
+                  value={filter}
+                  onChange={(event) =>
+                    handleFilterChange(event.target.value)
+                  }
+                  placeholder={
+                    zonesInitialLoading ? "正在读取域名…" : "过滤域名"
+                  }
+                  aria-label="过滤域名"
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={!hasScopeReady || zonesInitialLoading}
+                />
+                {filter ? (
+                  <button
+                    type="button"
+                    className="zones-search-clear"
+                    aria-label="清除搜索"
+                    title="清除搜索"
+                    onClick={() => handleFilterChange("")}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                ) : null}
+              </span>
+            </label>
+          )}
+          {showInlineToolbarActions ? (
+            <>
+              <FilterConditionsTrigger
+                buttonRef={conditionFilter.triggerRef}
+                open={conditionFilter.open}
+                count={conditionCount}
+                onClick={handleConditionTriggerClick}
+                className="button ghost zones-toolbar-action toolbar-inline-action"
                 disabled={!hasScopeReady || zonesInitialLoading}
               />
-            </span>
-          </label>
-          <label className="field zones-status">
-            <span className="field-label">状态</span>
-            <select
-              value={status}
-              onChange={(event) => handleStatusChange(event.target.value)}
-              aria-label="状态筛选"
-              disabled={!hasScopeReady || zonesInitialLoading}
-            >
-              <option value="all">全部状态</option>
-              <option value="active">已激活</option>
-              <option value="pending">待激活</option>
-              <option value="moved">待迁移</option>
-            </select>
-          </label>
-          <label className="field zones-sort sort-select">
-            <span className="field-label">排序</span>
-            <select
-              value={sortKey ? rawSort : ""}
-              onChange={(event) => setSort(event.target.value)}
-              aria-label="排序"
-              disabled={!hasScopeReady || zonesInitialLoading}
-            >
-              {sortOptions.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          {sortKey && (
-            <button
-              type="button"
-              className="button ghost sort-reset"
-              onClick={() => setSort("")}
-            >
-              <RotateCcw size={14} aria-hidden="true" />
-              重置排序
-            </button>
-          )}
-          <div className="zones-toolbar-actions">
-            <FilterConditionsTrigger
-              buttonRef={conditionFilter.triggerRef}
-              open={conditionFilter.open}
-              count={conditionCount}
-              onClick={conditionFilter.toggle}
-              className="button ghost zones-toolbar-action"
+              <TableDisplayControl
+                prefs={prefs}
+                columns={columnSpecs}
+                optionalColumns={optionalColumns}
+                className="button ghost zones-toolbar-action toolbar-inline-action"
+                open={displayOpen}
+                onOpenChange={handleDisplayOpenChange}
+              />
+            </>
+          ) : null}
+          {showInlineViewSwitch ? (
+            <ViewModeToggle
+              value={viewMode}
+              onChange={handleViewModeChange}
+              className="toolbar-inline-view-switch"
             />
-            <button
-              type="button"
-              className="button ghost zones-toolbar-action"
-              onClick={() => setListMatchOpen(true)}
-              disabled={!hasScopeReady || zonesInitialLoading}
-              data-zone-list-select-trigger
-              title="粘贴或导入域名清单，在当前账号范围的目录缓存中匹配并勾选"
-            >
-              <ListChecks size={14} aria-hidden="true" />
-              按清单勾选
-            </button>
-            <button
-              type="button"
-              className={`button ghost zones-toolbar-action zones-selected-only${
-                effectiveSelectedOnly ? " is-active" : ""
-              }`}
-              onClick={() => setSelectedOnly((current) => !current)}
-              disabled={selected.size === 0}
-              aria-pressed={effectiveSelectedOnly}
-              data-zones-selected-only
-              title={
-                selected.size === 0
-                  ? "先勾选域名后再切换到仅看已选"
-                  : effectiveSelectedOnly
-                    ? "退出仅看已选，显示当前账号范围全部域名"
-                    : "只显示已勾选的域名"
-              }
-            >
-              <ListFilter size={14} aria-hidden="true" />
-              仅看已选{selected.size > 0 ? `（${selected.size}）` : ""}
-            </button>
+          ) : null}
+          {morePlan.inlineItem ? (
+            <ToolbarInlineAction item={morePlan.inlineItem} />
+          ) : null}
+          <span className="zones-toolbar-spacer" />
+          <ToolbarMoreSheet
+            open={moreOpen}
+            onOpenChange={setMoreOpen}
+            showTrigger={morePlan.showMore}
+            triggerRef={moreTriggerRef}
+            triggerBadge={activeMoreFilterCount}
+            label={moreLabel}
+            title="更多操作"
+            summary={moreSummary}
+            onBeforeOpen={() => {
+              setSearchPanelOpen(false);
+              setDisplayOpen(false);
+              conditionFilter.closePanel("outside");
+            }}
+            items={morePlan.moreItems}
+          >
+            <div className="toolbar-sheet-section">
+              <label
+                className="toolbar-sheet-section-label"
+                htmlFor="zones-more-status"
+              >
+                状态
+              </label>
+              <select
+                id="zones-more-status"
+                className="toolbar-sheet-select"
+                aria-label="状态筛选"
+                value={status}
+                disabled={!hasScopeReady || zonesInitialLoading}
+                onChange={(event) => {
+                  handleStatusChange(event.target.value);
+                  setMoreOpen(false);
+                }}
+              >
+                <option value="all">全部状态</option>
+                <option value="active">已激活</option>
+                <option value="pending">待激活</option>
+                <option value="moved">待迁移</option>
+              </select>
+            </div>
+            {cardView ? (
+              <CardListOptions
+                sortValue={sortKey ? rawSort : ""}
+                sortOptions={sortOptions}
+                onSortChange={(value) => {
+                  setSort(value);
+                  setMoreOpen(false);
+                }}
+                cardDisplayMode={cardDisplayMode}
+                onCardDisplayModeChange={(mode) => {
+                  setCardDisplayMode(mode);
+                  setMoreOpen(false);
+                }}
+              />
+            ) : null}
+            {!showInlineViewSwitch ? (
+              <div className="toolbar-sheet-section">
+                <span className="toolbar-sheet-section-label">
+                  列表视图
+                </span>
+                <ViewModeToggle
+                  value={viewMode}
+                  onChange={handleViewModeChange}
+                  className="toolbar-sheet-view-switch"
+                />
+              </div>
+            ) : null}
+          </ToolbarMoreSheet>
+          {!showInlineToolbarActions ? (
             <TableDisplayControl
               prefs={prefs}
               columns={columnSpecs}
               optionalColumns={optionalColumns}
-              className="button ghost zones-toolbar-action"
+              open={displayOpen}
+              onOpenChange={setDisplayOpen}
+              anchorRef={moreTriggerRef}
+              hideTrigger
             />
-          </div>
-          <span className="zones-toolbar-spacer" />
-          <span className="zones-count">
-            {!hasScopeReady
-              ? "未选择账号"
-              : zonesInitialLoading
-                ? "读取中…"
-                : `显示 ${filtered.length}/${zoneItems.length}`}
-          </span>
+          ) : null}
         </div>
+        {isNarrow && searchPanelOpen ? (
+          <BottomSheetDialog
+            id={ZONES_SEARCH_SHEET_ID}
+            title="搜索域名"
+            closeLabel="关闭搜索"
+            className="zones-search-sheet"
+            initialFocusRef={searchInputRef}
+            onClose={() => setSearchPanelOpen(false)}
+            footer={
+              <>
+                <button
+                  type="button"
+                  className="button ghost"
+                  disabled={!filter}
+                  onClick={() => {
+                    handleFilterChange("");
+                    searchInputRef.current?.focus();
+                  }}
+                >
+                  清除搜索
+                </button>
+                <button
+                  type="button"
+                  className="button primary"
+                  onClick={() => setSearchPanelOpen(false)}
+                >
+                  完成
+                </button>
+              </>
+            }
+          >
+            <p className="toolbar-sheet-hint">
+              输入域名关键字，结果会随输入即时更新并保留为搜索条件。
+            </p>
+            <label className="zones-search zones-search-sheet-field">
+              <span className="sr-only">搜索域名</span>
+              <span className="zones-search-input">
+                <Search size={14} aria-hidden="true" />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  value={filter}
+                  onChange={(event) =>
+                    handleFilterChange(event.target.value)
+                  }
+                  placeholder="过滤域名"
+                  aria-label="过滤域名"
+                  autoComplete="off"
+                  spellCheck={false}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter") return;
+                    event.preventDefault();
+                    setSearchPanelOpen(false);
+                  }}
+                />
+                {filter ? (
+                  <button
+                    type="button"
+                    className="zones-search-clear"
+                    aria-label="清除搜索"
+                    title="清除搜索"
+                    onClick={() => {
+                      handleFilterChange("");
+                      searchInputRef.current?.focus();
+                    }}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                ) : null}
+              </span>
+            </label>
+          </BottomSheetDialog>
+        ) : null}
         <span className="sr-only" role="status" aria-live="polite">
           {drag.liveMessage}
         </span>
@@ -1858,7 +2536,13 @@ export default function ZonesPage({
             <FilterConditionChips
               state={conditions}
               spec={conditionSpec}
-              onEdit={(index) => conditionFilter.openPanel(index)}
+              onEdit={(index) => {
+                if (!showInlineToolbarActions) {
+                  conditionFilter.triggerRef.current =
+                    moreTriggerRef.current;
+                }
+                conditionFilter.openPanel(index);
+              }}
               onRemove={conditionFilter.removeAt}
               onClearAll={conditionFilter.clearAll}
             />
@@ -1886,7 +2570,10 @@ export default function ZonesPage({
             <p className="empty-copy">请先在配置中添加 Cloudflare 账号。</p>
           </div>
         ) : zonesInitialLoading ? (
-          <ZonesLoadingSkeleton showAccount={allScope} />
+          <ZonesLoadingSkeleton
+            showAccount={allScope}
+            viewMode={viewMode}
+          />
         ) : zonesError ? (
           <div className="empty-state">
             <p className="empty-title">域名目录读取失败</p>
@@ -2003,6 +2690,7 @@ export default function ZonesPage({
                 </button>
               </div>
             )}
+            {viewMode === "table" ? (
             <div
               className="table-wrap zones-table-wrap"
               role="region"
@@ -2043,18 +2731,22 @@ export default function ZonesPage({
                   {pagedZones.map((zone) => {
                     const key = selectionKeyFor(zone, allScope);
                     const selectedRow = selected.has(key);
+                    const inspected = summaryKey === key;
                     return (
                       <tr
                         key={`${zone.account}:${zone.id || zone.name}`}
                         className={[
                           selectedRow ? "selected" : "",
                           exiting.has(key) ? "zone-row-exit" : "",
+                          inspected ? "zone-row-active" : "",
                         ]
                           .filter(Boolean)
                           .join(" ")}
                         data-zone-row={zone.name}
                         data-zone-account={zone.account}
                         data-zone-id={zone.id}
+                        data-active={inspected ? "true" : undefined}
+                        onClick={(event) => handleZoneItemClick(event, zone)}
                       >
                         <td className="check-cell">
                           <label className="checkbox-hit">
@@ -2072,12 +2764,22 @@ export default function ZonesPage({
                             case "name":
                               return (
                                 <td key={column.key}>
-                                  <span
-                                    className="zone-domain-name"
+                                  <button
+                                    type="button"
+                                    className="zone-name-button zone-domain-name"
                                     title={zone.name}
+                                    aria-haspopup="dialog"
+                                    aria-expanded={inspected || undefined}
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      openZoneSummary(
+                                        zone,
+                                        event.currentTarget,
+                                      );
+                                    }}
                                   >
                                     {zone.name}
-                                  </span>
+                                  </button>
                                 </td>
                               );
                             case "account":
@@ -2132,74 +2834,136 @@ export default function ZonesPage({
               </table>
             </div>
 
-            <div className="zone-cards">
-              {pagedZones.map((zone) => {
-                const key = selectionKeyFor(zone, allScope);
-                const selectedRow = selected.has(key);
-                return (
-                  <article
-                    className={[
-                      "zone-card",
-                      selectedRow ? "selected" : "",
-                      exiting.has(key) ? "zone-card-exit" : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" ")}
-                    key={`${zone.account}:${zone.id || zone.name}`}
-                    data-zone-card={zone.name}
-                    data-zone-account={zone.account}
-                    data-zone-id={zone.id}
-                  >
-                    <div className="zone-card-head">
-                      <label className="checkbox-hit">
-                        <input
-                          type="checkbox"
-                          checked={selectedRow}
-                          disabled={batchBusy}
-                          onChange={() => toggleZone(zone)}
-                          aria-label={`选择 ${zone.account} / ${zone.name}`}
-                        />
-                      </label>
-                      <span
-                        className="zone-domain-name"
-                        title={zone.name}
-                      >
-                        {zone.name}
-                      </span>
-                      {visibleColumnKeys.has("status") && (
-                        <span
-                          className={`status-badge ${zone.status}`}
-                          title={zone.status}
+            ) : (
+              <div
+                className="zones-card-grid"
+                data-card-display-mode={cardDisplayMode}
+              >
+                {pagedZones.map((zone) => {
+                  const key = selectionKeyFor(zone, allScope);
+                  const selectedRow = selected.has(key);
+                  const inspected = summaryKey === key;
+                  const detailed = cardDisplayMode === "detailed";
+                  const compactFields = columns
+                    .filter((column) => column.key !== "name")
+                    .map((column) => ({
+                      key: column.key,
+                      label: column.label,
+                      content: zoneColumnContent(zone, column.key),
+                    }));
+                  const detailedFields = [
+                    {
+                      key: "account",
+                      label: "账号",
+                      content: zoneColumnContent(zone, "account"),
+                    },
+                    {
+                      key: "status",
+                      label: "状态",
+                      content: zoneColumnContent(zone, "status"),
+                    },
+                    {
+                      key: "id",
+                      label: "Zone ID",
+                      content: zoneColumnContent(zone, "id"),
+                    },
+                    {
+                      key: "nameservers",
+                      label: "Nameservers",
+                      content: zoneColumnContent(zone, "nameservers"),
+                    },
+                    {
+                      key: "rawStatus",
+                      label: "原始状态",
+                      content: (
+                        <code className="zone-raw-status">
+                          {zone.status}
+                        </code>
+                      ),
+                    },
+                  ];
+                  const cardFields = detailed
+                    ? detailedFields
+                    : compactFields;
+                  return (
+                    <article
+                      className={[
+                        "zone-card",
+                        selectedRow ? "selected" : "",
+                        exiting.has(key) ? "zone-card-exit" : "",
+                        inspected ? "zone-card-active" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                      key={`${zone.account}:${zone.id || zone.name}`}
+                      data-zone-card={zone.name}
+                      data-zone-account={zone.account}
+                      data-zone-id={zone.id}
+                      data-active={inspected ? "true" : undefined}
+                      data-display-mode={cardDisplayMode}
+                      onClick={(event) =>
+                        handleZoneItemClick(event, zone)
+                      }
+                    >
+                      <div className="zone-card-head">
+                        <label className="checkbox-hit">
+                          <input
+                            type="checkbox"
+                            checked={selectedRow}
+                            disabled={batchBusy}
+                            onChange={() => toggleZone(zone)}
+                            aria-label={`选择 ${zone.account} / ${zone.name}`}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="zone-name-button zone-domain-name"
+                          title={zone.name}
+                          aria-haspopup="dialog"
+                          aria-expanded={inspected || undefined}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            openZoneSummary(zone, event.currentTarget);
+                          }}
                         >
-                          {zoneListStatusLabel(zone.status)}
-                        </span>
-                      )}
-                    </div>
-                    {allScope && visibleColumnKeys.has("account") && (
-                      <div className="zone-card-meta">
-                        <span>账号</span>
-                        <span className="zone-account-name">
-                          {zone.account}
-                        </span>
+                          {zone.name}
+                        </button>
                       </div>
-                    )}
-                    {visibleColumnKeys.has("id") && (
-                      <div className="zone-card-meta">
-                        <span>Zone ID</span>
-                        <code className="zone-id">{zone.id || "—"}</code>
-                      </div>
-                    )}
-                    {visibleColumnKeys.has("nameservers") && (
-                      <div className="zone-card-ns">
-                        <span className="zone-card-label">Nameservers</span>
-                        {nameservers(zone)}
-                      </div>
-                    )}
-                    {actions(zone)}
-                  </article>
-                );
-              })}
-            </div>
+                      {cardFields.length > 0 ? (
+                        <dl className="zones-card-fields">
+                          {cardFields.map((field) => (
+                            <Fragment key={field.key}>
+                              <dt data-card-field={field.key}>
+                                {field.label}
+                              </dt>
+                              <dd data-card-field={field.key}>
+                                {field.content}
+                              </dd>
+                            </Fragment>
+                          ))}
+                        </dl>
+                      ) : null}
+                      {!detailed ? (
+                        <button
+                          type="button"
+                          className="zone-card-expand"
+                          aria-haspopup="dialog"
+                          aria-expanded={inspected || undefined}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            openZoneSummary(zone, event.currentTarget);
+                          }}
+                        >
+                          <span>更多字段与操作</span>
+                          <ChevronRight size={14} aria-hidden="true" />
+                        </button>
+                      ) : null}
+                      {actions(zone)}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
 
             <TableFooter
               className="records-footer zones-pagination"
@@ -2229,6 +2993,26 @@ export default function ZonesPage({
           </>
         )}
       </section>
+
+      {summaryZone && (
+        <SideSummaryDrawer
+          open={summaryOpen}
+          title={(liveSummaryZone ?? summaryZone).name}
+          closeLabel="关闭域名摘要"
+          fields={buildSummaryFields(liveSummaryZone ?? summaryZone)}
+          sections={
+            <ZoneSummarySections
+              account={(liveSummaryZone ?? summaryZone).account}
+              zone={(liveSummaryZone ?? summaryZone).name}
+              enabled={summaryOpen}
+            />
+          }
+          actions={buildSummaryActions(liveSummaryZone ?? summaryZone)}
+          dataZone={(liveSummaryZone ?? summaryZone).name}
+          onClose={closeZoneSummary}
+          onExited={handleSummaryExited}
+        />
+      )}
 
       {selectedZones.length > 0 && (
         <div
