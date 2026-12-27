@@ -1584,6 +1584,24 @@ flowchart LR
 
 请求体 `items: [{account, zone_id}]`，非空、去空白后字段不能为空、去重、未知账号返回 `400`、超过 `5000` 项返回 `400` `单次最多离线导出 5000 个域名，请分批提交`，其余校验错误文案与在线导出 `selected` 一致。响应按请求顺序输出对应缓存行；缓存中不存在的所选行仍返回一行，仅含账号、`zone_id`、`source=offline_cache`、可用时的账号 `synced_at`、`exported_at`、邮箱离线说明与 `error`（`目录缓存中不存在该域名，请先同步或刷新`）。文件名 `zones_detail_offline_selected_<YYYYMMDD-HHMMSS>.csv`；响应头包含 `X-Zone-Directory-Revision`、`X-Zone-Export-Rows` 与 `X-Zone-Export-Errors`（缓存缺失行数）。
 
+### 运行时出口代理接口
+
+用于 Cloudflare API 出口代理的运行时配置与可用性测试，代理只保存在当前进程内存中，不落盘；网站拨测有独立的代理配置与测试接口，见下文“网站拨测接口”。
+
+`GET /api/v1/proxy`
+
+响应 `200` 为 `ProxyConfigResponse`：`enabled: boolean`、`mode: string`、`proxies: ProxyEntryView[]`（`id`、脱敏 `url`、`enabled`）、`count: integer`、`total: integer`、`enabled_count: integer`、`active: boolean`、`persisted: boolean`。地址脱敏后返回，不包含 userinfo 凭据。
+
+`PUT /api/v1/proxy`
+
+请求体 `ProxySettings`：`enabled: boolean`、`mode: "round-robin" | "sticky" | "failover"`、`proxies: ProxyEntryInput[]`（`id?: string`、`url?: string`、`enabled?: boolean`）。整体替换代理列表；已有条目传 `id` 保留原地址与凭据，新增条目必须带 `url`，仅支持 `http://` 或 `https://`；重复地址合并为一条，最多 50 个。保存后按总开关与单项开关重建内存代理池；错误返回 `400` 字符串 `detail`：`400` 业务校验失败，`401` 鉴权错误，`422` 结构非法。保存成功写 `kind=proxy_config` 审计，仅记录总数、启用数、模式与总开关，不记录地址或凭据。
+
+`POST /api/v1/proxy/test`
+
+请求体 `{"entries": ProxyEntryInput[]}`；`entries` 非空且最多 50 个。条目可为已有代理 `id`（服务端从当前内存配置解析原始地址与凭据）或新增草稿 `url`（校验并测试该地址，不保存；同时提供 `id` 与 `url` 时按 `url` 替换测试）。服务端经每个代理以 HTTPS GET `https://www.cloudflare.com/cdn-cgi/trace` 探测一次：忽略系统环境变量代理（`trust_env=False`）、开启 TLS 证书校验、连接超时 3 秒/读取超时 5 秒、最多 4 个并发。返回 HTTP 200 记为可用，其他状态码、超时、代理连接失败、TLS 失败或请求错误记为不可用；错误摘要使用固定分类文案（格式要求提示仅含占位符），不回显代理地址、凭据或上游异常原文。测试不保存结果、不写审计、不修改代理列表、总开关、调度模式或内存代理池，单条无效或未知 `id` 只在该条结果中返回失败，不阻塞其他条目。
+
+响应 `200` 为 `ProxyTestResponse`：`results: ProxyTestResult[]`（`index: integer` 为请求条目从 0 起的序号、`id: string` 为请求提供的 `id` 或空字符串、`ok: boolean`、`elapsed_ms: integer`、`error: string` 为固定摘要错误）、`checked_at: string` 为本次测试完成时间（UTC ISO 字符串，毫秒精度）。空条目列表或超过 50 个条目返回 `400` 字符串 `detail`；`401` 鉴权错误；结构非法返回 `422` 字符串 `detail`。
+
 ### 网站拨测接口
 
 统一前缀 `/api/v1/site-probes`，设计背景与判定模型见 [SITE_PROBE_DESIGN.md](SITE_PROBE_DESIGN.md)。除特殊说明外，成功统一返回 `200`；时间字段为 UTC ISO 字符串（毫秒精度带 `+00:00` 偏移）；未发生的时间点为空字符串 `""`。所有响应不包含代理地址、代理凭据与目标站点响应正文。
@@ -1783,9 +1801,9 @@ flowchart LR
 
 两个查询参数均可省略，默认 `doh_provider=cloudflare`、`verify_connectivity=false`。
 
-只读发现本机代理候选，不保存结果、不写审计。服务端枚举本机代理客户端进程（mihomo/clash/verge、v2ray/xray、sing-box 等）监听端口与 mihomo 内核进程 `-d`/`-f` 指向的运行时配置（支持 `--flag=value` 与相对 `-f` 以 `-d` 为基准），并在回环控制口可访问时只读 `GET /configs` 核对运行时端口；控制口 `0.0.0.0`/`[::]`/`:::` 等通配绑定按回环归一，非回环或带路径/凭据的地址不查询，仅命令行声明的控制口同样从候选中排除；只取 HTTP/混合入口（`mixed-port`、`port`、type 为 `http`/`mixed` 的 listeners，保留 listener 名称作为入口短名），忽略 SOCKS 专用端口、控制口与控制管道；Linux 监听端口读取 `/proc/net/tcp*`，Windows 优先使用原生 Win32 API（`Toolhelp32Snapshot` + `NtQueryInformationProcess` + `GetExtendedTcpTable`）枚举进程、命令行与监听端口，失败时回退 PowerShell/WMI。按来源优先级去重最多 16 个候选，按 PID 顺序稳定枚举。默认 `verify_connectivity=false` 时不发起 DoH 探测，直接返回本机候选并假设可用（`verified=false`、`skipped=0`、逐项 `elapsed_ms=0`；结果可能包含 SOCKS 监听或客户端内部端口，前端标注“未验证（按可用处理）”）；`verify_connectivity=true` 时以最多 16 并发（全部候选一次并发）经所选 DoH 解析器查询一次 `example.com` 的 A 记录验证 HTTP 可用性，仅返回可用候选并报告 `verified=true`、`skipped` 与逐项耗时，单次测试超时 3s/5s。每个候选包含 `url`、`source`、`label`、`group`、`name` 与 `elapsed_ms`：`group` 为代理实例分组名（同名客户端多实例按 PID 升序追加 `实例 1`/`实例 2`；`verge-mihomo.exe` 等内核按配置路径区分 `Clash Verge` 与独立 `mihomo`，GUI 客户端进程标注为 `Clash Verge 客户端`），`name` 为实例内入口短名（如 `crawler-us`、`运行时 API · mixed-port`、`本机监听端口`），`label` 为完整描述；前端按 `group` 与端口分两级下拉展示。不返回控制口 secret、代理凭据、本机路径或响应正文；不修改拨测代理与设置。仅覆盖当前主机可见进程的代理入口；WSL/容器内的代理或宿主看不到进程的端口转发入口需手动填写。
+只读发现本机代理候选，服务端不保存结果、不写审计；前端将最近一次发现结果缓存在当前浏览器 localStorage，刷新或重开页面自动恢复。服务端枚举本机代理客户端进程（mihomo/clash/verge、v2ray/xray、sing-box 等）监听端口与 mihomo 内核进程 `-d`/`-f` 指向的运行时配置（支持 `--flag=value` 与相对 `-f` 以 `-d` 为基准），并在回环控制口可访问时只读 `GET /configs` 核对运行时端口；控制口 `0.0.0.0`/`[::]`/`:::` 等通配绑定按回环归一，非回环或带路径/凭据的地址不查询，仅命令行声明的控制口同样从候选中排除；只取 HTTP/混合入口（`mixed-port`、`port`、type 为 `http`/`mixed` 的 listeners，保留 listener 名称作为入口短名），忽略 SOCKS 专用端口、控制口与控制管道；Linux 监听端口读取 `/proc/net/tcp*`，Windows 优先使用原生 Win32 API（`Toolhelp32Snapshot` + `NtQueryInformationProcess` + `GetExtendedTcpTable`）枚举进程、命令行与监听端口，失败时回退 PowerShell/WMI。按来源优先级去重最多 16 个候选，按 PID 顺序稳定枚举。默认 `verify_connectivity=false` 时不发起 DoH 探测，直接返回本机候选并假设可用（`verified=false`、`skipped=0`、逐项 `elapsed_ms=0`；结果可能包含 SOCKS 监听或客户端内部端口，前端标注“未验证（按可用处理）”）；`verify_connectivity=true` 时以最多 16 并发（全部候选一次并发）经所选 DoH 解析器查询一次 `example.com` 的 A 记录验证 HTTP 可用性，仅返回可用候选并报告 `verified=true`、`skipped` 与逐项耗时，单次测试超时 3s/5s。每个候选包含 `url`、`source`、`label`、`group`、`name` 与 `elapsed_ms`：`group` 为代理实例分组名（同名客户端多实例按 PID 升序追加 `实例 1`/`实例 2`；`verge-mihomo.exe` 等内核按配置路径区分 `Clash Verge` 与独立 `mihomo`，GUI 客户端进程标注为 `Clash Verge 客户端`），`name` 为实例内入口短名（如 `crawler-us`、`运行时 API · mixed-port`、`本机监听端口`），`label` 为完整描述；前端按 `group` 与端口分两级下拉展示。不返回控制口 secret、代理凭据、本机路径或响应正文；不修改拨测代理与设置。仅覆盖当前主机可见进程的代理入口；WSL/容器内的代理或宿主看不到进程的端口转发入口需手动填写。
 
-响应 `200` 为 `ProbeProxyDiscoverResponse`，包含 `candidates`、`discovered`（合并去重后的候选总数）、`skipped`（开启验证时未通过的候选数，否则为 0）、`verified`（本次是否执行 DoH 验证）、`elapsed_ms` 与 `checked_at`（本次扫描完成时间，UTC ISO 字符串）；结果仅为该时刻快照、不保存，前端显示上次扫描的相对时间与本地时间并提示刷新后需重新点击扫描；默认按可用返回的候选在前端标注“未验证（按可用处理）”，可添加后手动“测试连通性”，或开启“发现时用 DoH 验证可用性”重新扫描。`doh_provider` 非法返回 `400`；`401` 鉴权错误。枚举失败或未发现候选时返回空 `candidates` 与零计数，不返回 `502`。
+响应 `200` 为 `ProbeProxyDiscoverResponse`，包含 `candidates`、`discovered`（合并去重后的候选总数）、`skipped`（开启验证时未通过的候选数，否则为 0）、`verified`（本次是否执行 DoH 验证）、`elapsed_ms` 与 `checked_at`（本次扫描完成时间，UTC ISO 字符串）；结果仅为该时刻快照、后端不保存；前端将最近一次结果缓存在当前浏览器 localStorage（候选、计数、验证状态、扫描时间与是否开启发现验证），刷新或重开页面自动恢复并显示更新时间的相对时间与本地时间，停留期间定时更新相对时间；再次点击“发现本机代理”重新扫描并覆盖缓存，请求失败保留上次缓存并就地提示；默认按可用返回的候选在前端标注“未验证（按可用处理）”，可添加后手动检查可用性，或开启“发现时用 DoH 验证可用性”重新扫描。`doh_provider` 非法返回 `400`；`401` 鉴权错误。枚举失败或未发现候选时返回空 `candidates` 与零计数，不返回 `502`。
 
 ### 邮箱转发与域名邮箱设置
 

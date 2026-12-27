@@ -10,7 +10,6 @@ import {
   RefreshCw,
   Save,
   ShieldCheck,
-  Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -24,7 +23,6 @@ import type {
   ApiSiteProbeProxyConfig,
   ApiSiteProbeProxyDiscoverCandidate,
   ApiSiteProbeProxyInput,
-  ApiSiteProbeProxyTestResult,
   ApiSiteProbeSettings,
   ApiSiteProbeSite,
 } from "../../types";
@@ -35,17 +33,22 @@ import {
   parseProxyLines,
 } from "../../shared/proxy";
 import {
+  loadProxyDiscoveryCache,
+  saveProxyDiscoveryCache,
+  type ProxyDiscoveryCache,
+} from "../../shared/proxyDiscovery";
+import {
+  useProxyAvailabilityTester,
+  useProxySelection,
+  type ProxyTableEntry,
+} from "../../shared/useProxyTable";
+import {
   formatSiteProbeRelativeTime,
   formatSiteProbeTime,
 } from "../../shared/siteProbes";
+import { ProxyTable } from "../ProxyTable";
 
-type DraftProxyEntry = {
-  key: string;
-  id?: string;
-  url?: string;
-  displayUrl: string;
-  enabled: boolean;
-};
+type DraftProxyEntry = ProxyTableEntry;
 
 function discoveredCandidateGroup(
   candidate: ApiSiteProbeProxyDiscoverCandidate,
@@ -114,14 +117,23 @@ export function SiteProbeEgressPanel({
   hydratedRef.current = hydrated;
   const proxyKeySeq = useRef(0);
   const discoveredRef = useRef<HTMLDivElement | null>(null);
+  const shouldScrollDiscoveryRef = useRef(false);
+  const cachedDiscoveryRef = useRef<ProxyDiscoveryCache | null | undefined>(
+    undefined,
+  );
+  if (cachedDiscoveryRef.current === undefined) {
+    cachedDiscoveryRef.current = loadProxyDiscoveryCache();
+  }
+  const cachedDiscovery = cachedDiscoveryRef.current;
 
   const [newUrl, setNewUrl] = useState("");
   const [error, setError] = useState("");
   const [proxyError, setProxyError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
   const [discovering, setDiscovering] = useState(false);
-  const [verifyDiscovery, setVerifyDiscovery] = useState(false);
+  const [verifyDiscovery, setVerifyDiscovery] = useState(
+    () => cachedDiscovery?.verifyConnectivity ?? false,
+  );
   const [proxySectionExpanded, setProxySectionExpanded] = useState(
     () =>
       settings.egress_mode === "proxy" ||
@@ -129,7 +141,7 @@ export function SiteProbeEgressPanel({
   );
   const [discoveredProxies, setDiscoveredProxies] = useState<
     ApiSiteProbeProxyDiscoverCandidate[]
-  >([]);
+  >(() => cachedDiscovery?.candidates ?? []);
   const [selectedDiscoveredGroup, setSelectedDiscoveredGroup] = useState("");
   const [selectedDiscoveredUrl, setSelectedDiscoveredUrl] = useState("");
   const [discoverySummary, setDiscoverySummary] = useState<{
@@ -137,12 +149,43 @@ export function SiteProbeEgressPanel({
     skipped: number;
     verified: boolean;
     checkedAt: string;
-  } | null>(null);
-  const [testResults, setTestResults] = useState<
-    Record<number, ApiSiteProbeProxyTestResult>
-  >({});
-  const [testCheckedAt, setTestCheckedAt] = useState("");
+  } | null>(() =>
+    cachedDiscovery
+      ? {
+          discovered: cachedDiscovery.discovered,
+          skipped: cachedDiscovery.skipped,
+          verified: cachedDiscovery.verified,
+          checkedAt: cachedDiscovery.checkedAt,
+        }
+      : null,
+  );
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const selection = useProxySelection(entries);
+  const tester = useProxyAvailabilityTester({
+    entries,
+    testEntry: async (entry) => {
+      const response = await testProxy.mutateAsync({
+        entries: [proxyInputFromDraft(entry)],
+        doh_provider: settings.doh_provider,
+      });
+      const item = response.results[0];
+      if (!item) throw new Error("测试结果缺失");
+      return {
+        ok: item.ok,
+        elapsed_ms: item.elapsed_ms,
+        error: item.error,
+        checked_at: response.checked_at,
+      };
+    },
+    onStart: () => {
+      setProxyError("");
+      setError("");
+    },
+    onError: (cause) => {
+      setProxyError("测试拨测代理失败：" + apiErrorText(cause));
+    },
+  });
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
@@ -160,15 +203,18 @@ export function SiteProbeEgressPanel({
   }, [settings.updated_at]);
 
   useEffect(() => {
-    if (discoverySummary) {
-      discoveredRef.current?.scrollIntoView({ block: "nearest" });
-    }
+    if (!discoverySummary || !shouldScrollDiscoveryRef.current) return;
+    shouldScrollDiscoveryRef.current = false;
+    discoveredRef.current?.scrollIntoView({ block: "nearest" });
   }, [discoverySummary]);
 
   const proxyLoaded = Boolean(proxyQuery.data);
   const enabledCount = entries.filter((entry) => entry.enabled).length;
-  const busy = saving || testing || discovering;
+  const busy = saving || discovering;
   const proxyDisabled = busy || !proxyLoaded;
+  const allProxiesTesting =
+    entries.length > 0 &&
+    entries.every((entry) => tester.testingKeys.has(entry.key));
   const siteProxyOverrideCount = sites.filter(
     (site) => site.egress_override === "proxy",
   ).length;
@@ -190,11 +236,6 @@ export function SiteProbeEgressPanel({
   useEffect(() => {
     if (proxyRequired) setProxySectionExpanded(true);
   }, [proxyRequired]);
-
-  function clearTestResults() {
-    setTestResults({});
-    setTestCheckedAt("");
-  }
 
   function appendProxyUrls(urls: string[]): boolean {
     const known = new Set<string>();
@@ -223,7 +264,6 @@ export function SiteProbeEgressPanel({
       })),
     ]);
     setProxyError("");
-    clearTestResults();
     setError("");
     return true;
   }
@@ -282,22 +322,25 @@ export function SiteProbeEgressPanel({
     setDiscovering(true);
     setProxyError("");
     setError("");
-    setDiscoveredProxies([]);
-    setSelectedDiscoveredGroup("");
-    setSelectedDiscoveredUrl("");
-    setDiscoverySummary(null);
     try {
       const response = await discoverProxy.mutateAsync({
         dohProvider: settings.doh_provider,
         verifyConnectivity: verifyDiscovery,
       });
-      setDiscoveredProxies(response.candidates);
-      setDiscoverySummary({
+      const summary = {
         discovered: response.discovered,
         skipped: response.skipped,
         verified: response.verified,
         checkedAt: response.checked_at,
+      };
+      saveProxyDiscoveryCache({
+        candidates: response.candidates,
+        ...summary,
+        verifyConnectivity: verifyDiscovery,
       });
+      setDiscoveredProxies(response.candidates);
+      setDiscoverySummary(summary);
+      shouldScrollDiscoveryRef.current = true;
       const groups = groupDiscoveredProxies(response.candidates);
       const firstGroup = groups[0];
       if (firstGroup) {
@@ -307,6 +350,9 @@ export function SiteProbeEgressPanel({
           ) ?? firstGroup.items[0];
         setSelectedDiscoveredGroup(firstGroup.group);
         setSelectedDiscoveredUrl(preferred?.url ?? "");
+      } else {
+        setSelectedDiscoveredGroup("");
+        setSelectedDiscoveredUrl("");
       }
     } catch (cause) {
       setProxyError("发现本机代理失败：" + apiErrorText(cause));
@@ -315,53 +361,45 @@ export function SiteProbeEgressPanel({
     }
   }
 
-  function toggleProxy(index: number) {
+  function toggleProxy(key: string) {
     if (proxyDisabled) return;
     setEntries((current) =>
-      current.map((entry, position) =>
-        position === index ? { ...entry, enabled: !entry.enabled } : entry,
+      current.map((entry) =>
+        entry.key === key ? { ...entry, enabled: !entry.enabled } : entry,
       ),
     );
     setProxyError("");
     setError("");
   }
 
-  function removeProxy(index: number) {
+  function deleteProxies(keys: string[]) {
     if (proxyDisabled) return;
+    const remove = new Set(keys);
     setEntries((current) =>
-      current.filter((_, position) => position !== index),
+      current.filter((entry) => !remove.has(entry.key)),
     );
-    clearTestResults();
+    selection.removeKeys(keys);
+    tester.removeKeys(keys);
     setProxyError("");
     setError("");
     document.getElementById("site-probe-proxy-add-url")?.focus();
   }
 
-  async function testProxyConnectivity() {
-    if (proxyDisabled || entries.length === 0) return;
-    if (entries.some((entry) => !entry.id && !entry.url)) {
-      setProxyError("代理地址不完整，请删除后重新添加");
-      return;
-    }
+  function setProxiesEnabled(keys: string[], enabled: boolean) {
+    if (proxyDisabled) return;
+    const target = new Set(keys);
+    setEntries((current) =>
+      current.map((entry) =>
+        target.has(entry.key) ? { ...entry, enabled } : entry,
+      ),
+    );
     setProxyError("");
     setError("");
-    setTesting(true);
-    setTestResults({});
-    setTestCheckedAt("");
-    try {
-      const response = await testProxy.mutateAsync({
-        entries: entries.map(proxyInputFromDraft),
-        doh_provider: settings.doh_provider,
-      });
-      const next: Record<number, ApiSiteProbeProxyTestResult> = {};
-      for (const item of response.results) next[item.index] = item;
-      setTestResults(next);
-      setTestCheckedAt(response.checked_at);
-    } catch (cause) {
-      setProxyError("测试拨测代理失败：" + apiErrorText(cause));
-    } finally {
-      setTesting(false);
-    }
+  }
+
+  function testAllProxies() {
+    if (proxyDisabled || entries.length === 0) return;
+    tester.testKeys(entries.map((entry) => entry.key));
   }
 
   async function saveConfig() {
@@ -412,7 +450,6 @@ export function SiteProbeEgressPanel({
       }
       if (savedProxy) {
         setEntries(draftProxyEntries(savedProxy));
-        clearTestResults();
       }
       setEgressMode(egressMode);
       if (egressMode === "direct" && siteProxyOverrideCount === 0) {
@@ -617,16 +654,19 @@ export function SiteProbeEgressPanel({
               <button
                 type="button"
                 className="button ghost"
-                onClick={() => void testProxyConnectivity()}
-                disabled={proxyDisabled || entries.length === 0 || testing}
+                onClick={testAllProxies}
+                disabled={
+                  proxyDisabled || entries.length === 0 || allProxiesTesting
+                }
+                aria-busy={allProxiesTesting}
                 data-site-probe-proxy-test
               >
-                {testing ? (
+                {allProxiesTesting ? (
                   <Loader2 size={14} className="spin" aria-hidden="true" />
                 ) : (
                   <Activity size={14} aria-hidden="true" />
                 )}
-                {testing ? "测试中…" : "测试连通性"}
+                {allProxiesTesting ? "测试中…" : "测试全部"}
               </button>
             </div>
           </div>
@@ -648,7 +688,7 @@ export function SiteProbeEgressPanel({
               <span>发现时用 DoH 验证可用性（较慢）</span>
             </label>
             <span className="field-hint">
-              关闭时按本机候选可用处理；添加后可再点“测试连通性”。
+              关闭时按本机候选可用处理；添加后可在“可用性”列逐条检查，或点“测试全部”。
             </span>
           </div>
 
@@ -658,78 +698,24 @@ export function SiteProbeEgressPanel({
               <span>{proxyError}</span>
             </div>
           )}
-          <div className="proxy-list-head">
-            <span>
-              代理列表（{entries.length}/{MAX_PROXIES}）
-            </span>
-            <span
-              title={
-                testCheckedAt
-                  ? `上次测试：${formatSiteProbeTime(testCheckedAt)}`
-                  : undefined
-              }
-            >
-              {testCheckedAt
-                ? `上次测试：${formatSiteProbeRelativeTime(testCheckedAt, nowMs)}（${formatSiteProbeTime(testCheckedAt)}） · `
-                : ""}
-              {enabledCount} 启用
-            </span>
-          </div>
-          {entries.length > 0 ? (
-            <ul className="proxy-edit-list">
-              {entries.map((entry, index) => {
-                const result = testResults[index];
-                return (
-                  <li
-                    className="proxy-edit-item site-probe-proxy-item"
-                    key={entry.key}
-                  >
-                    <label className="switch" title="启用此代理">
-                      <input
-                        type="checkbox"
-                        checked={entry.enabled}
-                        disabled={proxyDisabled}
-                        onChange={() => toggleProxy(index)}
-                        aria-label={`启用拨测代理 ${entry.displayUrl}`}
-                      />
-                      <span aria-hidden="true" />
-                    </label>
-                    <code title={entry.displayUrl}>{entry.displayUrl}</code>
-                    {result && (
-                      <span
-                        className={`site-probe-proxy-test ${
-                          result.ok ? "is-ok" : "is-bad"
-                        }`}
-                        title={
-                          result.ok
-                            ? `DoH 测试成功，耗时 ${result.elapsed_ms}ms`
-                            : result.error || "连接失败"
-                        }
-                      >
-                        {result.ok
-                          ? `可用 · ${result.elapsed_ms}ms`
-                          : `失败：${result.error || "连接失败"}`}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      className="icon-button"
-                      onClick={() => removeProxy(index)}
-                      disabled={proxyDisabled}
-                      aria-label={`删除拨测代理 ${entry.displayUrl}`}
-                      title="删除此代理"
-                    >
-                      <Trash2 size={15} aria-hidden="true" />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : (
-            <p className="proxy-empty">
-              还没有拨测代理。可粘贴添加，或点击“发现本机代理”从本机扫描结果添加。
-            </p>
-          )}
+          <ProxyTable
+            entries={entries}
+            selectedKeys={selection.selectedKeys}
+            testingKeys={tester.testingKeys}
+            results={tester.results}
+            lastCheckedAt={tester.lastCheckedAt}
+            nowMs={nowMs}
+            disabled={proxyDisabled}
+            entityLabel="拨测代理"
+            emptyText="还没有拨测代理。可粘贴添加，或点击“发现本机代理”从本机扫描结果添加。"
+            onToggleSelect={selection.toggleSelect}
+            onToggleSelectAll={selection.toggleSelectAll}
+            onClearSelection={selection.clearSelection}
+            onToggleEntry={toggleProxy}
+            onTest={tester.testKeys}
+            onSetEnabled={setProxiesEnabled}
+            onDelete={deleteProxies}
+          />
           <div className="proxy-add-row site-probe-proxy-add-row">
             <textarea
               id="site-probe-proxy-add-url"
@@ -770,7 +756,7 @@ export function SiteProbeEgressPanel({
                 <strong>发现的本机代理</strong>
                 <span
                   className="field-hint"
-                  title={`上次扫描完成时间：${formatSiteProbeTime(discoverySummary.checkedAt)}`}
+                  title={`结果更新时间：${formatSiteProbeTime(discoverySummary.checkedAt)}`}
                 >
                   {discoverySummary.verified ? (
                     <>
@@ -785,7 +771,7 @@ export function SiteProbeEgressPanel({
                     </>
                   )}
                   {discoverySummary.checkedAt
-                    ? ` · 上次扫描：${formatSiteProbeRelativeTime(discoverySummary.checkedAt, nowMs)}（${formatSiteProbeTime(discoverySummary.checkedAt)}）`
+                    ? ` · 更新时间：${formatSiteProbeRelativeTime(discoverySummary.checkedAt, nowMs)}（${formatSiteProbeTime(discoverySummary.checkedAt)}）`
                     : ""}
                 </span>
               </div>
@@ -891,9 +877,10 @@ export function SiteProbeEgressPanel({
             <span>
               仅支持 HTTP/HTTPS，SOCKS5
               端口请改用客户端提供的 HTTP 端口；“发现本机代理”按需只读扫描本机进程、mihomo
-              配置与控制 API，点击后才显示本次结果，不保存且刷新页面后需重新点击扫描；默认直接列出本机候选并假设可用，开启“发现时用
+              配置与控制 API，结果缓存在当前浏览器（localStorage），刷新或重开页面会自动恢复并显示更新时间与距今已过时间；再次点击“发现本机代理”重新扫描并覆盖缓存，扫描失败时保留上次缓存，不写后端配置与审计；默认直接列出本机候选并假设可用，开启“发现时用
               DoH 验证可用性”后才会经每个候选查询一次
-              DoH（较慢）；“测试连通性”同样经代理查询一次 DoH。
+              DoH（较慢）。表格的“可用性”列可逐条点“检查”，勾选后可用“测试所选”，或点“测试全部”；检查只锁定当前条目，其余操作仍可进行，测试同样经代理查询一次
+              DoH，不保存结果。
             </span>
           </p>
         </div>

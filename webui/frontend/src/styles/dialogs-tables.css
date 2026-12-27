@@ -323,51 +323,239 @@
   font-weight: 600;
 }
 
-.proxy-list-head span:last-child {
+.proxy-list-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 8px;
+  min-width: 0;
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 400;
 }
 
-.proxy-edit-list {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+.proxy-list-meta > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.proxy-edit-item {
+.proxy-test-all-button {
+  min-height: 26px;
+  padding: 0 7px;
+  gap: 4px;
+  font-family: inherit;
+  font-size: 10px;
+}
+
+.proxy-table-block {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+}
+
+.proxy-batch-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  min-height: 40px;
-  padding: 5px 8px;
+  justify-content: space-between;
+  gap: 4px 8px;
+  min-height: 34px;
+  margin-bottom: 6px;
+  padding: 4px 6px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--surface-2);
+  font-size: 11px;
 }
 
-.proxy-edit-item code {
-  flex: 1;
+.proxy-batch-bar.is-active {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+  background: var(--accent-soft);
+}
+
+.proxy-batch-count {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.proxy-batch-bar.is-active .proxy-batch-count {
+  color: var(--accent-strong);
+}
+
+.proxy-batch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+  min-width: 0;
+}
+
+.proxy-batch-button {
+  min-height: 26px;
+  padding: 0 7px;
+  gap: 4px;
+  font-family: inherit;
+  font-size: 10px;
+}
+
+.proxy-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  max-height: min(38vh, 320px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.zone-result-table.proxy-table {
+  width: 100%;
+  min-width: 540px;
+  table-layout: fixed;
+  font-size: 11px;
+}
+
+.zone-result-table.proxy-table th,
+.zone-result-table.proxy-table td {
+  padding: 5px 7px;
+  overflow: hidden;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.zone-result-table.proxy-table thead th {
+  font-size: 10px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.zone-result-table.proxy-table .proxy-col-check {
+  width: 36px;
+  padding-right: 2px;
+  padding-left: 6px;
+  text-align: center;
+}
+
+.zone-result-table.proxy-table .proxy-col-enabled {
+  width: 58px;
+  text-align: center;
+}
+
+.zone-result-table.proxy-table .proxy-col-availability {
+  width: 220px;
+}
+
+.zone-result-table.proxy-table .proxy-col-action {
+  width: 42px;
+  padding-right: 4px;
+  padding-left: 4px;
+  text-align: center;
+}
+
+.zone-result-table.proxy-table .checkbox-hit {
+  width: 24px;
+  height: 24px;
+}
+
+.zone-result-table.proxy-table .checkbox-hit input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+}
+
+.zone-result-table.proxy-table .proxy-col-address code {
+  display: block;
   min-width: 0;
   overflow: hidden;
-  color: var(--muted);
+  color: var(--ink);
+  font-family: var(--font-mono);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.proxy-edit-item .icon-button {
-  width: 28px;
-  height: 28px;
-  min-height: 28px;
+.zone-result-table.proxy-table .proxy-col-enabled .switch {
+  display: block;
+  margin: 0 auto;
+}
+
+.zone-result-table.proxy-table .proxy-col-action .icon-button {
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
   color: var(--muted-2);
 }
 
-.proxy-edit-item .icon-button:hover {
+.zone-result-table.proxy-table .proxy-col-action .icon-button:hover {
   background: var(--danger-soft);
   color: var(--danger);
+}
+
+.zone-result-table.proxy-table tbody tr:hover td {
+  background: var(--surface-2);
+}
+
+.zone-result-table.proxy-table tbody tr.selected td {
+  background: var(--accent-soft);
+}
+
+.proxy-availability-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.proxy-availability {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.proxy-availability svg {
+  flex: none;
+}
+
+.proxy-availability.is-ok {
+  color: var(--success);
+}
+
+.proxy-availability.is-bad {
+  color: var(--danger);
+}
+
+.proxy-availability.is-testing {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.proxy-availability.is-idle {
+  color: var(--muted-2);
+}
+
+.proxy-check-button {
+  flex: none;
+  min-height: 24px;
+  padding: 0 6px;
+  gap: 3px;
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  font-size: 10px;
 }
 
 .proxy-empty {

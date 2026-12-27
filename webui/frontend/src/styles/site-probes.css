@@ -693,31 +693,6 @@
   margin: 0;
 }
 
-.site-probe-proxy-item {
-  flex-wrap: wrap;
-  row-gap: 4px;
-}
-
-.site-probe-proxy-item code {
-  flex: 1 1 150px;
-}
-
-.site-probe-proxy-test {
-  flex: 1 1 100%;
-  padding-left: 44px;
-  font-size: 10px;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-
-.site-probe-proxy-test.is-ok {
-  color: var(--success);
-}
-
-.site-probe-proxy-test.is-bad {
-  color: var(--danger);
-}
-
 .site-probe-dialog-body .site-probe-proxy-add-row textarea {
   min-height: 52px;
 }

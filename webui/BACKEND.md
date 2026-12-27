@@ -16,7 +16,7 @@
 | `webui/backend/app.py` | 创建 FastAPI 应用、注册路由、422 字符串化、领域异常与 `EngineError` 到 HTTP 的统一映射、SPA 静态回退与防路径穿越 | 业务逻辑、账号或引擎调用 |
 | `webui/backend/routers/` | HTTP 适配：鉴权依赖、查询参数与领域请求模型、状态码、`response_model`、模块特有异常到 HTTP 的映射；含 `settings.py`（`/api/v1/settings/zone-directory`） | 跨模块业务编排、直接构造引擎对象或导入 `cf_engine` |
 | `webui/backend/errors.py` | 领域异常类型：`InvalidInputError`(400)、`NotFoundError`(404)、`StateConflictError`(409)，基类携带面向用户的中文 `detail` | FastAPI/HTTP 类型或具体 HTTP 响应 |
-| `webui/backend/services/` | 可复用业务能力：账号、记录缓存/校验与模型、zone 目录门面与删除、任务提交编排、跨账号查找（单域名 `find.py`、批量清单解析/任务与 `FindBatchManager` `find_batch.py`）、邮箱转发、代理配置；错误以领域异常或 `EngineError` 表达 | 直接依赖 FastAPI 类型或 `HTTPException` |
+| `webui/backend/services/` | 可复用业务能力：账号、记录缓存/校验与模型、zone 目录门面与删除、任务提交编排、跨账号查找（单域名 `find.py`、批量清单解析/任务与 `FindBatchManager` `find_batch.py`）、邮箱转发、代理配置与只读可用性探活（`proxy.py`：最多 4 并发经代理 HTTPS 访问 Cloudflare 探活地址，固定错误摘要，不改配置/内存池）；错误以领域异常或 `EngineError` 表达 | 直接依赖 FastAPI 类型或 `HTTPException` |
 | `webui/backend/jobs/` | 任务领域包：`contracts` 请求/响应模型与参数校验、`models` 任务状态与 CSV、`context` 线程日志上下文、`manager` 线程池与历史落盘、`runner` 模式分发与 provision 执行 | 让路由直接访问任务私有锁或引擎对象 |
 | `webui/backend/zone_batches/` | 批量建域完整领域切片：`contracts` 请求/响应模型与校验、`gateway` 引擎网关、`task` 状态机、`runner` 执行器、`manager` 注册表与线程池 | 被前端状态或页面布局反向渗透 |
 | `webui/backend/zone_removals/` | 跨账号域名移除完整领域切片：`contracts`/`list_contracts` 请求/快照模型与校验、`gateway` 引擎网关（fresh zone 列表、规范化、删除与错误分类）、`task`/`list_task` 状态机（待迁移移除复用 MovedRemovalTask；按清单移除新增 ListRemovalTask 与清单匹配/未匹配结算）、`runner`/`list_runner` 执行器、`manager`/`list_manager` 注册表与线程池、`list_parse` 清单解析与账号归一 | 被前端状态或页面布局反向渗透 |
@@ -35,7 +35,7 @@
 允许的依赖方向：
 
 - `routers` → 鉴权/`deps`、领域请求与响应模型、`services` 或领域包。
-- `services` / 领域包 → `engine_adapter` 或领域 `gateway` → `cf_engine`；持久化走 `db`/`auth_store`。网站拨测是独立探测板块，只经 `requests` 访问 DoH 与目标站点，不导入 `cf_engine`；使用独立持久化的拨测代理表并在轮次创建时冻结已启用代理快照，不复用 Cloudflare API 的全局代理配置。
+- `services` / 领域包 → `engine_adapter` 或领域 `gateway` → `cf_engine`；持久化走 `db`/`auth_store`。网站拨测是独立探测板块，只经 `requests` 访问 DoH 与目标站点，不导入 `cf_engine`；使用独立持久化的拨测代理表并在轮次创建时冻结已启用代理快照，不复用 Cloudflare API 的全局代理配置。Cloudflare API 出口代理的只读可用性探活在 `services/proxy.py` 经 `requests` 访问固定探活地址（`trust_env=False`、证书校验、固定错误摘要），不导入 `cf_engine`，不修改配置与内存代理池。
 - 领域模块内部保持单向依赖，例如任务由路由调用 `services/jobs` 与 `jobs` 包，批量建域由路由调用 `manager`，`runner` 驱动 `task` 状态机，只有 `gateway` 接触 `engine_adapter`；网站拨测由路由与 `scheduler` 调用 `SiteProbeManager`，`manager` 提交 `runner` 驱动 `ProbeRun` 与 `ProbeChecker`，并经 `store`/`db` 持久化轮次与逐项快照。
 
 新增代码必须遵守：
@@ -89,7 +89,7 @@
 | `tests/test_zone_list_removal_tasks.py` | 按清单移除域名契约：清单解析预览、CSV account 列、账号/范围匹配、未匹配四类原因、确认复核删除、取消/重试、审计/缓存与任务淘汰 |
 | `tests/test_site_probes.py` | 网站拨测契约：主机名/CSV 规范化、DoH 主备与判定矩阵、三种探测方式与 HEAD 回退、停放特征、来源与单站覆盖、批量导入返回、`all`/`selected`/`hosts` 范围与单次出口、独立拨测代理保存/测试/脱敏/本机发现与代理校验、轮次创建即持久化/逐项落库/取消部分结果/失败与未完成重试/冻结参数沿用/已删除站点重试/轮次列表筛选分页与详情/删除站点保留快照/启动中断恢复/30 天清理、存储失败、定时调度与 API 错误码 |
 | `tests/test_zones_api.py` | zone 列表、nameservers、催激活与单账号域名移除接口 |
-| `tests/test_records_api.py`、`tests/test_find_scan.py`、`tests/test_find_batch_scan.py`、`tests/test_webui_email_routing.py`、`tests/test_webui_proxy.py` | 记录 CRUD/缓存与模型校验、跨账号查找（单域名与批量清单解析/任务/取消/继续/限流并发）、邮箱转发账号注册邮箱/目标地址/状态扩展/启停/子地址/catch-all/规则契约、代理配置 |
+| `tests/test_records_api.py`、`tests/test_find_scan.py`、`tests/test_find_batch_scan.py`、`tests/test_webui_email_routing.py`、`tests/test_webui_proxy.py` | 记录 CRUD/缓存与模型校验、跨账号查找（单域名与批量清单解析/任务/取消/继续/限流并发）、邮箱转发账号注册邮箱/目标地址/状态扩展/启停/子地址/catch-all/规则契约、代理配置与只读可用性测试契约/探活错误分类 |
 | `tests/test_webui_auth.py`、`tests/test_db_migrate.py`、`tests/test_log_events.py` | 访问口令与持久化、SQLite 迁移、任务日志事件解析 |
 | `tests/test_webui_extra.py` | 增量端点回归、服务层领域异常类型、应用层 `400/404/409/502` 映射、日志监听 |
 | `tests/test_jobs_runner.py` | 任务执行器经适配层的 updater 构造、重跑过滤、失败汇总、provision 结果映射与后端模块不得直接导入 `cf_engine` 的守卫 |

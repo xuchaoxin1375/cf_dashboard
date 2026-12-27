@@ -2540,6 +2540,7 @@ def build_fixtures() -> SimpleNamespace:
         "stale_runs": set(),
         "histories": {},
         "requests": [],
+        "discover_fail_remaining": 0,
     }
 
     def site_probe_sanitize_proxy(raw: str) -> str:
@@ -3137,6 +3138,11 @@ def build_fixtures() -> SimpleNamespace:
             provider = str((query.get("doh_provider") or ["cloudflare"])[0])
             if provider not in {"cloudflare", "google"}:
                 return 400, {"detail": f"不支持的 DoH 解析器: {provider}"}
+            if int(site_probe_state.get("discover_fail_remaining") or 0) > 0:
+                site_probe_state["discover_fail_remaining"] = (
+                    int(site_probe_state["discover_fail_remaining"]) - 1
+                )
+                return 502, {"detail": "模拟本机代理发现失败"}
             verify = str(
                 (query.get("verify_connectivity") or ["false"])[0]
             ).lower() in {"1", "true", "yes"}
@@ -3772,6 +3778,50 @@ def build_fixtures() -> SimpleNamespace:
                 "enabled_count": proxy_state["enabled_count"],
             }
             body = proxy_state
+        elif path.endswith("/api/v1/proxy/test") and method == "POST":
+            payload = json.loads(request.post_data or "{}")
+            entries = payload.get("entries") or []
+            if not entries or len(entries) > 50:
+                route.fulfill(
+                    status=400,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "请提供要测试的代理"}),
+                )
+                return
+            existing = {item["id"]: item for item in proxy_state["proxies"]}
+            results: list[dict] = []
+            for index, item in enumerate(entries):
+                item_id = str(item.get("id") or "").strip()
+                url_text = str(item.get("url") or "").strip()
+                error = ""
+                if item_id:
+                    current = existing.get(item_id)
+                    if current is None:
+                        error = "代理条目不存在"
+                    else:
+                        url_text = url_text or str(current["url"])
+                if not error:
+                    if not url_text:
+                        error = "缺少代理地址"
+                    elif not url_text.lower().startswith(("http://", "https://")):
+                        error = "代理地址格式错误，需为 http(s)://[user:pass@]host:port"
+                    elif "9999" in url_text:
+                        error = "代理连接失败"
+                results.append(
+                    {
+                        "index": index,
+                        "id": item_id,
+                        "ok": not error,
+                        "elapsed_ms": 21 if not error else 30,
+                        "error": error,
+                    }
+                )
+            body = {
+                "results": results,
+                "checked_at": datetime.now(timezone.utc).isoformat(
+                    timespec="milliseconds"
+                ),
+            }
         elif path.endswith("/api/v1/meta"):
             body = meta_state
         elif path.endswith("/api/v1/accounts"):

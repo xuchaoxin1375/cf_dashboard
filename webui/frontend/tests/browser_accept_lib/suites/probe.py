@@ -18,6 +18,8 @@ def run(ctx) -> None:
     browser = ctx.browser
     errors = ctx.errors
     expected_resource_errors = ctx.expected_resource_errors
+    held_routes = ctx.held_routes
+    hold_paths = ctx.hold_paths
     shots = ctx.shots
     site_probe_state = ctx.site_probe_state
     timer = ctx.timer
@@ -65,6 +67,7 @@ def run(ctx) -> None:
     }
     site_probe_state["proxies"] = []
     site_probe_state["proxy_seq"] = 0
+    site_probe_state["discover_fail_remaining"] = 0
     site_probe_state["requests"].clear()
 
     probe_page.goto(f"{base}/probes", wait_until="domcontentloaded")
@@ -352,8 +355,8 @@ def run(ctx) -> None:
         raise AssertionError("出口配置不应保留本地端口快捷按钮")
     if egress_panel.get_by_role("button", name="mihomo 7890", exact=True).count() != 0:
         raise AssertionError("出口配置不应显示本地端口快捷按钮")
-    if "刷新页面后需重新点击扫描" not in egress_panel.inner_text():
-        raise AssertionError("出口配置未说明发现结果刷新后需重新点击扫描")
+    if "结果缓存在当前浏览器" not in egress_panel.inner_text():
+        raise AssertionError("出口配置未说明发现结果缓存在浏览器")
     verify_toggle = egress_panel.locator("[data-site-probe-proxy-verify]")
     if verify_toggle.is_checked():
         raise AssertionError("发现时 DoH 验证开关默认应关闭")
@@ -376,7 +379,7 @@ def run(ctx) -> None:
     if (
         "发现的本机代理" not in discovered_text
         or "发现 4 个本机候选（未验证可用性，按可用处理）" not in discovered_text
-        or "上次扫描：" not in discovered_text
+        or "更新时间：" not in discovered_text
         or "刚刚" not in discovered_text
         or "未验证（按可用处理）" not in discovered_text
         or "可用 18ms" in discovered_text
@@ -397,7 +400,7 @@ def run(ctx) -> None:
     discovered_text = discovered_box.inner_text()
     if (
         "跳过 2 个不可用或非 HTTP 端口" not in discovered_text
-        or "上次扫描：" not in discovered_text
+        or "更新时间：" not in discovered_text
         or "可用 18ms" not in discovered_text
     ):
         raise AssertionError(f"本机代理 DoH 验证摘要异常: {discovered_text}")
@@ -407,6 +410,62 @@ def run(ctx) -> None:
         if method == "GET" and path == "/api/v1/site-probes/proxy/discover"
     ) < 2:
         raise AssertionError("未重新调用本机代理发现接口")
+
+    # 发现结果缓存：刷新后恢复候选、验证开关与更新时间，不自动重扫。
+    cached_discovery = probe_page.evaluate(
+        "() => JSON.parse(localStorage.getItem('cf-site-probes-proxy-discovery') || 'null')"
+    )
+    if (
+        not cached_discovery
+        or len(cached_discovery.get("candidates") or []) != 4
+        or not cached_discovery.get("verified")
+        or not cached_discovery.get("verifyConnectivity")
+        or not cached_discovery.get("checkedAt")
+    ):
+        raise AssertionError(f"发现结果未写入浏览器缓存: {cached_discovery}")
+    discover_calls_before = sum(
+        1
+        for method, path, _payload in site_probe_state["requests"]
+        if method == "GET" and path == "/api/v1/site-probes/proxy/discover"
+    )
+    probe_page.reload(wait_until="domcontentloaded")
+    probe_page.wait_for_selector("[data-site-probes-page]", timeout=10_000)
+    probe_page.locator('[data-site-probe-tab="egress"]').click()
+    probe_page.wait_for_selector(".site-probe-egress-panel", timeout=10_000)
+    egress_panel = probe_page.locator(".site-probe-egress-panel")
+    egress_panel.locator("[data-site-probe-default-egress]").select_option("proxy")
+    probe_page.wait_for_selector("[data-site-probe-proxy-section]", timeout=5_000)
+    verify_toggle = egress_panel.locator("[data-site-probe-proxy-verify]")
+    if not verify_toggle.is_checked():
+        raise AssertionError("刷新后未恢复缓存扫描的 DoH 验证开关")
+    discovered_box = egress_panel.locator("[data-site-probe-discovered]")
+    discovered_box.wait_for(timeout=5_000)
+    restored_text = discovered_box.inner_text()
+    if (
+        "已检查 6 个候选端口" not in restored_text
+        or "更新时间：" not in restored_text
+        or "刚刚" not in restored_text
+        or "Clash Verge 运行时 API · mixed-port" not in restored_text
+    ):
+        raise AssertionError(f"刷新后未恢复缓存发现结果: {restored_text}")
+    discover_calls_after = sum(
+        1
+        for method, path, _payload in site_probe_state["requests"]
+        if method == "GET" and path == "/api/v1/site-probes/proxy/discover"
+    )
+    if discover_calls_after != discover_calls_before:
+        raise AssertionError("刷新恢复缓存时不应自动重新扫描本机代理")
+    # 重新扫描失败时保留上次缓存并提示。
+    expected_resource_errors["remaining"] += 1
+    site_probe_state["discover_fail_remaining"] = 1
+    egress_panel.locator("[data-site-probe-proxy-discover]").click()
+    egress_panel.locator(".inline-warning").filter(
+        has_text="发现本机代理失败"
+    ).wait_for(timeout=5_000)
+    if "Clash Verge 运行时 API · mixed-port" not in egress_panel.locator(
+        "[data-site-probe-discovered]"
+    ).inner_text():
+        raise AssertionError("发现失败时不应清空上次缓存结果")
     instance_select = egress_panel.locator("[data-site-probe-discovered-group]")
     port_select = egress_panel.locator("[data-site-probe-discovered-url]")
     instance_options = [
@@ -458,7 +517,7 @@ def run(ctx) -> None:
     if egress_panel.locator("[data-add-discovered-proxy] svg").count() == 0:
         raise AssertionError("发现候选添加按钮缺少图标")
     egress_panel.locator("[data-add-discovered-proxy]").click()
-    if egress_panel.locator(".site-probe-proxy-item").count() != 1:
+    if egress_panel.locator("[data-proxy-row]").count() != 1:
         raise AssertionError("添加发现代理后列表未更新")
     if not egress_panel.locator("[data-add-discovered-proxy]").is_disabled():
         raise AssertionError("已添加发现候选未禁用")
@@ -473,28 +532,122 @@ def run(ctx) -> None:
     egress_panel.locator(".site-probe-proxy-add-row").get_by_role(
         "button", name="添加", exact=True
     ).click()
-    if egress_panel.locator(".site-probe-proxy-item").count() != 2:
+    if egress_panel.locator("[data-proxy-row]").count() != 2:
         raise AssertionError("添加带凭据代理后列表数量不符")
     if "secret" in egress_panel.inner_text():
         raise AssertionError("出口配置泄露代理凭据")
     if "http://127.0.0.1:7890" not in egress_panel.inner_text():
         raise AssertionError("代理地址未脱敏展示")
-    egress_panel.get_by_role("button", name="测试连通性", exact=True).click()
-    egress_panel.locator(".site-probe-proxy-test.is-ok").first.wait_for(timeout=5_000)
-    if "可用" not in egress_panel.locator(".site-probe-proxy-test").first.inner_text():
-        raise AssertionError("代理连通性测试结果未展示")
+    egress_headers = [
+        text.strip()
+        for text in egress_panel.locator(".proxy-table thead th").all_inner_texts()
+    ]
+    if egress_headers != ["", "代理", "启用", "可用性", "操作"]:
+        raise AssertionError(f"拨测代理表头异常: {egress_headers}")
+    # 逐条检查：只锁当前条目，显示加载动画，其他操作保持可用。
+    hold_paths.add("/api/v1/site-probes/proxy/test")
+    egress_rows = egress_panel.locator("[data-proxy-row]")
+    egress_rows.nth(0).locator("[data-proxy-test]").click()
+    probe_page.wait_for_selector(
+        ".site-probe-egress-panel .proxy-availability.is-testing .spin",
+        timeout=5_000,
+    )
+    if egress_rows.nth(1).locator("[data-proxy-test]").is_disabled():
+        raise AssertionError("拨测代理检查中不应锁定其他条目的检查按钮")
+    if egress_rows.nth(1).locator(".switch input").is_disabled():
+        raise AssertionError("拨测代理检查中不应锁定其他条目的开关")
+    if egress_panel.locator("#site-probe-proxy-add-url").is_disabled():
+        raise AssertionError("拨测代理检查中不应锁定新增输入框")
+    if egress_panel.locator("[data-site-probe-egress-save]").is_disabled():
+        raise AssertionError("拨测代理检查中不应锁定保存按钮")
+    if egress_panel.locator("[data-site-probe-default-egress]").is_disabled():
+        raise AssertionError("拨测代理检查中不应锁定默认出口选择")
+    if egress_panel.locator("[data-site-probe-proxy-discover]").is_disabled():
+        raise AssertionError("拨测代理检查中不应锁定发现本机代理")
+    held_probe_test = held_routes.get("/api/v1/site-probes/proxy/test") or []
+    if len(held_probe_test) != 1:
+        raise AssertionError(f"拨测代理逐条检查请求数量异常: {len(held_probe_test)}")
+    probe_test_payload = json.loads(held_probe_test[0].request.post_data or "{}")
+    if (
+        len(probe_test_payload.get("entries") or []) != 1
+        or probe_test_payload["entries"][0].get("url")
+        != "http://127.0.0.1:7897"
+        or probe_test_payload.get("doh_provider") != "cloudflare"
+    ):
+        raise AssertionError(f"拨测代理逐条检查请求内容异常: {probe_test_payload}")
+    held_routes.pop("/api/v1/site-probes/proxy/test", None)
+    hold_paths.discard("/api/v1/site-probes/proxy/test")
+    held_probe_test[0].fulfill(
+        status=200,
+        content_type="application/json",
+        body=json.dumps(
+            {
+                "results": [
+                    {
+                        "index": 0,
+                        "id": "",
+                        "ok": True,
+                        "elapsed_ms": 18,
+                        "error": "",
+                    }
+                ],
+                "checked_at": datetime.now(timezone.utc).isoformat(
+                    timespec="milliseconds"
+                ),
+            }
+        ),
+    )
+    probe_page.wait_for_function(
+        "document.querySelector('.site-probe-egress-panel .proxy-table tbody tr .proxy-availability.is-ok')?.textContent?.includes('可用 · 18ms')",
+        timeout=5_000,
+    )
+    if "未测试" not in egress_rows.nth(1).locator(".proxy-availability").inner_text():
+        raise AssertionError("未检查的拨测代理行不应写入测试结果")
     if "上次测试：" not in egress_panel.inner_text() or "刚刚" not in egress_panel.inner_text():
         raise AssertionError("代理测试结果未显示上次测试时间")
+    egress_panel.locator("[data-proxy-select-all]").check()
+    if "已选 2 项" not in egress_panel.locator("[data-proxy-batch-bar]").inner_text():
+        raise AssertionError("拨测代理批量选择计数异常")
+    egress_panel.locator("[data-proxy-batch-disable]").click()
+    if egress_panel.locator(".proxy-table tbody tr .switch input:checked").count() != 0:
+        raise AssertionError("批量停用拨测代理失败")
+    egress_panel.locator("[data-proxy-batch-enable]").click()
+    if egress_panel.locator(".proxy-table tbody tr .switch input:checked").count() != 2:
+        raise AssertionError("批量启用拨测代理失败")
+    probe_test_posts_before = sum(
+        1
+        for method, path, _payload in site_probe_state["requests"]
+        if method == "POST" and path == "/api/v1/site-probes/proxy/test"
+    )
+    egress_panel.locator("[data-proxy-batch-test]").click()
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        current_test_posts = sum(
+            1
+            for method, path, _payload in site_probe_state["requests"]
+            if method == "POST" and path == "/api/v1/site-probes/proxy/test"
+        )
+        if current_test_posts >= probe_test_posts_before + 2 and (
+            egress_panel.locator(".proxy-table tbody tr .proxy-availability.is-ok").count()
+            == 2
+        ):
+            break
+        probe_page.wait_for_timeout(30)
+    else:
+        raise AssertionError("拨测代理批量测试未完成")
+    egress_panel.locator("[data-proxy-batch-clear]").click()
+    if "未选择代理" not in egress_panel.locator("[data-proxy-batch-bar]").inner_text():
+        raise AssertionError("清除拨测代理选择失败")
     # 全部停用时拒绝保存
     for index in range(2):
-        egress_panel.locator(".site-probe-proxy-item .switch").nth(index).click()
+        egress_panel.locator(".proxy-table tbody tr .switch").nth(index).click()
     egress_panel.locator("[data-site-probe-egress-save]").click()
     probe_page.wait_for_function(
         "document.querySelector('.site-probe-egress-panel .inline-warning')?.textContent?.includes('至少需要一个启用的拨测代理')",
         timeout=5_000,
     )
     for index in range(2):
-        egress_panel.locator(".site-probe-proxy-item .switch").nth(index).click()
+        egress_panel.locator(".proxy-table tbody tr .switch").nth(index).click()
     egress_panel.locator("[data-site-probe-proxy-test]").wait_for(timeout=5_000)
     egress_panel.locator("[data-site-probe-egress-save]").click()
     probe_page.wait_for_function(
@@ -517,7 +670,7 @@ def run(ctx) -> None:
     probe_page.locator("[data-site-probe-settings-trigger]").click()
     probe_page.wait_for_selector(".site-probe-settings-modal", timeout=10_000)
     settings_modal = probe_page.locator(".site-probe-settings-modal")
-    if settings_modal.locator(".site-probe-proxy-item").count() != 0:
+    if settings_modal.locator(".proxy-table").count() != 0:
         raise AssertionError("拨测设置弹窗不应包含代理列表")
     if "出口配置" not in settings_modal.inner_text():
         raise AssertionError("拨测设置弹窗未说明出口配置独立入口")

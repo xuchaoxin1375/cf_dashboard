@@ -4,6 +4,8 @@ import type {
   ApiPasswordChange,
   ApiPasswordChangeResult,
   ApiProxySettings,
+  ApiProxyTestRequest,
+  ApiProxyTestResponse,
   ApiProxyUpdate,
 } from "../../types";
 import { apiGet, apiPost, apiPut } from "../client";
@@ -58,5 +60,16 @@ export function useUpdateProxySettings() {
       );
       void queryClient.invalidateQueries({ queryKey: ["meta"] });
     },
+  });
+}
+
+export function useTestProxySettings() {
+  return useMutation({
+    mutationFn: async (
+      payload: ApiProxyTestRequest,
+    ): Promise<ApiProxyTestResponse> =>
+      apiPost<ApiProxyTestResponse>("/api/v1/proxy/test", payload, {
+        timeoutMs: 120_000,
+      }),
   });
 }

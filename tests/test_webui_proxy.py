@@ -7,11 +7,15 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
+
+import requests
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from webui.backend import deps  # noqa: E402
 from webui.backend.app import create_app  # noqa: E402
+from webui.backend.services import proxy as proxy_service  # noqa: E402
 
 CONFIG_JSON = '{"accounts":{"t1":{"cf_api_token":"secret-token-1234567890"}}}'
 
@@ -245,6 +249,248 @@ class ProxyApiTest(unittest.TestCase):
         self.assertIn("failover", detail)
         self.assertNotIn("127.0.0.1", detail)
         self.assertNotIn("user:pass", detail)
+
+    def test_proxy_test_endpoint_reports_per_entry_results_without_state_change(
+        self,
+    ):
+        saved = self.save(
+            True,
+            "failover",
+            [
+                {"url": "http://user:pass@127.0.0.1:7897", "enabled": True},
+                {"url": "http://127.0.0.1:7898", "enabled": True},
+            ],
+        )
+        first_id = saved["proxies"][0]["id"]
+        second_id = saved["proxies"][1]["id"]
+        pool_before = deps.get_proxy_pool()
+        audit_before = [
+            row
+            for row in self.c.get("/api/v1/audit", params={"limit": 50}).json()[
+                "items"
+            ]
+            if row["kind"] == "proxy_config"
+        ]
+        tested_urls: list[str] = []
+
+        def fake_probe(url: str) -> tuple[bool, int, str]:
+            tested_urls.append(url)
+            if ":7897" in url:
+                return True, 18, ""
+            if ":7898" in url:
+                return False, 35, "代理连接失败"
+            return True, 12, ""
+
+        with mock.patch(
+            "webui.backend.services.proxy._probe_proxy_url",
+            side_effect=fake_probe,
+        ):
+            response = self.c.post(
+                "/api/v1/proxy/test",
+                json={
+                    "entries": [
+                        {"id": first_id, "enabled": True},
+                        {"id": second_id, "enabled": True},
+                        {"url": "http://127.0.0.1:9999", "enabled": True},
+                        {"id": "missing", "enabled": True},
+                        {"url": "socks5://127.0.0.1:1080", "enabled": True},
+                        {"url": "", "enabled": True},
+                    ]
+                },
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertTrue(body["checked_at"])
+        results = body["results"]
+        self.assertEqual([item["index"] for item in results], [0, 1, 2, 3, 4, 5])
+        self.assertTrue(results[0]["ok"])
+        self.assertEqual(results[0]["id"], first_id)
+        self.assertEqual(results[0]["elapsed_ms"], 18)
+        self.assertEqual(results[0]["error"], "")
+        self.assertFalse(results[1]["ok"])
+        self.assertEqual(results[1]["error"], "代理连接失败")
+        self.assertTrue(results[2]["ok"])
+        self.assertFalse(results[3]["ok"])
+        self.assertEqual(results[3]["error"], "代理条目不存在")
+        self.assertFalse(results[4]["ok"])
+        self.assertIn("代理地址格式错误", results[4]["error"])
+        self.assertFalse(results[5]["ok"])
+        self.assertEqual(results[5]["error"], "缺少代理地址")
+        self.assertIn("http://user:pass@127.0.0.1:7897", tested_urls)
+        self.assertIn("http://127.0.0.1:7898", tested_urls)
+        self.assertNotIn("user:pass@127.0.0.1", response.text)
+        self.assertNotIn("127.0.0.1", response.text)
+        # 测试只读：配置、内存池与审计保持不变。
+        current = self.c.get("/api/v1/proxy").json()
+        self.assertEqual(current["proxies"], saved["proxies"])
+        self.assertIs(deps.get_proxy_pool(), pool_before)
+        self.assertEqual(list(deps.get_proxy_pool().urls), list(pool_before.urls))
+        audit_after = [
+            row
+            for row in self.c.get("/api/v1/audit", params={"limit": 50}).json()[
+                "items"
+            ]
+            if row["kind"] == "proxy_config"
+        ]
+        self.assertEqual(
+            [row["detail"] for row in audit_after],
+            [row["detail"] for row in audit_before],
+        )
+
+    def test_proxy_test_endpoint_validation_and_auth(self):
+        empty = self.c.post("/api/v1/proxy/test", json={"entries": []})
+        self.assertEqual(empty.status_code, 400)
+        self.assertEqual(empty.json()["detail"], "请提供要测试的代理")
+        too_many = self.c.post(
+            "/api/v1/proxy/test",
+            json={
+                "entries": [
+                    {"url": f"http://127.0.0.1:{7000 + index}", "enabled": True}
+                    for index in range(51)
+                ]
+            },
+        )
+        self.assertEqual(too_many.status_code, 400)
+        self.assertIn("代理数量最多 50 个", too_many.json()["detail"])
+        malformed = self.c.post(
+            "/api/v1/proxy/test", json={"entries": "bad"}
+        )
+        self.assertEqual(malformed.status_code, 422)
+        self.assertIsInstance(malformed.json()["detail"], str)
+
+        from fastapi.testclient import TestClient
+
+        deps.configure(self.cfg, password="secret")
+        client = TestClient(create_app(""))
+        denied = client.post(
+            "/api/v1/proxy/test",
+            json={"entries": [{"url": "http://127.0.0.1:7897", "enabled": True}]},
+        )
+        self.assertEqual(denied.status_code, 401)
+        with mock.patch(
+            "webui.backend.services.proxy._probe_proxy_url",
+            return_value=(True, 5, ""),
+        ):
+            allowed = client.post(
+                "/api/v1/proxy/test",
+                json={
+                    "entries": [
+                        {"url": "http://127.0.0.1:7897", "enabled": True}
+                    ]
+                },
+                headers={"X-Auth-Token": "secret"},
+            )
+        self.assertEqual(allowed.status_code, 200)
+        self.assertEqual(len(allowed.json()["results"]), 1)
+
+    def test_proxy_test_service_sorts_results_and_contains_probe_exception(self):
+        def fake_probe(url: str) -> tuple[bool, int, str]:
+            if url.endswith(":7897"):
+                raise RuntimeError("boom user:pass")
+            return True, 9, ""
+
+        body = proxy_service.test_proxy_entries(
+            [
+                {"url": "http://127.0.0.1:7897", "enabled": True},
+                {"url": "http://127.0.0.1:7898", "enabled": True},
+            ],
+            probe_fn=fake_probe,
+        )
+        results = body["results"]
+        self.assertEqual([item["index"] for item in results], [0, 1])
+        self.assertEqual([item["ok"] for item in results], [False, True])
+        self.assertEqual(results[0]["error"], "代理测试异常")
+        self.assertNotIn("user:pass", str(body))
+
+    def test_probe_proxy_url_uses_proxy_tls_and_classifies_errors(self):
+        calls: list[dict] = []
+
+        class FakeResponse:
+            def __init__(self, status_code: int):
+                self.status_code = status_code
+                self.closed = False
+
+            def close(self) -> None:
+                self.closed = True
+
+        class FakeSession:
+            trust_env = True
+
+            def __init__(self, outcome: object):
+                self.outcome = outcome
+                self.closed = False
+
+            def get(self, url: str, **kwargs: object) -> FakeResponse:
+                calls.append(
+                    {
+                        "url": url,
+                        "kwargs": kwargs,
+                        "trust_env": self.trust_env,
+                    }
+                )
+                if isinstance(self.outcome, BaseException):
+                    raise self.outcome
+                return self.outcome  # type: ignore[return-value]
+
+            def close(self) -> None:
+                self.closed = True
+
+        ok_response = FakeResponse(200)
+        with mock.patch.object(
+            proxy_service.requests, "Session", lambda: FakeSession(ok_response)
+        ):
+            ok, elapsed, error = proxy_service._probe_proxy_url(
+                "http://user:pass@127.0.0.1:7897"
+            )
+        self.assertTrue(ok)
+        self.assertGreaterEqual(elapsed, 0)
+        self.assertEqual(error, "")
+        self.assertTrue(ok_response.closed)
+        call = calls[0]
+        self.assertEqual(call["url"], proxy_service.PROXY_TEST_URL)
+        self.assertFalse(call["trust_env"])
+        kwargs = call["kwargs"]  # type: ignore[assignment]
+        self.assertEqual(
+            kwargs["proxies"],
+            {
+                "http": "http://user:pass@127.0.0.1:7897",
+                "https": "http://user:pass@127.0.0.1:7897",
+            },
+        )
+        self.assertEqual(kwargs["timeout"], proxy_service.PROXY_TEST_TIMEOUT)
+        self.assertTrue(kwargs["verify"])
+        self.assertIn("Chrome/", kwargs["headers"]["User-Agent"])
+
+        with mock.patch.object(
+            proxy_service.requests,
+            "Session",
+            lambda: FakeSession(FakeResponse(503)),
+        ):
+            ok, _elapsed, error = proxy_service._probe_proxy_url(
+                "http://127.0.0.1:7897"
+            )
+        self.assertFalse(ok)
+        self.assertEqual(error, "探活地址返回 HTTP 503")
+
+        cases = [
+            (requests.exceptions.ProxyError("secret user:pass"), "代理连接失败"),
+            (requests.exceptions.SSLError("tls"), "TLS 握手或证书校验失败"),
+            (requests.exceptions.Timeout("slow"), "请求超时"),
+            (requests.exceptions.ConnectionError("refused"), "连接失败"),
+            (requests.exceptions.RequestException("bad"), "请求失败"),
+        ]
+        for exc, expected in cases:
+            with mock.patch.object(
+                proxy_service.requests,
+                "Session",
+                lambda exc=exc: FakeSession(exc),
+            ):
+                ok, _elapsed, error = proxy_service._probe_proxy_url(
+                    "http://user:pass@127.0.0.1:7897"
+                )
+            self.assertFalse(ok)
+            self.assertEqual(error, expected)
+            self.assertNotIn("user:pass", error)
 
     def test_proxy_requires_auth_when_password_set(self):
         from fastapi.testclient import TestClient

@@ -9,6 +9,7 @@ import json
 import os
 import tempfile
 import time
+from datetime import datetime, timezone
 
 
 def run(ctx) -> None:
@@ -176,11 +177,11 @@ def run(ctx) -> None:
     # 新增但未保存：关闭应提示丢弃，且不影响当前生效配置。
     proxy_trigger.click()
     page.wait_for_selector("#proxy-settings-title", timeout=10_000)
-    if page.locator(".proxy-edit-item").count() != 0:
+    if page.locator(".proxy-table tbody tr").count() != 0:
         raise AssertionError("初始代理列表应为空")
     page.locator("#proxy-add-url").fill("http://127.0.0.1:7897")
     page.locator(".proxy-add-row").get_by_role("button", name="添加").click()
-    if page.locator(".proxy-edit-item").count() != 1:
+    if page.locator(".proxy-table tbody tr").count() != 1:
         raise AssertionError("添加代理后列表未更新")
     page.keyboard.press("Escape")
     if not page.get_by_text("再次关闭或按 Esc 将丢弃").is_visible():
@@ -194,7 +195,7 @@ def run(ctx) -> None:
 
     proxy_trigger.click()
     page.wait_for_selector("#proxy-settings-title", timeout=10_000)
-    if page.locator(".proxy-edit-item").count() != 0:
+    if page.locator(".proxy-table tbody tr").count() != 0:
         raise AssertionError("放弃修改后代理列表不应保留草稿")
     page.locator("#proxy-add-url").fill("socks5://127.0.0.1:1080")
     page.locator(".proxy-add-row").get_by_role("button", name="添加").click()
@@ -211,19 +212,118 @@ def run(ctx) -> None:
         page.locator(".proxy-add-row").get_by_role(
             "button", name="添加"
         ).click()
-    if page.locator(".proxy-edit-item").count() != 2:
+    if page.locator(".proxy-table tbody tr").count() != 2:
         raise AssertionError("批量添加代理后列表数量不符")
-    page.locator(".proxy-edit-item .switch").nth(1).click()
+    proxy_table = page.locator(".proxy-modal .proxy-table")
+    proxy_headers = [
+        text.strip() for text in proxy_table.locator("thead th").all_inner_texts()
+    ]
+    if proxy_headers != ["", "代理", "启用", "可用性", "操作"]:
+        raise AssertionError(f"出口代理表头异常: {proxy_headers}")
+    if "未选择代理" not in page.locator("[data-proxy-batch-bar]").inner_text():
+        raise AssertionError("出口代理批量条默认状态异常")
+
+    timer.mark("出口代理可用性：逐条加载动画、非阻塞与批量操作。")
+    # 逐条检查：只锁当前条目，显示加载动画，其他操作保持可用。
+    hold_paths.add("/api/v1/proxy/test")
+    proxy_rows = page.locator(".proxy-modal .proxy-table tbody tr")
+    proxy_rows.nth(0).locator("[data-proxy-test]").click()
+    page.wait_for_selector(
+        ".proxy-modal .proxy-availability.is-testing .spin", timeout=5_000
+    )
+    if proxy_rows.nth(1).locator("[data-proxy-test]").is_disabled():
+        raise AssertionError("代理检查中不应锁定其他条目的检查按钮")
+    if proxy_rows.nth(1).locator(".switch input").is_disabled():
+        raise AssertionError("代理检查中不应锁定其他条目的开关")
+    if page.locator("#proxy-add-url").is_disabled():
+        raise AssertionError("代理检查中不应锁定新增输入框")
+    if page.locator("[data-proxy-test-all]").is_disabled():
+        raise AssertionError("代理检查中不应锁定测试全部按钮")
+    held_test = held_routes.get("/api/v1/proxy/test") or []
+    if len(held_test) != 1:
+        raise AssertionError(f"逐条检查请求数量异常: {len(held_test)}")
+    held_payload = json.loads(held_test[0].request.post_data or "{}")
+    if len(held_payload.get("entries") or []) != 1 or held_payload["entries"][
+        0
+    ].get("url") != "http://127.0.0.1:7897":
+        raise AssertionError(f"逐条检查请求内容异常: {held_payload}")
+    held_routes.pop("/api/v1/proxy/test", None)
+    hold_paths.discard("/api/v1/proxy/test")
+    held_test[0].fulfill(
+        status=200,
+        content_type="application/json",
+        body=json.dumps(
+            {
+                "results": [
+                    {
+                        "index": 0,
+                        "id": "",
+                        "ok": True,
+                        "elapsed_ms": 21,
+                        "error": "",
+                    }
+                ],
+                "checked_at": datetime.now(timezone.utc).isoformat(
+                    timespec="milliseconds"
+                ),
+            }
+        ),
+    )
+    page.wait_for_function(
+        "document.querySelector('.proxy-modal .proxy-table tbody tr .proxy-availability.is-ok')?.textContent?.includes('可用 · 21ms')",
+        timeout=5_000,
+    )
+    if "未测试" not in proxy_rows.nth(1).locator(".proxy-availability").inner_text():
+        raise AssertionError("未检查的代理行不应写入测试结果")
+    page.locator("#proxy-add-url").fill("http://127.0.0.1:9999")
+    page.locator(".proxy-add-row").get_by_role("button", name="添加").click()
+    if proxy_rows.count() != 3:
+        raise AssertionError("添加临时失败代理后列表数量异常")
+    proxy_rows.nth(2).locator("[data-proxy-test]").click()
+    page.wait_for_function(
+        "document.querySelectorAll('.proxy-modal .proxy-table tbody tr .proxy-availability.is-bad').length === 1",
+        timeout=5_000,
+    )
+    if (
+        "不可用" not in proxy_rows.nth(2).inner_text()
+        or "可用" not in proxy_rows.nth(0).inner_text()
+    ):
+        raise AssertionError("逐条可用性结果未保留")
+    page.locator("[data-proxy-select-all]").check()
+    if "已选 3 项" not in page.locator("[data-proxy-batch-bar]").inner_text():
+        raise AssertionError("出口代理全选计数异常")
+    page.locator("[data-proxy-batch-disable]").click()
+    if page.locator(".proxy-table tbody tr .switch input:checked").count() != 0:
+        raise AssertionError("批量停用出口代理失败")
+    page.locator("[data-proxy-batch-enable]").click()
+    if page.locator(".proxy-table tbody tr .switch input:checked").count() != 3:
+        raise AssertionError("批量启用出口代理失败")
+    page.locator("[data-proxy-batch-test]").click()
+    page.wait_for_function(
+        "document.querySelectorAll('.proxy-modal .proxy-table tbody tr .proxy-availability.is-ok, .proxy-modal .proxy-table tbody tr .proxy-availability.is-bad').length === 3",
+        timeout=5_000,
+    )
+    page.locator("[data-proxy-batch-clear]").click()
+    if "未选择代理" not in page.locator("[data-proxy-batch-bar]").inner_text():
+        raise AssertionError("出口代理清除选择失败")
+    proxy_rows.nth(2).locator("[data-proxy-select]").check()
+    if "已选 1 项" not in page.locator("[data-proxy-batch-bar]").inner_text():
+        raise AssertionError("出口代理单选计数异常")
+    page.locator("[data-proxy-batch-delete]").click()
+    if proxy_rows.count() != 2:
+        raise AssertionError("批量删除出口代理失败")
+
+    page.locator(".proxy-table tbody tr .switch").nth(1).click()
     page.locator(".proxy-master .switch").click()
     page.locator("#proxy-mode").select_option("failover")
     page.wait_for_function(
         "() => document.querySelector('.proxy-master input[type=checkbox]')?.checked === true"
-        " && document.querySelectorAll('.proxy-edit-item input[type=checkbox]')[1]?.checked === false",
+        " && document.querySelectorAll('.proxy-table tbody tr .switch input[type=checkbox]')[1]?.checked === false",
         timeout=5_000,
     )
     if not page.locator(".proxy-master input[type=checkbox]").is_checked():
         raise AssertionError("总开关未打开")
-    if page.locator(".proxy-edit-item input[type=checkbox]").nth(1).is_checked():
+    if page.locator(".proxy-table tbody tr .switch input").nth(1).is_checked():
         raise AssertionError("第二项单项开关未关闭")
     if not page.get_by_role("button", name="保存配置").is_enabled():
         raise AssertionError("有未保存修改时保存按钮应可用")
@@ -245,11 +345,11 @@ def run(ctx) -> None:
         not in page.locator(".proxy-state").inner_text()
     ):
         raise AssertionError("代理弹窗当前状态未显示")
-    if page.locator(".proxy-edit-item").count() != 2:
+    if page.locator(".proxy-table tbody tr").count() != 2:
         raise AssertionError("已保存代理未在列表中保留")
     if not page.locator(".proxy-master input[type=checkbox]").is_checked():
         raise AssertionError("总开关状态未保留")
-    if page.locator(".proxy-edit-item input[type=checkbox]").nth(1).is_checked():
+    if page.locator(".proxy-table tbody tr .switch input").nth(1).is_checked():
         raise AssertionError("单项关闭状态未保留")
     if page.locator("#proxy-add-url").input_value() != "":
         raise AssertionError("新增输入框不应回填已保存地址")
@@ -275,14 +375,14 @@ def run(ctx) -> None:
         not in page.locator(".proxy-state").inner_text()
     ):
         raise AssertionError("总开关关闭后已保存代理未保留")
-    if page.locator(".proxy-edit-item").count() != 2:
+    if page.locator(".proxy-table tbody tr").count() != 2:
         raise AssertionError("总开关关闭后代理列表丢失")
     if page.locator(".proxy-master input[type=checkbox]").is_checked():
         raise AssertionError("总开关关闭状态未保留")
     page.screenshot(path=os.path.join(shots, "proxy_saved_off_1440.png"))
 
     page.locator(".proxy-master .switch").click()
-    page.locator(".proxy-edit-item .switch").nth(1).click()
+    page.locator(".proxy-table tbody tr .switch").nth(1).click()
     page.get_by_role("button", name="保存配置").click()
     page.wait_for_selector(
         "text=代理已启用：2/2 个（故障切换）", timeout=10_000
@@ -296,7 +396,7 @@ def run(ctx) -> None:
     proxy_trigger.click()
     page.wait_for_selector("#proxy-settings-title", timeout=10_000)
     page.get_by_role("button", name="清空列表").click()
-    if page.locator(".proxy-edit-item").count() != 0:
+    if page.locator(".proxy-table tbody tr").count() != 0:
         raise AssertionError("清空列表未清空草稿")
     page.get_by_role("button", name="保存配置").click()
     page.wait_for_selector("text=代理配置已清空", timeout=10_000)
@@ -310,6 +410,54 @@ def run(ctx) -> None:
         for method, path in data_requests
     ):
         raise AssertionError("代理设置未提交 PUT 请求")
+
+    # 测试进行中删除条目：迟到结果不写回，关闭弹窗不产生页面错误。
+    proxy_trigger.click()
+    page.wait_for_selector("#proxy-settings-title", timeout=10_000)
+    page.locator("#proxy-add-url").fill("http://127.0.0.1:7897")
+    page.locator(".proxy-add-row").get_by_role(
+        "button", name="添加"
+    ).click()
+    hold_paths.add("/api/v1/proxy/test")
+    late_row = page.locator(".proxy-modal .proxy-table tbody tr").first
+    late_row.locator("[data-proxy-test]").click()
+    page.wait_for_selector(
+        ".proxy-modal .proxy-availability.is-testing .spin", timeout=5_000
+    )
+    late_row.locator("[data-proxy-delete]").click()
+    if page.locator(".proxy-modal .proxy-table tbody tr").count() != 0:
+        raise AssertionError("测试进行中删除代理失败")
+    late_held = held_routes.pop("/api/v1/proxy/test", [])
+    hold_paths.discard("/api/v1/proxy/test")
+    if len(late_held) != 1:
+        raise AssertionError(f"测试进行中删除时挂起请求数量异常: {len(late_held)}")
+    late_held[0].fulfill(
+        status=200,
+        content_type="application/json",
+        body=json.dumps(
+            {
+                "results": [
+                    {
+                        "index": 0,
+                        "id": "",
+                        "ok": True,
+                        "elapsed_ms": 19,
+                        "error": "",
+                    }
+                ],
+                "checked_at": datetime.now(timezone.utc).isoformat(
+                    timespec="milliseconds"
+                ),
+            }
+        ),
+    )
+    page.wait_for_timeout(150)
+    if page.locator(".proxy-modal .proxy-table tbody tr").count() != 0:
+        raise AssertionError("迟到测试结果不应恢复已删除代理")
+    page.keyboard.press("Escape")
+    page.wait_for_selector(
+        "#proxy-settings-title", state="detached", timeout=5_000
+    )
 
     timer.mark('从域名管理行“详情”进入二级详情页；面包屑与顶栏范围同步。')
     # 从域名管理行“详情”进入二级详情页；面包屑与顶栏范围同步。

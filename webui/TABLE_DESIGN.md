@@ -80,6 +80,7 @@
 | [recordFilterSpec.ts](frontend/src/shared/recordFilterSpec.ts)、[zoneFilterSpec.ts](frontend/src/shared/zoneFilterSpec.ts)、[siteProbeFilterSpec.ts](frontend/src/shared/siteProbeFilterSpec.ts) | 三张主表的条件字段配置、取值映射与本地匹配辅助；字段新增时同步更新后端条件校验与验收 |
 | [SiteProbesPage.tsx](frontend/src/pages/SiteProbesPage.tsx)、[components/site-probes/](frontend/src/components/site-probes/) | 复用上述原语的三页签拨测工作区（站点清单 / 拨测记录 / 出口配置）；`SiteProbeSiteDetailDialog` 与 `SiteProbeRunDetailDialog` 为页内模态弹窗，`SiteProbeRunsPanel` 与 `SiteProbeEgressPanel` 复用共享按钮、开关、Toast 与紧凑表格协议；轮次详情逐项紧凑表格不使用显示选项与列序拖动 |
 
+- 弹窗与页内代理列表共用 `components/ProxyTable.tsx` 与 `shared/useProxyTable.ts`，复用 `zone-result-table` 紧凑表格协议（不提供显示选项、列宽拖动与列序拖动）；固定列为选择、代理、启用、可用性、操作，表头全选支持半选，常驻批量条提供测试所选/启用/停用/删除/清除选择且勾选不推动行；逐条检查仅当前条目显示加载动画，最多 4 并发按稳定 key 回填结果并丢弃已删除条目的迟到结果，规范见 [SITE_PROBE_DESIGN.md](SITE_PROBE_DESIGN.md) 与 [API_CONTRACT.md](API_CONTRACT.md)。
 - `RecordsTable` 为详情页场景提供扩展：`bulkSlot` 在表格与底栏之间插入批量操作区；`locked` 由 `data-locked` 与禁用控件锁定记录表交互（仅保留滚动）；`footerSticky` 可关闭页面级吸底以使用面板固定底栏；`elevatedPopovers` 可提升显示选项与条件筛选气泡层级（详情页使用默认层级）。扩展只改变组合方式，不另写表头、列宽或显示选项实现。
 - 新增或修改主数据表时必须复用 `DataTableHead`、`ResizableColgroup`、`TableDisplayControl` 与 `useTablePreferences`，不手写近似表头、列宽把手或显示选项面板。
 - 需要扩展共享能力时先修改 `components/table/` 原语并同步更新本文与浏览器验收，不在单页复制私有实现。

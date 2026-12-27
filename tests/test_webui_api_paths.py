@@ -84,6 +84,7 @@ class FrontendApiPathTest(unittest.TestCase):
         self.assertIn("/api/v1/site-probes/proxy", self.front)
         self.assertIn("/api/v1/site-probes/proxy/test", self.front)
         self.assertIn("/api/v1/site-probes/proxy/discover", self.front)
+        self.assertIn("/api/v1/proxy/test", self.front)
         self.assertIn("/api/v1/settings/zone-directory", self.front)
         self.assertIn("/api/v1/find/domains-preview", self.front)
         self.assertIn("/api/v1/find/batch-scans", self.front)

@@ -7,14 +7,25 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from typing import Any, Callable, Optional
 
+import requests
 from pydantic import BaseModel, Field
 
 from .. import deps, engine_adapter
 
 PROXY_MODES = ("round-robin", "sticky", "failover")
 MAX_PROXIES = 50
+PROXY_TEST_URL = "https://www.cloudflare.com/cdn-cgi/trace"
+PROXY_TEST_TIMEOUT = (3.0, 5.0)
+PROXY_TEST_CONCURRENCY = 4
+PROXY_TEST_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+)
 
 
 class ProxyEntryInput(BaseModel):
@@ -48,6 +59,78 @@ class ProxyConfigResponse(BaseModel):
     enabled_count: int
     active: bool
     persisted: bool
+
+
+class ProxyTestRequest(BaseModel):
+    entries: list[ProxyEntryInput] = Field(default_factory=list)
+
+
+class ProxyTestResult(BaseModel):
+    index: int
+    id: str = ""
+    ok: bool
+    elapsed_ms: int = 0
+    error: str = ""
+
+
+class ProxyTestResponse(BaseModel):
+    results: list[ProxyTestResult] = Field(default_factory=list)
+    checked_at: str
+
+
+def _iso_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _classify_proxy_test_error(exc: BaseException) -> str:
+    """把测试异常收敛为固定摘要，避免回显代理地址、凭据或上游原文。"""
+    if isinstance(exc, requests.exceptions.ProxyError):
+        return "代理连接失败"
+    if isinstance(exc, requests.exceptions.SSLError):
+        return "TLS 握手或证书校验失败"
+    if isinstance(exc, requests.exceptions.Timeout):
+        return "请求超时"
+    if isinstance(exc, requests.exceptions.TooManyRedirects):
+        return "重定向超过上限"
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return "连接失败"
+    if isinstance(exc, requests.exceptions.RequestException):
+        return "请求失败"
+    return "请求失败"
+
+
+def _probe_proxy_url(
+    proxy_url: str, timeout: tuple[float, float] = PROXY_TEST_TIMEOUT
+) -> tuple[bool, int, str]:
+    """经指定代理访问 Cloudflare 探活地址，返回 (ok, elapsed_ms, error)。"""
+    started = time.monotonic()
+    session = requests.Session()
+    session.trust_env = False
+    try:
+        response = session.get(
+            PROXY_TEST_URL,
+            proxies={"http": proxy_url, "https": proxy_url},
+            headers={
+                "Accept": "*/*",
+                "User-Agent": PROXY_TEST_USER_AGENT,
+            },
+            timeout=timeout,
+            allow_redirects=True,
+            verify=True,
+        )
+        status_code = int(response.status_code)
+        response.close()
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as exc:  # noqa: BLE001 - 统一转换为固定错误摘要
+        elapsed = max(0, int((time.monotonic() - started) * 1000))
+        return False, elapsed, _classify_proxy_test_error(exc)
+    finally:
+        session.close()
+    elapsed = max(0, int((time.monotonic() - started) * 1000))
+    if status_code == 200:
+        return True, elapsed, ""
+    return False, elapsed, f"探活地址返回 HTTP {status_code}"
 
 
 def _validate_proxy_url(text: str) -> str:
@@ -162,3 +245,83 @@ def apply_proxy_settings(
         deps.set_proxy_pool(pool)
 
     return proxy_payload()
+
+
+def test_proxy_entries(
+    entries: list[dict[str, Any]],
+    probe_fn: Optional[Callable[[str], tuple[bool, int, str]]] = None,
+) -> dict[str, Any]:
+    """测试代理可用性；只读，不保存、不写审计、不改内存代理池。"""
+    if len(entries) > MAX_PROXIES:
+        raise ValueError(f"代理数量最多 {MAX_PROXIES} 个")
+    if not entries:
+        raise ValueError("请提供要测试的代理")
+
+    state = deps.get_proxy_config()
+    with state.lock:
+        existing = {entry.id: entry.url for entry in state.entries}
+
+    results: list[Optional[dict[str, Any]]] = [None] * len(entries)
+    jobs: list[tuple[int, str, str]] = []
+    for index, item in enumerate(entries):
+        item_id = str(item.get("id") or "").strip()
+        raw_url = item.get("url")
+        url_text = str(raw_url).strip() if raw_url is not None else ""
+        error = ""
+        url = ""
+        if item_id:
+            current_url = existing.get(item_id)
+            if current_url is None:
+                error = "代理条目不存在"
+            elif url_text:
+                try:
+                    url = _validate_proxy_url(url_text)
+                except ValueError:
+                    error = "代理地址格式错误，需为 http(s)://[user:pass@]host:port"
+            else:
+                url = current_url
+        elif url_text:
+            try:
+                url = _validate_proxy_url(url_text)
+            except ValueError:
+                error = "代理地址格式错误，需为 http(s)://[user:pass@]host:port"
+        else:
+            error = "缺少代理地址"
+        if error:
+            results[index] = {
+                "index": index,
+                "id": item_id,
+                "ok": False,
+                "elapsed_ms": 0,
+                "error": error,
+            }
+        else:
+            jobs.append((index, item_id, url))
+
+    worker = probe_fn or _probe_proxy_url
+    if jobs:
+        concurrency = max(1, min(PROXY_TEST_CONCURRENCY, len(jobs)))
+        with ThreadPoolExecutor(
+            max_workers=concurrency, thread_name_prefix="proxy-test"
+        ) as executor:
+            future_map = {
+                executor.submit(worker, url): (index, item_id)
+                for index, item_id, url in jobs
+            }
+            for future, (index, item_id) in future_map.items():
+                try:
+                    ok, elapsed_ms, error = future.result()
+                except Exception:  # noqa: BLE001 - 单条异常不阻塞其他条目
+                    ok, elapsed_ms, error = False, 0, "代理测试异常"
+                results[index] = {
+                    "index": index,
+                    "id": item_id,
+                    "ok": bool(ok),
+                    "elapsed_ms": max(0, int(elapsed_ms)),
+                    "error": str(error)[:200] if error else "",
+                }
+
+    return {
+        "results": [result for result in results if result is not None],
+        "checked_at": _iso_now(),
+    }

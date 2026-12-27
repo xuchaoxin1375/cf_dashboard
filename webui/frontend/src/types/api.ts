@@ -876,6 +876,23 @@ export type ApiProxyUpdate = {
   proxies: ApiProxyInput[];
 };
 
+export type ApiProxyTestResult = {
+  index: number;
+  id: string;
+  ok: boolean;
+  elapsed_ms: number;
+  error: string;
+};
+
+export type ApiProxyTestResponse = {
+  results: ApiProxyTestResult[];
+  checked_at: string;
+};
+
+export type ApiProxyTestRequest = {
+  entries: ApiProxyInput[];
+};
+
 export type ApiHistoryRow = {
   id: string;
   mode: string;

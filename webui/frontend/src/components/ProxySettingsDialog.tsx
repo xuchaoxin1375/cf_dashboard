@@ -1,11 +1,13 @@
-import { AlertTriangle, Plus, ShieldCheck, Trash2, X } from "lucide-react";
+import { AlertTriangle, Plus, ShieldCheck, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { useTestProxySettings } from "../api/hooks";
 import type {
   ApiProxyInput,
   ApiProxySettings,
   ApiProxyUpdate,
 } from "../types";
+import { apiErrorText } from "../shared/errors";
 import {
   DEFAULT_PROXY_MODE,
   MAX_PROXIES,
@@ -14,15 +16,15 @@ import {
   parseProxyLines,
   proxyModeLabel,
 } from "../shared/proxy";
+import {
+  useProxyAvailabilityTester,
+  useProxySelection,
+  type ProxyTableEntry,
+} from "../shared/useProxyTable";
 import { useDialogFocus } from "../shared/useDialogFocus";
+import { ProxyTable } from "./ProxyTable";
 
-type DraftEntry = {
-  id?: string;
-  /** 新条目保存原始地址；已有条目留空，保存时只传 id 以保留凭据。 */
-  url?: string;
-  displayUrl: string;
-  enabled: boolean;
-};
+type DraftEntry = ProxyTableEntry;
 
 type Props = {
   current?: ApiProxySettings;
@@ -35,6 +37,7 @@ type Props = {
 
 function draftFromCurrent(current?: ApiProxySettings): DraftEntry[] {
   return (current?.proxies ?? []).map((item) => ({
+    key: item.id,
     id: item.id,
     displayUrl: item.url,
     enabled: item.enabled,
@@ -75,6 +78,8 @@ export default function ProxySettingsDialog({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [discardArmed, setDiscardArmed] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const keySeq = useRef(0);
   const busyRef = useRef(false);
   busyRef.current = busy;
   const hydrated = useRef(Boolean(current));
@@ -107,6 +112,35 @@ export default function ProxySettingsDialog({
     if (loading) return;
     document.getElementById("proxy-add-url")?.focus();
   }, [loading]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const testProxy = useTestProxySettings();
+  const selection = useProxySelection(entries);
+  const tester = useProxyAvailabilityTester({
+    entries,
+    testEntry: async (entry) => {
+      const input: ApiProxyInput = entry.id
+        ? { id: entry.id, enabled: entry.enabled }
+        : { url: entry.url ?? "", enabled: entry.enabled };
+      const response = await testProxy.mutateAsync({ entries: [input] });
+      const item = response.results[0];
+      if (!item) throw new Error("测试结果缺失");
+      return {
+        ok: item.ok,
+        elapsed_ms: item.elapsed_ms,
+        error: item.error,
+        checked_at: response.checked_at,
+      };
+    },
+    onStart: () => setError(""),
+    onError: (cause) => {
+      setError("测试出口代理失败：" + apiErrorText(cause));
+    },
+  });
 
   const dirty =
     initialSig.current !== "" &&
@@ -162,6 +196,7 @@ export default function ProxySettingsDialog({
     setEntries((currentEntries) => [
       ...currentEntries,
       ...additions.map((url) => ({
+        key: `new-${++keySeq.current}`,
         url,
         displayUrl: displayProxyUrl(url),
         enabled: true,
@@ -173,29 +208,52 @@ export default function ProxySettingsDialog({
     document.getElementById("proxy-add-url")?.focus();
   }
 
-  function toggleEntry(index: number) {
+  function toggleEntry(key: string) {
     if (!canEdit) return;
     setEntries((currentEntries) =>
-      currentEntries.map((entry, position) =>
-        position === index ? { ...entry, enabled: !entry.enabled } : entry,
+      currentEntries.map((entry) =>
+        entry.key === key ? { ...entry, enabled: !entry.enabled } : entry,
       ),
     );
     resetDiscard();
   }
 
-  function removeEntry(index: number) {
+  function deleteEntries(keys: string[]) {
     if (!canEdit) return;
+    const remove = new Set(keys);
     setEntries((currentEntries) =>
-      currentEntries.filter((_, position) => position !== index),
+      currentEntries.filter((entry) => !remove.has(entry.key)),
     );
+    selection.removeKeys(keys);
+    tester.removeKeys(keys);
     setError("");
     resetDiscard();
     document.getElementById("proxy-add-url")?.focus();
   }
 
+  function setEntriesEnabled(keys: string[], enabled: boolean) {
+    if (!canEdit) return;
+    const target = new Set(keys);
+    setEntries((currentEntries) =>
+      currentEntries.map((entry) =>
+        target.has(entry.key) ? { ...entry, enabled } : entry,
+      ),
+    );
+    setError("");
+    resetDiscard();
+  }
+
+  function testAllEntries() {
+    if (!canEdit) return;
+    tester.testKeys(entries.map((entry) => entry.key));
+  }
+
   function clearEntries() {
     if (!canEdit) return;
+    const keys = entries.map((entry) => entry.key);
     setEntries([]);
+    selection.clearSelection();
+    tester.removeKeys(keys);
     setEnabled(false);
     setNewUrl("");
     setError("");
@@ -377,45 +435,25 @@ export default function ProxySettingsDialog({
               </span>
             </div>
 
-            <div className="proxy-list-head">
-              <span>代理列表</span>
-              <span>
-                {entries.length}/{MAX_PROXIES}
-              </span>
-            </div>
-            {entries.length > 0 ? (
-              <ul className="proxy-edit-list">
-                {entries.map((entry, index) => (
-                  <li className="proxy-edit-item" key={entry.id ?? `new-${index}`}>
-                    <label className="switch" title="启用此代理">
-                      <input
-                        type="checkbox"
-                        checked={entry.enabled}
-                        disabled={!canEdit}
-                        onChange={() => toggleEntry(index)}
-                        aria-label={`启用代理 ${entry.displayUrl}`}
-                      />
-                      <span aria-hidden="true" />
-                    </label>
-                    <code title={entry.displayUrl}>{entry.displayUrl}</code>
-                    <button
-                      type="button"
-                      className="icon-button"
-                      onClick={() => removeEntry(index)}
-                      disabled={!canEdit}
-                      aria-label={`删除代理 ${entry.displayUrl}`}
-                      title="删除此代理"
-                    >
-                      <Trash2 size={15} aria-hidden="true" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="proxy-empty">
-                还没有保存的代理。添加后保存在当前进程，重启 WebUI 后失效。
-              </p>
-            )}
+            <ProxyTable
+              entries={entries}
+              selectedKeys={selection.selectedKeys}
+              testingKeys={tester.testingKeys}
+              results={tester.results}
+              lastCheckedAt={tester.lastCheckedAt}
+              nowMs={nowMs}
+              disabled={!canEdit}
+              entityLabel="代理"
+              emptyText="还没有保存的代理。添加后保存在当前进程，重启 WebUI 后失效。"
+              onToggleSelect={selection.toggleSelect}
+              onToggleSelectAll={selection.toggleSelectAll}
+              onClearSelection={selection.clearSelection}
+              onToggleEntry={toggleEntry}
+              onTest={tester.testKeys}
+              onSetEnabled={setEntriesEnabled}
+              onDelete={deleteEntries}
+              onTestAll={testAllEntries}
+            />
 
             <div className="proxy-add-row">
               <textarea
@@ -445,7 +483,7 @@ export default function ProxySettingsDialog({
               </button>
             </div>
             <span className="field-hint" id="proxy-add-hint">
-              每行一个，支持 http:// 或 https:// 与 user:pass@host:port；添加后仍可单独开关。已有地址修改需删除后重新添加（凭据不回显）。
+              每行一个，支持 http:// 或 https:// 与 user:pass@host:port；添加后仍可单独开关。已有地址修改需删除后重新添加（凭据不回显）。可用性列可逐条“检查”，勾选后可批量测试、启用、停用或删除；检查经代理访问 Cloudflare 探活地址，不保存结果，也不锁定其他操作。
             </span>
 
             {enabled && enabledCount === 0 && (

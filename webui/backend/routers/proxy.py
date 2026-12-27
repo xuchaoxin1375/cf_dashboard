@@ -12,8 +12,11 @@ from ..auth import require_auth
 from ..services.proxy import (
     ProxyConfigResponse,
     ProxySettings,
+    ProxyTestRequest,
+    ProxyTestResponse,
     apply_proxy_settings,
     proxy_payload,
+    test_proxy_entries,
 )
 
 router = APIRouter(dependencies=[Depends(require_auth)])
@@ -53,3 +56,14 @@ def update_proxy(body: ProxySettings) -> dict[str, Any]:
     except Exception:
         pass
     return payload
+
+
+@router.post("/api/v1/proxy/test", response_model=ProxyTestResponse)
+def test_proxy(body: ProxyTestRequest) -> dict[str, Any]:
+    """测试代理可用性；只读，不保存、不写审计、不改当前代理配置。"""
+    try:
+        return test_proxy_entries(
+            [item.model_dump() for item in body.entries]
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
