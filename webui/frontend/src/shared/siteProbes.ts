@@ -250,6 +250,23 @@ export function siteProbeResultReason(result: ApiSiteProbeResult | null | undefi
   return result.reasons.map((reason) => reason.message).join("；");
 }
 
+export function formatSiteProbeRelativeTime(
+  value: string,
+  nowMs: number = Date.now(),
+): string {
+  if (!value) return "—";
+  const time = new Date(value).getTime();
+  if (Number.isNaN(time)) return value;
+  const diff = Math.max(0, nowMs - time);
+  if (diff < 60_000) return "刚刚";
+  const minutes = Math.floor(diff / 60_000);
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  const days = Math.floor(hours / 24);
+  return `${days} 天前`;
+}
+
 export function formatSiteProbeTime(value: string, withDate = true): string {
   if (!value) return "—";
   const date = new Date(value);

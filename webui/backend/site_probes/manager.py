@@ -684,7 +684,8 @@ class SiteProbeManager:
                 result
                 for result in results
                 if result is not None
-            ]
+            ],
+            "checked_at": self._iso_now(),
         }
 
     def list_overview(self) -> dict[str, Any]:

@@ -3175,6 +3175,7 @@ def build_fixtures() -> SimpleNamespace:
                 "discovered": 6,
                 "skipped": 2,
                 "elapsed_ms": 42,
+                "checked_at": site_probe_now(),
             }
         if parts == ["proxy"] and method == "PUT":
             entries = payload.get("entries") or []
@@ -3274,7 +3275,7 @@ def build_fixtures() -> SimpleNamespace:
                         "error": error,
                     }
                 )
-            return 200, {"results": results}
+            return 200, {"results": results, "checked_at": site_probe_now()}
         if parts == ["settings"] and method == "GET":
             return 200, site_probe_settings_view()
         if parts == ["settings"] and method == "PUT":

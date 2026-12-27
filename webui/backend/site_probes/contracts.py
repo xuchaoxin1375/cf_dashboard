@@ -322,6 +322,7 @@ class ProbeProxyTestResult(BaseModel):
 
 class ProbeProxyTestResponse(BaseModel):
     results: list[ProbeProxyTestResult] = Field(default_factory=list)
+    checked_at: str
 
 
 class ProbeProxyDiscoverCandidate(BaseModel):
@@ -338,6 +339,7 @@ class ProbeProxyDiscoverResponse(BaseModel):
     discovered: int = 0
     skipped: int = 0
     elapsed_ms: int = 0
+    checked_at: str
 
 
 class SiteProbeSettingsView(BaseModel):

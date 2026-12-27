@@ -663,17 +663,6 @@
   min-height: 52px;
 }
 
-.site-probe-proxy-presets {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.site-probe-proxy-presets .field-hint {
-  margin: 0;
-}
-
 .site-probe-proxy-preset {
   gap: 4px;
   padding: 4px 9px;

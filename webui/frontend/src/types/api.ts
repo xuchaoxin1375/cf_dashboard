@@ -1440,6 +1440,7 @@ export type ApiSiteProbeProxyTestResult = {
 
 export type ApiSiteProbeProxyTestResponse = {
   results: ApiSiteProbeProxyTestResult[];
+  checked_at: string;
 };
 
 export type ApiSiteProbeProxyTestRequest = {
@@ -1466,6 +1467,7 @@ export type ApiSiteProbeProxyDiscoverResponse = {
   discovered: number;
   skipped: number;
   elapsed_ms: number;
+  checked_at: string;
 };
 
 export type ApiSiteProbeSettings = {

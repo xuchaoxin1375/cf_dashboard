@@ -1637,11 +1637,11 @@ flowchart LR
 
 `ProbeProxyTestResult`：`index: integer`（请求条目序号，从 0 起）、`id: string`（请求提供的 id，新增条目为空字符串）、`ok: boolean`、`elapsed_ms: integer`、`error: string`（失败摘要，不含地址与凭据）。
 
-`ProbeProxyTestResponse`：`results: ProbeProxyTestResult[]`。
+`ProbeProxyTestResponse`：`results: ProbeProxyTestResult[]`、`checked_at: string`（本次测试完成时间，UTC ISO 字符串）。
 
 `ProbeProxyDiscoverCandidate`：`url: string`（HTTP 代理地址，不含凭据）、`source`（`mihomo_api`、`mihomo_config`、`process`）、`label: string`（来源说明，如 `Clash Verge 运行时 API · mixed-port`，不含本机路径与凭据）、`elapsed_ms: integer`（DoH 连通性测试耗时）。
 
-`ProbeProxyDiscoverResponse`：`candidates: ProbeProxyDiscoverCandidate[]`（仅经 DoH 验证可用的 HTTP 代理，按来源优先级去重，最多 16 个）、`discovered: integer`（合并去重后的候选总数）、`skipped: integer`（未通过 DoH 验证的候选数）、`elapsed_ms: integer`。
+`ProbeProxyDiscoverResponse`：`candidates: ProbeProxyDiscoverCandidate[]`（仅经 DoH 验证可用的 HTTP 代理，按来源优先级去重，最多 16 个）、`discovered: integer`（合并去重后的候选总数）、`skipped: integer`（未通过 DoH 验证的候选数）、`elapsed_ms: integer`、`checked_at: string`（本次扫描完成时间，UTC ISO 字符串）。
 
 `SiteProbeSettingsView`：`schedule_enabled: boolean`、`schedule_interval_minutes: integer`、`egress_mode`、`doh_provider`、`probe_mode`、`updated_at`、`next_run_at`（关闭时为空字符串）、`proxy: ProbeProxyAvailability`。`proxy` 只反映拨测代理列表，不包含 Cloudflare API 全局出口代理。
 
@@ -1777,13 +1777,13 @@ flowchart LR
 
 请求体 `{"entries": ProbeProxyEntryInput[], "doh_provider": "cloudflare" | "google"}`；`doh_provider` 可省略，默认 `cloudflare`。最多测试 50 个条目，条目可为未保存的新增地址或已有 `id`。服务端经每个代理向所选 DoH 解析器查询一次 `example.com` 的 A 记录，返回逐条结果；不保存测试结果，不返回代理地址与凭据，单条无效或未知 `id` 只在该条结果中返回失败，不阻塞其他条目。
 
-响应 `200` 为 `ProbeProxyTestResponse`。空条目列表或超过 50 个条目返回 `400`；结构非法返回 `422`；`401` 鉴权错误。
+响应 `200` 为 `ProbeProxyTestResponse`，其中 `checked_at` 为本次测试完成时间；前端显示相对时间与本地时间，测试结果不保存、不代表后续仍可用。空条目列表或超过 50 个条目返回 `400`；结构非法返回 `422`；`401` 鉴权错误。
 
 `GET /api/v1/site-probes/proxy/discover?doh_provider=cloudflare|google`
 
 只读发现本机可用 HTTP 代理，不保存结果、不写审计。服务端枚举本机代理客户端进程（mihomo/clash/verge、v2ray/xray、sing-box 等）监听端口与 mihomo 内核进程 `-d`/`-f` 指向的运行时配置（支持 `--flag=value` 与相对 `-f` 以 `-d` 为基准），并在回环控制口可访问时只读 `GET /configs` 核对运行时端口；控制口 `0.0.0.0`/`[::]` 等通配绑定按回环归一，非回环或带路径/凭据的地址不查询，仅命令行声明的控制口同样从候选中排除；只取 HTTP/混合入口（`mixed-port`、`port`、type 为 `http`/`mixed` 的 listeners，保留 listener 名称作为入口短名），忽略 SOCKS 专用端口、控制口与控制管道；所有候选经所选 DoH 解析器查询一次 `example.com` 的 A 记录验证 HTTP 可用性。最多检查 16 个候选、4 并发，单次测试超时 3s/5s。每个候选包含 `url`、`source`、`label`、`group`、`name` 与 `elapsed_ms`：`group` 为代理实例分组名（同名客户端多实例按 PID 升序追加 `实例 1`/`实例 2`；`verge-mihomo.exe` 等内核按配置路径区分 `Clash Verge` 与独立 `mihomo`，GUI 客户端进程标注为 `Clash Verge 客户端`），`name` 为实例内入口短名（如 `crawler-us`、`运行时 API · mixed-port`、`本机监听端口`），`label` 为完整描述；前端按 `group` 与端口分两级下拉展示。不返回控制口 secret、代理凭据、本机路径或响应正文；不修改拨测代理与设置。仅覆盖当前主机可见进程的代理入口；WSL/容器内的代理或宿主看不到进程的端口转发入口需手动填写。
 
-响应 `200` 为 `ProbeProxyDiscoverResponse`。`doh_provider` 非法返回 `400`；`401` 鉴权错误。枚举失败或未发现候选时返回空 `candidates` 与零计数，不返回 `502`。
+响应 `200` 为 `ProbeProxyDiscoverResponse`，其中 `checked_at` 为本次扫描完成时间；结果仅为该时刻快照、不保存，前端显示上次扫描的相对时间与本地时间并提示刷新后需重新点击扫描。`doh_provider` 非法返回 `400`；`401` 鉴权错误。枚举失败或未发现候选时返回空 `candidates` 与零计数，不返回 `502`。
 
 ### 邮箱转发与域名邮箱设置
 

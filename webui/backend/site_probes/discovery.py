@@ -19,6 +19,7 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, cast
 from urllib.parse import urlsplit
@@ -928,4 +929,5 @@ def discover_proxy_entries(
         "discovered": len(candidates),
         "skipped": len(candidates) - len(usable),
         "elapsed_ms": max(0, int((time.monotonic() - started) * 1000)),
+        "checked_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
     }

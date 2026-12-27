@@ -765,6 +765,9 @@ listeners:
         self.assertTrue(
             all(item["source"] == "mihomo_config" for item in result["candidates"])
         )
+        checked_at = datetime.fromisoformat(result["checked_at"])
+        self.assertIsNotNone(checked_at.tzinfo)
+        self.assertGreater(checked_at.timestamp(), 0)
 
 
 class ProbeCheckerTest(unittest.TestCase):
@@ -2149,6 +2152,7 @@ class SiteProbeApiTest(unittest.TestCase):
             "discovered": 3,
             "skipped": 2,
             "elapsed_ms": 45,
+            "checked_at": NOW,
         }
         with mock.patch(
             "webui.backend.site_probes.manager.discover_proxy_entries",
@@ -2250,6 +2254,10 @@ class SiteProbeApiTest(unittest.TestCase):
                 },
             )
         self.assertEqual(tested.status_code, 200, tested.text)
+        self.assertTrue(tested.json()["checked_at"])
+        self.assertIsNotNone(
+            datetime.fromisoformat(tested.json()["checked_at"]).tzinfo
+        )
         results = tested.json()["results"]
         self.assertEqual(len(results), 3)
         self.assertTrue(results[0]["ok"])

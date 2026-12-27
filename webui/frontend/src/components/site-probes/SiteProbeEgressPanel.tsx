@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   Check,
   Loader2,
-  Plug,
   Plus,
   Radar,
   RefreshCw,
@@ -33,6 +32,10 @@ import {
   displayProxyUrl,
   parseProxyLines,
 } from "../../shared/proxy";
+import {
+  formatSiteProbeRelativeTime,
+  formatSiteProbeTime,
+} from "../../shared/siteProbes";
 
 type DraftProxyEntry = {
   key: string;
@@ -41,12 +44,6 @@ type DraftProxyEntry = {
   displayUrl: string;
   enabled: boolean;
 };
-
-const LOCAL_PROXY_PRESETS = [
-  { label: "mihomo 7890", url: "http://127.0.0.1:7890" },
-  { label: "mihomo / Clash Verge 7897", url: "http://127.0.0.1:7897" },
-  { label: "v2rayN HTTP 10809", url: "http://127.0.0.1:10809" },
-] as const;
 
 function discoveredCandidateGroup(
   candidate: ApiSiteProbeProxyDiscoverCandidate,
@@ -130,10 +127,18 @@ export function SiteProbeEgressPanel({
   const [discoverySummary, setDiscoverySummary] = useState<{
     discovered: number;
     skipped: number;
+    checkedAt: string;
   } | null>(null);
   const [testResults, setTestResults] = useState<
     Record<number, ApiSiteProbeProxyTestResult>
   >({});
+  const [testCheckedAt, setTestCheckedAt] = useState("");
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (!proxyQuery.data || hydratedRef.current) return;
@@ -168,6 +173,11 @@ export function SiteProbeEgressPanel({
         ? "拨测代理均已关闭"
         : "尚未配置拨测代理";
 
+  function clearTestResults() {
+    setTestResults({});
+    setTestCheckedAt("");
+  }
+
   function appendProxyUrls(urls: string[]): boolean {
     const known = new Set<string>();
     for (const entry of entries) {
@@ -195,7 +205,7 @@ export function SiteProbeEgressPanel({
       })),
     ]);
     setProxyError("");
-    setTestResults({});
+    clearTestResults();
     setError("");
     return true;
   }
@@ -216,7 +226,7 @@ export function SiteProbeEgressPanel({
     }
   }
 
-  function addPresetProxy(url: string) {
+  function addDiscoveredProxy(url: string) {
     if (proxyDisabled) return;
     appendProxyUrls([url]);
   }
@@ -264,6 +274,7 @@ export function SiteProbeEgressPanel({
       setDiscoverySummary({
         discovered: response.discovered,
         skipped: response.skipped,
+        checkedAt: response.checked_at,
       });
       const groups = groupDiscoveredProxies(response.candidates);
       const firstGroup = groups[0];
@@ -298,7 +309,7 @@ export function SiteProbeEgressPanel({
     setEntries((current) =>
       current.filter((_, position) => position !== index),
     );
-    setTestResults({});
+    clearTestResults();
     setProxyError("");
     setError("");
     document.getElementById("site-probe-proxy-add-url")?.focus();
@@ -314,6 +325,7 @@ export function SiteProbeEgressPanel({
     setError("");
     setTesting(true);
     setTestResults({});
+    setTestCheckedAt("");
     try {
       const response = await testProxy.mutateAsync({
         entries: entries.map(proxyInputFromDraft),
@@ -322,6 +334,7 @@ export function SiteProbeEgressPanel({
       const next: Record<number, ApiSiteProbeProxyTestResult> = {};
       for (const item of response.results) next[item.index] = item;
       setTestResults(next);
+      setTestCheckedAt(response.checked_at);
     } catch (cause) {
       setProxyError("测试拨测代理失败：" + apiErrorText(cause));
     } finally {
@@ -377,7 +390,7 @@ export function SiteProbeEgressPanel({
       }
       if (savedProxy) {
         setEntries(draftProxyEntries(savedProxy));
-        setTestResults({});
+        clearTestResults();
       }
       setEgressMode(egressMode);
       onNotify("已保存拨测出口配置");
@@ -557,7 +570,18 @@ export function SiteProbeEgressPanel({
             <span>
               代理列表（{entries.length}/{MAX_PROXIES}）
             </span>
-            <span>{enabledCount} 启用</span>
+            <span
+              title={
+                testCheckedAt
+                  ? `上次测试：${formatSiteProbeTime(testCheckedAt)}`
+                  : undefined
+              }
+            >
+              {testCheckedAt
+                ? `上次测试：${formatSiteProbeRelativeTime(testCheckedAt, nowMs)}（${formatSiteProbeTime(testCheckedAt)}） · `
+                : ""}
+              {enabledCount} 启用
+            </span>
           </div>
           {entries.length > 0 ? (
             <ul className="proxy-edit-list">
@@ -611,7 +635,7 @@ export function SiteProbeEgressPanel({
             </ul>
           ) : (
             <p className="proxy-empty">
-              还没有拨测代理。可粘贴添加，或点击下方本地端口快捷填入。
+              还没有拨测代理。可粘贴添加，或点击“发现本机代理”从本机扫描结果添加。
             </p>
           )}
           <div className="proxy-add-row site-probe-proxy-add-row">
@@ -644,21 +668,6 @@ export function SiteProbeEgressPanel({
             每行一个，支持 http:// 或 https:// 与
             user:pass@host:port；已有地址修改需删除后重新添加（凭据不回显）。
           </span>
-          <div className="site-probe-proxy-presets">
-            <span className="field-hint">本地代理快捷添加：</span>
-            {LOCAL_PROXY_PRESETS.map((preset) => (
-              <button
-                type="button"
-                className="button site-probe-proxy-preset"
-                key={preset.url}
-                onClick={() => addPresetProxy(preset.url)}
-                disabled={proxyDisabled}
-              >
-                <Plug size={12} aria-hidden="true" />
-                {preset.label}
-              </button>
-            ))}
-          </div>
           {discoverySummary && (
             <div
               className="site-probe-discovered"
@@ -667,10 +676,16 @@ export function SiteProbeEgressPanel({
             >
               <div className="site-probe-discovered-head">
                 <strong>发现的本机代理</strong>
-                <span className="field-hint">
+                <span
+                  className="field-hint"
+                  title={`上次扫描完成时间：${formatSiteProbeTime(discoverySummary.checkedAt)}`}
+                >
                   已检查 {discoverySummary.discovered} 个候选端口
                   {discoverySummary.skipped > 0
                     ? `，跳过 ${discoverySummary.skipped} 个不可用或非 HTTP 端口`
+                    : ""}
+                  {discoverySummary.checkedAt
+                    ? ` · 上次扫描：${formatSiteProbeRelativeTime(discoverySummary.checkedAt, nowMs)}（${formatSiteProbeTime(discoverySummary.checkedAt)}）`
                     : ""}
                 </span>
               </div>
@@ -747,7 +762,7 @@ export function SiteProbeEgressPanel({
                     <button
                       type="button"
                       className="button site-probe-proxy-preset"
-                      onClick={() => addPresetProxy(selectedDiscovered.url)}
+                      onClick={() => addDiscoveredProxy(selectedDiscovered.url)}
                       disabled={proxyDisabled || selectedDiscoveredAdded}
                       aria-label={`添加发现的本机代理 ${selectedDiscovered.url}`}
                       data-add-discovered-proxy={selectedDiscovered.url}
@@ -774,8 +789,9 @@ export function SiteProbeEgressPanel({
             <ShieldCheck size={15} aria-hidden="true" />
             <span>
               仅支持 HTTP/HTTPS，SOCKS5
-              端口请改用客户端提供的 HTTP 端口；“发现本机代理”只读扫描本机进程与
-              mihomo 配置/控制 API，不保存结果；“测试连通性”经代理查询一次 DoH。
+              端口请改用客户端提供的 HTTP 端口；“发现本机代理”按需只读扫描本机进程、mihomo
+              配置与控制 API，点击后才显示本次结果，不保存且刷新页面后需重新点击扫描；“测试连通性”经代理查询一次
+              DoH。
             </span>
           </p>
         </div>

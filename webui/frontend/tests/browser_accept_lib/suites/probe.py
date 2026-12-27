@@ -324,7 +324,7 @@ def run(ctx) -> None:
     if "已暂停" not in probe_page.locator('[data-site-row="file.example.com"]').inner_text():
         raise AssertionError("暂停站点未显示暂停状态")
 
-    # 出口配置：独立页签、发现/快捷/凭据脱敏/测试/校验/保存
+    # 出口配置：独立页签、发现/凭据脱敏/测试/校验/保存
     timer.mark("出口配置：发现/添加/测试/校验/保存。")
     probe_page.locator('[data-site-probe-tab="egress"]').click()
     probe_page.wait_for_selector(".site-probe-egress-panel", timeout=10_000)
@@ -333,8 +333,12 @@ def run(ctx) -> None:
         raise AssertionError("出口配置未强调独立于 Cloudflare API")
     if egress_panel.locator("[data-site-probe-default-egress]").input_value() != "direct":
         raise AssertionError("默认出口默认应为直连")
-    if egress_panel.locator(".site-probe-proxy-presets button svg").count() < 3:
-        raise AssertionError("本地代理快捷添加按钮缺少图标")
+    if egress_panel.locator(".site-probe-proxy-presets").count() != 0:
+        raise AssertionError("出口配置不应保留本地端口快捷按钮")
+    if egress_panel.get_by_role("button", name="mihomo 7890", exact=True).count() != 0:
+        raise AssertionError("出口配置不应显示本地端口快捷按钮")
+    if "刷新页面后需重新点击扫描" not in egress_panel.inner_text():
+        raise AssertionError("出口配置未说明发现结果刷新后需重新点击扫描")
     if not egress_panel.locator("[data-site-probe-egress-save] svg").count():
         raise AssertionError("保存出口配置按钮缺少图标")
     egress_panel.locator("[data-site-probe-default-egress]").select_option("proxy")
@@ -356,6 +360,8 @@ def run(ctx) -> None:
         "发现的本机代理" not in discovered_text
         or "已检查 6 个候选端口" not in discovered_text
         or "跳过 2 个" not in discovered_text
+        or "上次扫描：" not in discovered_text
+        or "刚刚" not in discovered_text
     ):
         raise AssertionError(f"本机代理发现摘要异常: {discovered_text}")
     if not any(
@@ -423,14 +429,13 @@ def run(ctx) -> None:
         or ""
     ):
         raise AssertionError("已添加端口未在端口下拉中标记")
-    egress_panel.get_by_role("button", name="v2rayN HTTP 10809", exact=True).click()
     egress_panel.locator("#site-probe-proxy-add-url").fill(
         "http://user:secret@127.0.0.1:7890"
     )
     egress_panel.locator(".site-probe-proxy-add-row").get_by_role(
         "button", name="添加", exact=True
     ).click()
-    if egress_panel.locator(".site-probe-proxy-item").count() != 3:
+    if egress_panel.locator(".site-probe-proxy-item").count() != 2:
         raise AssertionError("添加带凭据代理后列表数量不符")
     if "secret" in egress_panel.inner_text():
         raise AssertionError("出口配置泄露代理凭据")
@@ -440,15 +445,17 @@ def run(ctx) -> None:
     egress_panel.locator(".site-probe-proxy-test.is-ok").first.wait_for(timeout=5_000)
     if "可用" not in egress_panel.locator(".site-probe-proxy-test").first.inner_text():
         raise AssertionError("代理连通性测试结果未展示")
+    if "上次测试：" not in egress_panel.inner_text() or "刚刚" not in egress_panel.inner_text():
+        raise AssertionError("代理测试结果未显示上次测试时间")
     # 全部停用时拒绝保存
-    for index in range(3):
+    for index in range(2):
         egress_panel.locator(".site-probe-proxy-item .switch").nth(index).click()
     egress_panel.locator("[data-site-probe-egress-save]").click()
     probe_page.wait_for_function(
         "document.querySelector('.site-probe-egress-panel .inline-warning')?.textContent?.includes('至少需要一个启用的拨测代理')",
         timeout=5_000,
     )
-    for index in range(3):
+    for index in range(2):
         egress_panel.locator(".site-probe-proxy-item .switch").nth(index).click()
     egress_panel.locator("[data-site-probe-proxy-test]").wait_for(timeout=5_000)
     egress_panel.locator("[data-site-probe-egress-save]").click()
@@ -459,10 +466,10 @@ def run(ctx) -> None:
     deadline = time.time() + 5
     while time.time() < deadline and (
         site_probe_state["settings"]["egress_mode"] != "proxy"
-        or len(site_probe_state["proxies"]) != 3
+        or len(site_probe_state["proxies"]) != 2
     ):
         probe_page.wait_for_timeout(30)
-    if site_probe_state["settings"]["egress_mode"] != "proxy" or len(site_probe_state["proxies"]) != 3:
+    if site_probe_state["settings"]["egress_mode"] != "proxy" or len(site_probe_state["proxies"]) != 2:
         raise AssertionError("出口配置未保存到 mock 状态")
     if "secret" in egress_panel.inner_text():
         raise AssertionError("保存后出口配置泄露代理凭据")
@@ -502,7 +509,7 @@ def run(ctx) -> None:
         timeout=5_000,
     )
     status_text = probe_page.locator(".site-probe-overview").inner_text()
-    if "标准（GET）" not in status_text or "走拨测代理池（3/3 启用）" not in status_text:
+    if "标准（GET）" not in status_text or "走拨测代理池（2/2 启用）" not in status_text:
         raise AssertionError(f"拨测摘要未显示探测方式或代理状态: {status_text}")
     if "secret" in status_text:
         raise AssertionError("拨测摘要泄露代理凭据")
