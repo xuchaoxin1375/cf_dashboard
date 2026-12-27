@@ -292,10 +292,8 @@ export default function ZoneDirectorySyncPanel({
       setExpanded(true);
     } else if (displayStatus === "done") {
       setExpanded(false);
-    } else if (displayStatus === "idle") {
-      setExpanded(!hasCache);
     }
-  }, [displayStatus, sync?.sync_id, scope, scopeActive, hasCache]);
+  }, [displayStatus, sync?.sync_id, scope, scopeActive]);
 
   function runManualSync() {
     if (actionBusy || scopeActive) return;
@@ -326,132 +324,213 @@ export default function ZoneDirectorySyncPanel({
 
   return (
     <section
-      className={`zone-directory-sync-panel is-${tone}`}
+      className={`zone-directory-sync-panel is-${tone}${
+        expanded ? "" : " is-collapsed"
+      }`}
       data-zone-directory-sync-panel
       data-sync-status={displayStatus}
       data-sync-scope={allScope ? ALL_ACCOUNTS : scope}
+      data-sync-expanded={expanded ? "true" : "false"}
       aria-label="域名目录同步"
       aria-busy={scopeActive || undefined}
     >
       <div className="zone-directory-sync-summary">
-        <div className="zone-directory-sync-title-row">
-          <span className="zone-directory-sync-title">
-            {scopeActive ? (
-              <Loader2 size={14} className="spin" aria-hidden="true" />
-            ) : displayStatus === "done" ? (
-              <CheckCircle2 size={14} aria-hidden="true" />
-            ) : displayStatus === "failed" ? (
-              <XCircle size={14} aria-hidden="true" />
-            ) : displayStatus === "partial" ||
-              displayStatus === "cancelled" ? (
-              <AlertTriangle size={14} aria-hidden="true" />
-            ) : (
-              <Info size={14} aria-hidden="true" />
+        <div className="zone-directory-sync-head">
+          <div className="zone-directory-sync-title-row">
+            <span className="zone-directory-sync-title">
+              {scopeActive ? (
+                <Loader2 size={14} className="spin" aria-hidden="true" />
+              ) : displayStatus === "done" ? (
+                <CheckCircle2 size={14} aria-hidden="true" />
+              ) : displayStatus === "failed" ? (
+                <XCircle size={14} aria-hidden="true" />
+              ) : displayStatus === "partial" ||
+                displayStatus === "cancelled" ? (
+                <AlertTriangle size={14} aria-hidden="true" />
+              ) : (
+                <Info size={14} aria-hidden="true" />
+              )}
+              {statusText}
+            </span>
+            {expanded && (
+              <>
+                <span className="zone-directory-sync-scope">{scopeLabel}</span>
+                {sync?.sync_id && (
+                  <span className="zone-directory-sync-id">{sync.sync_id}</span>
+                )}
+                {sync?.stale_only && (
+                  <span
+                    className="zone-directory-sync-tag"
+                    data-directory-sync-tag="auto"
+                  >
+                    自动同步
+                  </span>
+                )}
+                {sync?.sync_id && !sync.stale_only && (
+                  <span
+                    className="zone-directory-sync-tag is-manual"
+                    data-directory-sync-tag="manual"
+                  >
+                    手动同步
+                  </span>
+                )}
+              </>
             )}
-            {statusText}
-          </span>
-          <span className="zone-directory-sync-scope">{scopeLabel}</span>
-          {sync?.sync_id && (
-            <span className="zone-directory-sync-id">{sync.sync_id}</span>
-          )}
-          {sync?.stale_only && (
-            <span
-              className="zone-directory-sync-tag"
-              data-directory-sync-tag="auto"
-            >
-              自动同步
-            </span>
-          )}
-          {sync?.sync_id && !sync.stale_only && (
-            <span
-              className="zone-directory-sync-tag is-manual"
-              data-directory-sync-tag="manual"
-            >
-              手动同步
-            </span>
-          )}
-          {manualMode && (
-            <span
-              className="zone-directory-sync-tag is-manual"
-              data-directory-manual-mode
-            >
-              自动拉取已关闭
-            </span>
-          )}
-        </div>
-        {manualMode && (
-          <div className="zone-directory-sync-manual-note" role="status">
-            <Info size={13} aria-hidden="true" />
-            <span>
-              自动拉取已关闭（严格手动）：进入页面或切换范围不会访问
-              Cloudflare；可点击“{startLabel}”手动同步，或在域名列表勾选后用“刷新所选”更新。可在侧栏“设置”开启自动拉取。
-            </span>
           </div>
-        )}
-        <div className="zone-directory-sync-progress-row">
-          <div
-            className={`progress-track zone-directory-sync-progress${
-              displayStatus === "done"
-                ? " done"
-                : displayStatus === "failed"
-                  ? " failed"
-                  : ""
-            }`}
-            role="progressbar"
-            aria-label="账号同步进度"
-            aria-valuemin={0}
-            aria-valuemax={Math.max(1, counts.total)}
-            aria-valuenow={counts.finished}
-            aria-valuetext={`已完成 ${counts.finished}/${counts.total} 个账号`}
-          >
-            <span style={{ width: `${progressPercent}%` }} />
+          <div className="zone-directory-sync-actions">
+            {scopeActive ? (
+              <>
+                <button
+                  type="button"
+                  className="button ghost"
+                  onClick={runCancel}
+                  disabled={actionBusy || !canCancel}
+                  data-directory-sync-cancel
+                >
+                  {cancelSync.isPending || displayStatus === "cancelling" ? (
+                    <Loader2 size={14} className="spin" aria-hidden="true" />
+                  ) : (
+                    <XCircle size={14} aria-hidden="true" />
+                  )}
+                  {cancelSync.isPending
+                    ? "取消中…"
+                    : displayStatus === "cancelling"
+                      ? "正在取消…"
+                      : "取消同步"}
+                </button>
+                <button
+                  type="button"
+                  className="button ghost"
+                  disabled
+                  data-directory-sync-start
+                >
+                  <RefreshCw size={14} aria-hidden="true" />
+                  {startLabel}
+                </button>
+              </>
+            ) : counts.failed > 0 ? (
+              <button
+                type="button"
+                className="button primary"
+                onClick={runRetryFailed}
+                disabled={actionBusy}
+                data-directory-sync-retry
+              >
+                {startSync.isPending ? (
+                  <Loader2 size={14} className="spin" aria-hidden="true" />
+                ) : (
+                  <RotateCcw size={14} aria-hidden="true" />
+                )}
+                {startSync.isPending
+                  ? "提交中…"
+                  : `重试失败账号（${counts.failed}）`}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="button ghost"
+                onClick={runManualSync}
+                disabled={actionBusy}
+                data-directory-sync-start
+              >
+                {startSync.isPending ? (
+                  <Loader2 size={14} className="spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw size={14} aria-hidden="true" />
+                )}
+                {startSync.isPending
+                  ? "提交中…"
+                  : displayStatus === "cancelled"
+                    ? retryLabel
+                    : startLabel}
+              </button>
+            )}
+            <button
+              type="button"
+              className="button ghost zone-directory-sync-toggle"
+              onClick={() => setExpanded((value) => !value)}
+              aria-expanded={expanded}
+              data-directory-sync-toggle
+            >
+              {expanded ? (
+                <ChevronUp size={14} aria-hidden="true" />
+              ) : (
+                <ChevronDown size={14} aria-hidden="true" />
+              )}
+              {expanded ? "收起详情" : "查看详情"}
+            </button>
           </div>
-          <span className="zone-directory-sync-count">
-            已完成 {counts.finished}/{counts.total} 个账号
-          </span>
         </div>
-        <div className="zone-directory-sync-meta">
-          <span className="remove-zones-concurrency-badge">
-            并发 {workers}
-          </span>
-          <span
-            className="remove-zones-slots zone-directory-sync-slots"
-            aria-label={`并发槽位 ${activeSlots.length}/${workers}`}
-          >
-            {Array.from({ length: workers }).map((_, index) => {
-              const accountName = activeSlots[index];
-              return (
-                <span
-                  key={index}
-                  className={`remove-zones-slot${accountName ? " is-active" : ""}`}
-                  data-sync-slot={accountName ? "active" : "idle"}
-                  title={accountName || "空闲槽位"}
-                  aria-label={accountName || "空闲槽位"}
-                />
-              );
-            })}
-          </span>
-          <span>
-            已读取 <strong>{counts.zonesTotal}</strong> 个域名
-          </span>
-          <span>用时 {formatElapsed(sync?.elapsed_ms ?? 0)}</span>
-          {lastSyncAt && <span>上次同步 {formatCacheTime(lastSyncAt)}</span>}
-          {retryWaiting.length > 0 && (
-            <span className="zone-directory-sync-retry-note">
-              <AlertTriangle size={12} aria-hidden="true" />
-              {retryWaiting
-                .map(
-                  (row) =>
-                    `${row.account} 等待 ${row.retry_delay} 秒重试`,
-                )
-                .join("；")}
-            </span>
-          )}
-        </div>
-        {sync?.error && (
-          <p className="zone-directory-sync-error" role="alert">
-            {sync.error}
-          </p>
+        {expanded && (
+          <>
+            <div className="zone-directory-sync-progress-row">
+              <div
+                className={`progress-track zone-directory-sync-progress${
+                  displayStatus === "done"
+                    ? " done"
+                    : displayStatus === "failed"
+                      ? " failed"
+                      : ""
+                }`}
+                role="progressbar"
+                aria-label="账号同步进度"
+                aria-valuemin={0}
+                aria-valuemax={Math.max(1, counts.total)}
+                aria-valuenow={counts.finished}
+                aria-valuetext={`已完成 ${counts.finished}/${counts.total} 个账号`}
+              >
+                <span style={{ width: `${progressPercent}%` }} />
+              </div>
+              <span className="zone-directory-sync-count">
+                已完成 {counts.finished}/{counts.total} 个账号
+              </span>
+            </div>
+            <div className="zone-directory-sync-meta">
+              <span className="remove-zones-concurrency-badge">
+                并发 {workers}
+              </span>
+              <span
+                className="remove-zones-slots zone-directory-sync-slots"
+                aria-label={`并发槽位 ${activeSlots.length}/${workers}`}
+              >
+                {Array.from({ length: workers }).map((_, index) => {
+                  const accountName = activeSlots[index];
+                  return (
+                    <span
+                      key={index}
+                      className={`remove-zones-slot${accountName ? " is-active" : ""}`}
+                      data-sync-slot={accountName ? "active" : "idle"}
+                      title={accountName || "空闲槽位"}
+                      aria-label={accountName || "空闲槽位"}
+                    />
+                  );
+                })}
+              </span>
+              <span>
+                已读取 <strong>{counts.zonesTotal}</strong> 个域名
+              </span>
+              <span>用时 {formatElapsed(sync?.elapsed_ms ?? 0)}</span>
+              {lastSyncAt && (
+                <span>上次同步 {formatCacheTime(lastSyncAt)}</span>
+              )}
+              {retryWaiting.length > 0 && (
+                <span className="zone-directory-sync-retry-note">
+                  <AlertTriangle size={12} aria-hidden="true" />
+                  {retryWaiting
+                    .map(
+                      (row) =>
+                        `${row.account} 等待 ${row.retry_delay} 秒重试`,
+                    )
+                    .join("；")}
+                </span>
+              )}
+            </div>
+            {sync?.error && (
+              <p className="zone-directory-sync-error" role="alert">
+                {sync.error}
+              </p>
+            )}
+          </>
         )}
         {syncQuery.error && (
           <div className="error-inline zone-directory-sync-error" role="alert">
@@ -466,89 +545,6 @@ export default function ZoneDirectorySyncPanel({
             </button>
           </div>
         )}
-        <div className="zone-directory-sync-actions">
-          {scopeActive ? (
-            <>
-              <button
-                type="button"
-                className="button ghost"
-                onClick={runCancel}
-                disabled={actionBusy || !canCancel}
-                data-directory-sync-cancel
-              >
-                {cancelSync.isPending || displayStatus === "cancelling" ? (
-                  <Loader2 size={14} className="spin" aria-hidden="true" />
-                ) : (
-                  <XCircle size={14} aria-hidden="true" />
-                )}
-                {cancelSync.isPending
-                  ? "取消中…"
-                  : displayStatus === "cancelling"
-                    ? "正在取消…"
-                    : "取消同步"}
-              </button>
-              <button
-                type="button"
-                className="button ghost"
-                disabled
-                data-directory-sync-start
-              >
-                <RefreshCw size={14} aria-hidden="true" />
-                {startLabel}
-              </button>
-            </>
-          ) : counts.failed > 0 ? (
-            <button
-              type="button"
-              className="button primary"
-              onClick={runRetryFailed}
-              disabled={actionBusy}
-              data-directory-sync-retry
-            >
-              {startSync.isPending ? (
-                <Loader2 size={14} className="spin" aria-hidden="true" />
-              ) : (
-                <RotateCcw size={14} aria-hidden="true" />
-              )}
-              {startSync.isPending
-                ? "提交中…"
-                : `重试失败账号（${counts.failed}）`}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="button ghost"
-              onClick={runManualSync}
-              disabled={actionBusy}
-              data-directory-sync-start
-            >
-              {startSync.isPending ? (
-                <Loader2 size={14} className="spin" aria-hidden="true" />
-              ) : (
-                <RefreshCw size={14} aria-hidden="true" />
-              )}
-              {startSync.isPending
-                ? "提交中…"
-                : displayStatus === "cancelled"
-                  ? retryLabel
-                  : startLabel}
-            </button>
-          )}
-          <button
-            type="button"
-            className="button ghost zone-directory-sync-toggle"
-            onClick={() => setExpanded((value) => !value)}
-            aria-expanded={expanded}
-            data-directory-sync-toggle
-          >
-            {expanded ? (
-              <ChevronUp size={14} aria-hidden="true" />
-            ) : (
-              <ChevronDown size={14} aria-hidden="true" />
-            )}
-            {expanded ? "收起详情" : "查看详情"}
-          </button>
-        </div>
       </div>
 
       {expanded && (

@@ -159,6 +159,91 @@ def run(ctx) -> None:
         if not page.get_by_label("过滤域名", exact=True).is_visible():
             raise AssertionError("1440 缺少内联域名搜索框")
 
+        # 页眉状态行与重要提示铃铛：默认收起、手动说明移入浮层、筛选快捷动作与焦点。
+        if page.locator(".zones-head .zones-context").count() != 1:
+            raise AssertionError("1440 页眉缺少状态行")
+        status_text = page.locator(".zones-context").inner_text()
+        if (
+            "全部账号" not in status_text
+            or "3 个域名" not in status_text
+            or "1 待激活" not in status_text
+            or "显示 3/3" not in status_text
+            or "自动拉取已关闭 · 手动同步" not in status_text
+        ):
+            raise AssertionError(f"1440 页眉状态行内容异常: {status_text}")
+        if "进入页面或切换范围不会访问" in page.locator(".zones-head").inner_text():
+            raise AssertionError("严格手动说明不应在页眉常驻展开")
+        bell = page.locator("[data-zones-notice-trigger]")
+        if not bell.is_visible():
+            raise AssertionError("1440 页眉缺少重要提示铃铛")
+        if (
+            bell.get_attribute("aria-haspopup") != "dialog"
+            or bell.get_attribute("aria-expanded") != "false"
+        ):
+            raise AssertionError("重要提示铃铛可访问属性异常")
+        if page.locator(".zones-notice-badge").count() != 0:
+            raise AssertionError("没有需关注提示时铃铛不应显示角标")
+        bell.click()
+        notice_popover = page.locator(".zones-notice-popover")
+        notice_popover.wait_for(state="visible", timeout=5_000)
+        notice_text = notice_popover.inner_text()
+        if "自动拉取已关闭（严格手动）" not in notice_text:
+            raise AssertionError(f"重要提示浮层缺少严格手动说明: {notice_text[:300]}")
+        if notice_popover.locator('[data-zone-notice="zones-pending"]').count() != 1:
+            raise AssertionError("重要提示浮层缺少待激活域名提示")
+        if notice_popover.locator('a[href="/settings"]').count() != 1:
+            raise AssertionError("重要提示浮层缺少前往设置入口")
+        if page.locator(".zones-head .zones-context").inner_text().find("严格手动") >= 0:
+            raise AssertionError("严格手动长说明不应回到页眉常驻")
+        search_input = page.get_by_label("过滤域名", exact=True)
+        search_input.click()
+        notice_popover.wait_for(state="detached", timeout=5_000)
+        if not page.evaluate(
+            "document.activeElement?.getAttribute('aria-label') === '过滤域名'"
+        ):
+            raise AssertionError("点击外部关闭重要提示不应抢走焦点")
+        bell.click()
+        notice_popover.wait_for(state="visible", timeout=5_000)
+        page.keyboard.press("Escape")
+        notice_popover.wait_for(state="detached", timeout=5_000)
+        if not page.evaluate(
+            "document.activeElement?.hasAttribute('data-zones-notice-trigger')"
+        ):
+            raise AssertionError("Esc 关闭重要提示后未回焦铃铛")
+        bell.click()
+        notice_popover.wait_for(state="visible", timeout=5_000)
+        page.wait_for_function(
+            "document.activeElement?.getAttribute('aria-label') === '关闭重要提示'",
+            timeout=2_000,
+        )
+        page.keyboard.press("Shift+Tab")
+        notice_popover.wait_for(state="detached", timeout=5_000)
+        if not page.evaluate(
+            "document.activeElement?.hasAttribute('data-zones-notice-trigger')"
+        ):
+            raise AssertionError("Tab 离开重要提示后未回焦铃铛")
+        bell.click()
+        notice_popover.wait_for(state="visible", timeout=5_000)
+        notice_popover.get_by_role(
+            "button", name="筛选待激活", exact=True
+        ).click()
+        notice_popover.wait_for(state="detached", timeout=5_000)
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 1 && document.querySelector('[data-zone-row]')?.getAttribute('data-zone-row') === 'pending.example.org'",
+            timeout=5_000,
+        )
+        if not page.evaluate(
+            "document.activeElement?.hasAttribute('data-zones-notice-trigger')"
+        ):
+            raise AssertionError("执行提示筛选动作后未回焦铃铛")
+        sheet = open_more(page)
+        sheet.locator('select[aria-label="状态筛选"]').select_option("all")
+        sheet.wait_for(state="detached", timeout=5_000)
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 3",
+            timeout=5_000,
+        )
+
         # 切换视图保留搜索、页码等状态，不发起额外请求，不渲染旧卡片容器。
         page.get_by_label("过滤域名", exact=True).fill("shop")
         page.wait_for_function(
@@ -790,6 +875,38 @@ def run(ctx) -> None:
         )
         if len(card_x) != 1:
             raise AssertionError(f"390 卡片应为单列: {card_x}")
+
+        # 390 重要提示浮层不越出视口且正文可滚动。
+        mobile.locator("[data-zones-notice-trigger]").click()
+        mobile_popover = mobile.locator(".zones-notice-popover")
+        mobile_popover.wait_for(state="visible", timeout=5_000)
+        popover_metrics = mobile_popover.evaluate(
+            """(el) => {
+              const box = el.getBoundingClientRect();
+              const list = el.querySelector('.zones-notice-list');
+              return {
+                left: box.left,
+                right: box.right,
+                top: box.top,
+                bottom: box.bottom,
+                vw: window.innerWidth,
+                vh: window.innerHeight,
+                pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+                listOverflowY: list ? getComputedStyle(list).overflowY : '',
+              };
+            }"""
+        )
+        if (
+            popover_metrics["left"] < -1
+            or popover_metrics["right"] > popover_metrics["vw"] + 1
+            or popover_metrics["top"] < -1
+            or popover_metrics["bottom"] > popover_metrics["vh"] + 1
+            or popover_metrics["pageOverflow"] > 1
+            or popover_metrics["listOverflowY"] not in {"auto", "scroll"}
+        ):
+            raise AssertionError(f"390 重要提示浮层布局异常: {popover_metrics}")
+        mobile.keyboard.press("Escape")
+        mobile_popover.wait_for(state="detached", timeout=5_000)
 
         search_trigger.click()
         search_sheet = mobile.locator("dialog.table-sheet.zones-search-sheet")

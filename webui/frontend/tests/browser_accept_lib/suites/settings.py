@@ -724,6 +724,28 @@ def run(ctx) -> None:
             manual_page.wait_for_selector(
                 "[data-zones-manual-empty]", timeout=10_000
             )
+            if "自动拉取已关闭 · 手动同步" not in manual_page.locator(
+                ".zones-head .zones-context"
+            ).inner_text():
+                raise AssertionError("页眉缺少手动同步状态标签")
+            if "进入页面或切换范围不会访问" in manual_page.locator(
+                ".zones-head"
+            ).inner_text():
+                raise AssertionError("严格手动说明不应在页眉常驻展开")
+            manual_page.locator("[data-zones-notice-trigger]").click()
+            manual_notice = manual_page.locator(".zones-notice-popover")
+            manual_notice.wait_for(state="visible", timeout=5_000)
+            manual_notice_text = manual_notice.inner_text()
+            if (
+                "自动拉取已关闭（严格手动）" not in manual_notice_text
+                or "前往设置" not in manual_notice_text
+                or manual_notice.locator('a[href="/settings"]').count() != 1
+            ):
+                raise AssertionError(
+                    f"重要提示缺少严格手动说明或设置入口: {manual_notice_text[:300]}"
+                )
+            manual_page.keyboard.press("Escape")
+            manual_notice.wait_for(state="detached", timeout=5_000)
             manual_page.wait_for_timeout(300)
             sync_posts = [
                 payload

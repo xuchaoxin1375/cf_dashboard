@@ -66,6 +66,9 @@ import SplitButton from "../components/SplitButton";
 import ZoneBulkActionDialog from "../components/ZoneBulkActionDialog";
 import ZoneDirectorySyncPanel from "../components/ZoneDirectorySyncPanel";
 import ZoneExportDialog from "../components/ZoneExportDialog";
+import ZoneNoticesBell, {
+  type ZoneNotice,
+} from "../components/ZoneNoticesBell";
 import BulkToolsMenu from "../components/zone-detail/BulkToolsMenu";
 import ZoneListMatchDialog from "../components/ZoneListMatchDialog";
 import ZoneRefreshDialog from "../components/ZoneRefreshDialog";
@@ -2044,6 +2047,122 @@ export default function ZonesPage({
       ? "正在读取账号域名…"
       : "";
 
+  const autoSyncIntervalMinutes =
+    settingsQuery.data?.auto_sync_interval_minutes ?? 60;
+  const scopeSyncFailedRows = (sync?.accounts ?? []).filter(
+    (row) =>
+      row.status === "error" && (allScope || row.account === scope),
+  );
+  const zoneNotices: ZoneNotice[] = [];
+  if (syncQuery.error) {
+    zoneNotices.push({
+      id: "sync-query-error",
+      tone: "error",
+      title: "同步状态读取失败",
+      description: messageOf(syncQuery.error),
+    });
+  }
+  if (sync && !scopeSyncing) {
+    if (sync.status === "failed") {
+      const names = scopeSyncFailedRows.map((row) => row.account);
+      zoneNotices.push({
+        id: "sync-failed",
+        tone: "error",
+        title: "同步失败",
+        description:
+          sync.error ||
+          (names.length
+            ? `${names.slice(0, 3).join("、")}${names.length > 3 ? " 等" : ""} 读取失败，可重试失败账号`
+            : "请展开同步详情后重试"),
+      });
+    } else if (sync.status === "partial" && scopeSyncFailedRows.length > 0) {
+      const names = scopeSyncFailedRows.map((row) => row.account);
+      const firstError = scopeSyncFailedRows[0]?.error || "";
+      zoneNotices.push({
+        id: "sync-partial",
+        tone: "error",
+        title: `部分账号同步失败（${scopeSyncFailedRows.length}）`,
+        description: `${names.slice(0, 3).join("、")}${
+          names.length > 3 ? " 等" : ""
+        } 读取失败${firstError ? `：${firstError}` : ""}，可重试失败账号`,
+      });
+    } else if (
+      sync.status === "cancelled" &&
+      (allScope ||
+        (sync.accounts ?? []).some((row) => row.account === scope))
+    ) {
+      zoneNotices.push({
+        id: "sync-cancelled",
+        tone: "warning",
+        title: "上次同步已取消",
+        description: "已完成的账号结果已保留，未完成账号可重新同步。",
+      });
+    }
+  }
+  if (missingCount > 0) {
+    zoneNotices.push({
+      id: "accounts-missing",
+      tone: "warning",
+      title: `${missingCount} 个账号尚未同步`,
+      description: "这些账号还没有域名缓存，同步后可查看完整域名列表。",
+    });
+  }
+  if (staleCount > 0) {
+    zoneNotices.push({
+      id: "accounts-stale",
+      tone: "warning",
+      title: `${staleCount} 个账号缓存待更新`,
+      description: `缓存于 ${formatCacheTime(lastSyncAt ?? "")}；${
+        manualMode
+          ? "自动拉取已关闭，请手动同步更新。"
+          : "自动拉取已开启，过期账号会在访问时后台同步。"
+      }`,
+    });
+  }
+  if (pending > 0) {
+    zoneNotices.push({
+      id: "zones-pending",
+      tone: "info",
+      title: `${pending} 个域名待激活`,
+      description: "等待 NS 生效，可筛选后执行催激活检查。",
+      action: {
+        label: "筛选待激活",
+        onClick: () => handleStatusChange("pending"),
+      },
+    });
+  }
+  if (moved > 0) {
+    zoneNotices.push({
+      id: "zones-moved",
+      tone: "info",
+      title: `${moved} 个域名待迁移`,
+      description: "可筛选后处理，或使用页头“移除待迁移”扫描。",
+      action: {
+        label: "筛选待迁移",
+        onClick: () => handleStatusChange("moved"),
+      },
+    });
+  }
+  if (manualMode) {
+    zoneNotices.push({
+      id: "manual-mode",
+      tone: "info",
+      title: "自动拉取已关闭（严格手动）",
+      description: `进入页面或切换范围不会访问 Cloudflare；可点击“${
+        allScope ? "同步全部" : "同步当前账号"
+      }”手动同步，或在域名列表勾选后用“刷新所选”更新。可在设置页开启自动拉取。`,
+      action: { label: "前往设置", to: "/settings" },
+    });
+  } else if (autoSyncEnabled) {
+    zoneNotices.push({
+      id: "auto-mode",
+      tone: "info",
+      title: "自动拉取已开启",
+      description: `缓存超过 ${autoSyncIntervalMinutes} 分钟或账号缺失时，访问页面会在后台同步过期账号。`,
+      action: { label: "前往设置", to: "/settings" },
+    });
+  }
+
   return (
     <div
       className="zones-page"
@@ -2052,190 +2171,187 @@ export default function ZonesPage({
       style={pageStyle}
     >
       <header className="page-head zones-head">
-        <div className="page-head-copy">
-          <div className="eyebrow">DOMAINS</div>
-          <h1>域名管理</h1>
-          <p className="page-sub">
-            统一查看全部账号或单个账号的 zone；这里只创建域名，不写 DNS 记录，也不修改注册商 NS。
-          </p>
-        </div>
-        <div className="page-actions">
-          <button
-            type="button"
-            className="button"
-            onClick={() => setFindDialogOpen(true)}
-            data-find-trigger
-            title="按域名清单扫描全部账号并汇总命中"
-          >
-            <Search size={15} aria-hidden="true" />
-            跨账号查找
-          </button>
-          <button
-            type="button"
-            className="button"
-            onClick={() => setMovedDialogOpen(true)}
-            data-moved-removal-trigger
-            title="扫描全部账号中待迁移的域名并确认移除"
-          >
-            <Trash2 size={15} aria-hidden="true" />
-            移除待迁移
-          </button>
-          <button
-            type="button"
-            className="button"
-            onClick={() => setListDialogOpen(true)}
-            data-list-removal-trigger
-            title="按域名清单匹配所选账号中的域名并确认移除"
-          >
-            <FileText size={15} aria-hidden="true" />
-            按清单移除
-          </button>
-          <BulkToolsMenu
-            selectedCount={selectedZones.length}
-            contextText={zoneBulkMenuContext}
-            disabled={zoneBulkMenuDisabled}
-            disabledReason={zoneBulkMenuDisabledReason}
-            attachments={attachments}
-            onSelect={openZoneBulkDialog}
-            triggerRef={zoneBulkTriggerRef}
-          />
-          <SplitButton
-            label={exportCreating ? "创建任务中…" : "导出全部"}
-            icon={
-              exportCreating ? (
-                <Loader2 size={15} className="spin" aria-hidden="true" />
-              ) : (
-                <Download size={15} aria-hidden="true" />
-              )
-            }
-            onPrimary={() => void startOnlineExportAll()}
-            primaryDisabled={
-              !hasScopeReady ||
-              directoryInitialLoading ||
-              exportActionBusy ||
-              batchBusy
-            }
-            primaryTitle="实时读取全部已配置账号的域名详情与邮箱转发摘要（忽略当前搜索与状态筛选）"
-            menuLabel="离线导出选项"
-            menuDisabled={offlineExportBusy || directoryInitialLoading}
-            items={[
-              {
-                id: "offline-all",
-                label: "离线导出全部（缓存）",
-                description:
-                  "读取目录快照，不访问 Cloudflare；synced_at 为账号缓存时间",
-                icon: <Download size={14} aria-hidden="true" />,
-                onSelect: () => void offlineExportAll(),
-                disabled: offlineExportBusy,
-              },
-              {
-                id: "offline-current",
-                label: allScope
-                  ? "离线导出当前筛选（缓存）"
-                  : "离线导出当前账号（缓存）",
-                description: allScope
-                  ? "按当前搜索与状态筛选导出目录缓存"
-                  : "导出当前账号的目录缓存（应用当前搜索与状态）",
-                icon: <FileText size={14} aria-hidden="true" />,
-                onSelect: () => void offlineExportCurrent(),
-                disabled: offlineExportBusy,
-              },
-            ]}
-            dataAttribute="zones-export-all"
-          />
-          <button
-            type="button"
-            className="button"
-            onClick={() => void refreshScope()}
-            disabled={!hasScopeReady || refreshing}
-          >
-            <RefreshCw
-              size={15}
-              aria-hidden="true"
-              className={refreshing ? "spin" : undefined}
+        <div className="zones-head-main">
+          <div className="page-head-copy">
+            <div className="eyebrow">DOMAINS</div>
+            <h1>域名管理</h1>
+            <p className="page-sub">
+              统一查看全部账号或单个账号的 zone；这里只创建域名，不写 DNS 记录，也不修改注册商 NS。
+            </p>
+          </div>
+          <div className="page-actions">
+            <button
+              type="button"
+              className="button"
+              onClick={() => setFindDialogOpen(true)}
+              data-find-trigger
+              title="按域名清单扫描全部账号并汇总命中"
+            >
+              <Search size={15} aria-hidden="true" />
+              跨账号查找
+            </button>
+            <button
+              type="button"
+              className="button"
+              onClick={() => setMovedDialogOpen(true)}
+              data-moved-removal-trigger
+              title="扫描全部账号中待迁移的域名并确认移除"
+            >
+              <Trash2 size={15} aria-hidden="true" />
+              移除待迁移
+            </button>
+            <button
+              type="button"
+              className="button"
+              onClick={() => setListDialogOpen(true)}
+              data-list-removal-trigger
+              title="按域名清单匹配所选账号中的域名并确认移除"
+            >
+              <FileText size={15} aria-hidden="true" />
+              按清单移除
+            </button>
+            <BulkToolsMenu
+              selectedCount={selectedZones.length}
+              contextText={zoneBulkMenuContext}
+              disabled={zoneBulkMenuDisabled}
+              disabledReason={zoneBulkMenuDisabledReason}
+              attachments={attachments}
+              onSelect={openZoneBulkDialog}
+              triggerRef={zoneBulkTriggerRef}
             />
-            {refreshing ? "刷新中…" : "刷新"}
-          </button>
-          <button
-            type="button"
-            className="button primary"
-            onClick={onAddZone}
-            data-add-zone
-          >
-            <Plus size={15} aria-hidden="true" />
-            添加域名
-          </button>
+            <SplitButton
+              label={exportCreating ? "创建任务中…" : "导出全部"}
+              icon={
+                exportCreating ? (
+                  <Loader2 size={15} className="spin" aria-hidden="true" />
+                ) : (
+                  <Download size={15} aria-hidden="true" />
+                )
+              }
+              onPrimary={() => void startOnlineExportAll()}
+              primaryDisabled={
+                !hasScopeReady ||
+                directoryInitialLoading ||
+                exportActionBusy ||
+                batchBusy
+              }
+              primaryTitle="实时读取全部已配置账号的域名详情与邮箱转发摘要（忽略当前搜索与状态筛选）"
+              menuLabel="离线导出选项"
+              menuDisabled={offlineExportBusy || directoryInitialLoading}
+              items={[
+                {
+                  id: "offline-all",
+                  label: "离线导出全部（缓存）",
+                  description:
+                    "读取目录快照，不访问 Cloudflare；synced_at 为账号缓存时间",
+                  icon: <Download size={14} aria-hidden="true" />,
+                  onSelect: () => void offlineExportAll(),
+                  disabled: offlineExportBusy,
+                },
+                {
+                  id: "offline-current",
+                  label: allScope
+                    ? "离线导出当前筛选（缓存）"
+                    : "离线导出当前账号（缓存）",
+                  description: allScope
+                    ? "按当前搜索与状态筛选导出目录缓存"
+                    : "导出当前账号的目录缓存（应用当前搜索与状态）",
+                  icon: <FileText size={14} aria-hidden="true" />,
+                  onSelect: () => void offlineExportCurrent(),
+                  disabled: offlineExportBusy,
+                },
+              ]}
+              dataAttribute="zones-export-all"
+            />
+            <button
+              type="button"
+              className="button"
+              onClick={() => void refreshScope()}
+              disabled={!hasScopeReady || refreshing}
+            >
+              <RefreshCw
+                size={15}
+                aria-hidden="true"
+                className={refreshing ? "spin" : undefined}
+              />
+              {refreshing ? "刷新中…" : "刷新"}
+            </button>
+            <button
+              type="button"
+              className="button primary"
+              onClick={onAddZone}
+              data-add-zone
+            >
+              <Plus size={15} aria-hidden="true" />
+              添加域名
+            </button>
+          </div>
+        </div>
+        <div className="zones-context" data-zones-status-row>
+          <strong className="context-zone">{scopeLabel}</strong>
+          {manualMode && (
+            <span
+              className="zone-directory-sync-tag is-manual"
+              data-zones-auto-sync="off"
+              data-directory-manual-mode
+              title="当前不会自动访问 Cloudflare；点击右侧铃铛查看说明"
+            >
+              自动拉取已关闭 · 手动同步
+            </span>
+          )}
+          {zonesInitialLoading ? (
+            <span className="context-meta">
+              {contextLoadingText || "正在读取账号域名…"}
+            </span>
+          ) : (
+            <>
+              <span className="context-meta">{zoneItems.length} 个域名</span>
+              {pending > 0 && (
+                <span className="status-badge pending">
+                  {pending} 待激活
+                </span>
+              )}
+              {moved > 0 && (
+                <span className="status-badge moved">{moved} 待迁移</span>
+              )}
+              {allScope && scopeAccountRows.length > 0 && (
+                <span className="context-meta">
+                  {cachedCount}/{scopeAccountRows.length} 个账号已缓存
+                </span>
+              )}
+              {missingCount > 0 ? (
+                <span className="context-meta">
+                  {missingCount} 个账号未同步
+                </span>
+              ) : staleCount > 0 ? (
+                <span className="context-meta">
+                  缓存于 {formatCacheTime(lastSyncAt ?? "")}，
+                  {staleCount} 个账号待更新
+                </span>
+              ) : lastSyncAt ? (
+                <span className="context-meta">
+                  缓存于 {formatCacheTime(lastSyncAt)}
+                </span>
+              ) : null}
+            </>
+          )}
+          <span className="zones-count">
+            {!hasScopeReady
+              ? "未选择账号"
+              : zonesInitialLoading
+                ? "读取中…"
+                : `显示 ${filtered.length}/${zoneItems.length}`}
+          </span>
+          {refreshingWithData && (
+            <span className="refresh-note inline-loading" role="status">
+              <Loader2 size={12} className="spin" aria-hidden="true" />{" "}
+              刷新中…
+            </span>
+          )}
+          <span className="strip-spacer" />
+          <ZoneNoticesBell notices={zoneNotices} />
         </div>
       </header>
-
-      <div className="context-strip zones-context">
-        <Globe2 size={14} aria-hidden="true" />
-        <strong className="context-zone">{scopeLabel}</strong>
-        {manualMode && (
-          <span
-            className="zone-directory-sync-tag is-manual"
-            data-zones-auto-sync="off"
-            title="当前不会自动访问 Cloudflare；请手动同步，或在设置页开启自动拉取"
-          >
-            自动拉取已关闭 · 手动同步
-          </span>
-        )}
-        {zonesInitialLoading ? (
-          <span className="context-meta">{contextLoadingText || "正在读取账号域名…"}</span>
-        ) : (
-          <>
-            <span className="context-meta">{zoneItems.length} 个域名</span>
-            {pending > 0 && (
-              <span className="status-badge pending">{pending} 待激活</span>
-            )}
-            {moved > 0 && (
-              <span className="status-badge moved">{moved} 待迁移</span>
-            )}
-            {allScope && scopeAccountRows.length > 0 && (
-              <span className="context-meta">
-                {cachedCount}/{scopeAccountRows.length} 个账号已缓存
-              </span>
-            )}
-            {missingCount > 0 ? (
-              <span className="context-meta">{missingCount} 个账号未同步</span>
-            ) : staleCount > 0 ? (
-              <span className="context-meta">
-                缓存于 {formatCacheTime(lastSyncAt ?? "")}，{staleCount} 个账号待更新
-              </span>
-            ) : lastSyncAt ? (
-              <span className="context-meta">
-                缓存于 {formatCacheTime(lastSyncAt)}
-              </span>
-            ) : null}
-          </>
-        )}
-        <span className="zones-count">
-          {!hasScopeReady
-            ? "未选择账号"
-            : zonesInitialLoading
-              ? "读取中…"
-              : `显示 ${filtered.length}/${zoneItems.length}`}
-        </span>
-        <span className="strip-spacer" />
-        <span
-          className="refresh-note inline-loading"
-          role={zonesInitialLoading || refreshingWithData ? "status" : undefined}
-        >
-          {zonesInitialLoading ? (
-            <>
-              <Loader2 size={12} className="spin" aria-hidden="true" /> 读取中…
-            </>
-          ) : refreshingWithData ? (
-            <>
-              <Loader2 size={12} className="spin" aria-hidden="true" /> 刷新中…
-            </>
-          ) : hasScopeReady ? (
-            `已加载 ${zoneItems.length} 个`
-          ) : (
-            "未选择账号"
-          )}
-        </span>
-      </div>
 
       <ZoneDirectorySyncPanel
         scope={allScope ? ALL_ACCOUNTS : scope}

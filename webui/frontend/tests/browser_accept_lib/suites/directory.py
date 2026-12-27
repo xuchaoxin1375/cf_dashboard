@@ -102,6 +102,10 @@ def run(ctx) -> None:
         loading.wait_for_selector(".zones-loading", timeout=10_000)
         if loading.locator(".zone-skeleton-row").count() != 5:
             raise AssertionError("域名管理页加载态缺少表格骨架")
+        if loading.locator(".zones-head .zones-context").count() != 1:
+            raise AssertionError("页眉状态行未位于域名管理页头")
+        if loading.locator("[data-zones-notice-trigger]").count() != 1:
+            raise AssertionError("域名管理页头缺少重要提示铃铛")
         context_text = loading.locator(".zones-context").inner_text()
         if "正在读取账号域名" not in context_text or "0 个域名" in context_text:
             raise AssertionError(f"域名管理页加载态计数文案异常: {context_text}")
@@ -1768,6 +1772,29 @@ def run(ctx) -> None:
         or "模拟读取失败" not in sync_panel.inner_text()
     ):
         raise AssertionError(f"部分失败账号明细异常: {sync_panel.inner_text()[:500]}")
+    notice_trigger = cross_page.locator("[data-zones-notice-trigger]")
+    if notice_trigger.get_attribute("aria-expanded") != "false":
+        raise AssertionError("重要提示铃铛应默认收起")
+    if cross_page.locator(".zones-notice-badge").count() != 1:
+        raise AssertionError("部分账号失败时铃铛应显示需关注数量角标")
+    notice_trigger.click()
+    notice_popover = cross_page.locator(".zones-notice-popover")
+    notice_popover.wait_for(state="visible", timeout=5_000)
+    partial_notice = notice_popover.locator('[data-zone-notice="sync-partial"]')
+    if partial_notice.count() != 1 or "模拟读取失败" not in partial_notice.inner_text():
+        raise AssertionError(
+            f"重要提示浮层缺少部分失败说明: {notice_popover.inner_text()[:400]}"
+        )
+    if not cross_page.evaluate(
+        "document.activeElement?.getAttribute('aria-label') === '关闭重要提示'"
+    ):
+        raise AssertionError("打开重要提示后焦点未进入浮层关闭按钮")
+    cross_page.keyboard.press("Escape")
+    notice_popover.wait_for(state="detached", timeout=5_000)
+    if not cross_page.evaluate(
+        "document.activeElement?.hasAttribute('data-zones-notice-trigger')"
+    ):
+        raise AssertionError("Esc 关闭重要提示后未回焦铃铛")
     retry_button = sync_panel.get_by_role(
         "button", name="重试失败账号（1）", exact=True
     )
@@ -1801,6 +1828,17 @@ def run(ctx) -> None:
         raise AssertionError("同步完成摘要缺失")
     if sync_panel.locator("[data-directory-sync-toggle]").get_attribute("aria-expanded") != "false":
         raise AssertionError("全部成功后同步详情应自动收起")
+    if sync_panel.get_attribute("data-sync-expanded") != "false":
+        raise AssertionError("全部成功后同步面板应保持收起态")
+    if (
+        sync_panel.locator('[role="progressbar"]').count() != 0
+        or sync_panel.locator("[data-sync-slot]").count() != 0
+        or sync_panel.locator("[data-directory-sync-log]").count() != 0
+        or sync_panel.locator("[data-directory-sync-account]").count() != 0
+    ):
+        raise AssertionError("收起的同步面板不应渲染进度、槽位、明细或日志")
+    if cross_page.locator(".zones-notice-badge").count() != 0:
+        raise AssertionError("同步成功且无关注项时铃铛不应显示角标")
     cross_page.wait_for_function(
         f"document.querySelectorAll('[data-zone-row]').length === {min(50, len(cross_t1) + len(cross_t2))}",
         timeout=10_000,
