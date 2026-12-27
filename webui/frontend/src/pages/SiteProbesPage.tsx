@@ -111,6 +111,9 @@ import {
   siteProbeRunStatusLabel,
   siteProbeScopeLabel,
   siteProbeSourceLabel,
+  siteProbeTimingBreakdown,
+  siteProbeTotalElapsedLabel,
+  siteProbeTotalElapsedMs,
   siteProbeTriggerLabel,
   siteProbeVerdictLabel,
   siteProbeVerdictTone,
@@ -136,6 +139,7 @@ type ProbeColumnId =
   | "dns"
   | "robots"
   | "home"
+  | "elapsed"
   | "egress"
   | "failures";
 type ProbeOptionalColumn = Exclude<ProbeColumnId, "host">;
@@ -162,9 +166,10 @@ function probeColumn(
 const PROBE_COLUMNS: Array<DataTableColumn<ProbeColumnId>> = [
   probeColumn("host", "站点", 190, 150, 400, { required: true, sortable: true }),
   probeColumn("verdict", "结论与原因", 185, 150, 360, { sortable: true }),
-  probeColumn("dns", "DNS 解析", 140, 112, 320),
+  probeColumn("dns", "DNS 解析", 150, 120, 320),
   probeColumn("robots", "探测路径", 130, 112, 280),
   probeColumn("home", "首页（可选）", 122, 100, 280),
+  probeColumn("elapsed", "耗时", 96, 84, 180),
   probeColumn("egress", "生效出口", 138, 112, 260),
   probeColumn("failures", "异常 / 最近", 118, 102, 220, { sortable: true }),
 ];
@@ -174,6 +179,7 @@ const OPTIONAL_PROBE_COLUMNS: ReadonlyArray<ProbeOptionalColumn> = [
   "dns",
   "robots",
   "home",
+  "elapsed",
   "egress",
   "failures",
 ];
@@ -998,6 +1004,11 @@ export default function SiteProbesPage({
         latest ? siteProbeHttpDetail(latest.robots).replace(/\n/g, " ") : "",
         latest ? siteProbeHttpSummary(latest.home) : "",
         latest ? siteProbeHttpDetail(latest.home).replace(/\n/g, " ") : "",
+        latest && latest.dns.status !== "skipped" ? latest.dns.elapsed_ms : "",
+        latest && !latest.robots.skipped ? latest.robots.elapsed_ms : "",
+        latest && !latest.home.skipped ? latest.home.elapsed_ms : "",
+        latest ? siteProbeTotalElapsedMs(latest) : "",
+        latest ? siteProbeTimingBreakdown(latest) : "",
         site.consecutive_failures,
         latest ? latest.checked_at : "",
         site.first_failure_at,
@@ -1032,6 +1043,11 @@ export default function SiteProbesPage({
         "robots_detail",
         "home",
         "home_detail",
+        "dns_elapsed_ms",
+        "robots_elapsed_ms",
+        "home_elapsed_ms",
+        "total_elapsed_ms",
+        "timing_summary",
         "consecutive_failures",
         "last_checked_at",
         "first_failure_at",
@@ -1822,6 +1838,23 @@ export default function SiteProbesPage({
                                       </span>
                                     </td>
                                   );
+                                case "elapsed":
+                                  return (
+                                    <td
+                                      key={column.key}
+                                      title={
+                                        latest
+                                          ? siteProbeTimingBreakdown(latest)
+                                          : "尚未拨测"
+                                      }
+                                    >
+                                      <span className="site-probe-value">
+                                        {latest
+                                          ? siteProbeTotalElapsedLabel(latest)
+                                          : "—"}
+                                      </span>
+                                    </td>
+                                  );
                                 case "egress":
                                   return (
                                     <td
@@ -2019,6 +2052,23 @@ export default function SiteProbesPage({
                               title={siteProbeHttpDetail(latest?.home)}
                             >
                               {siteProbeHttpSummary(latest?.home)}
+                            </span>
+                          </div>
+                        )}
+                        {visibleColumnKeys.has("elapsed") && (
+                          <div>
+                            <span className="zone-card-label">耗时</span>
+                            <span
+                              className="site-probe-value"
+                              title={
+                                latest
+                                  ? siteProbeTimingBreakdown(latest)
+                                  : "尚未拨测"
+                              }
+                            >
+                              {latest
+                                ? siteProbeTotalElapsedLabel(latest)
+                                : "—"}
                             </span>
                           </div>
                         )}

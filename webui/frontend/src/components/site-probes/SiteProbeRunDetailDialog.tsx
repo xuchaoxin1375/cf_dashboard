@@ -28,6 +28,9 @@ import {
   siteProbeResultReason,
   siteProbeRunStatusLabel,
   siteProbeScopeLabel,
+  siteProbeTimingBreakdown,
+  siteProbeTotalElapsedLabel,
+  siteProbeTotalElapsedMs,
   siteProbeTriggerLabel,
   siteProbeVerdictLabel,
   siteProbeVerdictTone,
@@ -189,6 +192,11 @@ export function SiteProbeRunDetailDialog({
       "robots_detail",
       "home_summary",
       "home_detail",
+      "dns_elapsed_ms",
+      "robots_elapsed_ms",
+      "home_elapsed_ms",
+      "total_elapsed_ms",
+      "timing_summary",
     ];
     const rows = chosen.map(({ item, index }) => {
       const result = item.result;
@@ -220,6 +228,13 @@ export function SiteProbeRunDetailDialog({
         result
           ? siteProbeHttpDetail(result.home).replace(/\n/g, " ")
           : "",
+        result && result.dns.status !== "skipped"
+          ? result.dns.elapsed_ms
+          : "",
+        result && !result.robots.skipped ? result.robots.elapsed_ms : "",
+        result && !result.home.skipped ? result.home.elapsed_ms : "",
+        result ? siteProbeTotalElapsedMs(result) : "",
+        result ? siteProbeTimingBreakdown(result) : "",
       ];
     });
     const suffix = onlySelected ? "selected" : "all";
@@ -521,6 +536,7 @@ export function SiteProbeRunDetailDialog({
                         <th scope="col">站点</th>
                         <th scope="col">状态</th>
                         <th scope="col">结论与原因</th>
+                        <th scope="col">耗时</th>
                         <th scope="col">生效出口 / 方式</th>
                       </tr>
                     </thead>
@@ -578,6 +594,17 @@ export function SiteProbeRunDetailDialog({
                                     </small>
                                   )}
                               </div>
+                            </td>
+                            <td
+                              title={
+                                item.result
+                                  ? siteProbeTimingBreakdown(item.result)
+                                  : undefined
+                              }
+                            >
+                              {item.result
+                                ? siteProbeTotalElapsedLabel(item.result)
+                                : "—"}
                             </td>
                             <td>
                               {siteProbeEgressLabel(item.egress_mode)} ·{" "}

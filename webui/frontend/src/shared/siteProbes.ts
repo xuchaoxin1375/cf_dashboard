@@ -10,6 +10,7 @@ import type {
   ApiSiteProbeTrigger,
   ApiSiteProbeVerdict,
 } from "../types";
+import { formatElapsed } from "./format";
 
 export const DEFAULT_SITE_PROBE_PATH = "/robots.txt";
 
@@ -20,18 +21,18 @@ export const SITE_PROBE_MODES: Array<{
 }> = [
   {
     value: "minimal",
-    label: "快速（DNS + 探测路径）",
-    hint: "默认：仅做 DoH 与探测路径头探测，不请求首页、不读取正文",
+    label: "快速（仅探测路径 HEAD）",
+    hint: "默认基础方式：直接 HEAD 探测路径（默认 /robots.txt，或单站健康路径），任一 HTTP 响应即视为正常；成功时不查 DNS、不请求首页、不读取正文，仅无响应时补查 DoH 归因",
   },
   {
     value: "head",
-    label: "含首页参考（HEAD）",
-    hint: "显式启用：额外请求首页参考状态，不读取正文；慢站与反爬挑战只作参考",
+    label: "进阶：含首页参考（HEAD）",
+    hint: "进阶方式：先 DoH 解析，再 HEAD 探测路径与首页参考；不读取正文，慢站与反爬挑战只作参考、不改变结论",
   },
   {
     value: "standard",
-    label: "含首页正文（GET 前 64KB）",
-    hint: "显式启用：请求首页并读取正文前 64KB 检测停放或投诉关键词，流量与耗时最高",
+    label: "进阶：含首页正文（GET 前 64KB）",
+    hint: "进阶方式：先 DoH 解析，GET 探测路径与首页并读取正文前 64KB 检测停放或投诉关键词，流量与耗时最高",
   },
 ];
 
@@ -197,22 +198,27 @@ export function siteProbeHttpErrorLabel(kind: string): string {
 
 export function siteProbeDnsSummary(dns: ApiSiteProbeDns | null | undefined): string {
   if (!dns) return "—";
+  if (dns.status === "skipped") return "未查询";
+  const elapsed = `${dns.elapsed_ms}ms`;
   if (dns.status === "ok") {
     const primary = dns.a[0] ?? dns.aaaa[0] ?? "";
     const extra = Math.max(0, dns.a.length + dns.aaaa.length - 1);
-    if (!primary) return "解析正常";
-    return extra > 0 ? `${primary} +${extra}` : primary;
+    if (!primary) return `解析正常 · ${elapsed}`;
+    return `${primary} · ${elapsed}${extra > 0 ? ` +${extra}` : ""}`;
   }
-  if (dns.status === "no_records") return "无 A/AAAA 记录";
-  if (dns.status === "nxdomain") return "NXDOMAIN";
-  if (dns.status === "servfail") return "SERVFAIL";
-  if (dns.status === "refused") return "REFUSED";
-  if (dns.status === "unavailable") return "DoH 不可用";
-  return dns.rcode || "解析错误";
+  if (dns.status === "no_records") return `无 A/AAAA 记录 · ${elapsed}`;
+  if (dns.status === "nxdomain") return `NXDOMAIN · ${elapsed}`;
+  if (dns.status === "servfail") return `SERVFAIL · ${elapsed}`;
+  if (dns.status === "refused") return `REFUSED · ${elapsed}`;
+  if (dns.status === "unavailable") return `DoH 不可用 · ${elapsed}`;
+  return `${dns.rcode || "解析错误"} · ${elapsed}`;
 }
 
 export function siteProbeDnsDetail(dns: ApiSiteProbeDns | null | undefined): string {
   if (!dns) return "尚无解析结果";
+  if (dns.status === "skipped") {
+    return "本次快速探测未查询 DNS（探测路径有响应即视为正常；失败时才补查 DoH）";
+  }
   const parts: string[] = [
     `状态：${dns.status}${dns.rcode ? ` (${dns.rcode})` : ""}`,
     `解析器：${siteProbeDohLabel(dns.provider)}${dns.fallback_used ? "（已切换备用）" : ""}`,
@@ -220,8 +226,47 @@ export function siteProbeDnsDetail(dns: ApiSiteProbeDns | null | undefined): str
   if (dns.a.length) parts.push(`A：${dns.a.join(", ")}`);
   if (dns.aaaa.length) parts.push(`AAAA：${dns.aaaa.join(", ")}`);
   if (dns.cname.length) parts.push(`CNAME：${dns.cname.join(" → ")}`);
+  parts.push(`耗时：${dns.elapsed_ms}ms`);
   if (dns.error) parts.push(`错误：${dns.error}`);
   return parts.join("\n");
+}
+
+export function siteProbeTotalElapsedMs(
+  result: ApiSiteProbeResult | null | undefined,
+): number {
+  if (!result) return 0;
+  if (typeof result.elapsed_ms === "number" && Number.isFinite(result.elapsed_ms)) {
+    return Math.max(0, result.elapsed_ms);
+  }
+  let total = 0;
+  if (result.dns.status !== "skipped") total += result.dns.elapsed_ms || 0;
+  if (!result.robots.skipped) total += result.robots.elapsed_ms || 0;
+  if (!result.home.skipped) total += result.home.elapsed_ms || 0;
+  return total;
+}
+
+export function siteProbeTimingBreakdown(
+  result: ApiSiteProbeResult | null | undefined,
+): string {
+  if (!result) return "尚无耗时";
+  const parts: string[] = [
+    result.dns.status === "skipped"
+      ? "DNS 未查询"
+      : `DNS ${result.dns.elapsed_ms}ms`,
+    result.robots.skipped
+      ? `探测 ${result.probe_path || DEFAULT_SITE_PROBE_PATH} 未执行`
+      : `探测 ${result.robots.elapsed_ms}ms`,
+  ];
+  if (!result.home.skipped) parts.push(`首页 ${result.home.elapsed_ms}ms`);
+  parts.push(`合计 ${siteProbeTotalElapsedMs(result)}ms`);
+  return parts.join(" · ");
+}
+
+export function siteProbeTotalElapsedLabel(
+  result: ApiSiteProbeResult | null | undefined,
+): string {
+  if (!result) return "—";
+  return formatElapsed(siteProbeTotalElapsedMs(result));
 }
 
 export function siteProbeHttpSummary(stage: ApiSiteProbeHttpStage | null | undefined): string {
@@ -277,7 +322,11 @@ export function siteProbeHomeTone(stage: ApiSiteProbeHttpStage | null | undefine
 
 export function siteProbeResultReason(result: ApiSiteProbeResult | null | undefined): string {
   if (!result) return "尚未拨测";
-  if (!result.reasons.length) return "DNS 与 Web 探测正常";
+  if (!result.reasons.length) {
+    return result.dns.status === "skipped"
+      ? "探测路径可达"
+      : "DNS 与 Web 探测正常";
+  }
   return result.reasons.map((reason) => reason.message).join("；");
 }
 

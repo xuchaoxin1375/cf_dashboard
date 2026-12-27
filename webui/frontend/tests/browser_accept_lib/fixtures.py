@@ -2772,16 +2772,7 @@ def build_fixtures() -> SimpleNamespace:
         http_method = "GET" if probe_mode == "standard" else "HEAD"
         minimal = probe_mode == "minimal"
         reason_map = {
-            "ok": (
-                [
-                    {
-                        "code": "home_skipped",
-                        "message": "快速模式跳过首页探测（未请求首页）",
-                    }
-                ]
-                if minimal
-                else []
-            ),
+            "ok": [],
             "suspected_suspended": [
                 {
                     "code": "parking_signature",
@@ -2805,24 +2796,45 @@ def build_fixtures() -> SimpleNamespace:
             ],
         }
         dns_ok = verdict in {"ok", "suspected_suspended", "web_unreachable"}
+        dns_skipped = minimal and verdict == "ok"
+        if minimal:
+            robots_skipped = False
+            robots_reachable = verdict in {"ok", "suspected_suspended"}
+            robots_elapsed = 18 if robots_reachable else 180
+        else:
+            robots_skipped = not dns_ok
+            robots_reachable = dns_ok and verdict != "web_unreachable"
+            robots_elapsed = (
+                18
+                if robots_reachable
+                else (180 if verdict == "web_unreachable" else 0)
+            )
         dns = {
             "status": (
-                "ok"
-                if dns_ok
-                else ("servfail" if verdict == "dns_error" else "unavailable")
+                "skipped"
+                if dns_skipped
+                else (
+                    "ok"
+                    if dns_ok
+                    else ("servfail" if verdict == "dns_error" else "unavailable")
+                )
             ),
             "rcode": (
-                "NOERROR"
-                if dns_ok
-                else ("SERVFAIL" if verdict == "dns_error" else "")
+                ""
+                if dns_skipped
+                else (
+                    "NOERROR"
+                    if dns_ok
+                    else ("SERVFAIL" if verdict == "dns_error" else "")
+                )
             ),
-            "a": ["203.0.113.10"] if dns_ok else [],
-            "aaaa": ["2001:db8::10"] if dns_ok else [],
+            "a": [] if dns_skipped or not dns_ok else ["203.0.113.10"],
+            "aaaa": [] if dns_skipped or not dns_ok else ["2001:db8::10"],
             "cname": [],
             "provider": run["doh_provider"],
             "fallback_used": False,
-            "elapsed_ms": 42,
-            "error": "" if dns_ok else "请求超时",
+            "elapsed_ms": 0 if dns_skipped else 42,
+            "error": "" if dns_skipped or dns_ok else "请求超时",
         }
         robots_signatures = (
             [
@@ -2836,20 +2848,14 @@ def build_fixtures() -> SimpleNamespace:
             else []
         )
         robots = {
-            "skipped": not dns_ok,
-            "reachable": dns_ok and verdict != "web_unreachable",
-            "protocol": "https" if dns_ok and verdict != "web_unreachable" else "",
-            "method": "" if not dns_ok else http_method,
-            "status_code": (
-                200 if dns_ok and verdict != "web_unreachable" else None
-            ),
-            "final_url": (
-                f"https://{host}{probe_path}"
-                if dns_ok and verdict != "web_unreachable"
-                else ""
-            ),
+            "skipped": robots_skipped,
+            "reachable": robots_reachable,
+            "protocol": "https" if robots_reachable else "",
+            "method": "" if robots_skipped else http_method,
+            "status_code": 200 if robots_reachable else None,
+            "final_url": f"https://{host}{probe_path}" if robots_reachable else "",
             "path": probe_path,
-            "elapsed_ms": 18 if dns_ok else 0,
+            "elapsed_ms": 0 if robots_skipped else robots_elapsed,
             "error_kind": (
                 "connection" if verdict == "web_unreachable" else ""
             ),
@@ -2901,6 +2907,11 @@ def build_fixtures() -> SimpleNamespace:
             "robots": robots,
             "home": home,
             "signatures": signatures,
+            "elapsed_ms": (
+                (0 if dns["status"] == "skipped" else dns["elapsed_ms"])
+                + (0 if robots["skipped"] else robots["elapsed_ms"])
+                + (0 if home["skipped"] else home["elapsed_ms"])
+            ),
         }
 
     def site_probe_verdict_for_host(host: str) -> str:

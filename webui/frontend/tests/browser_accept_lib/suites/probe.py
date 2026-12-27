@@ -796,7 +796,7 @@ def run(ctx) -> None:
     if "拨测完成" not in run_panel_text:
         raise AssertionError("轮次完成态文案缺失")
     if (
-        "方式：含首页正文（GET 前 64KB）" not in run_panel_text
+        "方式：进阶：含首页正文（GET 前 64KB）" not in run_panel_text
         or "出口：走拨测代理" not in run_panel_text
         or "并发：48" not in run_panel_text
     ):
@@ -881,6 +881,15 @@ def run(ctx) -> None:
         raise AssertionError("最新导出缺少站点路径或探测方式生效值")
     if exported_example["source"] != "manual":
         raise AssertionError("最新导出缺少来源字段")
+    if (
+        exported_example["total_elapsed_ms"] != "18"
+        or exported_example["dns_elapsed_ms"] != ""
+        or exported_example["robots_elapsed_ms"] != "18"
+        or "DNS 未查询" not in exported_example["timing_summary"]
+    ):
+        raise AssertionError(f"最新导出缺少耗时字段: {exported_example}")
+    if "耗时" not in probe_page.locator(".site-probe-table thead").inner_text():
+        raise AssertionError("站点清单表头缺少耗时列")
 
     # 站点详情：最近历史、测量条件；暂停站点仍可手动单站拨测
     probe_page.locator('[data-open-site="shop.example.net"]').click()
@@ -892,6 +901,8 @@ def run(ctx) -> None:
         "疑似停止解析" not in history_text
         or "domain is parked" not in history_text
         or "含首页正文（GET 前 64KB）" not in history_text
+        or "耗时" not in history_text
+        or "180 毫秒" not in history_text
     ):
         raise AssertionError(f"站点详情历史异常: {history_text[:300]}")
     probe_page.screenshot(path=os.path.join(shots, "site_probes_history_1440.png"))
@@ -1010,6 +1021,16 @@ def run(ctx) -> None:
         selected_rows = list(csv.DictReader(fh))
     if len(selected_rows) != 1 or selected_rows[0]["host"] != "probe.example.org":
         raise AssertionError(f"轮次所选导出内容异常: {selected_rows}")
+    if (
+        "total_elapsed_ms" not in selected_rows[0]
+        or "timing_summary" not in selected_rows[0]
+        or selected_rows[0]["total_elapsed_ms"] != "42"
+    ):
+        raise AssertionError(f"轮次导出缺少耗时字段: {selected_rows[0]}")
+    if "耗时" not in run_detail.locator(
+        ".site-probe-run-items-table thead"
+    ).inner_text():
+        raise AssertionError("轮次详情表头缺少耗时列")
     run_detail.get_by_label("搜索轮次项").fill("")
     run_detail.get_by_label("轮次项类型筛选").select_option("all")
     with probe_page.expect_download() as all_download_info:

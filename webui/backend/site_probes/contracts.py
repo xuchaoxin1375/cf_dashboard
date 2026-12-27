@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 Verdict = Literal[
     "ok",
@@ -25,6 +25,7 @@ DnsStatus = Literal[
     "refused",
     "error",
     "unavailable",
+    "skipped",
 ]
 HttpErrorKind = Literal[
     "", "timeout", "tls", "connection", "proxy", "redirect", "request"
@@ -177,6 +178,20 @@ class HttpStageView(BaseModel):
     signatures: list[SignatureHit] = Field(default_factory=list)
 
 
+def stage_total_elapsed_ms(
+    dns: DnsView, robots: HttpStageView, home: HttpStageView
+) -> int:
+    """单站总耗时为各已执行阶段耗时之和；跳过阶段不计入。"""
+    total = 0
+    if dns.status != "skipped":
+        total += max(0, int(dns.elapsed_ms))
+    if not robots.skipped:
+        total += max(0, int(robots.elapsed_ms))
+    if not home.skipped:
+        total += max(0, int(home.elapsed_ms))
+    return total
+
+
 class ProbeResultView(BaseModel):
     site_id: Optional[int] = None
     host: str
@@ -192,6 +207,15 @@ class ProbeResultView(BaseModel):
     robots: HttpStageView = Field(default_factory=HttpStageView)
     home: HttpStageView = Field(default_factory=HttpStageView)
     signatures: list[SignatureHit] = Field(default_factory=list)
+    elapsed_ms: int = 0
+
+    @model_validator(mode="after")
+    def _fill_elapsed_ms(self) -> "ProbeResultView":
+        if self.elapsed_ms <= 0:
+            self.elapsed_ms = stage_total_elapsed_ms(
+                self.dns, self.robots, self.home
+            )
+        return self
 
 
 class SiteView(BaseModel):

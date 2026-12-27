@@ -309,8 +309,20 @@ def find_signatures(final_url: str, body: bytes) -> list[SignatureHit]:
     return hits
 
 
+def _merge_signatures(*stages: HttpStageView) -> list[SignatureHit]:
+    hits: list[SignatureHit] = []
+    seen: set[tuple[str, str, str]] = set()
+    for stage in stages:
+        for hit in stage.signatures:
+            key = (hit.code, hit.label, hit.source)
+            if key not in seen:
+                seen.add(key)
+                hits.append(hit)
+    return hits
+
+
 class ProbeChecker:
-    """单站检查器：按 DNS 主判据与 robots.txt / 首页结果得出结论。"""
+    """单站检查器：默认快速模式先探测路径，异常时再补查 DNS。"""
 
     def __init__(
         self,
@@ -357,78 +369,32 @@ class ProbeChecker:
         probe_mode: ProbeMode = self.egress.probe_mode
         probe_path = self.egress.probe_path or DEFAULT_PROBE_PATH
         checked_at = self._clock()
+        if probe_mode == "minimal":
+            return self._check_minimal(
+                site_id=site_id,
+                host=host,
+                run_id=run_id,
+                trigger=trigger_value,
+                egress_mode=egress_mode,
+                probe_path=probe_path,
+                checked_at=checked_at,
+                proxies=proxies,
+            )
         dns = self._resolve(host, proxies)
-
-        if dns.status == "unavailable":
-            return ProbeResultView(
-                site_id=site_id,
-                host=host,
-                run_id=run_id,
-                trigger=trigger_value,
-                egress_mode=egress_mode,
-                probe_mode=probe_mode,
-                checked_at=checked_at,
-                verdict="probe_error",
-                reasons=[
-                    ReasonView(
-                        code="doh_unavailable",
-                        message=(
-                            "DoH 主备解析器均不可达："
-                            + (dns.error or "请求失败")
-                        ),
-                    )
-                ],
-                dns=dns,
-                robots=HttpStageView(skipped=True),
-                home=HttpStageView(skipped=True),
-            )
-
-        if dns.status in {"nxdomain", "no_records"}:
-            if dns.status == "nxdomain":
-                code = "dns_nxdomain"
-                message = "DNS 返回 NXDOMAIN，域名可能已停止解析"
-            else:
-                code = "dns_no_records"
-                message = "DNS 无 A/AAAA 记录，域名可能已停止解析"
-            return ProbeResultView(
-                site_id=site_id,
-                host=host,
-                run_id=run_id,
-                trigger=trigger_value,
-                egress_mode=egress_mode,
-                probe_mode=probe_mode,
-                checked_at=checked_at,
-                verdict="suspected_suspended",
-                reasons=[ReasonView(code=code, message=message)],
-                dns=dns,
-                robots=HttpStageView(skipped=True),
-                home=HttpStageView(skipped=True),
-            )
-
-        if dns.status in {"servfail", "refused", "error"}:
-            if dns.status == "servfail":
-                code = "dns_servfail"
-                message = "DNS 返回 SERVFAIL"
-            elif dns.status == "refused":
-                code = "dns_refused"
-                message = "DNS 返回 REFUSED"
-            else:
-                code = "dns_error"
-                message = f"DNS 返回错误响应（{dns.rcode or '未知'}）"
-            return ProbeResultView(
-                site_id=site_id,
-                host=host,
-                run_id=run_id,
-                trigger=trigger_value,
-                egress_mode=egress_mode,
-                probe_mode=probe_mode,
-                checked_at=checked_at,
-                verdict="dns_error",
-                reasons=[ReasonView(code=code, message=message)],
-                dns=dns,
-                robots=HttpStageView(skipped=True),
-                home=HttpStageView(skipped=True),
-            )
+        dns_issue = self._dns_issue_result(
+            dns,
+            site_id=site_id,
+            host=host,
+            run_id=run_id,
+            trigger=trigger_value,
+            egress_mode=egress_mode,
+            probe_mode=probe_mode,
+            checked_at=checked_at,
+            robots=HttpStageView(skipped=True),
+            home=HttpStageView(skipped=True),
+        )
+        if dns_issue is not None:
+            return dns_issue
 
         robots = self._fetch_stage(
             host,
@@ -486,24 +452,15 @@ class ProbeChecker:
                 signatures=list(robots.signatures),
             )
 
-        if probe_mode == "minimal":
-            home = HttpStageView(skipped=True)
-        else:
-            home = self._fetch_stage(
-                host,
-                "/",
-                HOME_TIMEOUT,
-                proxies,
-                probe_mode,
-                accept=HTTP_HOME_ACCEPT,
-            )
-        aggregated: list[SignatureHit] = []
-        seen_hits: set[tuple[str, str, str]] = set()
-        for hit in [*robots.signatures, *home.signatures]:
-            key = (hit.code, hit.label, hit.source)
-            if key not in seen_hits:
-                seen_hits.add(key)
-                aggregated.append(hit)
+        home = self._fetch_stage(
+            host,
+            "/",
+            HOME_TIMEOUT,
+            proxies,
+            probe_mode,
+            accept=HTTP_HOME_ACCEPT,
+        )
+        aggregated = _merge_signatures(robots, home)
 
         if home.error_kind == "proxy":
             return ProbeResultView(
@@ -527,17 +484,7 @@ class ProbeChecker:
             )
 
         if aggregated:
-            details: list[str] = []
-            for stage_label, stage in (("robots.txt", robots), ("首页", home)):
-                for hit in stage.signatures:
-                    source_label = "URL" if hit.source == "url" else "正文"
-                    details.append(
-                        f"{stage_label} {source_label}命中 {hit.label}"
-                    )
-            message = "DNS 正常，但检测到停放或投诉特征：" + "；".join(
-                details[:4]
-            )
-            return ProbeResultView(
+            return self._parking_result(
                 site_id=site_id,
                 host=host,
                 run_id=run_id,
@@ -545,16 +492,292 @@ class ProbeChecker:
                 egress_mode=egress_mode,
                 probe_mode=probe_mode,
                 checked_at=checked_at,
-                verdict="suspected_suspended",
+                dns=dns,
+                robots=robots,
+                home=home,
+                aggregated=aggregated,
+            )
+
+        return ProbeResultView(
+            site_id=site_id,
+            host=host,
+            run_id=run_id,
+            trigger=trigger_value,
+            egress_mode=egress_mode,
+            probe_mode=probe_mode,
+            checked_at=checked_at,
+            verdict="ok",
+            reasons=self._ok_reasons(
+                robots, home, probe_path=probe_path, include_home=True
+            ),
+            dns=dns,
+            robots=robots,
+            home=home,
+        )
+
+    def _check_minimal(
+        self,
+        *,
+        site_id: int,
+        host: str,
+        run_id: str,
+        trigger: Trigger,
+        egress_mode: EgressMode,
+        probe_path: str,
+        checked_at: str,
+        proxies: Optional[dict[str, str]],
+    ) -> ProbeResultView:
+        """基础模式：先 HEAD 探测路径，任一 HTTP 响应即判定正常且不查询 DNS。"""
+        robots = self._fetch_stage(
+            host,
+            probe_path,
+            ROBOTS_TIMEOUT,
+            proxies,
+            "minimal",
+            accept="*/*",
+        )
+        home = HttpStageView(skipped=True)
+        if robots.reachable:
+            dns = DnsView(
+                status="skipped", provider=self.egress.doh_provider
+            )
+            aggregated = _merge_signatures(robots)
+            if aggregated:
+                return self._parking_result(
+                    site_id=site_id,
+                    host=host,
+                    run_id=run_id,
+                    trigger=trigger,
+                    egress_mode=egress_mode,
+                    probe_mode="minimal",
+                    checked_at=checked_at,
+                    dns=dns,
+                    robots=robots,
+                    home=home,
+                    aggregated=aggregated,
+                )
+            return ProbeResultView(
+                site_id=site_id,
+                host=host,
+                run_id=run_id,
+                trigger=trigger,
+                egress_mode=egress_mode,
+                probe_mode="minimal",
+                checked_at=checked_at,
+                verdict="ok",
+                reasons=self._ok_reasons(
+                    robots, home, probe_path=probe_path, include_home=False
+                ),
+                dns=dns,
+                robots=robots,
+                home=home,
+            )
+
+        # 探测路径无 HTTP 响应时才补查 DoH，用于区分停止解析、解析异常与不可达。
+        dns = self._resolve(host, proxies)
+        dns_issue = self._dns_issue_result(
+            dns,
+            site_id=site_id,
+            host=host,
+            run_id=run_id,
+            trigger=trigger,
+            egress_mode=egress_mode,
+            probe_mode="minimal",
+            checked_at=checked_at,
+            robots=robots,
+            home=home,
+        )
+        if dns_issue is not None:
+            return dns_issue
+
+        if robots.error_kind == "proxy":
+            return ProbeResultView(
+                site_id=site_id,
+                host=host,
+                run_id=run_id,
+                trigger=trigger,
+                egress_mode=egress_mode,
+                probe_mode="minimal",
+                checked_at=checked_at,
+                verdict="probe_error",
                 reasons=[
-                    ReasonView(code="parking_signature", message=message)
+                    ReasonView(
+                        code="proxy_error",
+                        message=f"探测路径 {probe_path} 请求代理连接失败",
+                    )
                 ],
                 dns=dns,
                 robots=robots,
                 home=home,
-                signatures=aggregated,
+                signatures=list(robots.signatures),
             )
 
+        error_hint = _error_label(robots.error_kind)
+        return ProbeResultView(
+            site_id=site_id,
+            host=host,
+            run_id=run_id,
+            trigger=trigger,
+            egress_mode=egress_mode,
+            probe_mode="minimal",
+            checked_at=checked_at,
+            verdict="web_unreachable",
+            reasons=[
+                ReasonView(
+                    code="web_unreachable",
+                    message=(
+                        f"探测路径 {probe_path} 在 HTTPS 与 HTTP 尝试后均无 HTTP 响应"
+                        f"（{error_hint}）"
+                    ),
+                )
+            ],
+            dns=dns,
+            robots=robots,
+            home=home,
+            signatures=list(robots.signatures),
+        )
+
+    def _dns_issue_result(
+        self,
+        dns: DnsView,
+        *,
+        site_id: int,
+        host: str,
+        run_id: str,
+        trigger: Trigger,
+        egress_mode: EgressMode,
+        probe_mode: ProbeMode,
+        checked_at: str,
+        robots: HttpStageView,
+        home: HttpStageView,
+    ) -> Optional[ProbeResultView]:
+        if dns.status == "unavailable":
+            return ProbeResultView(
+                site_id=site_id,
+                host=host,
+                run_id=run_id,
+                trigger=trigger,
+                egress_mode=egress_mode,
+                probe_mode=probe_mode,
+                checked_at=checked_at,
+                verdict="probe_error",
+                reasons=[
+                    ReasonView(
+                        code="doh_unavailable",
+                        message=(
+                            "DoH 主备解析器均不可达："
+                            + (dns.error or "请求失败")
+                        ),
+                    )
+                ],
+                dns=dns,
+                robots=robots,
+                home=home,
+                signatures=list(robots.signatures),
+            )
+
+        if dns.status in {"nxdomain", "no_records"}:
+            if dns.status == "nxdomain":
+                code = "dns_nxdomain"
+                message = "DNS 返回 NXDOMAIN，域名可能已停止解析"
+            else:
+                code = "dns_no_records"
+                message = "DNS 无 A/AAAA 记录，域名可能已停止解析"
+            return ProbeResultView(
+                site_id=site_id,
+                host=host,
+                run_id=run_id,
+                trigger=trigger,
+                egress_mode=egress_mode,
+                probe_mode=probe_mode,
+                checked_at=checked_at,
+                verdict="suspected_suspended",
+                reasons=[ReasonView(code=code, message=message)],
+                dns=dns,
+                robots=robots,
+                home=home,
+                signatures=list(robots.signatures),
+            )
+
+        if dns.status in {"servfail", "refused", "error"}:
+            if dns.status == "servfail":
+                code = "dns_servfail"
+                message = "DNS 返回 SERVFAIL"
+            elif dns.status == "refused":
+                code = "dns_refused"
+                message = "DNS 返回 REFUSED"
+            else:
+                code = "dns_error"
+                message = f"DNS 返回错误响应（{dns.rcode or '未知'}）"
+            return ProbeResultView(
+                site_id=site_id,
+                host=host,
+                run_id=run_id,
+                trigger=trigger,
+                egress_mode=egress_mode,
+                probe_mode=probe_mode,
+                checked_at=checked_at,
+                verdict="dns_error",
+                reasons=[ReasonView(code=code, message=message)],
+                dns=dns,
+                robots=robots,
+                home=home,
+                signatures=list(robots.signatures),
+            )
+        return None
+
+    def _parking_result(
+        self,
+        *,
+        site_id: int,
+        host: str,
+        run_id: str,
+        trigger: Trigger,
+        egress_mode: EgressMode,
+        probe_mode: ProbeMode,
+        checked_at: str,
+        dns: DnsView,
+        robots: HttpStageView,
+        home: HttpStageView,
+        aggregated: list[SignatureHit],
+    ) -> ProbeResultView:
+        details: list[str] = []
+        for stage_label, stage in (("robots.txt", robots), ("首页", home)):
+            for hit in stage.signatures:
+                source_label = "URL" if hit.source == "url" else "正文"
+                details.append(
+                    f"{stage_label} {source_label}命中 {hit.label}"
+                )
+        prefix = (
+            "检测到停放或投诉特征："
+            if probe_mode == "minimal"
+            else "DNS 正常，但检测到停放或投诉特征："
+        )
+        message = prefix + "；".join(details[:4])
+        return ProbeResultView(
+            site_id=site_id,
+            host=host,
+            run_id=run_id,
+            trigger=trigger,
+            egress_mode=egress_mode,
+            probe_mode=probe_mode,
+            checked_at=checked_at,
+            verdict="suspected_suspended",
+            reasons=[ReasonView(code="parking_signature", message=message)],
+            dns=dns,
+            robots=robots,
+            home=home,
+            signatures=aggregated,
+        )
+
+    def _ok_reasons(
+        self,
+        robots: HttpStageView,
+        home: HttpStageView,
+        *,
+        probe_path: str,
+        include_home: bool,
+    ) -> list[ReasonView]:
         reasons: list[ReasonView] = []
         if robots.challenge:
             reasons.append(
@@ -576,14 +799,9 @@ class ProbeChecker:
                     ),
                 )
             )
-        if probe_mode == "minimal":
-            reasons.append(
-                ReasonView(
-                    code="home_skipped",
-                    message="快速模式跳过首页探测（未请求首页）",
-                )
-            )
-        elif home.challenge:
+        if not include_home:
+            return reasons
+        if home.challenge:
             reasons.append(
                 ReasonView(
                     code="home_js_challenge",
@@ -629,21 +847,7 @@ class ProbeChecker:
                     ),
                 )
             )
-
-        return ProbeResultView(
-            site_id=site_id,
-            host=host,
-            run_id=run_id,
-            trigger=trigger_value,
-            egress_mode=egress_mode,
-            probe_mode=probe_mode,
-            checked_at=checked_at,
-            verdict="ok",
-            reasons=reasons,
-            dns=dns,
-            robots=robots,
-            home=home,
-        )
+        return reasons
 
     # ---- DNS ----
 

@@ -1359,21 +1359,94 @@ class ProbeCheckerTest(unittest.TestCase):
             ],
         )
 
-    def test_default_mode_is_minimal_and_skips_home(self):
+    def test_default_mode_is_minimal_and_skips_dns_and_home(self):
         checker, client = self.make_checker(ok_fetch, probe_mode="minimal")
         result = checker.check(site_id=1, host="example.com")
         self.assertEqual(result.verdict, "ok")
         self.assertEqual(result.probe_mode, "minimal")
         self.assertEqual(result.probe_path, "/robots.txt")
+        self.assertEqual(result.dns.status, "skipped")
+        self.assertEqual(result.dns.elapsed_ms, 0)
         self.assertTrue(result.home.skipped)
+        self.assertEqual(result.reasons, [])
+        self.assertEqual(result.elapsed_ms, result.robots.elapsed_ms)
         self.assertEqual(
-            [reason.code for reason in result.reasons], ["home_skipped"]
+            [c["url"] for c in client.calls], ["https://example.com/robots.txt"]
         )
-        http_calls = [c for c in client.calls if not is_doh(c["url"])]
+        self.assertEqual(client.calls[0]["method"], "HEAD")
+        self.assertFalse(client.calls[0]["read_body"])
+
+    def test_minimal_failure_queries_doh_after_robots_no_response(self):
+        def case(
+            *,
+            doh_status: int = 0,
+            answers: Optional[list[dict[str, Any]]] = None,
+            doh_error: str = "",
+            robots_error: str = "timeout",
+        ) -> tuple[ProbeResultView, MethodFakeClient]:
+            def handler(
+                url: str,
+                params: dict[str, str],
+                proxies: Any,
+                timeout: Any,
+                method: str,
+            ) -> FetchResult:
+                if is_doh(url):
+                    if doh_error:
+                        return FetchResult(error_kind=doh_error, error="DoH 失败")
+                    return FetchResult(
+                        status_code=200,
+                        url=url,
+                        body=doh_body(doh_status, answers),
+                    )
+                return FetchResult(error_kind=robots_error, error="探测路径无响应")
+
+            client = MethodFakeClient(handler)
+            egress = EgressSnapshot(
+                mode="direct",
+                doh_provider="cloudflare",
+                probe_mode="minimal",
+            )
+            checker = ProbeChecker(egress, client=client, clock=lambda: NOW)
+            return checker.check(site_id=1, host="example.com"), client
+
+        result, client = case(doh_status=3, answers=[])
+        self.assertEqual(result.verdict, "suspected_suspended")
+        self.assertEqual(result.dns.status, "nxdomain")
+        self.assertFalse(result.robots.skipped)
+        self.assertFalse(result.robots.reachable)
+        self.assertEqual(result.home.skipped, True)
+        non_doh = [i for i, c in enumerate(client.calls) if not is_doh(c["url"])]
+        doh = [i for i, c in enumerate(client.calls) if is_doh(c["url"])]
+        self.assertEqual(len(non_doh), 2)
+        self.assertTrue(max(non_doh) < min(doh))
         self.assertEqual(
-            [c["url"] for c in http_calls], ["https://example.com/robots.txt"]
+            result.elapsed_ms,
+            result.dns.elapsed_ms + result.robots.elapsed_ms,
         )
-        self.assertTrue(all(c["read_body"] is False for c in http_calls))
+
+        result, _ = case(doh_status=2, answers=[])
+        self.assertEqual(result.verdict, "dns_error")
+        self.assertEqual(result.reasons[0].code, "dns_servfail")
+
+        result, _ = case(
+            answers=[dns_answer(1, "93.184.216.34")],
+        )
+        self.assertEqual(result.verdict, "web_unreachable")
+        self.assertEqual(result.dns.status, "ok")
+        self.assertEqual(result.reasons[0].code, "web_unreachable")
+
+        result, _ = case(doh_error="connection")
+        self.assertEqual(result.verdict, "probe_error")
+        self.assertEqual(result.dns.status, "unavailable")
+        self.assertEqual(result.reasons[0].code, "doh_unavailable")
+
+        result, _ = case(
+            answers=[dns_answer(1, "93.184.216.34")],
+            robots_error="proxy",
+        )
+        self.assertEqual(result.verdict, "probe_error")
+        self.assertEqual(result.reasons[0].code, "proxy_error")
 
     def test_custom_probe_path_is_recorded_and_headers_only(self):
         calls: list[dict[str, Any]] = []
@@ -1405,6 +1478,7 @@ class ProbeCheckerTest(unittest.TestCase):
         self.assertEqual(result.probe_path, "/healthz")
         self.assertEqual(result.robots.path, "/healthz")
         self.assertEqual(result.robots.status_code, 204)
+        self.assertEqual(result.dns.status, "skipped")
         self.assertEqual(calls, [{"url": "https://example.com/healthz", "method": "HEAD"}])
         http_calls = [c for c in client.calls if not is_doh(c["url"])]
         self.assertTrue(all(c["read_body"] is False for c in http_calls))
@@ -1524,15 +1598,15 @@ class ProbeCheckerTest(unittest.TestCase):
         http_calls = [c for c in client.calls if not is_doh(c["url"])]
         self.assertTrue(all(c["read_body"] is False for c in http_calls))
 
-    def test_minimal_mode_skips_home_and_writes_reason(self):
+    def test_minimal_mode_skips_dns_and_home_when_robots_responds(self):
         def handler(
             url: str, params: dict[str, str], proxies: Any, timeout: Any, method: str
         ) -> FetchResult:
             if is_doh(url):
-                return ok_fetch(url, params, proxies, timeout)
+                raise AssertionError("基础模式成功时不应查询 DoH")
             if url.endswith("/robots.txt"):
                 return FetchResult(status_code=200, url=url, body=b"User-agent: *")
-            raise AssertionError("极简模式不应请求首页")
+            raise AssertionError("基础模式不应请求首页")
 
         client = MethodFakeClient(handler)
         egress = EgressSnapshot(
@@ -1542,16 +1616,46 @@ class ProbeCheckerTest(unittest.TestCase):
         result = checker.check(site_id=1, host="example.com")
         self.assertEqual(result.verdict, "ok")
         self.assertEqual(result.probe_mode, "minimal")
+        self.assertEqual(result.dns.status, "skipped")
         self.assertEqual(result.robots.method, "HEAD")
         self.assertEqual(result.robots.path, "/robots.txt")
         self.assertTrue(result.home.skipped)
-        self.assertEqual(
-            [reason.code for reason in result.reasons], ["home_skipped"]
+        self.assertEqual(result.reasons, [])
+        self.assertEqual(result.elapsed_ms, result.robots.elapsed_ms)
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(client.calls[0]["method"], "HEAD")
+        self.assertFalse(client.calls[0]["read_body"])
+
+    def test_result_elapsed_ms_sums_executed_stages(self):
+        skipped_dns = ProbeResultView(
+            host="example.com",
+            checked_at=NOW,
+            verdict="ok",
+            probe_mode="minimal",
+            dns=DnsView(status="skipped", elapsed_ms=0),
+            robots=HttpStageView(reachable=True, elapsed_ms=120),
+            home=HttpStageView(skipped=True, elapsed_ms=0),
         )
-        http_calls = [call for call in client.calls if not is_doh(call["url"])]
-        self.assertEqual(len(http_calls), 1)
-        self.assertEqual(http_calls[0]["method"], "HEAD")
-        self.assertFalse(http_calls[0]["read_body"])
+        self.assertEqual(skipped_dns.elapsed_ms, 120)
+        full = ProbeResultView(
+            host="example.com",
+            checked_at=NOW,
+            verdict="ok",
+            dns=DnsView(status="ok", elapsed_ms=50),
+            robots=HttpStageView(reachable=True, elapsed_ms=120),
+            home=HttpStageView(reachable=True, elapsed_ms=80),
+        )
+        self.assertEqual(full.elapsed_ms, 250)
+        self.assertEqual(full.model_dump()["elapsed_ms"], 250)
+        failed = ProbeResultView(
+            host="example.com",
+            checked_at=NOW,
+            verdict="web_unreachable",
+            dns=DnsView(status="ok", elapsed_ms=70),
+            robots=HttpStageView(reachable=False, elapsed_ms=180),
+            home=HttpStageView(skipped=True),
+        )
+        self.assertEqual(failed.elapsed_ms, 250)
 
     def test_test_proxy_connectivity_uses_doh_and_classifies_errors(self):
         calls: list[dict[str, Any]] = []

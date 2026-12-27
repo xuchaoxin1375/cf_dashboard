@@ -567,7 +567,8 @@ export function SiteSettingsDialog({
                 <option value="google">Google DoH</option>
               </select>
               <span className="field-hint">
-                另一个解析器作为备用；仅请求层失败时自动切换一次。
+                默认基础方式仅在探测路径无响应时用它做失败归因；进阶方式会先做
+                DoH 解析。另一个解析器作为备用，仅请求层失败时自动切换一次。
               </span>
             </label>
             <div className="site-probe-dialog-note site-probe-egress-moved-note">
@@ -582,9 +583,10 @@ export function SiteSettingsDialog({
               </div>
             </div>
             <p className="site-probe-dialog-note">
-              默认快速方式只做 DoH 与探测路径（默认 robots.txt，或单站健康检查路径）头探测，不请求首页、不读取正文；任一
-              HTTP 响应（含 405/501 与反爬挑战响应）即视为可达。首页探测仅在显式选择含首页方式时作为参考，慢站、超时、5xx
-              或 JavaScript 挑战不判失败；需要查看真实页面可点击“打开网站”。站点结果与轮次记录默认保留 30 天。
+              默认基础方式只发一次 HEAD 请求探测路径（默认 robots.txt，或单站健康检查路径），任一
+              HTTP 响应（含 405/501 与反爬挑战响应）即视为正常；成功时不查 DNS、不请求首页、不读取正文，仅无响应时补查
+              DoH 归因。进阶方式（含首页 HEAD 或正文前 64KB）才请求首页，首页状态只作参考；需要查看真实页面可点击“打开网站”。站点结果与轮次记录默认保留
+              30 天。
             </p>
           </div>
           <footer className="modal-actions">

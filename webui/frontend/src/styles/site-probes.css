@@ -981,22 +981,17 @@
 
 .site-probe-history-table th:nth-child(2),
 .site-probe-history-table td:nth-child(2) {
-  width: 108px;
+  width: 190px;
 }
 
 .site-probe-history-table th:nth-child(3),
 .site-probe-history-table td:nth-child(3) {
-  width: 150px;
+  width: 140px;
 }
 
 .site-probe-history-table th:nth-child(4),
 .site-probe-history-table td:nth-child(4) {
-  width: 140px;
-}
-
-.site-probe-history-table th:nth-child(5),
-.site-probe-history-table td:nth-child(5) {
-  width: 140px;
+  width: 84px;
 }
 
 .site-probe-history-table td {
@@ -1848,7 +1843,7 @@
 
 .site-probe-run-items-table {
   width: 100%;
-  min-width: 780px;
+  min-width: 880px;
   table-layout: fixed;
 }
 
@@ -1880,6 +1875,11 @@
 
 .site-probe-run-items-table th:nth-child(6),
 .site-probe-run-items-table td:nth-child(6) {
+  width: 96px;
+}
+
+.site-probe-run-items-table th:nth-child(7),
+.site-probe-run-items-table td:nth-child(7) {
   width: 150px;
 }
 

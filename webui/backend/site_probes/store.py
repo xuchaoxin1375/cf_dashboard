@@ -64,6 +64,33 @@ def _aggregate_signatures(robots: dict[str, Any], home: dict[str, Any]) -> list[
     return hits
 
 
+def _result_elapsed_ms(result: dict[str, Any]) -> int:
+    """按已执行阶段耗时求和；旧结果缺少顶层字段时由此补齐。"""
+    dns = result.get("dns")
+    robots = result.get("robots")
+    home = result.get("home")
+    if not isinstance(dns, dict):
+        dns = {}
+    if not isinstance(robots, dict):
+        robots = {}
+    if not isinstance(home, dict):
+        home = {}
+    total = 0
+
+    def _value(stage: dict[str, Any]) -> int:
+        try:
+            return max(0, int(stage.get("elapsed_ms") or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    if str(dns.get("status") or "") != "skipped":
+        total += _value(dns)
+    for stage in (robots, home):
+        if not stage.get("skipped"):
+            total += _value(stage)
+    return total
+
+
 def _result_from_row(row: dict[str, Any]) -> dict[str, Any]:
     robots = _json_loads(row.get("robots_json"), {})
     home = _json_loads(row.get("home_json"), {})
@@ -71,7 +98,7 @@ def _result_from_row(row: dict[str, Any]) -> dict[str, Any]:
         robots = {}
     if not isinstance(home, dict):
         home = {}
-    return {
+    result: dict[str, Any] = {
         "site_id": int(row.get("site_id", 0)),
         "host": str(row.get("host", "")),
         "run_id": str(row.get("run_id", "")),
@@ -87,6 +114,8 @@ def _result_from_row(row: dict[str, Any]) -> dict[str, Any]:
         "home": home,
         "signatures": _aggregate_signatures(robots, home),
     }
+    result["elapsed_ms"] = _result_elapsed_ms(result)
+    return result
 
 
 def _result_row_from_result(run_id: str, result: dict[str, Any]) -> dict[str, Any]:
@@ -306,7 +335,9 @@ class SiteProbeStore:
             if status == "done":
                 parsed = _json_loads(item_row["result_json"], None)
                 if isinstance(parsed, dict):
-                    result = parsed
+                    result = dict(parsed)
+                    if not isinstance(result.get("elapsed_ms"), int):
+                        result["elapsed_ms"] = _result_elapsed_ms(result)
                     verdict = str(parsed.get("verdict") or verdict)
                 if verdict in counts:
                     counts[verdict] += 1

@@ -1263,7 +1263,8 @@ export type ApiSiteProbeDnsStatus =
   | "servfail"
   | "refused"
   | "error"
-  | "unavailable";
+  | "unavailable"
+  | "skipped";
 export type ApiSiteProbeHttpErrorKind =
   | ""
   | "timeout"
@@ -1326,6 +1327,7 @@ export type ApiSiteProbeResult = {
   robots: ApiSiteProbeHttpStage;
   home: ApiSiteProbeHttpStage;
   signatures: ApiSiteProbeSignature[];
+  elapsed_ms: number;
 };
 
 export type ApiSiteProbeSite = {

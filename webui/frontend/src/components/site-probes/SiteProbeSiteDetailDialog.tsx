@@ -37,6 +37,8 @@ import {
   siteProbePathError,
   siteProbeResultReason,
   siteProbeSourceLabel,
+  siteProbeTimingBreakdown,
+  siteProbeTotalElapsedLabel,
   siteProbeTriggerLabel,
   siteProbeVerdictLabel,
   siteProbeVerdictTone,
@@ -208,6 +210,12 @@ export function SiteProbeSiteDetailDialog({
                   最近拨测：
                   {latest ? formatSiteProbeTime(latest.checked_at) : "尚未拨测"}
                 </span>
+                {latest && (
+                  <span title={siteProbeTimingBreakdown(latest)}>
+                    耗时：{siteProbeTotalElapsedLabel(latest)}（
+                    {siteProbeTimingBreakdown(latest)}）
+                  </span>
+                )}
                 <span>
                   触发 / 出口 / 方式 / 路径：
                   {latest
@@ -429,6 +437,7 @@ export function SiteProbeSiteDetailDialog({
                         <th scope="col">检查时间</th>
                         <th scope="col">触发 / 出口 / 方式 / 路径</th>
                         <th scope="col">结论</th>
+                        <th scope="col">耗时</th>
                         <th scope="col">原因</th>
                       </tr>
                     </thead>
@@ -450,6 +459,9 @@ export function SiteProbeSiteDetailDialog({
                             >
                               {siteProbeVerdictLabel(item.verdict)}
                             </span>
+                          </td>
+                          <td title={siteProbeTimingBreakdown(item)}>
+                            {siteProbeTotalElapsedLabel(item)}
                           </td>
                           <td>{siteProbeResultReason(item)}</td>
                         </tr>

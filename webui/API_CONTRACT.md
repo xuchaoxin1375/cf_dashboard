@@ -1615,10 +1615,10 @@ flowchart LR
 - `egress_mode`：`direct`、`proxy`。
 - `egress_override`：`inherit`、`direct`、`proxy`。
 - `doh_provider`：`cloudflare`、`google`。
-- `probe_mode`：`standard`、`head`、`minimal`；默认值 `minimal`（快速方式：仅 DoH 与探测路径头探测，不请求首页、不读取正文；`head` 与 `standard` 仅在显式选择时请求首页）。
+- `probe_mode`：`standard`、`head`、`minimal`；默认值 `minimal`（快速基础方式：仅 HEAD 探测路径，任一 HTTP 响应即正常；成功时不查 DNS、不请求首页、不读取正文，仅无响应时补查 DoH 归因；`head` 与 `standard` 为进阶方式，先 DoH 解析并在显式选择时请求首页参考）。
 - `probe_mode_override`：`inherit`、`standard`、`head`、`minimal`。
 - `probe_path`：快速探测路径，默认 `/robots.txt`；单站可由 `probe_path_override` 覆盖为同主机健康检查路径。
-- `dns.status`：`ok`、`no_records`、`nxdomain`、`servfail`、`refused`、`error`、`unavailable`。
+- `dns.status`：`ok`、`no_records`、`nxdomain`、`servfail`、`refused`、`error`、`unavailable`、`skipped`（仅默认快速方式探测路径已有 HTTP 响应、未查询 DNS 时返回）。
 - `http.error_kind`：`""`、`timeout`、`tls`、`connection`、`proxy`、`redirect`、`request`。
 - `http.method`：`""`、`GET`、`HEAD`。
 
@@ -1626,11 +1626,11 @@ flowchart LR
 
 `SignatureHit`：`code`（`parking_host` 或 `parking_keyword`）、`label`（命中的停放域名或关键词）、`source`（`url` 或 `body`）。
 
-`DnsView`：`status`、`rcode`、`a: string[]`、`aaaa: string[]`、`cname: string[]`、`provider`（实际使用的 DoH 主/备解析器）、`fallback_used: boolean`、`elapsed_ms: integer`、`error: string`。
+`DnsView`：`status`、`rcode`、`a: string[]`、`aaaa: string[]`、`cname: string[]`、`provider`（实际使用的 DoH 主/备解析器；`status=skipped` 时为当前配置的主解析器且未发起 DoH 请求）、`fallback_used: boolean`、`elapsed_ms: integer`（跳过时为 `0`）、`error: string`。
 
 `HttpStageView`：`skipped: boolean`、`reachable: boolean`、`protocol: "" | "http" | "https"`、`method: "" | "GET" | "HEAD"`、`status_code: integer | null`、`final_url: string`、`path: string`（本阶段请求路径）、`elapsed_ms: integer`、`error_kind`、`error: string`、`challenge: boolean`（是否识别到明确的反爬/JavaScript 挑战信号）、`signatures: SignatureHit[]`。
 
-`ProbeResultView`：`site_id: integer | null`（一次性拨测中未入清单的主机为空）、`host`、`run_id`、`trigger`、`egress_mode`（逐项生效值）、`probe_mode`（逐项生效值）、`probe_path`（逐项生效快速探测路径）、`checked_at`、`verdict`、`reasons: ReasonView[]`、`dns: DnsView`、`robots: HttpStageView`（快速探测路径阶段，兼容旧键名，实际路径见 `path`/`probe_path`）、`home: HttpStageView`、`signatures: SignatureHit[]`（各阶段特征去重汇总）。原因码除既有项外，快速路径 5xx 使用 `probe_path_http_error`，明确挑战信号使用 `http_challenge`（快速路径）或 `home_js_challenge`（可选首页）；旧历史中的 `robots_http_error` 仍可读。
+`ProbeResultView`：`site_id: integer | null`（一次性拨测中未入清单的主机为空）、`host`、`run_id`、`trigger`、`egress_mode`（逐项生效值）、`probe_mode`（逐项生效值）、`probe_path`（逐项生效快速探测路径）、`checked_at`、`verdict`、`reasons: ReasonView[]`、`dns: DnsView`、`robots: HttpStageView`（快速探测路径阶段，兼容旧键名，实际路径见 `path`/`probe_path`）、`home: HttpStageView`、`signatures: SignatureHit[]`（各阶段特征去重汇总）、`elapsed_ms: integer`（单站总耗时，为已执行阶段的 `elapsed_ms` 之和：`minimal` 成功仅含探测路径，失败含探测路径与补查的 DoH，`head`/`standard` 含 DNS、探测路径与可选首页；旧历史结果缺少顶层字段时按阶段求和补齐）。原因码除既有项外，快速路径 5xx 使用 `probe_path_http_error`，明确挑战信号使用 `http_challenge`（快速路径）或 `home_js_challenge`（可选首页）；旧历史中的 `robots_http_error` 与 `home_skipped` 仍可读，新快速成功结果不再写入 `home_skipped`。
 
 `SiteView`：`id: integer`、`host: string`、`note: string`、`enabled: boolean`（参与定时与“全部”拨测；暂停站点仍可被选中或单独手动拨测）、`source: string`（来源标记，手动添加为 `manual`，Cloudflare 发送为 `cloudflare`，仅作字符串存储）、`source_label: string`（来源展示说明，如 `Cloudflare · 账号名`）、`probe_mode_override`、`probe_path_override: string`（留空使用默认 `/robots.txt`）、`probe_path: string`（生效路径）、`egress_override`、`created_at`、`updated_at`、`latest_result: ProbeResultView | null`、`consecutive_failures: integer`（最近一次结果向前连续非 `ok` 次数）、`first_failure_at: string`（连续非 `ok` 的起点时间，无异常为空字符串）。站点生效出口、探测方式与探测路径：探测方式与出口按单站覆盖非 `inherit` 时取覆盖值，否则继承全局设置；探测路径取单站覆盖或默认 `/robots.txt`。
 
@@ -1730,7 +1730,7 @@ flowchart LR
 | `hosts` | string[] | 否 | `[]` | `scope=hosts` 时必填；逐项按现有规则规范化、去重，1 至 2000 条，任意非法主机名返回 `400` |
 | `egress_override` | string | 否 | `inherit` | 单次出口选择：`inherit` 继承站点/全局，`direct` 强制直连，`proxy` 强制走拨测代理池；优先级：单次显式选择 > 单站覆盖 > 全局默认 |
 
-语义：同一时间仅允许一个活动轮次（`running`/`cancelling`），已有活动轮次返回 `409`。创建时冻结 DoH 主解析器、轮次基准出口/探测方式、并发数（取设置 `probe_concurrency`，默认 `32`）、已启用拨测代理 URL 列表，并为每个站点解析并冻结生效出口（`direct`/`proxy`）、生效探测方式、生效探测路径（单站 `probe_path_override` 或默认 `/robots.txt`）与所用代理地址；运行中修改设置、单站覆盖或代理只影响后续轮次。解析后任一项使用拨测代理池时必须存在至少一个启用拨测代理，否则返回 `400` 且不回退直连。没有可拨测项返回 `400`。对于 `scope=hosts`：主机未在清单中时 `site_id` 为空且不加入站点清单，探测路径为默认 `/robots.txt`；主机已在清单中时沿用该站点覆盖设置并更新其最新结果与站点历史。响应 `200` 为 `RunSnapshot`，通常为 `running`；轮次与全部运行项在创建时即写入 SQLite，逐项完成时写入项快照与对应站点结果（若站点仍存在）。轮次执行期间最多同时处理轮次冻结并发数的站点；默认快速方式只做 DoH 与探测路径头探测，不请求首页、不读取正文（`head`/`standard` 仅在显式覆盖时请求首页，`head` 仍不读取正文）；任一 HTTP 响应视为可达，明确反爬/JavaScript 挑战信号只写原因提示、不触发重试；终态时更新轮次状态与计数、把未完成项记为 `cancelled` 并写明原因、清理 30 天前轮次/运行项/站点结果并写 `kind=site_probe_run` 审计（含 `probe_mode`、`concurrency`、`retry_of`）；内存保留最近 20 个终态快照。终态落库失败时轮次在内存记为 `failed` 并保留错误，不对外伪造终态历史。
+语义：同一时间仅允许一个活动轮次（`running`/`cancelling`），已有活动轮次返回 `409`。创建时冻结 DoH 主解析器、轮次基准出口/探测方式、并发数（取设置 `probe_concurrency`，默认 `32`）、已启用拨测代理 URL 列表，并为每个站点解析并冻结生效出口（`direct`/`proxy`）、生效探测方式、生效探测路径（单站 `probe_path_override` 或默认 `/robots.txt`）与所用代理地址；运行中修改设置、单站覆盖或代理只影响后续轮次。解析后任一项使用拨测代理池时必须存在至少一个启用拨测代理，否则返回 `400` 且不回退直连。没有可拨测项返回 `400`。对于 `scope=hosts`：主机未在清单中时 `site_id` 为空且不加入站点清单，探测路径为默认 `/robots.txt`；主机已在清单中时沿用该站点覆盖设置并更新其最新结果与站点历史。响应 `200` 为 `RunSnapshot`，通常为 `running`；轮次与全部运行项在创建时即写入 SQLite，逐项完成时写入项快照与对应站点结果（若站点仍存在）。轮次执行期间最多同时处理轮次冻结并发数的站点；默认快速方式先发一次 HEAD 请求探测路径（默认 `/robots.txt` 或单站健康路径），不读取正文；收到任一 HTTP 响应即视为可达并直接结束，不查询 DNS、不请求首页（`dns.status=skipped`）；仅当探测路径在 HTTPS 与 HTTP 尝试后均无 HTTP 响应时才补查 DoH 用于失败归因（NXDOMAIN/无记录为 `suspected_suspended`，SERVFAIL/REFUSED/错误为 `dns_error`，DoH 主备不可达为 `probe_error`，DoH 正常但代理错误为 `probe_error`，其余为 `web_unreachable`）。`head`/`standard` 为进阶方式，先 DoH 解析再探测路径与可选首页（`head` 不读取正文，`standard` 读取首页正文前 64KB），首页只作参考。任一 HTTP 响应视为可达，明确反爬/JavaScript 挑战信号只写原因提示、不触发重试；终态时更新轮次状态与计数、把未完成项记为 `cancelled` 并写明原因、清理 30 天前轮次/运行项/站点结果并写 `kind=site_probe_run` 审计（含 `probe_mode`、`concurrency`、`retry_of`）；内存保留最近 20 个终态快照。终态落库失败时轮次在内存记为 `failed` 并保留错误，不对外伪造终态历史。
 
 错误：`400` 没有可拨测项、所选站点或主机非法、解析后需要代理但无可用代理；`401`；`409` 已有活动轮次；`422` 结构非法。
 
@@ -1776,7 +1776,7 @@ flowchart LR
 | `schedule_interval_minutes` | integer | 范围 5 至 1440 分钟，默认 60 |
 | `egress_mode` | string | `direct` 或 `proxy`；`proxy` 需要当前至少一个启用拨测代理，否则返回 `400` |
 | `doh_provider` | string | DoH 主解析器 `cloudflare` 或 `google`；另一个作为备用 |
-| `probe_mode` | string | `standard`、`head` 或 `minimal`；默认 `minimal`；`head`/`standard` 为显式启用首页探测 |
+| `probe_mode` | string | `standard`、`head` 或 `minimal`；默认 `minimal`（仅 HEAD 探测路径，成功跳过 DNS 与首页）；`head`/`standard` 为进阶方式，显式启用 DNS 解析与首页探测 |
 | `probe_concurrency` | integer | 每轮并发站点数，默认 `32`，范围 `1–200`；可省略并使用默认值 `32`，创建轮次时冻结 |
 
 响应 `200` 为保存后的 `SiteProbeSettingsView`，并重算下一次定时时间。间隔或并发越界返回 `400` 与字符串 `detail`；保存后默认出口为 `proxy` 或存在 `egress_override=proxy` 的单站而没有任何启用拨测代理时返回 `400`；枚举或结构非法返回 `422`；`401` 鉴权错误。
