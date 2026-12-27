@@ -495,9 +495,9 @@ def run(ctx) -> None:
     list_scope_page.goto(f"{base}/zones", wait_until="domcontentloaded")
     list_scope_page.wait_for_selector("[data-zones-page]", timeout=10_000)
     pick_account(list_scope_page, "t1")
-    list_scope_page.locator(".zones-account select").select_option("t1")
+    ctx.select_account_scope(list_scope_page, "t1")
     list_scope_page.wait_for_function(
-        "document.querySelector('.zones-account select')?.value === 't1'",
+        "document.querySelector('[data-account-scope]')?.getAttribute('data-account-scope-value') === 't1'",
         timeout=5_000,
     )
     list_scope_page.locator("[data-list-removal-trigger]").click()
@@ -1161,9 +1161,9 @@ def run(ctx) -> None:
     scope_page.goto(f"{base}/zones", wait_until="domcontentloaded")
     scope_page.wait_for_selector("[data-zones-page]", timeout=10_000)
     pick_account(scope_page, "t1")
-    scope_page.locator(".zones-account select").select_option("t1")
+    ctx.select_account_scope(scope_page, "t1")
     scope_page.wait_for_function(
-        "document.querySelector('.zones-account select')?.value === 't1'",
+        "document.querySelector('[data-account-scope]')?.getAttribute('data-account-scope-value') === 't1'",
         timeout=5_000,
     )
     scope_page.locator("[data-moved-removal-trigger]").click()

@@ -1,6 +1,7 @@
 import type {
   ApiDirectorySyncAccountStatus,
   ApiDirectorySyncStatus,
+  ApiZoneDirectoryAccount,
 } from "../types";
 
 export const ALL_ACCOUNTS = "__all__";
@@ -24,6 +25,14 @@ export function zoneSelectionKey(
   return allScope
     ? directorySelectionKey(zone.account, zone.id, zone.name)
     : zone.name;
+}
+
+export function directoryAccountCountText(
+  row?: ApiZoneDirectoryAccount,
+): string {
+  if (!row) return "";
+  if (!row.synced_at) return row.syncing ? "同步中" : "未同步";
+  return String(row.zone_count);
 }
 
 export function formatCacheTime(value: string): string {

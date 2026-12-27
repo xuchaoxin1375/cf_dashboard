@@ -15,6 +15,8 @@ def run(ctx) -> None:
     DETAIL_CSV_FIELDNAMES = ctx.DETAIL_CSV_FIELDNAMES
     OFFLINE_EMAIL_NOTE = ctx.OFFLINE_EMAIL_NOTE
     ZONES = ctx.ZONES
+    account_scope_display = ctx.account_scope_display
+    account_scope_options = ctx.account_scope_options
     activation_failures = ctx.activation_failures
     activation_requests = ctx.activation_requests
     api = ctx.api
@@ -37,6 +39,7 @@ def run(ctx) -> None:
     pick_account = ctx.pick_account
     pick_zone = ctx.pick_zone
     record_posts = ctx.record_posts
+    select_account_scope = ctx.select_account_scope
     shots = ctx.shots
     timer = ctx.timer
     wait_for_attr = ctx.wait_for_attr
@@ -2021,6 +2024,18 @@ def run(ctx) -> None:
         "document.querySelectorAll('[data-zone-row]').length === 3",
         timeout=10_000,
     )
+    page.wait_for_function(
+        "document.querySelector('[data-account-scope-trigger] .zones-account-trigger-count')?.textContent?.trim() === '3'",
+        timeout=10_000,
+    )
+    created_scope_options = account_scope_options(page)
+    if created_scope_options != [
+        {"value": "__all__", "label": "全部账号", "count": "3"},
+        {"value": "t1", "label": "t1", "count": "3"},
+    ]:
+        raise AssertionError(f"建域后账号范围计数未更新: {created_scope_options}")
+    if account_scope_display(page)["count"] != "3":
+        raise AssertionError("建域后账号范围触发按钮计数未更新")
     zone_name_header = page.locator(".zones-table thead th").filter(
         has=page.get_by_role("button", name="域名", exact=True)
     ).first
@@ -2180,6 +2195,31 @@ def run(ctx) -> None:
         ".popover-panel.filter-conditions-panel"
     )
     zone_condition_panel.wait_for(state="visible", timeout=5_000)
+    zone_condition_panel.locator(".filter-condition-field").select_option("account")
+    account_value_select = zone_condition_panel.get_by_label("第 1 条筛选值")
+    account_filter_options = account_value_select.locator("option").evaluate_all(
+        "(els) => els.map((el) => ({ value: el.value, text: (el.textContent || '').trim() }))"
+    )
+    if {"value": "t1", "text": "t1（3）"} not in account_filter_options:
+        raise AssertionError(f"条件筛选账号选项缺少缓存计数: {account_filter_options}")
+    account_value_select.select_option("t1")
+    zone_condition_panel.get_by_role("button", name="应用筛选", exact=True).click()
+    zone_condition_panel.wait_for(state="detached", timeout=5_000)
+    zone_chips = page.locator(".zones-panel .table-chips-row")
+    if "账号 等于 t1" not in zone_chips.inner_text() or "（3）" in zone_chips.inner_text():
+        raise AssertionError(f"账号条件 chips 不应包含计数: {zone_chips.inner_text()}")
+    zone_chips.get_by_role(
+        "button", name="移除筛选：账号 等于 t1", exact=True
+    ).click()
+    page.wait_for_function(
+        "document.querySelectorAll('[data-zone-row]').length === 3",
+        timeout=5_000,
+    )
+    zone_condition_trigger.click()
+    zone_condition_panel = page.locator(
+        ".popover-panel.filter-conditions-panel"
+    )
+    zone_condition_panel.wait_for(state="visible", timeout=5_000)
     zone_condition_panel.get_by_label("第 1 条筛选值").fill("shop")
     zone_condition_panel.get_by_role(
         "button", name="应用筛选", exact=True
@@ -2210,7 +2250,7 @@ def run(ctx) -> None:
     page.screenshot(path=os.path.join(shots, "zones_table_1440.png"))
     page.reload(wait_until="domcontentloaded")
     page.wait_for_selector("[data-zones-page]", timeout=10_000)
-    page.locator(".zones-account select").select_option("t1")
+    select_account_scope(page, "t1")
     page.wait_for_selector("[data-zone-row]", timeout=10_000)
     zone_name_header = page.locator(".zones-table thead th").filter(
         has=page.get_by_role("button", name="域名", exact=True)
@@ -2403,7 +2443,7 @@ def run(ctx) -> None:
         raise AssertionError("移除前域名选择计数异常")
     page.reload(wait_until="domcontentloaded")
     page.wait_for_selector("[data-zones-page]", timeout=10_000)
-    page.locator(".zones-account select").select_option("t1")
+    select_account_scope(page, "t1")
     page.wait_for_selector("[data-zone-row]", timeout=10_000)
     if (
         not page.locator(
@@ -2627,7 +2667,7 @@ def run(ctx) -> None:
     )
     stress_page.route("**/api/v1/**", api)
     stress_page.goto(f"{base}/zones", wait_until="domcontentloaded")
-    stress_page.locator(".zones-account select").select_option("t1")
+    select_account_scope(stress_page, "t1")
     stress_page.wait_for_function(
         "document.querySelectorAll('[data-zone-row]').length === 21",
         timeout=10_000,

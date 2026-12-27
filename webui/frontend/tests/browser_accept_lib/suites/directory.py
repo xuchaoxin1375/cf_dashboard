@@ -45,6 +45,9 @@ def run(ctx) -> None:
     job_posts = ctx.job_posts
     zone_batch_state = ctx.zone_batch_state
 
+    account_scope_options = ctx.account_scope_options
+    select_account_scope = ctx.select_account_scope
+
     timer.mark('加载态：域名列表（选择器/管理页）、批量建域、批量设代理、预览转执行。')
     # 加载态：域名列表（选择器/管理页）、批量建域、批量设代理、预览转执行。
     loading = browser.new_page(viewport={"width": 1440, "height": 900})
@@ -97,8 +100,7 @@ def run(ctx) -> None:
 
         hold_paths.add("/api/v1/zones/directory")
         loading.goto(base + "/zones", wait_until="domcontentloaded")
-        loading.wait_for_selector(".zones-account select", timeout=10_000)
-        loading.locator(".zones-account select").select_option("t1")
+        select_account_scope(loading, "t1")
         loading.wait_for_selector(".zones-loading", timeout=10_000)
         if loading.locator(".zone-skeleton-row").count() != 5:
             raise AssertionError("域名管理页加载态缺少表格骨架")
@@ -116,11 +118,23 @@ def run(ctx) -> None:
         loading.screenshot(
             path=os.path.join(shots, "loading_zones_page_1440.png")
         )
+        loading_scope_options = account_scope_options(loading)
+        if loading_scope_options != [
+            {"value": "__all__", "label": "全部账号", "count": ""},
+            {"value": "t1", "label": "t1", "count": ""},
+        ]:
+            raise AssertionError(f"目录加载中不应显示账号域名计数: {loading_scope_options}")
         release_held("/api/v1/zones/directory", directory_snapshot_body())
         loading.wait_for_function(
             f"document.querySelectorAll('[data-zone-row]').length === {zone_count}",
             timeout=10_000,
         )
+        loading_scope_options = account_scope_options(loading)
+        if loading_scope_options != [
+            {"value": "__all__", "label": "全部账号", "count": "2"},
+            {"value": "t1", "label": "t1", "count": "2"},
+        ]:
+            raise AssertionError(f"目录加载后账号范围计数异常: {loading_scope_options}")
         if loading.locator(".zones-loading").count() != 0:
             raise AssertionError("域名返回后表格骨架未移除")
         if f"显示 {zone_count}/{zone_count}" not in loading.locator(
@@ -1740,6 +1754,13 @@ def run(ctx) -> None:
     initial_rows = cross_page.locator("[data-zone-row]").count()
     if initial_rows != 2:
         raise AssertionError(f"同步中应先展示缓存行，实际 {initial_rows}")
+    initial_scope_options = account_scope_options(cross_page)
+    if initial_scope_options != [
+        {"value": "__all__", "label": "全部账号", "count": "2"},
+        {"value": "t1", "label": "t1", "count": "2"},
+        {"value": "t2", "label": "t2", "count": "未同步"},
+    ]:
+        raise AssertionError(f"同步前账号范围缓存计数异常: {initial_scope_options}")
     sync_panel = cross_page.locator("[data-zone-directory-sync-panel]")
     if (
         sync_panel.locator('[data-sync-slot="active"]').count() != 2
@@ -1859,6 +1880,13 @@ def run(ctx) -> None:
         raise AssertionError(f"目录分页信息异常: {pagination_text}")
     if "账号" not in cross_page.locator(".zones-table thead").inner_text():
         raise AssertionError("全部账号目录缺少账号列")
+    synced_scope_options = account_scope_options(cross_page)
+    if synced_scope_options != [
+        {"value": "__all__", "label": "全部账号", "count": "62"},
+        {"value": "t1", "label": "t1", "count": "31"},
+        {"value": "t2", "label": "t2", "count": "31"},
+    ]:
+        raise AssertionError(f"同步后账号范围计数未更新: {synced_scope_options}")
 
     timer.mark('跨页选择、复制 NS 与导出所选。')
     # 跨页选择、复制 NS 与导出所选。
@@ -2148,6 +2176,17 @@ def run(ctx) -> None:
     )
     if cross_page.locator(".zones-bulk-bar").count() != 0:
         raise AssertionError("跨账号移除完成后应清空选择")
+    cross_page.wait_for_function(
+        "document.querySelector('[data-account-scope-trigger] .zones-account-trigger-count')?.textContent?.trim() === '57'",
+        timeout=10_000,
+    )
+    removed_scope_options = account_scope_options(cross_page)
+    if removed_scope_options != [
+        {"value": "__all__", "label": "全部账号", "count": "57"},
+        {"value": "t1", "label": "t1", "count": "29"},
+        {"value": "t2", "label": "t2", "count": "28"},
+    ]:
+        raise AssertionError(f"移除域名后账号范围计数未更新: {removed_scope_options}")
 
     timer.mark('取消同步与重新同步。')
     # 取消同步与重新同步。
@@ -2234,11 +2273,14 @@ def run(ctx) -> None:
     )
     cross_page.keyboard.press("Escape")
     cross_page.wait_for_selector("[data-zone-menu]", state="detached", timeout=5_000)
-    cross_page.locator(".zones-account select").select_option("__all__")
-    cross_page.wait_for_function(
-        "document.querySelector('.zones-account select')?.value === '__all__'",
-        timeout=5_000,
-    )
+    select_account_scope(cross_page, "__all__")
+    if (
+        cross_page.locator("[data-account-scope]").get_attribute(
+            "data-account-scope-value"
+        )
+        != "__all__"
+    ):
+        raise AssertionError("跨账号目录未切回全部账号范围")
 
     timer.mark('响应式、同步面板可访问性与减少动效。')
     # 响应式、同步面板可访问性与减少动效。
@@ -2306,9 +2348,9 @@ def run(ctx) -> None:
     bulk_page.route("**/api/v1/**", cross_api)
     bulk_page.goto(base + "/zones", wait_until="domcontentloaded")
     bulk_page.wait_for_selector("[data-zones-page]", timeout=10_000)
-    bulk_page.wait_for_selector(".zones-account select", timeout=10_000)
+    bulk_page.wait_for_selector("[data-account-scope-trigger]", timeout=10_000)
     bulk_page.wait_for_function(
-        "document.querySelector('.zones-account select')?.value === '__all__'",
+        "document.querySelector('[data-account-scope]')?.getAttribute('data-account-scope-value') === '__all__'",
         timeout=5_000,
     )
     bulk_page.wait_for_function(
@@ -2382,9 +2424,9 @@ def run(ctx) -> None:
     )
 
     # 单账号范围未勾选：默认当前账号全部域名，提交当前账号级目标，预览锁定作用域。
-    bulk_page.locator(".zones-account select").select_option("t1")
+    select_account_scope(bulk_page, "t1")
     bulk_page.wait_for_function(
-        "document.querySelector('.zones-account select')?.value === 't1'",
+        "document.querySelector('[data-account-scope]')?.getAttribute('data-account-scope-value') === 't1'",
         timeout=5_000,
     )
     bulk_page.wait_for_function(
@@ -2490,9 +2532,9 @@ def run(ctx) -> None:
     )
 
     # 已选域名：跨账号同名域名按 (account, zone) 精确提交；预览锁定；关闭保留选择。
-    bulk_page.locator(".zones-account select").select_option("__all__")
+    select_account_scope(bulk_page, "__all__")
     bulk_page.wait_for_function(
-        "document.querySelector('.zones-account select')?.value === '__all__'",
+        "document.querySelector('[data-account-scope]')?.getAttribute('data-account-scope-value') === '__all__'",
         timeout=5_000,
     )
     bulk_page.wait_for_function(
@@ -3086,7 +3128,7 @@ def run(ctx) -> None:
         )
 
         # 单账号范围、关闭清理、无命中禁用确认、返回修改保留输入与 Esc 关闭。
-        match_page.locator('[aria-label="账号范围"]').select_option("t1")
+        select_account_scope(match_page, "t1")
         match_page.wait_for_function(
             "document.querySelectorAll('[data-zone-row]').length === 4",
             timeout=5_000,

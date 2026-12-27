@@ -20,6 +20,9 @@ def run(ctx) -> None:
     activation_requests = ctx.activation_requests
     activation_failures = ctx.activation_failures
     records_failures = ctx.records_failures
+    account_scope_display = ctx.account_scope_display
+    account_scope_options = ctx.account_scope_options
+    select_account_scope = ctx.select_account_scope
 
     timer.mark("域名卡片视图、单行工具栏与摘要抽屉。")
     saved_items = [dict(item) for item in ZONES["items"]]
@@ -89,7 +92,7 @@ def run(ctx) -> None:
                 });
               const more = toolbar.querySelector('[data-toolbar-more-trigger]');
               const moreRect = more ? more.getBoundingClientRect() : null;
-              const account = toolbar.querySelector('.zones-account select');
+              const account = toolbar.querySelector('[data-account-scope-trigger]');
               const accountRect = account ? account.getBoundingClientRect() : null;
               return {
                 tier: toolbar.getAttribute('data-toolbar-tier'),
@@ -145,6 +148,89 @@ def run(ctx) -> None:
             raise AssertionError("1440 默认应仅挂载表格视图")
         if page.evaluate("localStorage.getItem('cf-zones-view-mode')") is not None:
             raise AssertionError("默认视图不应写入显式偏好")
+        scope_options = account_scope_options(page)
+        if scope_options != [
+            {"value": "__all__", "label": "全部账号", "count": "3"},
+            {"value": "t1", "label": "t1", "count": "3"},
+        ]:
+            raise AssertionError(f"账号范围缓存计数异常: {scope_options}")
+        scope_display = account_scope_display(page)
+        if (
+            scope_display["value"] != "__all__"
+            or scope_display["label"] != "全部账号"
+            or scope_display["count"] != "3"
+            or "1 个账号" not in scope_display["title"]
+            or "3 个域名" not in scope_display["title"]
+        ):
+            raise AssertionError(f"账号范围触发按钮展示异常: {scope_display}")
+
+        # 账号下拉：说明计数口径、计数列右对齐、键盘打开/切换/回焦。
+        scope_trigger = page.locator("[data-account-scope-trigger]")
+        scope_trigger.click()
+        scope_menu = page.locator('[role="listbox"][aria-label="账号范围"]')
+        scope_menu.wait_for(state="visible", timeout=5_000)
+        if "目录缓存" not in scope_menu.locator(".zones-account-menu-note").inner_text():
+            raise AssertionError("账号范围下拉缺少缓存计数说明")
+        count_layout = scope_menu.locator(
+            "[data-account-scope-option]"
+        ).evaluate_all(
+            """(els) => els.map((el) => {
+              const count = el.querySelector('.zones-account-option-count');
+              const rect = count.getBoundingClientRect();
+              const style = getComputedStyle(count);
+              return {
+                value: el.getAttribute('data-account-scope-option'),
+                right: rect.right,
+                textAlign: style.textAlign,
+                numeric: style.fontVariantNumeric,
+              };
+            })"""
+        )
+        rights = [item["right"] for item in count_layout]
+        if (
+            any(item["textAlign"] != "right" for item in count_layout)
+            or max(rights) - min(rights) > 1
+            or any("tabular-nums" not in item["numeric"] for item in count_layout)
+        ):
+            raise AssertionError(f"账号范围计数列未右对齐: {count_layout}")
+        page.keyboard.press("Escape")
+        scope_menu.wait_for(state="detached", timeout=5_000)
+        if not page.evaluate(
+            "document.activeElement?.hasAttribute('data-account-scope-trigger')"
+        ):
+            raise AssertionError("Esc 关闭账号范围下拉后未回焦触发按钮")
+        scope_trigger.focus()
+        page.keyboard.press("ArrowDown")
+        scope_menu.wait_for(state="visible", timeout=5_000)
+        page.wait_for_function(
+            "document.activeElement?.getAttribute('data-account-scope-option') === '__all__'",
+            timeout=2_000,
+        )
+        page.keyboard.press("ArrowDown")
+        if not page.evaluate(
+            "document.activeElement?.getAttribute('data-account-scope-option') === 't1'"
+        ):
+            raise AssertionError("账号范围下拉方向键未移动到下一账号")
+        page.keyboard.press("Enter")
+        scope_menu.wait_for(state="detached", timeout=5_000)
+        if (
+            page.locator("[data-account-scope]").get_attribute(
+                "data-account-scope-value"
+            )
+            != "t1"
+            or not page.evaluate(
+                "document.activeElement?.hasAttribute('data-account-scope-trigger')"
+            )
+        ):
+            raise AssertionError("账号范围键盘选择未生效或未回焦触发按钮")
+        select_account_scope(page, "__all__")
+        if (
+            page.locator("[data-account-scope]").get_attribute(
+                "data-account-scope-value"
+            )
+            != "__all__"
+        ):
+            raise AssertionError("账号范围未切回全部账号")
         tier = assert_toolbar_single_row(page, 1440)
         if tier != "wide":
             raise AssertionError(f"1440 工具栏应为宽档，实际 {tier}")
@@ -250,6 +336,10 @@ def run(ctx) -> None:
             "document.querySelectorAll('[data-zone-row]').length === 1",
             timeout=5_000,
         )
+        if account_scope_options(page) != scope_options:
+            raise AssertionError("账号范围缓存计数不应随当前搜索变化")
+        if account_scope_display(page)["count"] != "3":
+            raise AssertionError("账号范围触发按钮计数不应随当前搜索变化")
         requests_before_switch = len(data_requests)
         page.locator(".toolbar-inline-view-switch").get_by_role(
             "button", name="卡片视图", exact=True

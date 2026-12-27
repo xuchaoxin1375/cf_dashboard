@@ -928,7 +928,7 @@ def run(ctx) -> None:
                 or "手动同步" not in empty_text
             ):
                 raise AssertionError(f"手动空态文案异常: {empty_text}")
-            manual_page.locator(".zones-account select").select_option("t1")
+            ctx.select_account_scope(manual_page, "t1")
             wait_for_layout(manual_page)
             manual_page.locator("[data-zone-picker]").click()
             manual_page.wait_for_selector(

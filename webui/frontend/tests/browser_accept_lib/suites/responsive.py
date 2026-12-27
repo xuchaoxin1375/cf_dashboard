@@ -198,7 +198,7 @@ def run(ctx) -> None:
 
     mobile.goto(f"{base}/zones", wait_until="domcontentloaded")
     mobile.wait_for_selector(".zone-card", state="visible", timeout=10_000)
-    mobile.locator(".zones-account select").select_option("t1")
+    ctx.select_account_scope(mobile, "t1")
     mobile.wait_for_selector(".zone-card", state="visible", timeout=10_000)
     zones_overflow = mobile.evaluate(
         "document.documentElement.scrollWidth - window.innerWidth"

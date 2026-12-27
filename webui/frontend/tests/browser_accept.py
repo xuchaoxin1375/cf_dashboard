@@ -30,9 +30,12 @@ from browser_accept_lib.cli import (
 )
 from browser_accept_lib.fixtures import build_fixtures
 from browser_accept_lib.page_helpers import (
+    account_scope_display,
+    account_scope_options,
     assert_table_baseline,
     pick_account,
     pick_zone,
+    select_account_scope,
     wait_for_animations,
     wait_for_attr,
     wait_for_layout,
@@ -216,6 +219,9 @@ def run_serial(
                 on_console=on_console,
                 pick_account=pick_account,
                 pick_zone=pick_zone,
+                account_scope_display=account_scope_display,
+                account_scope_options=account_scope_options,
+                select_account_scope=select_account_scope,
                 assert_table_baseline=assert_table_baseline,
                 wait_for_animations=wait_for_animations,
                 wait_for_attr=wait_for_attr,

@@ -26,6 +26,7 @@ export interface FilterConditionState<Field extends string = string> {
 export interface FilterConditionEnumOption {
   value: string;
   label: string;
+  count?: string;
 }
 
 export interface FilterConditionFieldConfig<Field extends string = string> {

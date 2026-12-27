@@ -63,6 +63,9 @@ import MovedRemovalDialog from "../components/MovedRemovalDialog";
 import RemoveZonesDialog from "../components/RemoveZonesDialog";
 import type { RemoveZoneTarget } from "../components/RemoveZonesDialog";
 import SplitButton from "../components/SplitButton";
+import ZoneAccountScopePicker, {
+  type ZoneAccountScopeOption,
+} from "../components/ZoneAccountScopePicker";
 import ZoneBulkActionDialog from "../components/ZoneBulkActionDialog";
 import ZoneDirectorySyncPanel from "../components/ZoneDirectorySyncPanel";
 import ZoneExportDialog from "../components/ZoneExportDialog";
@@ -135,6 +138,7 @@ import {
 } from "../shared/zoneRefresh";
 import {
   ALL_ACCOUNTS,
+  directoryAccountCountText,
   directorySelectionKey,
   formatCacheTime,
   isAllAccounts,
@@ -613,6 +617,65 @@ export default function ZonesPage({
 
   const accounts = accountsQuery.data ?? [];
   const directory = directoryQuery.data;
+  const directoryAccountRows = useMemo(
+    () =>
+      new Map((directory?.accounts ?? []).map((row) => [row.account, row])),
+    [directory],
+  );
+  const accountCountHints = useMemo(() => {
+    const hints = new Map<string, string>();
+    for (const row of directory?.accounts ?? []) {
+      const text = directoryAccountCountText(row);
+      if (text) hints.set(row.account, text);
+    }
+    return hints;
+  }, [directory]);
+  const accountScopeOptions = useMemo<ZoneAccountScopeOption[]>(() => {
+    if (accountsQuery.isPending) {
+      return [{ value: ALL_ACCOUNTS, label: "正在读取账号…" }];
+    }
+    if (accountsQuery.isError) {
+      return [{ value: ALL_ACCOUNTS, label: "账号读取失败" }];
+    }
+    if (accounts.length === 0) {
+      return [{ value: ALL_ACCOUNTS, label: "无可用账号" }];
+    }
+    const hasCache = (directory?.accounts ?? []).some((row) =>
+      Boolean(row.synced_at),
+    );
+    return [
+      {
+        value: ALL_ACCOUNTS,
+        label: "全部账号",
+        count: hasCache ? String(directory?.total ?? 0) : undefined,
+        title: hasCache
+          ? `全部账号：${accounts.length} 个账号，目录缓存 ${directory?.total ?? 0} 个域名`
+          : `全部账号：${accounts.length} 个账号`,
+      },
+      ...accounts.map((item) => {
+        const row = directoryAccountRows.get(item.name);
+        const countText = directoryAccountCountText(row);
+        const synced = Boolean(row?.synced_at);
+        return {
+          value: item.name,
+          label: item.name,
+          count: countText || undefined,
+          countMuted: Boolean(countText) && !synced,
+          title: synced
+            ? `${item.name}：目录缓存 ${row?.zone_count ?? 0} 个域名`
+            : countText
+              ? `${item.name}：缓存${countText}`
+              : item.name,
+        };
+      }),
+    ];
+  }, [
+    accountsQuery.isPending,
+    accountsQuery.isError,
+    accounts,
+    directoryAccountRows,
+    directory,
+  ]);
   const sync = syncQuery.data;
   const autoSyncEnabled = settingsQuery.data?.auto_sync_enabled === true;
   const settingsPending = settingsQuery.isPending;
@@ -644,14 +707,17 @@ export default function ZonesPage({
   const tableWidth = tableMinWidth(columns, prefs.prefs.widths, fixedWidth);
   const conditionSpec = useMemo(
     () =>
-      buildZoneConditionSpec([
-        ...accounts.map((item) => item.name),
-        ...(directory?.accounts ?? []).map((item) => item.account),
-        ...(directory?.items ?? []).map((item) => item.account),
-        ...(account ? [account] : []),
-        ...(scope && !allScope ? [scope] : []),
-      ]),
-    [accounts, directory, account, scope, allScope],
+      buildZoneConditionSpec(
+        [
+          ...accounts.map((item) => item.name),
+          ...(directory?.accounts ?? []).map((item) => item.account),
+          ...(directory?.items ?? []).map((item) => item.account),
+          ...(account ? [account] : []),
+          ...(scope && !allScope ? [scope] : []),
+        ],
+        accountCountHints,
+      ),
+    [accounts, directory, account, scope, allScope, accountCountHints],
   );
   const normalizedConditions = useMemo(
     () => normalizeFilterConditionState(conditions, conditionSpec),
@@ -2372,32 +2438,18 @@ export default function ZonesPage({
           }`}
           data-toolbar-tier={effectiveToolbarTier}
         >
-          <label className="zones-account">
-            <span className="sr-only">账号范围</span>
-            <select
+          <div
+            className="zones-account"
+            data-account-scope
+            data-account-scope-value={scope}
+          >
+            <ZoneAccountScopePicker
               value={scope}
-              onChange={(event) => setScope(event.target.value)}
+              options={accountScopeOptions}
               disabled={accountsQuery.isPending || accounts.length === 0}
-              aria-label="账号范围"
-            >
-              {accountsQuery.isPending ? (
-                <option value={ALL_ACCOUNTS}>正在读取账号…</option>
-              ) : accountsQuery.isError ? (
-                <option value={ALL_ACCOUNTS}>账号读取失败</option>
-              ) : accounts.length === 0 ? (
-                <option value={ALL_ACCOUNTS}>无可用账号</option>
-              ) : (
-                <option value={ALL_ACCOUNTS}>
-                  全部账号（{accounts.length} 个）
-                </option>
-              )}
-              {accounts.map((item) => (
-                <option key={item.name} value={item.name}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              onChange={setScope}
+            />
+          </div>
           {isNarrow ? (
             <button
               ref={searchTriggerRef}

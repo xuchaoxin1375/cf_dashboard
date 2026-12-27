@@ -26,6 +26,7 @@ export const EMPTY_ZONE_CONDITION_STATE: ZoneConditionState = {
 
 export function buildZoneConditionSpec(
   accountNames: readonly string[],
+  accountCounts?: ReadonlyMap<string, string>,
 ): FilterConditionSpec<ZoneConditionField> {
   const accounts = [...new Set(accountNames.filter(Boolean))].sort((a, b) =>
     a.localeCompare(b),
@@ -48,7 +49,11 @@ export function buildZoneConditionSpec(
       operators: ENUM_FILTER_OPERATORS,
       defaultOperator: "equals",
       placeholder: "选择账号",
-      options: accounts.map((account) => ({ value: account, label: account })),
+      options: accounts.map((account) => ({
+        value: account,
+        label: account,
+        count: accountCounts?.get(account) || undefined,
+      })),
     },
     {
       field: "status",

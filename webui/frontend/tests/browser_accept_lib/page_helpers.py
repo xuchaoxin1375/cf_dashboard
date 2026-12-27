@@ -36,6 +36,63 @@ def pick_zone(
         "[data-zone-menu]", state="detached", timeout=5_000
     )
 
+ACCOUNT_SCOPE_MENU_SELECTOR = '[role="listbox"][aria-label="账号范围"]'
+
+
+def account_scope_options(target) -> list[dict]:
+    """读取域名管理页账号范围下拉的选项（自动打开并在读取后收起菜单）。"""
+    trigger = target.locator("[data-account-scope-trigger]")
+    trigger.wait_for(state="visible", timeout=10_000)
+    already_open = trigger.get_attribute("aria-expanded") == "true"
+    if not already_open:
+        trigger.click()
+    menu = target.locator(ACCOUNT_SCOPE_MENU_SELECTOR)
+    menu.wait_for(state="visible", timeout=5_000)
+    options = menu.locator("[data-account-scope-option]").evaluate_all(
+        """(els) => els.map((el) => ({
+          value: el.getAttribute('data-account-scope-option') || '',
+          label: (el.querySelector('.zones-account-option-label')?.textContent || '').trim(),
+          count: (el.querySelector('.zones-account-option-count')?.textContent || '').trim(),
+        }))"""
+    )
+    if not already_open:
+        target.keyboard.press("Escape")
+        menu.wait_for(state="detached", timeout=5_000)
+    return options
+
+
+def account_scope_display(target) -> dict:
+    """读取域名管理页账号范围触发按钮上显示的标签、计数与标题。"""
+    root = target.locator("[data-account-scope]")
+    root.wait_for(state="visible", timeout=10_000)
+    return root.locator("[data-account-scope-trigger]").evaluate(
+        """(el) => ({
+          value: el.closest('[data-account-scope]')?.getAttribute('data-account-scope-value') || '',
+          label: (el.querySelector('.zones-account-trigger-label')?.textContent || '').trim(),
+          count: (el.querySelector('.zones-account-trigger-count')?.textContent || '').trim(),
+          title: el.getAttribute('title') || '',
+          ariaLabel: el.getAttribute('aria-label') || '',
+        })"""
+    )
+
+
+def select_account_scope(target, value: str = "__all__") -> None:
+    """通过域名管理页账号范围下拉选择全部账号或指定账号。"""
+    root = target.locator("[data-account-scope]")
+    root.wait_for(state="visible", timeout=10_000)
+    if root.get_attribute("data-account-scope-value") == value:
+        return
+    trigger = target.locator("[data-account-scope-trigger]")
+    trigger.wait_for(state="visible", timeout=10_000)
+    trigger.click()
+    menu = target.locator(ACCOUNT_SCOPE_MENU_SELECTOR)
+    menu.wait_for(state="visible", timeout=5_000)
+    option = menu.locator(f'[data-account-scope-option="{value}"]')
+    option.wait_for(state="visible", timeout=5_000)
+    option.click()
+    menu.wait_for(state="detached", timeout=5_000)
+
+
 def wait_for_layout(target) -> None:
     """等待两帧渲染，替代固定 sleep 等待视口/布局变化。"""
     target.evaluate(

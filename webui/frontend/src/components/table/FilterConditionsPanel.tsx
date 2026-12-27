@@ -317,6 +317,7 @@ export function FilterConditionsPanel<Field extends string>({
                       {config.options.map((option) => (
                         <option key={option.value} value={option.value}>
                           {option.label}
+                          {option.count ? `（${option.count}）` : ""}
                         </option>
                       ))}
                     </select>
