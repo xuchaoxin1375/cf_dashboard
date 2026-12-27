@@ -1227,11 +1227,18 @@ export type ApiSiteProbeRunStatus =
   | "cancelling"
   | "done"
   | "cancelled"
-  | "failed";
-export type ApiSiteProbeScope = "all" | "selected";
+  | "failed"
+  | "interrupted";
+export type ApiSiteProbeScope = "all" | "selected" | "hosts";
 export type ApiSiteProbeEgressMode = "direct" | "proxy";
+export type ApiSiteProbeEgressOverride = "inherit" | "direct" | "proxy";
 export type ApiSiteProbeDohProvider = "cloudflare" | "google";
 export type ApiSiteProbeProbeMode = "standard" | "head" | "minimal";
+export type ApiSiteProbeModeOverride =
+  | "inherit"
+  | "standard"
+  | "head"
+  | "minimal";
 export type ApiSiteProbeDnsStatus =
   | "ok"
   | "no_records"
@@ -1286,7 +1293,7 @@ export type ApiSiteProbeHttpStage = {
 };
 
 export type ApiSiteProbeResult = {
-  site_id: number;
+  site_id: number | null;
   host: string;
   run_id: string;
   trigger: ApiSiteProbeTrigger;
@@ -1306,6 +1313,10 @@ export type ApiSiteProbeSite = {
   host: string;
   note: string;
   enabled: boolean;
+  source: string;
+  source_label: string;
+  probe_mode_override: ApiSiteProbeModeOverride;
+  egress_override: ApiSiteProbeEgressOverride;
   created_at: string;
   updated_at: string;
   latest_result: ApiSiteProbeResult | null;
@@ -1330,11 +1341,15 @@ export type ApiSiteProbeOverviewCounts = {
 };
 
 export type ApiSiteProbeRunItem = {
-  site_id: number;
+  site_id: number | null;
   host: string;
   status: "pending" | "running" | "done" | "cancelled";
   verdict: string;
   result: ApiSiteProbeResult | null;
+  egress_mode: ApiSiteProbeEgressMode;
+  probe_mode: ApiSiteProbeProbeMode;
+  incomplete_reason: string;
+  retryable: boolean;
 };
 
 export type ApiSiteProbeRun = {
@@ -1343,11 +1358,14 @@ export type ApiSiteProbeRun = {
   status: ApiSiteProbeRunStatus;
   scope: ApiSiteProbeScope;
   egress_mode: ApiSiteProbeEgressMode;
+  egress_override: ApiSiteProbeEgressOverride;
+  retry_of: string;
   doh_provider: ApiSiteProbeDohProvider;
   probe_mode: ApiSiteProbeProbeMode;
   total: number;
   processed: number;
   counts: ApiSiteProbeVerdictCounts;
+  retryable_count: number;
   current_hosts: string[];
   items: ApiSiteProbeRunItem[];
   started_at: string;
@@ -1363,14 +1381,24 @@ export type ApiSiteProbeRunSummary = {
   status: ApiSiteProbeRunStatus;
   scope: ApiSiteProbeScope;
   egress_mode: ApiSiteProbeEgressMode;
+  egress_override: ApiSiteProbeEgressOverride;
+  retry_of: string;
   doh_provider: ApiSiteProbeDohProvider;
   probe_mode: ApiSiteProbeProbeMode;
   total: number;
   counts: ApiSiteProbeVerdictCounts;
+  retryable_count: number;
   started_at: string;
   finished_at: string;
   elapsed_ms: number;
   error: string;
+};
+
+export type ApiSiteProbeRunListResponse = {
+  items: ApiSiteProbeRunSummary[];
+  total: number;
+  limit: number;
+  offset: number;
 };
 
 export type ApiSiteProbeProxyAvailability = {
@@ -1428,6 +1456,8 @@ export type ApiSiteProbeProxyDiscoverCandidate = {
   url: string;
   source: ApiSiteProbeProxyDiscoverSource;
   label: string;
+  group?: string;
+  name?: string;
   elapsed_ms: number;
 };
 
@@ -1468,6 +1498,8 @@ export type ApiSiteProbeBulkResponse = {
   existing: number;
   invalid: number;
   invalid_items: ApiSiteProbeInvalidItem[];
+  added_hosts: string[];
+  existing_hosts: string[];
 };
 
 export type ApiSiteProbeBulkStatusResponse = {
@@ -1493,6 +1525,14 @@ export type ApiSiteProbeHistoryResponse = {
 export type ApiSiteProbeRunCreate = {
   scope?: ApiSiteProbeScope;
   site_ids?: number[];
+  hosts?: string[];
+  egress_override?: ApiSiteProbeEgressOverride;
+};
+
+export type ApiSiteProbeBulkCreate = {
+  content: string;
+  source?: string;
+  source_label?: string;
 };
 
 export type ApiSiteProbeSettingsUpdate = {

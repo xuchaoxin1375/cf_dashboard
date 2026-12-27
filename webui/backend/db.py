@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -113,6 +114,22 @@ def _ensure_site_probe_tables(conn: sqlite3.Connection) -> None:
         " note TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,"
         " created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')"
     )
+    _ensure_column(
+        conn, "site_probe_sites", "source",
+        "TEXT NOT NULL DEFAULT 'manual'",
+    )
+    _ensure_column(
+        conn, "site_probe_sites", "source_label",
+        "TEXT NOT NULL DEFAULT ''",
+    )
+    _ensure_column(
+        conn, "site_probe_sites", "probe_mode_override",
+        "TEXT NOT NULL DEFAULT 'inherit'",
+    )
+    _ensure_column(
+        conn, "site_probe_sites", "egress_override",
+        "TEXT NOT NULL DEFAULT 'inherit'",
+    )
     conn.execute(
         "CREATE TABLE IF NOT EXISTS site_probe_runs ("
         "id TEXT PRIMARY KEY, trigger TEXT NOT NULL, status TEXT NOT NULL,"
@@ -125,6 +142,38 @@ def _ensure_site_probe_tables(conn: sqlite3.Connection) -> None:
     _ensure_column(
         conn, "site_probe_runs", "probe_mode",
         "TEXT NOT NULL DEFAULT 'standard'",
+    )
+    _ensure_column(
+        conn, "site_probe_runs", "egress_override",
+        "TEXT NOT NULL DEFAULT 'inherit'",
+    )
+    _ensure_column(
+        conn, "site_probe_runs", "retry_of",
+        "TEXT NOT NULL DEFAULT ''",
+    )
+    _ensure_column(
+        conn, "site_probe_runs", "proxy_urls_json",
+        "TEXT NOT NULL DEFAULT '[]'",
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS site_probe_run_items ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL,"
+        " position INTEGER NOT NULL, site_id INTEGER, host TEXT NOT NULL,"
+        " status TEXT NOT NULL, verdict TEXT NOT NULL DEFAULT '',"
+        " result_json TEXT NOT NULL DEFAULT '',"
+        " egress_mode TEXT NOT NULL DEFAULT 'direct',"
+        " probe_mode TEXT NOT NULL DEFAULT 'head',"
+        " proxy_url TEXT NOT NULL DEFAULT '',"
+        " incomplete_reason TEXT NOT NULL DEFAULT '',"
+        " UNIQUE(run_id, position))"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_site_probe_run_items_run"
+        " ON site_probe_run_items(run_id, position)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_site_probe_run_items_host"
+        " ON site_probe_run_items(host)"
     )
     conn.execute(
         "CREATE TABLE IF NOT EXISTS site_probe_results ("
@@ -540,12 +589,24 @@ def delete_zone_directory_settings() -> None:
 # ---- 网站拨测存储 ----
 
 
+_SITE_PROBE_SITE_COLUMNS = (
+    "id, host, note, enabled, source, source_label,"
+    " probe_mode_override, egress_override, created_at, updated_at"
+)
+
+
 def _site_row(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": int(row["id"]),
         "host": str(row["host"]),
         "note": str(row["note"] or ""),
         "enabled": bool(row["enabled"]),
+        "source": str(row["source"] or "manual"),
+        "source_label": str(row["source_label"] or ""),
+        "probe_mode_override": str(
+            row["probe_mode_override"] or "inherit"
+        ),
+        "egress_override": str(row["egress_override"] or "inherit"),
         "created_at": str(row["created_at"] or ""),
         "updated_at": str(row["updated_at"] or ""),
     }
@@ -558,7 +619,7 @@ def list_site_probe_sites() -> list[dict[str, Any]]:
         try:
             _ensure_site_probe_tables(conn)
             rows = conn.execute(
-                "SELECT id, host, note, enabled, created_at, updated_at"
+                f"SELECT {_SITE_PROBE_SITE_COLUMNS}"
                 " FROM site_probe_sites ORDER BY id ASC"
             ).fetchall()
             return [_site_row(row) for row in rows]
@@ -573,7 +634,7 @@ def get_site_probe_site(site_id: int) -> dict[str, Any] | None:
         try:
             _ensure_site_probe_tables(conn)
             row = conn.execute(
-                "SELECT id, host, note, enabled, created_at, updated_at"
+                f"SELECT {_SITE_PROBE_SITE_COLUMNS}"
                 " FROM site_probe_sites WHERE id=?",
                 (int(site_id),),
             ).fetchone()
@@ -588,6 +649,8 @@ def insert_site_probe_site(
     enabled: bool,
     created_at: str,
     updated_at: str,
+    source: str = "manual",
+    source_label: str = "",
 ) -> dict[str, Any] | None:
     """插入单个站点；主机名重复返回 None。"""
     _require_db()
@@ -597,8 +660,17 @@ def insert_site_probe_site(
             _ensure_site_probe_tables(conn)
             cursor = conn.execute(
                 "INSERT INTO site_probe_sites("
-                "host, note, enabled, created_at, updated_at) VALUES(?,?,?,?,?)",
-                (host, note, 1 if enabled else 0, created_at, updated_at),
+                "host, note, enabled, source, source_label,"
+                " created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+                (
+                    host,
+                    note,
+                    1 if enabled else 0,
+                    source or "manual",
+                    source_label,
+                    created_at,
+                    updated_at,
+                ),
             )
             site_id = int(cursor.lastrowid or 0)
             conn.commit()
@@ -607,6 +679,10 @@ def insert_site_probe_site(
                 "host": host,
                 "note": note,
                 "enabled": bool(enabled),
+                "source": source or "manual",
+                "source_label": source_label,
+                "probe_mode_override": "inherit",
+                "egress_override": "inherit",
                 "created_at": created_at,
                 "updated_at": updated_at,
             }
@@ -618,7 +694,11 @@ def insert_site_probe_site(
 
 
 def insert_site_probe_sites(
-    hosts: list[str], created_at: str, updated_at: str
+    hosts: list[str],
+    created_at: str,
+    updated_at: str,
+    source: str = "manual",
+    source_label: str = "",
 ) -> int:
     """批量插入主机名，已存在条目忽略；返回实际新增数量。"""
     if not hosts:
@@ -632,8 +712,17 @@ def insert_site_probe_sites(
             for host in hosts:
                 cursor = conn.execute(
                     "INSERT OR IGNORE INTO site_probe_sites("
-                    "host, note, enabled, created_at, updated_at) VALUES(?,?,?,?,?)",
-                    (host, "", 1, created_at, updated_at),
+                    "host, note, enabled, source, source_label,"
+                    " created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+                    (
+                        host,
+                        "",
+                        1,
+                        source or "manual",
+                        source_label,
+                        created_at,
+                        updated_at,
+                    ),
                 )
                 inserted += max(0, int(cursor.rowcount))
             conn.commit()
@@ -651,6 +740,8 @@ def update_site_probe_site(
     note: str | None,
     enabled: bool | None,
     updated_at: str,
+    probe_mode_override: str | None = None,
+    egress_override: str | None = None,
 ) -> dict[str, Any] | None:
     _require_db()
     with _lock:
@@ -665,13 +756,19 @@ def update_site_probe_site(
             if enabled is not None:
                 sets.append("enabled=?")
                 params.append(1 if enabled else 0)
+            if probe_mode_override is not None:
+                sets.append("probe_mode_override=?")
+                params.append(probe_mode_override)
+            if egress_override is not None:
+                sets.append("egress_override=?")
+                params.append(egress_override)
             params.append(int(site_id))
             conn.execute(
                 f"UPDATE site_probe_sites SET {', '.join(sets)} WHERE id=?",
                 params,
             )
             row = conn.execute(
-                "SELECT id, host, note, enabled, created_at, updated_at"
+                f"SELECT {_SITE_PROBE_SITE_COLUMNS}"
                 " FROM site_probe_sites WHERE id=?",
                 (int(site_id),),
             ).fetchone()
@@ -805,15 +902,119 @@ def site_probe_consecutive_failures(site_id: int) -> tuple[int, str]:
             conn.close()
 
 
-def save_site_probe_run(
-    run: dict[str, Any],
-    results: list[dict[str, Any]],
-    cutoff: str,
-) -> None:
-    """一次性写入终态轮次与逐站结果，同时清理早于 cutoff 的历史。
+def _site_probe_run_row(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": str(row["id"]),
+        "trigger": str(row["trigger"] or "manual"),
+        "status": str(row["status"] or "done"),
+        "scope": str(row["scope"] or "all"),
+        "egress_mode": str(row["egress_mode"] or "direct"),
+        "egress_override": str(row["egress_override"] or "inherit"),
+        "retry_of": str(row["retry_of"] or ""),
+        "doh_provider": str(row["doh_provider"] or "cloudflare"),
+        "probe_mode": str(row["probe_mode"] or "head"),
+        "proxy_urls_json": str(row["proxy_urls_json"] or "[]"),
+        "total": int(row["total"] or 0),
+        "counts_json": str(row["counts_json"] or "{}"),
+        "started_at": str(row["started_at"] or ""),
+        "finished_at": str(row["finished_at"] or ""),
+        "elapsed_ms": int(row["elapsed_ms"] or 0),
+        "error": str(row["error"] or ""),
+    }
 
-    事务失败时回滚，不留下半条轮次或部分结果。
-    """
+
+def _site_probe_run_item_row(row: sqlite3.Row) -> dict[str, Any]:
+    site_id = row["site_id"]
+    return {
+        "run_id": str(row["run_id"]),
+        "position": int(row["position"] or 0),
+        "site_id": int(site_id) if site_id is not None else None,
+        "host": str(row["host"] or ""),
+        "status": str(row["status"] or "pending"),
+        "verdict": str(row["verdict"] or ""),
+        "result_json": str(row["result_json"] or ""),
+        "egress_mode": str(row["egress_mode"] or "direct"),
+        "probe_mode": str(row["probe_mode"] or "head"),
+        "proxy_url": str(row["proxy_url"] or ""),
+        "incomplete_reason": str(row["incomplete_reason"] or ""),
+    }
+
+
+_SITE_PROBE_RUN_COLUMNS = (
+    "id, trigger, status, scope, egress_mode, egress_override, retry_of,"
+    " doh_provider, probe_mode, proxy_urls_json, total, counts_json,"
+    " started_at, finished_at, elapsed_ms, error"
+)
+_SITE_PROBE_RUN_ITEM_COLUMNS = (
+    "run_id, position, site_id, host, status, verdict, result_json,"
+    " egress_mode, probe_mode, proxy_url, incomplete_reason"
+)
+
+
+def _cleanup_site_probe_history(
+    conn: sqlite3.Connection, cutoff: str
+) -> None:
+    conn.execute(
+        "DELETE FROM site_probe_results WHERE checked_at < ?",
+        (cutoff,),
+    )
+    conn.execute(
+        "DELETE FROM site_probe_runs WHERE started_at < ?",
+        (cutoff,),
+    )
+    conn.execute(
+        "DELETE FROM site_probe_run_items WHERE run_id NOT IN"
+        " (SELECT id FROM site_probe_runs)"
+    )
+    conn.execute(
+        "DELETE FROM site_probe_results WHERE run_id NOT IN"
+        " (SELECT id FROM site_probe_runs)"
+    )
+
+
+def _insert_site_probe_result_if_missing(
+    conn: sqlite3.Connection,
+    item: dict[str, Any],
+    existing_sites: set[int],
+) -> None:
+    site_id_raw = item.get("site_id")
+    if site_id_raw is None:
+        return
+    site_id = int(site_id_raw)
+    # 运行期间被删除的站点不再写入孤儿结果。
+    if site_id not in existing_sites:
+        return
+    run_id = str(item["run_id"])
+    exists = conn.execute(
+        "SELECT 1 FROM site_probe_results"
+        " WHERE run_id = ? AND site_id = ? LIMIT 1",
+        (run_id, site_id),
+    ).fetchone()
+    if exists is not None:
+        return
+    conn.execute(
+        "INSERT INTO site_probe_results("
+        "run_id, site_id, host, checked_at, verdict, reasons_json,"
+        " dns_json, robots_json, home_json"
+        ") VALUES(?,?,?,?,?,?,?,?,?)",
+        (
+            run_id,
+            site_id,
+            str(item["host"]),
+            str(item["checked_at"]),
+            str(item["verdict"]),
+            str(item["reasons_json"]),
+            str(item["dns_json"]),
+            str(item["robots_json"]),
+            str(item["home_json"]),
+        ),
+    )
+
+
+def create_site_probe_run(
+    run: dict[str, Any], items: list[dict[str, Any]]
+) -> None:
+    """轮次创建即持久化轮次与全部运行项；单事务写入。"""
     _require_db()
     with _lock:
         conn = _connect()
@@ -821,64 +1022,447 @@ def save_site_probe_run(
             _ensure_site_probe_tables(conn)
             conn.execute(
                 "INSERT INTO site_probe_runs("
-                "id, trigger, status, scope, egress_mode, doh_provider, probe_mode,"
-                " total, counts_json, started_at, finished_at, elapsed_ms, error"
-                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "id, trigger, status, scope, egress_mode, egress_override,"
+                " retry_of, doh_provider, probe_mode, proxy_urls_json, total,"
+                " counts_json, started_at, finished_at, elapsed_ms, error"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     str(run["id"]),
                     str(run["trigger"]),
                     str(run["status"]),
                     str(run["scope"]),
                     str(run["egress_mode"]),
+                    str(run.get("egress_override") or "inherit"),
+                    str(run.get("retry_of") or ""),
                     str(run["doh_provider"]),
-                    str(run.get("probe_mode") or "standard"),
+                    str(run.get("probe_mode") or "head"),
+                    str(run.get("proxy_urls_json") or "[]"),
                     int(run["total"]),
                     str(run["counts_json"]),
                     str(run["started_at"]),
-                    str(run["finished_at"]),
-                    int(run["elapsed_ms"]),
+                    str(run.get("finished_at") or ""),
+                    int(run.get("elapsed_ms") or 0),
                     str(run.get("error", "")),
                 ),
             )
+            for item in items:
+                site_id_raw = item.get("site_id")
+                conn.execute(
+                    "INSERT INTO site_probe_run_items("
+                    "run_id, position, site_id, host, status, verdict,"
+                    " result_json, egress_mode, probe_mode, proxy_url,"
+                    " incomplete_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        str(item["run_id"]),
+                        int(item["position"]),
+                        int(site_id_raw)
+                        if site_id_raw is not None
+                        else None,
+                        str(item["host"]),
+                        str(item.get("status") or "pending"),
+                        str(item.get("verdict") or ""),
+                        str(item.get("result_json") or ""),
+                        str(item.get("egress_mode") or "direct"),
+                        str(item.get("probe_mode") or "head"),
+                        str(item.get("proxy_url") or ""),
+                        str(item.get("incomplete_reason") or ""),
+                    ),
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+
+def save_site_probe_item_done(
+    run_id: str,
+    position: int,
+    *,
+    verdict: str,
+    result_json: str,
+    result_row: dict[str, Any] | None,
+) -> None:
+    """逐项完成即写入运行项快照与对应站点结果，供服务重启后保留。"""
+    _require_db()
+    with _lock:
+        conn = _connect()
+        try:
+            _ensure_site_probe_tables(conn)
+            conn.execute(
+                "UPDATE site_probe_run_items SET status='done', verdict=?,"
+                " result_json=?, incomplete_reason=''"
+                " WHERE run_id=? AND position=?",
+                (verdict, result_json, run_id, int(position)),
+            )
+            if result_row is not None:
+                existing_sites = {
+                    int(row["id"])
+                    for row in conn.execute(
+                        "SELECT id FROM site_probe_sites"
+                    ).fetchall()
+                }
+                _insert_site_probe_result_if_missing(
+                    conn, result_row, existing_sites
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+
+def finalize_site_probe_run(
+    run: dict[str, Any],
+    items: list[dict[str, Any]],
+    results: list[dict[str, Any]],
+    cutoff: str,
+) -> None:
+    """终态写入轮次、逐项快照与站点结果，并清理早于 cutoff 的历史。"""
+    _require_db()
+    with _lock:
+        conn = _connect()
+        try:
+            _ensure_site_probe_tables(conn)
+            run_id = str(run["id"])
+            existing = conn.execute(
+                "SELECT 1 FROM site_probe_runs WHERE id = ?", (run_id,)
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO site_probe_runs("
+                    "id, trigger, status, scope, egress_mode, egress_override,"
+                    " retry_of, doh_provider, probe_mode, proxy_urls_json,"
+                    " total, counts_json, started_at, finished_at, elapsed_ms,"
+                    " error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        run_id,
+                        str(run["trigger"]),
+                        str(run["status"]),
+                        str(run["scope"]),
+                        str(run["egress_mode"]),
+                        str(run.get("egress_override") or "inherit"),
+                        str(run.get("retry_of") or ""),
+                        str(run["doh_provider"]),
+                        str(run.get("probe_mode") or "head"),
+                        str(run.get("proxy_urls_json") or "[]"),
+                        int(run["total"]),
+                        str(run["counts_json"]),
+                        str(run["started_at"]),
+                        str(run.get("finished_at") or ""),
+                        int(run.get("elapsed_ms") or 0),
+                        str(run.get("error", "")),
+                    ),
+                )
+            else:
+                conn.execute(
+                    "UPDATE site_probe_runs SET trigger=?, status=?, scope=?,"
+                    " egress_mode=?, egress_override=?, retry_of=?,"
+                    " doh_provider=?, probe_mode=?, proxy_urls_json=?, total=?,"
+                    " counts_json=?, started_at=?, finished_at=?, elapsed_ms=?,"
+                    " error=? WHERE id=?",
+                    (
+                        str(run["trigger"]),
+                        str(run["status"]),
+                        str(run["scope"]),
+                        str(run["egress_mode"]),
+                        str(run.get("egress_override") or "inherit"),
+                        str(run.get("retry_of") or ""),
+                        str(run["doh_provider"]),
+                        str(run.get("probe_mode") or "head"),
+                        str(run.get("proxy_urls_json") or "[]"),
+                        int(run["total"]),
+                        str(run["counts_json"]),
+                        str(run["started_at"]),
+                        str(run.get("finished_at") or ""),
+                        int(run.get("elapsed_ms") or 0),
+                        str(run.get("error", "")),
+                        run_id,
+                    ),
+                )
+            for position, item in enumerate(items):
+                site_id_raw = item.get("site_id")
+                position_value = int(item.get("position", position))
+                updated = conn.execute(
+                    "UPDATE site_probe_run_items SET site_id=?, host=?,"
+                    " status=?, verdict=?, result_json=?, egress_mode=?,"
+                    " probe_mode=?, proxy_url=?, incomplete_reason=?"
+                    " WHERE run_id=? AND position=?",
+                    (
+                        int(site_id_raw)
+                        if site_id_raw is not None
+                        else None,
+                        str(item["host"]),
+                        str(item.get("status") or "cancelled"),
+                        str(item.get("verdict") or ""),
+                        str(item.get("result_json") or ""),
+                        str(item.get("egress_mode") or "direct"),
+                        str(item.get("probe_mode") or "head"),
+                        str(item.get("proxy_url") or ""),
+                        str(item.get("incomplete_reason") or ""),
+                        run_id,
+                        position_value,
+                    ),
+                )
+                if int(updated.rowcount or 0) == 0:
+                    conn.execute(
+                        "INSERT INTO site_probe_run_items("
+                        "run_id, position, site_id, host, status, verdict,"
+                        " result_json, egress_mode, probe_mode, proxy_url,"
+                        " incomplete_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            run_id,
+                            position_value,
+                            int(site_id_raw)
+                            if site_id_raw is not None
+                            else None,
+                            str(item["host"]),
+                            str(item.get("status") or "cancelled"),
+                            str(item.get("verdict") or ""),
+                            str(item.get("result_json") or ""),
+                            str(item.get("egress_mode") or "direct"),
+                            str(item.get("probe_mode") or "head"),
+                            str(item.get("proxy_url") or ""),
+                            str(item.get("incomplete_reason") or ""),
+                        ),
+                    )
             existing_sites = {
                 int(row["id"])
                 for row in conn.execute("SELECT id FROM site_probe_sites").fetchall()
             }
             for item in results:
-                site_id = int(item["site_id"])
-                # 运行期间被删除的站点不再写入孤儿结果。
-                if site_id not in existing_sites:
-                    continue
+                _insert_site_probe_result_if_missing(
+                    conn, item, existing_sites
+                )
+            _cleanup_site_probe_history(conn, cutoff)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+
+def save_site_probe_run(
+    run: dict[str, Any],
+    results: list[dict[str, Any]],
+    cutoff: str,
+) -> None:
+    """兼容旧调用：一次性写入终态轮次与结果并清理过期历史。"""
+    run_items = [
+        {
+            "run_id": str(run["id"]),
+            "position": index,
+            "site_id": item.get("site_id"),
+            "host": str(item.get("host", "")),
+            "status": "done",
+            "verdict": str(item.get("verdict", "")),
+            "result_json": "",
+            "egress_mode": str(run.get("egress_mode") or "direct"),
+            "probe_mode": str(run.get("probe_mode") or "head"),
+            "proxy_url": "",
+            "incomplete_reason": "",
+        }
+        for index, item in enumerate(results)
+    ]
+    created_run = {
+        "id": str(run["id"]),
+        "trigger": str(run["trigger"]),
+        "status": str(run["status"]),
+        "scope": str(run["scope"]),
+        "egress_mode": str(run["egress_mode"]),
+        "egress_override": str(run.get("egress_override") or "inherit"),
+        "retry_of": str(run.get("retry_of") or ""),
+        "doh_provider": str(run["doh_provider"]),
+        "probe_mode": str(run.get("probe_mode") or "head"),
+        "proxy_urls_json": str(run.get("proxy_urls_json") or "[]"),
+        "total": int(run["total"]),
+        "counts_json": str(run["counts_json"]),
+        "started_at": str(run["started_at"]),
+        "finished_at": str(run.get("finished_at", "")),
+        "elapsed_ms": int(run.get("elapsed_ms", 0)),
+        "error": str(run.get("error", "")),
+    }
+    finalize_site_probe_run(created_run, run_items, results, cutoff)
+
+
+def get_site_probe_run_row(run_id: str) -> dict[str, Any] | None:
+    _require_db()
+    with _lock:
+        conn = _connect()
+        try:
+            _ensure_site_probe_tables(conn)
+            row = conn.execute(
+                f"SELECT {_SITE_PROBE_RUN_COLUMNS}"
+                " FROM site_probe_runs WHERE id = ?",
+                (str(run_id),),
+            ).fetchone()
+            return _site_probe_run_row(row) if row is not None else None
+        finally:
+            conn.close()
+
+
+def list_site_probe_run_item_rows(run_id: str) -> list[dict[str, Any]]:
+    _require_db()
+    with _lock:
+        conn = _connect()
+        try:
+            _ensure_site_probe_tables(conn)
+            rows = conn.execute(
+                f"SELECT {_SITE_PROBE_RUN_ITEM_COLUMNS}"
+                " FROM site_probe_run_items WHERE run_id = ?"
+                " ORDER BY position ASC, id ASC",
+                (str(run_id),),
+            ).fetchall()
+            return [_site_probe_run_item_row(row) for row in rows]
+        finally:
+            conn.close()
+
+
+def list_site_probe_runs(
+    *,
+    status: str = "",
+    q: str = "",
+    limit: int = 20,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    """分页列出终态/中断轮次并附带可重试项计数。"""
+    _require_db()
+    where = [
+        "status IN ('done', 'cancelled', 'failed', 'interrupted')"
+    ]
+    params: list[Any] = []
+    if status:
+        where.append("status = ?")
+        params.append(status)
+    keyword = str(q or "").strip().lower()
+    if keyword:
+        where.append(
+            "(instr(lower(id), ?) > 0 OR EXISTS ("
+            "SELECT 1 FROM site_probe_run_items i"
+            " WHERE i.run_id = site_probe_runs.id"
+            " AND instr(lower(i.host), ?) > 0))"
+        )
+        params.extend([keyword, keyword])
+    where_sql = " AND ".join(where)
+    with _lock:
+        conn = _connect()
+        try:
+            _ensure_site_probe_tables(conn)
+            total_row = conn.execute(
+                f"SELECT COUNT(*) AS n FROM site_probe_runs WHERE {where_sql}",
+                params,
+            ).fetchone()
+            total = int(total_row["n"] if total_row is not None else 0)
+            rows = conn.execute(
+                f"SELECT {_SITE_PROBE_RUN_COLUMNS},"
+                " (SELECT COUNT(*) FROM site_probe_run_items i"
+                "  WHERE i.run_id = site_probe_runs.id AND"
+                "  (i.status != 'done' OR (i.status = 'done'"
+                "   AND i.verdict = 'probe_error'))) AS retryable_count"
+                f" FROM site_probe_runs WHERE {where_sql}"
+                " ORDER BY started_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                [*params, int(limit), int(offset)],
+            ).fetchall()
+            result: list[dict[str, Any]] = []
+            for row in rows:
+                data = _site_probe_run_row(row)
+                data["retryable_count"] = int(row["retryable_count"] or 0)
+                result.append(data)
+            return result, total
+        finally:
+            conn.close()
+
+
+def recover_interrupted_site_probe_runs(
+    recovered_at: str, cutoff: str, incomplete_reason: str
+) -> int:
+    """把启动时仍为活动状态的轮次标为 interrupted，保留已完成项。"""
+    _require_db()
+    with _lock:
+        conn = _connect()
+        try:
+            _ensure_site_probe_tables(conn)
+            rows = conn.execute(
+                f"SELECT {_SITE_PROBE_RUN_COLUMNS} FROM site_probe_runs"
+                " WHERE status IN ('running', 'cancelling')"
+            ).fetchall()
+            recovered = 0
+            for row in rows:
+                run = _site_probe_run_row(row)
+                item_rows = conn.execute(
+                    f"SELECT {_SITE_PROBE_RUN_ITEM_COLUMNS}"
+                    " FROM site_probe_run_items WHERE run_id = ?"
+                    " ORDER BY position ASC, id ASC",
+                    (run["id"],),
+                ).fetchall()
+                counts: dict[str, int] = {
+                    "ok": 0,
+                    "suspected_suspended": 0,
+                    "dns_error": 0,
+                    "web_unreachable": 0,
+                    "probe_error": 0,
+                }
+                done_count = 0
+                for item_row in item_rows:
+                    item = _site_probe_run_item_row(item_row)
+                    if item["status"] == "done":
+                        done_count += 1
+                        verdict = item["verdict"]
+                        if not verdict and item["result_json"]:
+                            try:
+                                parsed = json.loads(item["result_json"])
+                                if isinstance(parsed, dict):
+                                    verdict = str(
+                                        parsed.get("verdict") or ""
+                                    )
+                            except (TypeError, ValueError):
+                                verdict = item["verdict"]
+                        if verdict in counts:
+                            counts[verdict] += 1
+                    else:
+                        conn.execute(
+                            "UPDATE site_probe_run_items SET status='cancelled',"
+                            " verdict='', result_json='', incomplete_reason=?"
+                            " WHERE run_id=? AND position=?",
+                            (
+                                incomplete_reason,
+                                run["id"],
+                                int(item["position"]),
+                            ),
+                        )
+                elapsed_ms = int(run.get("elapsed_ms") or 0)
+                try:
+                    started = datetime.fromisoformat(run["started_at"])
+                    finished = datetime.fromisoformat(recovered_at)
+                    if started.tzinfo is None:
+                        started = started.replace(tzinfo=timezone.utc)
+                    if finished.tzinfo is None:
+                        finished = finished.replace(tzinfo=timezone.utc)
+                    elapsed_ms = max(
+                        0, int((finished - started).total_seconds() * 1000)
+                    )
+                except (TypeError, ValueError):
+                    pass
                 conn.execute(
-                    "INSERT INTO site_probe_results("
-                    "run_id, site_id, host, checked_at, verdict, reasons_json,"
-                    " dns_json, robots_json, home_json"
-                    ") VALUES(?,?,?,?,?,?,?,?,?)",
+                    "UPDATE site_probe_runs SET status='interrupted',"
+                    " counts_json=?, finished_at=?, elapsed_ms=?, error=''"
+                    " WHERE id=?",
                     (
-                        str(item["run_id"]),
-                        site_id,
-                        str(item["host"]),
-                        str(item["checked_at"]),
-                        str(item["verdict"]),
-                        str(item["reasons_json"]),
-                        str(item["dns_json"]),
-                        str(item["robots_json"]),
-                        str(item["home_json"]),
+                        json.dumps(
+                            counts, ensure_ascii=False, separators=(",", ":")
+                        ),
+                        recovered_at,
+                        elapsed_ms,
+                        run["id"],
                     ),
                 )
-            conn.execute(
-                "DELETE FROM site_probe_results WHERE checked_at < ?",
-                (cutoff,),
-            )
-            conn.execute(
-                "DELETE FROM site_probe_runs WHERE started_at < ?",
-                (cutoff,),
-            )
-            conn.execute(
-                "DELETE FROM site_probe_results WHERE run_id NOT IN"
-                " (SELECT id FROM site_probe_runs)"
-            )
+                recovered += 1
+            _cleanup_site_probe_history(conn, cutoff)
             conn.commit()
+            return recovered
         except Exception:
             conn.rollback()
             raise
@@ -893,12 +1477,20 @@ def get_latest_site_probe_run() -> dict[str, Any] | None:
         try:
             _ensure_site_probe_tables(conn)
             row = conn.execute(
-                "SELECT id, trigger, status, scope, egress_mode, doh_provider,"
-                " probe_mode, total, counts_json, started_at, finished_at,"
-                " elapsed_ms, error"
-                " FROM site_probe_runs ORDER BY finished_at DESC, rowid DESC LIMIT 1"
+                f"SELECT {_SITE_PROBE_RUN_COLUMNS},"
+                " (SELECT COUNT(*) FROM site_probe_run_items i"
+                "  WHERE i.run_id = site_probe_runs.id AND"
+                "  (i.status != 'done' OR (i.status = 'done'"
+                "   AND i.verdict = 'probe_error'))) AS retryable_count"
+                " FROM site_probe_runs"
+                " WHERE status IN ('done', 'cancelled', 'failed', 'interrupted')"
+                " ORDER BY finished_at DESC, rowid DESC LIMIT 1"
             ).fetchone()
-            return dict(row) if row is not None else None
+            if row is None:
+                return None
+            data = _site_probe_run_row(row)
+            data["retryable_count"] = int(row["retryable_count"] or 0)
+            return data
         finally:
             conn.close()
 

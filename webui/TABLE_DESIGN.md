@@ -11,8 +11,8 @@
 - 表头文案通过 `.th-label` 单行省略并保留完整 `title`；表头右侧保留 `16px` 内边距，使文案、排序图标与列宽把手互不重叠。
 - 数据列默认单行主值；长域名、Zone ID、URL、中文说明与徽标在内容盒内省略或换行，完整值经 `title`、展开或详情取得。
 - 选择列固定 `44px` 并粘左；操作列粘右，两列背景不透明并跟随 hover 与选中态；数据列与操作列之间保留无宽度填充列吸收容器剩余宽度。
-- 操作列宽度按本项目文字按钮保留：DNS 记录 `144px`、网站拨测 `176px`、域名管理 `248px`。这是相对 skill 默认 `76px` 图标操作列的明确差异，因为三张表均提供带文字的行操作；如果后续收敛为图标操作，再同步调整列宽与布局验收。
-- DNS 记录表与网站拨测表在 `1023px` 及以下切卡片视图，卡片视图同步应用显示列偏好；域名管理列表改为断点默认 + 手动持久化：未保存显式偏好时 `≤800px` 默认卡片、`>800px` 默认表格，手动切换后写入 `cf-zones-view-mode` 并跨断点保持；只挂载一种视图 DOM。表格视图只在自身 `.table-wrap` / `.zones-table-wrap` 内滚动，页面不横向溢出。
+- 操作列宽度按本项目文字按钮保留：DNS 记录 `144px`、网站拨测 `196px`、域名管理 `248px`。这是相对 skill 默认 `76px` 图标操作列的明确差异，因为三张表均提供带文字的行操作；如果后续收敛为图标操作，再同步调整列宽与布局验收。
+- DNS 记录表在 `1023px` 及以下切卡片视图；网站拨测表未保存显式偏好时在 `1023px` 及以下默认卡片、宽屏默认表格，手动切换写入 `cf-site-probes-view-mode` 并跨断点保持；两者卡片视图同步应用显示列偏好且只挂载一种视图 DOM。域名管理列表改为断点默认 + 手动持久化：未保存显式偏好时 `≤800px` 默认卡片、`>800px` 默认表格，手动切换后写入 `cf-zones-view-mode` 并跨断点保持。表格视图只在自身 `.table-wrap` / `.zones-table-wrap` 内滚动，页面不横向溢出。
 
 ### 表头与交互能力
 
@@ -24,7 +24,7 @@
 | 显示选项 | 工具栏“显示选项”按钮打开锚定气泡 `DisplayPanel`，按“显示列 / 列顺序 / 列宽”三页签组织；默认“显示列”；固定列只读，可选列复选框即时生效；隐藏列保留在顺序列表并标注“（隐藏）”；操作说明默认收起，点击标题右侧信息图标展开/收起，随当前页签显示对应说明；列宽页签列出各列当前宽度与允许范围；底栏左侧为当前页签恢复按钮（显示列页签为“恢复默认显示列”），右侧“恢复全部默认”（全默认时禁用）与“完成”（主按钮），按钮均带图标 | 锚定触发按钮 `aria-haspopup="dialog"` 与 `aria-expanded`；操作说明按钮 `aria-expanded`/`aria-controls`；面板 `role="dialog"`，渲染到 `body` 以避免表卡裁切；点外/Esc/完成/再次点击触发按钮关闭；Esc 与完成回焦触发按钮，点外关闭不抢焦点；页签支持方向键、`Home/End` 与 roving tabindex |
 | 列显隐 | 隐藏列从桌面表头、表体与卡片视图同步移除，可随时恢复（域名卡片详细模式固定展示全部业务字段并忽略列显隐与列顺序）；固定列（`required`）不可隐藏；全部账号范围与当前账号范围分别保存偏好 | `columns` 记录按可选列 key 布尔值保存 |
 | 吸顶表头与粘性列 | 表头在 `.table-wrap` 内 `position: sticky; top: 0`；宽度或横向滚动变化后仍保持表头与表体列对齐 | 粘性选择列与操作列背景不透明，hover/选中/表头状态均有对应背景 |
-| 分页底栏与吸底 | 三张主表共用 `TableFooter` + `TablePagination`：范围统计、每页条数（`50/100/200`）、页码按钮（首末页常驻、中间省略号）、上一页/下一页与跳页表单同栏；表卡 `.records-panel`/`.zones-panel` 使用 `overflow: clip`，页面级表尾在卡片进入可吸底区域后追加 `table-footer-sticky` 并 `position: sticky; bottom: 0`，卡片整块在视口下方时保持流内；`ZonesPage`/`SiteProbesPage` 写入 `--sticky-footer-height` 使批量条停靠在表尾上方。`ZoneDetailPage` 内记录面板为纵向 flex，通过 `RecordsTable` 的批量槽位与固定底栏协议把表尾固定在页面记录面板底部，不依赖页面级吸底测量 | 表尾背景不透明并含底部安全区；`TablePagination` 当前页 `aria-current="page"`，上一页/下一页有可访问名称；无分页不渲染假表尾 |
+| 分页底栏与吸底 | 三张主表共用 `TableFooter` + `TablePagination`：范围统计、每页条数（`50/100/200`）、页码按钮（首末页常驻、中间省略号）、上一页/下一页与跳页表单同栏；表卡 `.records-panel`/`.zones-panel` 使用 `overflow: clip`，页面级表尾在卡片进入可吸底区域后追加 `table-footer-sticky` 并 `position: sticky; bottom: 0`，卡片整块在视口下方时保持流内；`ZonesPage`/`SiteProbesPage` 写入 `--sticky-footer-height` 使批量条停靠在表尾上方；`SiteProbesPage` 仅在表格视图启用表尾吸底，卡片视图表尾保持流内且不遮挡最后一张卡片。`ZoneDetailPage` 内记录面板为纵向 flex，通过 `RecordsTable` 的批量槽位与固定底栏协议把表尾固定在页面记录面板底部，不依赖页面级吸底测量 | 表尾背景不透明并含底部安全区；`TablePagination` 当前页 `aria-current="page"`，上一页/下一页有可访问名称；无分页不渲染假表尾 |
 | 条件筛选 | 工具栏“条件筛选”按钮（带生效数量徽标）打开 560px 锚定三段式 `FilterConditionsPanel`；固定标题含 AND/OR 切换、唯一滚动条件区、固定底栏（添加条件/清除全部/应用筛选）；字段配置为文本/枚举，切换字段重置操作符与值、枚举显式选择、最多 5 条且至少保留 1 行、空值忽略、无有效条件禁用应用；草稿修改不改结果，点“应用筛选”或文本输入非组合 Enter 才提交；关闭/Esc/点外丢弃草稿并分别回焦触发按钮/不抢焦点；生效条件以 `FilterConditionChips` 显示，chip 文本可点击编辑并聚焦对应行、独立移除按钮即时生效、末尾“清除全部”只清条件层 | 与搜索及既有快捷筛选（类型/代理/状态/结论等）取 AND；同字段重叠时面板显示可见说明；清除条件后回第 1 页；记录条件字段 `名称/类型/内容/代理/备注`，域名条件字段 `域名/账号/状态/Zone ID/Nameservers`，拨测条件字段 `站点/备注/结论/启用状态`；记录查询/导出与域名目录导出支持 `condition=field:operator:value` 与 `match=all|any`（见 [API_CONTRACT.md](API_CONTRACT.md)），页面筛选状态不写 URL |
 
 ### 域名管理列表：卡片视图、单行工具栏与摘要抽屉
@@ -43,7 +43,7 @@
 | DNS 记录 | 名称 `220`、类型 `84`、内容 `280`、代理 `96`、TTL `64`、备注 `120` | 名称 | 名称、类型、内容 | 类型、内容、代理、TTL、备注 | `cf-records-cols` |
 | 域名管理（当前账号范围） | 域名 `210`、状态 `96`、Zone ID `200`、Nameservers `220` | 域名 | 全部数据列 | 状态、Zone ID、Nameservers | `cf-zones-cols` |
 | 域名管理（全部账号范围） | 域名 `210`、账号 `120`、状态 `96`、Zone ID `200`、Nameservers `220` | 域名 | 全部数据列 | 账号、状态、Zone ID、Nameservers | `cf-zones-directory-cols` |
-| 网站拨测 | 站点 `170`、结论与原因 `185`、DNS 解析 `140`、robots.txt `130`、首页 `122`、异常 / 最近 `118` | 站点 | 站点、结论与原因、异常 / 最近 | 结论与原因、DNS 解析、robots.txt、首页、异常 / 最近 | `cf-site-probes-cols` |
+| 网站拨测 | 站点 `190`、结论与原因 `185`、DNS 解析 `140`、robots.txt `130`、首页 `122`、生效出口 `138`、异常 / 最近 `118` | 站点 | 站点、结论与原因、异常 / 最近 | 结论与原因、DNS 解析、robots.txt、首页、生效出口、异常 / 最近 | `cf-site-probes-cols` |
 
 - DNS 记录的名称/类型/内容在表头排序；代理、TTL、备注仅展示，可通过显示选项隐藏。
 - 域名管理当前账号范围与全部账号范围使用不同列集合与偏好存储键，切换范围时加载各自偏好；全部账号范围的“账号”列只在全部账号范围出现并可排序。
@@ -55,6 +55,7 @@
 - 读取到旧版平铺列宽结构（例如 `{ "name": 230 }`）时自动迁移为上述结构，保留旧列宽并补齐默认列顺序、显示列与其余宽度；损坏 JSON、未知列 key 或非法宽度回退默认并夹取到最小/最大范围。
 - 旧版只保存 `optionalOrder` 的结构继续迁移为完整 `columnOrder`；隐藏列保留相对顺序。
 - 域名管理列表另有独立的两项展示偏好：`cf-zones-view-mode`（`"table"`/`"card"`，显式选择优先于 `≤800px` 断点默认）、`cf-zones-card-display-mode`（`"compact"`/`"detailed"`，默认简洁）；两者与列偏好互不影响，清除键即回到断点默认视图/简洁密度。
+- 网站拨测表格/卡片视图偏好存于 `cf-site-probes-view-mode`（`"table"`/`"card"`，显式选择优先于 `≤1023px` 断点默认）；站点详情、轮次详情与操作列采用带图标文字按钮（立即拨测 / 详情 / 删除），操作列宽 `196px`。
 - 偏好写入失败（隐私模式或存储不可用）时仅在内存生效，不阻断交互。
 
 ### 共享原语与扩展规则
@@ -77,6 +78,7 @@
 | [SideSummaryDrawer.tsx](frontend/src/components/table/SideSummaryDrawer.tsx)、[ZoneSummarySections.tsx](frontend/src/components/ZoneSummarySections.tsx) | 行/卡片摘要抽屉外壳：宽屏非模态分层右侧覆盖（无遮罩/不抢焦点，允许适度阴影与聚焦层次，点外关闭不抢焦点）与窄屏模态底部弹窗共用字段、附加 `sections` 分区与动作；退出动画后回调宿主回焦。`ZoneSummarySections` 提供只读“邮箱转发”与“DNS 记录”摘要分区（缓存优先、缺失只读加载、失败可重试） |
 | [records.css](frontend/src/styles/records.css)、[table-tools.css](frontend/src/styles/table-tools.css)、[table-sheets.css](frontend/src/styles/table-sheets.css)、[table-footer.css](frontend/src/styles/table-footer.css)、[table-filters.css](frontend/src/styles/table-filters.css) | 主数据表视觉基线、把手/列序拖动状态、显示选项气泡、视图切换/底部弹窗/摘要抽屉/域名卡片视图样式、吸底分页表尾与条件筛选面板/ chips 样式 |
 | [recordFilterSpec.ts](frontend/src/shared/recordFilterSpec.ts)、[zoneFilterSpec.ts](frontend/src/shared/zoneFilterSpec.ts)、[siteProbeFilterSpec.ts](frontend/src/shared/siteProbeFilterSpec.ts) | 三张主表的条件字段配置、取值映射与本地匹配辅助；字段新增时同步更新后端条件校验与验收 |
+| [SiteProbesPage.tsx](frontend/src/pages/SiteProbesPage.tsx)、[components/site-probes/](frontend/src/components/site-probes/) | 复用上述原语的三页签拨测工作区（站点清单 / 拨测记录 / 出口配置）；`SiteProbeSiteDetailDialog` 与 `SiteProbeRunDetailDialog` 为页内模态弹窗，`SiteProbeRunsPanel` 与 `SiteProbeEgressPanel` 复用共享按钮、开关、Toast 与紧凑表格协议；轮次详情逐项紧凑表格不使用显示选项与列序拖动 |
 
 - `RecordsTable` 为详情页场景提供扩展：`bulkSlot` 在表格与底栏之间插入批量操作区；`locked` 由 `data-locked` 与禁用控件锁定记录表交互（仅保留滚动）；`footerSticky` 可关闭页面级吸底以使用面板固定底栏；`elevatedPopovers` 可提升显示选项与条件筛选气泡层级（详情页使用默认层级）。扩展只改变组合方式，不另写表头、列宽或显示选项实现。
 - 新增或修改主数据表时必须复用 `DataTableHead`、`ResizableColgroup`、`TableDisplayControl` 与 `useTablePreferences`，不手写近似表头、列宽把手或显示选项面板。
@@ -93,7 +95,7 @@
 - 显示选项操作说明默认收起，标题右侧信息按钮可展开/收起且 `aria-expanded` 同步；底栏按钮均有图标并保持当前页签恢复、恢复全部默认与完成三类动作；全默认时恢复按钮禁用。
 - 分页底栏在三张主表与单账号/全部账号范围复用同一吸底结构；页面级主表卡片进入可吸底区域后计算样式为 `sticky` 且 `bottom: 0`，详情页记录面板通过 flex 固定底栏（`footerSticky={false}`），均显示范围统计、每页条数、页码与跳页；批量条停靠表尾上方且不遮挡最后一行；390 窄屏表尾可换行且页面无横向溢出。
 - 条件筛选草稿与应用隔离：修改字段/操作符/值/行/Match 不改变结果与 chips；应用后徽标、chips 与结果一致并回第 1 页；关闭/Esc/点外丢弃草稿；chip 编辑聚焦对应行、移除与清除全部只清条件层；条件面板 560px 锚定、窄屏条件行两行布局、390 不越出视口；快捷筛选与条件层同字段重叠显示说明；记录/域名导出条件参数与后端过滤语义一致。
-- DNS 记录表与网站拨测表在 `1023px` 及以下切卡片、卡片同步列显隐；`1280/1024/768/390` 无页面横向溢出；显示选项气泡不越出视口；深色主题与 `prefers-reduced-motion` 下可用。
+- DNS 记录表与网站拨测表在 `1023px` 及以下默认切卡片、卡片同步列显隐；网站拨测手动切换写入 `cf-site-probes-view-mode` 并跨断点/刷新保持且只挂载一种视图，卡片视图表尾不吸底遮挡内容、表格视图操作列文字按钮不被裁切；`1280/1024/768/390` 无页面横向溢出；显示选项气泡不越出视口；深色主题与 `prefers-reduced-motion` 下可用。
 - 域名管理列表：无显式偏好时 `≤800px` 默认卡片、`>800px` 默认表格；手动切换写入 `cf-zones-view-mode` 并跨断点/刷新保持，只挂载一种视图；切换视图/密度不重置筛选、排序、分页、选择与列偏好且不发额外请求；卡片简洁遵循列偏好、详细固定顺序展示账号/状态/Zone ID/Nameservers/原始状态并忽略列偏好且无展开按钮。
 - 域名管理列表在 `320/390/801/800/1024/1280/1440/1594` 视口工具栏保持单行且无横向溢出，按容器宽度分档内联条件筛选/显示选项/视图切换且不在“更多操作”弹窗重复；`≤800px` 搜索图标打开底部搜索弹窗（自动聚焦、实时过滤、清除回焦、Enter/完成/Esc/遮罩关闭回焦、激活态）；状态筛选在弹窗“状态”分区并保持清选择/回第 1 页；计数在范围摘要与弹窗摘要可见。
 - 域名管理摘要抽屉：宽屏 `>800px` 为非模态右侧覆盖层（无遮罩/无 body 让位/不抢焦点，带适度阴影、`:focus-within` 强调与活动行/卡片层次但不得阻断抽屉外部点击，主内容与侧栏可点击），宽屏点击抽屉外部非触发区域默认关闭且不抢焦点（点击内部不关闭），点击另一行替换内容不重挂载，Esc/关闭回焦当前行/卡片触发元素；`≤800px` 为模态底部弹窗（`:modal`、遮罩、焦点圈定、正文内滚、关闭回焦）；点击勾选框/链接/按钮/标签或存在文本选区不触发；被删除/换范围自动关闭，筛选临时隐藏保留；抽屉字段与详情/邮箱/复制 NS/复制 Zone ID/催激活动作与行入口同源，缺失快照字段省略；字段下方“邮箱转发”与“DNS 记录”只读分区在有会话缓存时直接展示、无缓存/过期时只读 GET 并缓存，DNS 失败态可就地重试恢复，不发起写请求，390 底部弹窗随正文滚动且不撑宽页面。

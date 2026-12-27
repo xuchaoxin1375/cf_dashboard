@@ -98,6 +98,32 @@ def _normalized_probe_mode(probe_mode: str) -> ProbeMode:
     return DEFAULT_PROBE_MODE
 
 
+def resolve_effective_egress(
+    global_mode: str,
+    run_override: str = "inherit",
+    site_override: str = "inherit",
+) -> EgressMode:
+    """按 单次显式选择 > 单站覆盖 > 全局默认 解析生效出口。"""
+    if run_override == "direct":
+        return "direct"
+    if run_override == "proxy":
+        return "proxy"
+    if site_override == "direct":
+        return "direct"
+    if site_override == "proxy":
+        return "proxy"
+    return "proxy" if global_mode == "proxy" else "direct"
+
+
+def resolve_effective_probe_mode(
+    global_mode: str,
+    site_override: str = "inherit",
+) -> ProbeMode:
+    if site_override in PROBE_MODES:
+        return _normalized_probe_mode(site_override)
+    return _normalized_probe_mode(global_mode)
+
+
 def freeze_egress(
     mode: str,
     doh_provider: str,
@@ -123,7 +149,7 @@ def freeze_egress(
     )
     if not urls:
         raise InvalidInputError(
-            "走拨测代理需要至少一个启用的拨测代理，请先在拨测设置中添加并启用代理"
+            "走拨测代理需要至少一个启用的拨测代理，请先在出口配置中添加并启用代理"
         )
     return EgressSnapshot(
         mode="proxy",

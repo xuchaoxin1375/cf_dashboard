@@ -563,9 +563,10 @@ export default function ZonesPage({
   const [listDialogOpen, setListDialogOpen] = useState(() =>
     Boolean(readStoredListRemovalId()),
   );
-  const [probeDialogHosts, setProbeDialogHosts] = useState<string[] | null>(
-    null,
-  );
+  const [probeDialog, setProbeDialog] = useState<{
+    hosts: string[];
+    sourceLabel: string;
+  } | null>(null);
   const [listMatchOpen, setListMatchOpen] = useState(false);
   const [zoneBulkAction, setZoneBulkAction] = useState<{
     mode: RecordActionMode;
@@ -3284,17 +3285,33 @@ export default function ZonesPage({
           <button
             type="button"
             className="button ghost"
-            onClick={() =>
-              setProbeDialogHosts(
-                Array.from(new Set(selectedZones.map((zone) => zone.name))),
-              )
-            }
+            onClick={() => {
+              const hosts = Array.from(
+                new Set(selectedZones.map((zone) => zone.name)),
+              );
+              const accountNames = Array.from(
+                new Set(
+                  selectedZones
+                    .map((zone) => zone.account)
+                    .filter(Boolean),
+                ),
+              );
+              const sourceLabel =
+                accountNames.length === 1
+                  ? `Cloudflare · ${accountNames[0]}`
+                  : accountNames.length > 1
+                    ? `Cloudflare · ${accountNames.length} 个账号`
+                    : selectedAccountCount === 1
+                      ? `Cloudflare · ${scope}`
+                      : `Cloudflare · ${selectedAccountCount} 个账号`;
+              setProbeDialog({ hosts, sourceLabel });
+            }}
             disabled={batchBusy}
             data-add-to-probes
-            title="将所选域名加入独立网站拨测清单（不立即拨测）"
+            title="发送到独立网站拨测：可加入清单、立即拨测或加入并拨测"
           >
             <Radar size={15} aria-hidden="true" />
-            加入拨测
+            发送到拨测
           </button>
           <button
             type="button"
@@ -3427,12 +3444,13 @@ export default function ZonesPage({
         />
       )}
 
-      {probeDialogHosts && (
+      {probeDialog && (
         <AddToProbesDialog
-          hosts={probeDialogHosts}
-          onClose={() => setProbeDialogHosts(null)}
+          hosts={probeDialog.hosts}
+          sourceLabel={probeDialog.sourceLabel}
+          onClose={() => setProbeDialog(null)}
           onOpenProbes={() => {
-            setProbeDialogHosts(null);
+            setProbeDialog(null);
             navigate("/probes");
           }}
           onNotify={onNotify}

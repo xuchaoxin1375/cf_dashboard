@@ -1,6 +1,9 @@
-/** 生成并下载 UTF-8 BOM 的 CSV，避免 Excel 打开中文乱码。 */
+/** 生成并下载 UTF-8 BOM 的 CSV，避免 Excel 打开中文乱码；对公式起始字符做转义。 */
 function csvCell(value: unknown): string {
-  const text = String(value ?? "");
+  let text = String(value ?? "");
+  if (/^[=+\-@\t\r]/.test(text)) {
+    text = `'${text}`;
+  }
   if (/[",\r\n]/.test(text)) {
     return `"${text.replace(/"/g, '""')}"`;
   }

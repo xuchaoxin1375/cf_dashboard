@@ -131,6 +131,24 @@ def assert_sync_invariants(test: unittest.TestCase, snap: dict[str, Any]) -> Non
     )
 
 
+class _SignalingLock:
+    """测试辅助：在同步任务真正排队取锁时发出信号，避免释放时机竞态。"""
+
+    def __init__(self, inner: Any, waiting: threading.Event) -> None:
+        self._inner = inner
+        self._waiting = waiting
+        self._signaled = False
+
+    def __enter__(self) -> Any:
+        if not self._signaled:
+            self._signaled = True
+            self._waiting.set()
+        return self._inner.__enter__()
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+        return self._inner.__exit__(exc_type, exc, tb)
+
+
 def wait_sync(
     client: Any,
     predicate: Optional[Callable[[dict[str, Any]], bool]] = None,
@@ -1051,10 +1069,11 @@ class ZoneDirectoryApiTest(unittest.TestCase):
         rows = [zone("z1", "one.example.com")]
         started = threading.Event()
         release = threading.Event()
+        sync_waiting = threading.Event()
 
         def slow_get_zones(_account: dict[str, Any]) -> list[dict[str, Any]]:
             started.set()
-            release.wait(3)
+            release.wait(10)
             return rows
 
         with (
@@ -1070,10 +1089,24 @@ class ZoneDirectoryApiTest(unittest.TestCase):
             worker = threading.Thread(target=zones_service.get_zones, args=(t1,))
             worker.start()
             self.assertTrue(started.wait(2))
-            self.client.post("/api/v1/zones/directory/sync", json={"accounts": ["t1"]})
-            release.set()
-            worker.join(3)
-            done = wait_sync(self.client)
+            store = deps.get_zone_directory_store()
+            account_name = str(t1.get("name") or t1.get("email") or "unknown")
+            with store._lock:
+                original_lock = store._fetch_locks[account_name]
+                store._fetch_locks[account_name] = _SignalingLock(
+                    original_lock, sync_waiting
+                )
+            try:
+                self.client.post(
+                    "/api/v1/zones/directory/sync", json={"accounts": ["t1"]}
+                )
+                self.assertTrue(sync_waiting.wait(5))
+                release.set()
+                worker.join(3)
+                done = wait_sync(self.client)
+            finally:
+                with store._lock:
+                    store._fetch_locks[account_name] = original_lock
         self.assertEqual(done["status"], "done")
         self.assertEqual(done["accounts_done"], 1)
         self.assertEqual(done["zones_total"], 1)

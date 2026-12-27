@@ -37,9 +37,14 @@ PROXY_PROCESS_RE = re.compile(
     re.I,
 )
 MIHOMO_CORE_RE = re.compile(r"mihomo|clash", re.I)
+MIHOMO_GUI_RE = re.compile(r"clash-verge|mihomo-party|flclash", re.I)
 PROCESS_PATH_FLAG_RE = re.compile(
     r"(?:^|\s)(-d|--directory|-home|-f|--config|-ext-ctl|--ext-ctl|"
     r"-secret|--secret)\s+(.+?)(?=\s+-[A-Za-z]|\s+--[A-Za-z]|$)"
+)
+PROCESS_EQ_FLAG_RE = re.compile(
+    r"(?:^|\s)(-d|--directory|-home|-f|--config|-ext-ctl|--ext-ctl|"
+    r"-secret|--secret)=(\"[^\"]*\"|'[^']*'|\S+)"
 )
 MAX_CONFIG_BYTES = 2 * 1024 * 1024
 CONTROLLER_TIMEOUT = 1.5
@@ -66,6 +71,8 @@ class RawProxyCandidate:
     label: str
     port: int
     pid: Optional[int] = None
+    group: str = ""
+    name: str = ""
 
 
 def _strip_comment(value: str) -> str:
@@ -88,6 +95,14 @@ def _unquote(value: str) -> str:
     text = str(value or "").strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
         return text[1:-1]
+    return text
+
+
+def _clean_arg(value: str) -> str:
+    """清理命令行参数值：去引号并剥离 Windows 长路径前缀。"""
+    text = _unquote(str(value or "").strip())
+    if text.startswith("\\\\?\\"):
+        text = text[4:]
     return text
 
 
@@ -120,13 +135,17 @@ def _url_for_port(port: Any, host: str = "127.0.0.1") -> str:
 
 
 def _normalize_listen_host(address: str) -> str:
-    text = str(address or "").strip()
+    text = str(address or "").strip().lower()
     if not text:
         return ""
     if text == "0.0.0.0" or text.startswith("127."):
         return "127.0.0.1"
     if text == "::" or text == "::1":
         return "::1"
+    if text.startswith("::ffff:"):
+        mapped = text[len("::ffff:") :]
+        if mapped.startswith("127."):
+            return "127.0.0.1"
     return ""
 
 
@@ -136,11 +155,13 @@ def parse_mihomo_process_paths(cmdline: str) -> dict[str, Any]:
     files: list[str] = []
     controller = ""
     secret = ""
-    for match in PROCESS_PATH_FLAG_RE.finditer(str(cmdline or "")):
-        flag = match.group(1).lower()
-        value = _unquote(match.group(2).strip())
+    raw = str(cmdline or "")
+
+    def apply(flag: str, raw_value: str) -> None:
+        nonlocal controller, secret
+        value = _clean_arg(raw_value)
         if not value:
-            continue
+            return
         if flag in {"-d", "--directory", "-home"}:
             if value not in dirs:
                 dirs.append(value)
@@ -151,6 +172,11 @@ def parse_mihomo_process_paths(cmdline: str) -> dict[str, Any]:
             controller = value
         elif flag in {"-secret", "--secret"}:
             secret = value
+
+    for match in PROCESS_PATH_FLAG_RE.finditer(raw):
+        apply(match.group(1).lower(), match.group(2))
+    for match in PROCESS_EQ_FLAG_RE.finditer(raw):
+        apply(match.group(1).lower(), match.group(2))
     return {
         "dirs": dirs,
         "files": files,
@@ -234,19 +260,56 @@ def parse_mihomo_runtime_config(text: str) -> dict[str, Any]:
     }
 
 
-def _client_label(process_name: str) -> str:
+def _is_mihomo_core(process_name: str) -> bool:
+    name = str(process_name or "")
+    if MIHOMO_GUI_RE.search(name):
+        return False
+    return bool(MIHOMO_CORE_RE.search(name))
+
+
+def _client_label(process_name: str, config_path: Optional[Path] = None) -> str:
     low = str(process_name or "").lower()
-    if "verge" in low:
-        return "Clash Verge"
     if "party" in low:
         return "mihomo-party"
     if "flclash" in low:
         return "FlClash"
+    if "verge" in low:
+        if "mihomo" in low:
+            hint = str(config_path or "").replace("\\", "/").lower()
+            if "clash-verge" in hint or "io.github.clash-verge-rev" in hint:
+                return "Clash Verge"
+            return "mihomo"
+        return "Clash Verge 客户端"
     if "mihomo" in low:
         return "mihomo"
     if "clash" in low:
         return "Clash"
     return process_name or "mihomo"
+
+
+def _instance_labels(
+    processes: list[LocalProxyProcess],
+    config_paths: Optional[dict[int, Optional[Path]]] = None,
+) -> dict[int, str]:
+    """同名代理客户端运行多个实例时按 PID 顺序追加实例序号，便于分组。"""
+    paths = config_paths or {}
+    base_by_pid = {
+        proc.pid: _client_label(proc.name, paths.get(proc.pid))
+        for proc in processes
+    }
+    counts: dict[str, int] = {}
+    for base in base_by_pid.values():
+        counts[base] = counts.get(base, 0) + 1
+    ordinals: dict[str, int] = {}
+    labels: dict[int, str] = {}
+    for proc in sorted(processes, key=lambda item: (item.pid, item.name)):
+        base = base_by_pid[proc.pid]
+        if counts.get(base, 0) > 1:
+            ordinals[base] = ordinals.get(base, 0) + 1
+            labels[proc.pid] = f"{base} 实例 {ordinals[base]}"
+        else:
+            labels[proc.pid] = base
+    return labels
 
 
 def _mihomo_config_candidates(
@@ -255,9 +318,9 @@ def _mihomo_config_candidates(
     pid: Optional[int],
 ) -> list[RawProxyCandidate]:
     candidates: list[RawProxyCandidate] = []
-    for key, suffix in (
-        ("mixed_port", "mixed-port"),
-        ("http_port", "HTTP 端口"),
+    for key, suffix, display_name in (
+        ("mixed_port", "mixed-port", "混合端口 (mixed-port)"),
+        ("http_port", "HTTP 端口", "HTTP 端口"),
     ):
         port = _coerce_port(config.get(key))
         url = _url_for_port(port)
@@ -269,6 +332,8 @@ def _mihomo_config_candidates(
                     label=f"{client} 配置 · {suffix}",
                     port=port,
                     pid=pid,
+                    group=client,
+                    name=display_name,
                 )
             )
     for listener in config.get("listeners") or []:
@@ -289,6 +354,8 @@ def _mihomo_config_candidates(
                 label=f"{client} 配置 · {suffix}",
                 port=port,
                 pid=pid,
+                group=client,
+                name=name or "监听端口",
             )
         )
     return candidates
@@ -314,6 +381,8 @@ def _mihomo_api_candidates(
                     label=f"{client} 运行时 API · {suffix}",
                     port=port,
                     pid=pid,
+                    group=client,
+                    name=f"运行时 API · {suffix}",
                 )
             )
     return candidates
@@ -323,19 +392,40 @@ def _loopback_controller(controller: str) -> Optional[tuple[str, int]]:
     text = str(controller or "").strip()
     if not text:
         return None
-    if text.lower().startswith(("unix:", "/", ".")) or "/" in text:
+    low = text.lower()
+    if low.startswith(("unix:", "/", "./", "../", "\\", "-")):
         return None
-    if not text.lower().startswith(("http://", "https://")):
-        text = "http://" + text
+    raw = text
+    if "://" not in raw:
+        for wildcard, loopback in (
+            ("0.0.0.0:", "127.0.0.1:"),
+            ("[::]:", "[::1]:"),
+            (":::", "[::1]:"),
+        ):
+            if raw.startswith(wildcard):
+                raw = loopback + raw[len(wildcard) :]
+                break
+        raw = "http://" + raw
     try:
-        parsed = urlsplit(text)
+        parsed = urlsplit(raw)
         host = parsed.hostname or ""
         port = parsed.port
     except ValueError:
         return None
-    if not host or not port:
+    if parsed.scheme not in {"http", "https"}:
         return None
-    if host.lower() != "localhost":
+    if parsed.username or parsed.password:
+        return None
+    if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+        return None
+    if not host or not port or not 1 <= int(port) <= 65535:
+        return None
+    host = host.lower()
+    if host == "0.0.0.0":
+        host = "127.0.0.1"
+    elif host in {"::", ":::"}:
+        host = "::1"
+    elif host != "localhost":
         try:
             if not ipaddress.ip_address(host).is_loopback:
                 return None
@@ -389,22 +479,47 @@ def fetch_mihomo_runtime_ports(
         connection.close()
 
 
-def _find_mihomo_config_path(proc: LocalProxyProcess) -> Optional[Path]:
-    if not MIHOMO_CORE_RE.search(proc.name or ""):
+def _find_mihomo_config_path(
+    proc: LocalProxyProcess, paths: Optional[dict[str, Any]] = None
+) -> Optional[Path]:
+    if not _is_mihomo_core(proc.name):
         return None
-    paths = parse_mihomo_process_paths(proc.cmdline)
-    for raw in paths["files"]:
-        candidate = Path(str(raw)).expanduser()
-        if candidate.is_file():
-            return candidate
-    for raw in paths["dirs"]:
-        base = Path(str(raw)).expanduser()
-        if not base.is_dir():
+    parsed = paths if paths is not None else parse_mihomo_process_paths(proc.cmdline)
+    dirs: list[Path] = []
+    for raw in parsed["dirs"]:
+        try:
+            base = Path(str(raw)).expanduser()
+        except (OSError, ValueError):
+            continue
+        dirs.append(base)
+    for raw in parsed["files"]:
+        try:
+            raw_path = Path(str(raw)).expanduser()
+        except (OSError, ValueError):
+            continue
+        candidates = [raw_path] if raw_path.is_absolute() else [
+            *(base / raw_path for base in dirs),
+            raw_path,
+        ]
+        for candidate in candidates:
+            try:
+                if candidate.is_file():
+                    return candidate
+            except OSError:
+                continue
+    for base in dirs:
+        try:
+            if not base.is_dir():
+                continue
+        except OSError:
             continue
         for name in ("clash-verge.yaml", "config.yaml", "config.yml"):
             candidate = base / name
-            if candidate.is_file():
-                return candidate
+            try:
+                if candidate.is_file():
+                    return candidate
+            except OSError:
+                continue
     return None
 
 
@@ -432,7 +547,29 @@ def _parse_proc_net_tcp(text: str, ipv6: bool) -> dict[int, ListeningPort]:
         if not _coerce_port(port):
             continue
         if ipv6:
-            result[inode] = ListeningPort(host="::1", port=port)
+            try:
+                raw = bytes.fromhex(address_hex)
+                if len(raw) != 16:
+                    continue
+                addr_bytes = b"".join(
+                    raw[index : index + 4][::-1] for index in range(0, 16, 4)
+                )
+                address = socket.inet_ntop(socket.AF_INET6, addr_bytes)
+            except (ValueError, OSError):
+                continue
+            if address in {"::", "::1"}:
+                result[inode] = ListeningPort(host="::1", port=port)
+                continue
+            try:
+                ip = ipaddress.ip_address(address)
+            except ValueError:
+                continue
+            if (
+                isinstance(ip, ipaddress.IPv6Address)
+                and ip.ipv4_mapped is not None
+                and ip.ipv4_mapped.is_loopback
+            ):
+                result[inode] = ListeningPort(host="127.0.0.1", port=port)
             continue
         try:
             address = socket.inet_ntoa(struct.pack("<I", int(address_hex, 16)))
@@ -450,10 +587,31 @@ def _collect_windows_processes() -> tuple[
         "mihomo|clash|verge|flclash|v2ray|xray|sing-box|singbox|nekoray|hiddify|"
         "karing|ss-local|shadowsocks|trojan|hysteria|tuic|naive"
     )
+    filter_terms = " OR ".join(
+        f"Name LIKE '%{hint}%'"
+        for hint in (
+            "mihomo",
+            "clash",
+            "verge",
+            "flclash",
+            "v2ray",
+            "xray",
+            "sing",
+            "nekoray",
+            "hiddify",
+            "karing",
+            "ss-local",
+            "shadowsocks",
+            "trojan",
+            "hysteria",
+            "tuic",
+            "naive",
+        )
+    )
     script = (
         "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
         "$ErrorActionPreference='SilentlyContinue';"
-        f"$procs=@(Get-CimInstance Win32_Process | Where-Object {{ $_.Name -match '{pattern}' }} | Select-Object ProcessId,Name,CommandLine);"
+        f"$procs=@(Get-CimInstance Win32_Process -Filter \"{filter_terms}\" | Where-Object {{ $_.Name -match '{pattern}' }} | Select-Object ProcessId,Name,CommandLine);"
         "$data=@{processes=$procs;ports=@()};"
         "if ($procs.Count -gt 0) {"
         "$pids=@($procs | ForEach-Object { [int]$_.ProcessId });"
@@ -642,36 +800,56 @@ def discover_local_candidates(
     processes, ports_by_pid = (process_provider or collect_local_processes)()
     read_config = config_reader or _read_text_limited
     fetch_runtime = controller_fetcher or fetch_mihomo_runtime_ports
+    parsed_paths = {
+        proc.pid: parse_mihomo_process_paths(proc.cmdline) for proc in processes
+    }
+    config_paths = {
+        proc.pid: _find_mihomo_config_path(proc, parsed_paths.get(proc.pid))
+        for proc in processes
+    }
+    active_processes = [
+        proc
+        for proc in processes
+        if config_paths.get(proc.pid) is not None
+        or bool(ports_by_pid.get(proc.pid))
+    ]
+    instance_labels = _instance_labels(active_processes, config_paths)
+    ordered_processes = sorted(
+        active_processes, key=lambda item: (item.pid, item.name)
+    )
     raw: list[RawProxyCandidate] = []
     controller_ports: set[int] = set()
 
-    for proc in processes:
-        config_path = _find_mihomo_config_path(proc)
-        if config_path is None:
-            continue
-        text = read_config(config_path)
-        if not text:
-            continue
-        config = parse_mihomo_runtime_config(text)
-        paths = parse_mihomo_process_paths(proc.cmdline)
-        client = _client_label(proc.name)
-        raw.extend(_mihomo_config_candidates(config, client, proc.pid))
-
-        for candidate_controller in (
-            str(config["controller"] or ""),
-            str(paths["controller"] or ""),
-        ):
+    for proc in ordered_processes:
+        paths = parsed_paths.get(proc.pid) or parse_mihomo_process_paths(proc.cmdline)
+        config: Optional[dict[str, Any]] = None
+        config_path = config_paths.get(proc.pid)
+        if config_path is not None:
+            text = read_config(config_path)
+            if text:
+                config = parse_mihomo_runtime_config(text)
+                client = instance_labels.get(proc.pid, _client_label(proc.name, config_path))
+                raw.extend(_mihomo_config_candidates(config, client, proc.pid))
+        config_controller = str((config or {}).get("controller") or "")
+        path_controller = str(paths.get("controller") or "")
+        for candidate_controller in (config_controller, path_controller):
             port = _controller_port(candidate_controller)
             if port:
                 controller_ports.add(port)
-        controller = str(paths["controller"] or config["controller"] or "")
-        secret = str(paths["secret"] or config["secret"] or "")
+        controller = path_controller or config_controller
+        secret = str(paths.get("secret") or (config or {}).get("secret") or "")
         if controller:
             runtime = fetch_runtime(controller, secret)
             if isinstance(runtime, dict):
+                client = instance_labels.get(
+                    proc.pid, _client_label(proc.name, config_paths.get(proc.pid))
+                )
                 raw.extend(_mihomo_api_candidates(runtime, client, proc.pid))
 
-    for proc in processes:
+    for proc in ordered_processes:
+        instance = instance_labels.get(
+            proc.pid, _client_label(proc.name, config_paths.get(proc.pid))
+        )
         pairs = ports_by_pid.get(proc.pid) or []
         for pair in pairs:
             if pair.port in controller_ports:
@@ -683,9 +861,11 @@ def discover_local_candidates(
                 RawProxyCandidate(
                     url=url,
                     source="process",
-                    label=f"{proc.name} · 本机监听端口",
+                    label=f"{instance} · 本机监听端口",
                     port=pair.port,
                     pid=proc.pid,
+                    group=instance,
+                    name="本机监听端口",
                 )
             )
 
@@ -739,6 +919,8 @@ def discover_proxy_entries(
                 "url": candidate.url,
                 "source": candidate.source,
                 "label": candidate.label,
+                "group": candidate.group,
+                "name": candidate.name or candidate.label,
                 "elapsed_ms": elapsed_ms,
             }
             for candidate, elapsed_ms in usable

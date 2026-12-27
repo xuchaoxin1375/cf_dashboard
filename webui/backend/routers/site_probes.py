@@ -23,6 +23,7 @@ from ..site_probes.contracts import (
     ProbeProxyTestResponse,
     ProbeProxyUpdateRequest,
     RunCreateRequest,
+    RunListResponse,
     RunSnapshot,
     SiteBulkRequest,
     SiteBulkResponse,
@@ -51,7 +52,11 @@ def add_site_probe_site(payload: SiteCreateRequest) -> dict[str, Any]:
 
 @router.post("/api/v1/site-probes/sites/bulk", response_model=SiteBulkResponse)
 def bulk_add_site_probe_sites(payload: SiteBulkRequest) -> dict[str, Any]:
-    return deps.get_site_probe_manager().bulk_add(payload.content)
+    return deps.get_site_probe_manager().bulk_add(
+        payload.content,
+        source=payload.source,
+        source_label=payload.source_label,
+    )
 
 
 @router.post(
@@ -77,7 +82,11 @@ def update_site_probe_site(
     site_id: int, payload: SiteUpdateRequest
 ) -> dict[str, Any]:
     return deps.get_site_probe_manager().update_site(
-        site_id, note=payload.note, enabled=payload.enabled
+        site_id,
+        note=payload.note,
+        enabled=payload.enabled,
+        probe_mode_override=payload.probe_mode_override,
+        egress_override=payload.egress_override,
     )
 
 
@@ -104,7 +113,23 @@ def start_site_probe_run(
 ) -> dict[str, Any]:
     request = payload or RunCreateRequest()
     return deps.get_site_probe_manager().start_run(
-        scope=request.scope, site_ids=request.site_ids, trigger="manual"
+        scope=request.scope,
+        site_ids=request.site_ids,
+        hosts=request.hosts,
+        egress_override=request.egress_override,
+        trigger="manual",
+    )
+
+
+@router.get("/api/v1/site-probes/runs", response_model=RunListResponse)
+def list_site_probe_runs(
+    status: str = "",
+    q: str = "",
+    limit: int = 20,
+    offset: int = 0,
+) -> dict[str, Any]:
+    return deps.get_site_probe_manager().list_runs(
+        status=status, q=q, limit=limit, offset=offset
     )
 
 
@@ -118,6 +143,13 @@ def get_site_probe_run(run_id: str) -> dict[str, Any]:
 )
 def cancel_site_probe_run(run_id: str) -> dict[str, Any]:
     return deps.get_site_probe_manager().cancel_run(run_id)
+
+
+@router.post(
+    "/api/v1/site-probes/runs/{run_id}/retry", response_model=RunSnapshot
+)
+def retry_site_probe_run(run_id: str) -> dict[str, Any]:
+    return deps.get_site_probe_manager().retry_run(run_id)
 
 
 @router.get(

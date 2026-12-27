@@ -2649,10 +2649,13 @@ def build_fixtures() -> SimpleNamespace:
             "status": snapshot["status"],
             "scope": snapshot["scope"],
             "egress_mode": snapshot["egress_mode"],
+            "egress_override": snapshot.get("egress_override", "inherit"),
+            "retry_of": snapshot.get("retry_of", ""),
             "doh_provider": snapshot["doh_provider"],
             "probe_mode": snapshot["probe_mode"],
             "total": snapshot["total"],
             "counts": dict(snapshot["counts"]),
+            "retryable_count": int(snapshot.get("retryable_count", 0)),
             "started_at": snapshot["started_at"],
             "finished_at": snapshot["finished_at"],
             "elapsed_ms": snapshot["elapsed_ms"],
@@ -2673,7 +2676,12 @@ def build_fixtures() -> SimpleNamespace:
             return "", "主机名格式错误"
         return text, ""
 
-    def site_probe_add_host(raw: str, note: str = "") -> tuple[dict | None, str]:
+    def site_probe_add_host(
+        raw: str,
+        note: str = "",
+        source: str = "manual",
+        source_label: str = "",
+    ) -> tuple[dict | None, str]:
         host, reason = site_probe_normalize(raw)
         if not host:
             return None, reason
@@ -2688,6 +2696,10 @@ def build_fixtures() -> SimpleNamespace:
             "host": host,
             "note": note.strip(),
             "enabled": True,
+            "source": source or "manual",
+            "source_label": source_label,
+            "probe_mode_override": "inherit",
+            "egress_override": "inherit",
             "created_at": now,
             "updated_at": now,
             "latest_result": None,
@@ -2739,9 +2751,12 @@ def build_fixtures() -> SimpleNamespace:
         run: dict,
         verdict: str,
         checked_at: str,
+        egress_mode: str | None = None,
+        probe_mode: str | None = None,
     ) -> dict:
         host = site["host"]
-        probe_mode = str(run.get("probe_mode") or "standard")
+        probe_mode = str(probe_mode or run.get("probe_mode") or "standard")
+        egress_mode = str(egress_mode or run.get("egress_mode") or "direct")
         http_method = "GET" if probe_mode == "standard" else "HEAD"
         minimal = probe_mode == "minimal"
         reason_map = {
@@ -2856,11 +2871,11 @@ def build_fixtures() -> SimpleNamespace:
             if hit not in signatures:
                 signatures.append(hit)
         return {
-            "site_id": site["id"],
+            "site_id": site.get("id"),
             "host": host,
             "run_id": run["run_id"],
             "trigger": run["trigger"],
-            "egress_mode": run["egress_mode"],
+            "egress_mode": egress_mode,
             "probe_mode": probe_mode,
             "checked_at": checked_at,
             "verdict": verdict,
@@ -2882,6 +2897,27 @@ def build_fixtures() -> SimpleNamespace:
             return "suspected_suspended"
         return "ok"
 
+    def site_probe_recount(snapshot: dict) -> None:
+        items = snapshot["items"]
+        snapshot["counts"] = site_probe_counts(items)
+        snapshot["processed"] = sum(
+            1 for item in items if item["status"] == "done"
+        )
+        for item in items:
+            verdict = str(item.get("verdict") or "")
+            item["retryable"] = item["status"] == "cancelled" or (
+                item["status"] == "done" and verdict == "probe_error"
+            )
+            if item["status"] == "done":
+                item["incomplete_reason"] = ""
+            else:
+                item["incomplete_reason"] = str(
+                    item.get("incomplete_reason") or ""
+                )
+        snapshot["retryable_count"] = sum(
+            1 for item in items if item.get("retryable")
+        )
+
     def site_probe_finalize_run(run: dict) -> None:
         if run.get("finalized"):
             return
@@ -2892,7 +2928,8 @@ def build_fixtures() -> SimpleNamespace:
             if item["status"] != "done" or not item.get("result"):
                 continue
             result = item["result"]
-            site = site_probe_find(item["site_id"])
+            site_id = item.get("site_id")
+            site = site_probe_find(int(site_id)) if site_id is not None else None
             if site is not None:
                 previous = site.get("latest_result")
                 if result["verdict"] == "ok":
@@ -2912,6 +2949,7 @@ def build_fixtures() -> SimpleNamespace:
                 )
                 history.insert(0, result)
                 del history[50:]
+        site_probe_recount(snapshot)
         site_probe_state["latest_run"] = site_probe_summary(snapshot)
         if site_probe_state["active_run_id"] == snapshot["run_id"]:
             site_probe_state["active_run_id"] = None
@@ -2924,7 +2962,7 @@ def build_fixtures() -> SimpleNamespace:
         if run is None:
             return 404, {"detail": f"拨测轮次不存在: {run_id}"}
         snapshot = run["snapshot"]
-        if snapshot["status"] in {"done", "cancelled", "failed"}:
+        if snapshot["status"] in {"done", "cancelled", "failed", "interrupted"}:
             return 200, snapshot
         if snapshot["status"] == "cancelling":
             snapshot["status"] = "cancelled"
@@ -2936,11 +2974,9 @@ def build_fixtures() -> SimpleNamespace:
                     item["status"] = "cancelled"
                     item["verdict"] = ""
                     item["result"] = None
-            snapshot["counts"] = site_probe_counts(snapshot["items"])
-            snapshot["processed"] = sum(
-                1 for item in snapshot["items"] if item["status"] == "done"
-            )
+                    item["incomplete_reason"] = "已取消，未执行"
             snapshot["current_hosts"] = []
+            site_probe_recount(snapshot)
             site_probe_finalize_run(run)
             return 200, snapshot
         scenario = run["scenario"]
@@ -2949,47 +2985,64 @@ def build_fixtures() -> SimpleNamespace:
             first = snapshot["items"][0] if snapshot["items"] else None
             if first is not None and first["status"] == "pending":
                 checked = site_probe_now()
+                site_id = first.get("site_id")
+                site = (
+                    site_probe_find(int(site_id)) if site_id is not None else None
+                ) or {"id": site_id, "host": first["host"]}
                 result = site_probe_result(
-                    site_probe_find(first["site_id"]) or {"id": first["site_id"], "host": first["host"]},
+                    site,
                     run=run,
                     verdict="ok",
                     checked_at=checked,
+                    egress_mode=first.get("egress_mode"),
+                    probe_mode=first.get("probe_mode"),
                 )
-                first.update(status="done", verdict="ok", result=result)
+                first.update(
+                    status="done",
+                    verdict="ok",
+                    result=result,
+                    incomplete_reason="",
+                )
             for item in snapshot["items"][1:]:
                 if item["status"] == "pending":
                     item["status"] = "running"
             snapshot["status"] = "running"
-            snapshot["counts"] = site_probe_counts(snapshot["items"])
-            snapshot["processed"] = sum(
-                1 for item in snapshot["items"] if item["status"] == "done"
-            )
             snapshot["current_hosts"] = [
                 item["host"]
                 for item in snapshot["items"]
                 if item["status"] == "running"
             ]
             snapshot["elapsed_ms"] = 900
+            site_probe_recount(snapshot)
             return 200, snapshot
         # normal：首次轮询直接收敛，便于稳定断言终态结果与页面刷新后的历史。
         checked = site_probe_now()
         for item in snapshot["items"]:
-            site = site_probe_find(item["site_id"]) or {
-                "id": item["site_id"],
-                "host": item["host"],
-            }
+            site_id = item.get("site_id")
+            site = (
+                site_probe_find(int(site_id)) if site_id is not None else None
+            ) or {"id": site_id, "host": item["host"]}
             verdict = site_probe_verdict_for_host(item["host"])
             result = site_probe_result(
-                site, run=run, verdict=verdict, checked_at=checked
+                site,
+                run=run,
+                verdict=verdict,
+                checked_at=checked,
+                egress_mode=item.get("egress_mode"),
+                probe_mode=item.get("probe_mode"),
             )
-            item.update(status="done", verdict=verdict, result=result)
+            item.update(
+                status="done",
+                verdict=verdict,
+                result=result,
+                incomplete_reason="",
+            )
         snapshot["status"] = "done"
         snapshot["can_cancel"] = False
         snapshot["finished_at"] = checked
         snapshot["elapsed_ms"] = 2100
-        snapshot["counts"] = site_probe_counts(snapshot["items"])
-        snapshot["processed"] = snapshot["total"]
         snapshot["current_hosts"] = []
+        site_probe_recount(snapshot)
         site_probe_finalize_run(run)
         return 200, snapshot
 
@@ -3022,22 +3075,35 @@ def build_fixtures() -> SimpleNamespace:
             hosts, invalid = site_probe_parse_bulk(
                 str(payload.get("content") or "")
             )
+            source = str(payload.get("source") or "manual").strip() or "manual"
+            source_label = str(payload.get("source_label") or "").strip()
             added = 0
             existing = 0
+            added_hosts: list[str] = []
+            existing_hosts: list[str] = []
             for host in hosts:
                 if any(item["host"] == host for item in site_probe_state["items"]):
                     existing += 1
+                    if host not in existing_hosts:
+                        existing_hosts.append(host)
                     continue
-                item, reason = site_probe_add_host(host, "")
+                item, reason = site_probe_add_host(
+                    host, "", source, source_label
+                )
                 if item is None:
                     existing += 1
+                    if host not in existing_hosts:
+                        existing_hosts.append(host)
                 else:
                     added += 1
+                    added_hosts.append(host)
             return 200, {
                 "added": added,
                 "existing": existing,
                 "invalid": len(invalid),
                 "invalid_items": invalid,
+                "added_hosts": added_hosts,
+                "existing_hosts": existing_hosts,
             }
         if parts == ["sites", "bulk-status"] and method == "POST":
             ids = [int(value) for value in payload.get("site_ids") or []]
@@ -3077,16 +3143,36 @@ def build_fixtures() -> SimpleNamespace:
                         "url": "http://127.0.0.1:7897",
                         "source": "mihomo_api",
                         "label": "Clash Verge 运行时 API · mixed-port",
+                        "group": "Clash Verge",
+                        "name": "运行时 API · mixed-port",
                         "elapsed_ms": 18,
+                    },
+                    {
+                        "url": "http://127.0.0.1:7881",
+                        "source": "mihomo_config",
+                        "label": "Clash Verge 配置 · listener crawler-us",
+                        "group": "Clash Verge",
+                        "name": "crawler-us",
+                        "elapsed_ms": 25,
+                    },
+                    {
+                        "url": "http://127.0.0.1:7882",
+                        "source": "mihomo_config",
+                        "label": "Clash Verge 配置 · listener crawler-jp",
+                        "group": "Clash Verge",
+                        "name": "crawler-jp",
+                        "elapsed_ms": 32,
                     },
                     {
                         "url": "http://127.0.0.1:10808",
                         "source": "process",
                         "label": "xray.exe · 本机监听端口",
+                        "group": "xray.exe",
+                        "name": "本机监听端口",
                         "elapsed_ms": 24,
                     },
                 ],
-                "discovered": 4,
+                "discovered": 6,
                 "skipped": 2,
                 "elapsed_ms": 42,
             }
@@ -3144,11 +3230,13 @@ def build_fixtures() -> SimpleNamespace:
                 resolved.append(row)
             if len(resolved) > 50:
                 return 400, {"detail": "代理数量最多 50 个"}
-            if site_probe_state["settings"]["egress_mode"] == "proxy" and not any(
-                row["enabled"] for row in resolved
-            ):
+            needs_proxy = site_probe_state["settings"]["egress_mode"] == "proxy" or any(
+                item.get("egress_override") == "proxy"
+                for item in site_probe_state["items"]
+            )
+            if needs_proxy and not any(row["enabled"] for row in resolved):
                 return 400, {
-                    "detail": "当前出口模式为走拨测代理，至少保留一个启用的拨测代理，或先切换为直连"
+                    "detail": "当前默认出口或单站覆盖使用拨测代理，至少保留一个启用的拨测代理，或先切换为直连"
                 }
             site_probe_state["proxies"] = resolved
             return 200, site_probe_proxy_config()
@@ -3194,9 +3282,13 @@ def build_fixtures() -> SimpleNamespace:
             if interval < 5 or interval > 1440:
                 return 400, {"detail": "定时间隔需在 5 到 1440 分钟之间"}
             egress_mode = str(payload.get("egress_mode") or "direct")
-            if egress_mode == "proxy" and not site_probe_proxy_view()["active"]:
+            needs_proxy = egress_mode == "proxy" or any(
+                item.get("egress_override") == "proxy"
+                for item in site_probe_state["items"]
+            )
+            if needs_proxy and not site_probe_proxy_view()["active"]:
                 return 400, {
-                    "detail": "走拨测代理需要至少一个启用的拨测代理，请先在拨测设置中添加并启用代理"
+                    "detail": "当前默认出口或单站覆盖使用拨测代理，请先在出口配置中添加并启用代理"
                 }
             probe_mode = str(payload.get("probe_mode") or "head")
             if probe_mode not in {"standard", "head", "minimal"}:
@@ -3214,6 +3306,159 @@ def build_fixtures() -> SimpleNamespace:
                 }
             )
             return 200, site_probe_settings_view()
+        def site_probe_build_run(
+            *,
+            scope: str,
+            target_entries: list[dict],
+            egress_override: str,
+            retry_of: str = "",
+            frozen: dict | None = None,
+            scenario: str = "normal",
+        ) -> dict:
+            settings = site_probe_state["settings"]
+            site_probe_state["run_seq"] += 1
+            run_id = f"sp-{site_probe_state['run_seq']:04d}"
+            now = site_probe_now()
+            base_doh = str((frozen or {}).get("doh_provider") or settings["doh_provider"])
+            base_probe = str((frozen or {}).get("probe_mode") or settings["probe_mode"])
+            base_egress = str((frozen or {}).get("egress_mode") or settings["egress_mode"])
+            if frozen is None:
+                if egress_override == "direct":
+                    base_egress = "direct"
+                elif egress_override == "proxy":
+                    base_egress = "proxy"
+            items: list[dict] = []
+            for entry in target_entries:
+                site = entry.get("site")
+                if frozen is not None:
+                    egress = str(entry.get("egress_mode") or "direct")
+                    probe = str(entry.get("probe_mode") or base_probe)
+                else:
+                    site_egress = (
+                        str(site.get("egress_override") or "inherit")
+                        if site is not None
+                        else "inherit"
+                    )
+                    site_probe = (
+                        str(site.get("probe_mode_override") or "inherit")
+                        if site is not None
+                        else "inherit"
+                    )
+                    if egress_override in {"direct", "proxy"}:
+                        egress = egress_override
+                    elif site_egress in {"direct", "proxy"}:
+                        egress = site_egress
+                    else:
+                        egress = (
+                            "proxy"
+                            if settings["egress_mode"] == "proxy"
+                            else "direct"
+                        )
+                    probe = (
+                        site_probe
+                        if site_probe in {"standard", "head", "minimal"}
+                        else base_probe
+                    )
+                items.append(
+                    {
+                        "site_id": site["id"] if site is not None else None,
+                        "host": str(site["host"]) if site is not None else str(entry.get("host") or ""),
+                        "status": "pending",
+                        "verdict": "",
+                        "result": None,
+                        "egress_mode": egress,
+                        "probe_mode": probe,
+                        "incomplete_reason": "",
+                        "retryable": False,
+                    }
+                )
+            snapshot = {
+                "run_id": run_id,
+                "trigger": "manual",
+                "status": "running",
+                "scope": scope,
+                "egress_mode": base_egress,
+                "egress_override": egress_override,
+                "retry_of": retry_of,
+                "doh_provider": base_doh,
+                "probe_mode": base_probe,
+                "total": len(items),
+                "processed": 0,
+                "counts": site_probe_empty_counts(),
+                "retryable_count": 0,
+                "current_hosts": [],
+                "items": items,
+                "started_at": now,
+                "finished_at": "",
+                "elapsed_ms": 0,
+                "error": "",
+                "can_cancel": True,
+            }
+            site_probe_state["runs"][run_id] = {
+                "snapshot": snapshot,
+                "polls": 0,
+                "scenario": scenario,
+                "finalized": False,
+                "run_id": run_id,
+                "trigger": "manual",
+                "egress_mode": base_egress,
+                "egress_override": egress_override,
+                "retry_of": retry_of,
+                "doh_provider": base_doh,
+                "probe_mode": base_probe,
+                "scope": scope,
+            }
+            site_probe_state["active_run_id"] = run_id
+            return snapshot
+
+        if parts == ["runs"] and method == "GET":
+            status_filter = str((query.get("status") or [""])[0] or "")
+            if status_filter and status_filter not in {
+                "done",
+                "cancelled",
+                "failed",
+                "interrupted",
+            }:
+                return 400, {"detail": f"不支持的轮次状态筛选: {status_filter}"}
+            keyword = str((query.get("q") or [""])[0] or "").strip().lower()
+            try:
+                limit_value = int((query.get("limit") or ["20"])[0])
+            except ValueError:
+                limit_value = 20
+            try:
+                offset_value = int((query.get("offset") or ["0"])[0])
+            except ValueError:
+                offset_value = 0
+            limit_value = max(1, min(100, limit_value))
+            offset_value = max(0, offset_value)
+            summaries: list[dict] = []
+            for run in site_probe_state["runs"].values():
+                snapshot = run["snapshot"]
+                if snapshot["status"] not in {
+                    "done",
+                    "cancelled",
+                    "failed",
+                    "interrupted",
+                }:
+                    continue
+                summary = site_probe_summary(snapshot)
+                if status_filter and summary["status"] != status_filter:
+                    continue
+                if keyword:
+                    if keyword not in summary["run_id"].lower() and not any(
+                        keyword in str(item["host"]).lower()
+                        for item in snapshot["items"]
+                    ):
+                        continue
+                summaries.append(summary)
+            summaries.sort(key=lambda item: item["started_at"], reverse=True)
+            total = len(summaries)
+            return 200, {
+                "items": summaries[offset_value : offset_value + limit_value],
+                "total": total,
+                "limit": limit_value,
+                "offset": offset_value,
+            }
         if parts == ["runs"] and method == "POST":
             active_id = site_probe_state["active_run_id"]
             if active_id and active_id in site_probe_state["runs"]:
@@ -3223,69 +3468,82 @@ def build_fixtures() -> SimpleNamespace:
                 if active_status in {"running", "cancelling"}:
                     return 409, {"detail": "已有拨测轮次正在运行，请等待完成或先取消"}
             scope = str(payload.get("scope") or "all")
-            requested = [int(value) for value in payload.get("site_ids") or []]
+            egress_override = str(payload.get("egress_override") or "inherit")
+            if egress_override not in {"inherit", "direct", "proxy"}:
+                return 400, {"detail": f"不支持的单次出口选择: {egress_override}"}
+            target_entries: list[dict] = []
             if scope == "selected":
-                targets = [
-                    item
-                    for item in site_probe_state["items"]
-                    if item["id"] in requested and item["enabled"]
+                requested = [int(value) for value in payload.get("site_ids") or []]
+                if not requested:
+                    return 400, {"detail": "请选择要拨测的站点"}
+                by_id = {item["id"]: item for item in site_probe_state["items"]}
+                missing = [site_id for site_id in requested if site_id not in by_id]
+                if missing:
+                    return 400, {"detail": f"站点不存在: {missing[0]}"}
+                target_entries = [
+                    {"site": by_id[site_id]}
+                    for site_id in requested
                 ]
+            elif scope == "hosts":
+                raw_hosts = payload.get("hosts") or []
+                if not isinstance(raw_hosts, list) or not raw_hosts:
+                    return 400, {"detail": "请提供要立即拨测的主机"}
+                if len(raw_hosts) > 2000:
+                    return 400, {"detail": "单次最多拨测 2000 个主机"}
+                seen_hosts: list[str] = []
+                for raw in raw_hosts:
+                    host, reason = site_probe_normalize(str(raw))
+                    if not host:
+                        return 400, {
+                            "detail": f"主机名无效：{str(raw)[:80]}（{reason}）"
+                        }
+                    if host not in seen_hosts:
+                        seen_hosts.append(host)
+                for host in seen_hosts:
+                    site = next(
+                        (
+                            item
+                            for item in site_probe_state["items"]
+                            if item["host"] == host
+                        ),
+                        None,
+                    )
+                    target_entries.append({"site": site, "host": host})
             else:
-                targets = [
-                    item for item in site_probe_state["items"] if item["enabled"]
+                target_entries = [
+                    {"site": item}
+                    for item in site_probe_state["items"]
+                    if item["enabled"]
                 ]
-            if not targets:
+            if not target_entries:
                 return 400, {"detail": "没有启用的拨测站点"}
             settings = site_probe_state["settings"]
-            if settings["egress_mode"] == "proxy" and not site_probe_proxy_view()["active"]:
-                return 400, {
-                    "detail": "走拨测代理需要至少一个启用的拨测代理，请先在拨测设置中添加并启用代理"
-                }
-            site_probe_state["run_seq"] += 1
-            run_id = f"sp-{site_probe_state['run_seq']:04d}"
-            now = site_probe_now()
-            snapshot = {
-                "run_id": run_id,
-                "trigger": "manual",
-                "status": "running",
-                "scope": scope,
-                "egress_mode": settings["egress_mode"],
-                "doh_provider": settings["doh_provider"],
-                "probe_mode": settings["probe_mode"],
-                "total": len(targets),
-                "processed": 0,
-                "counts": site_probe_empty_counts(),
-                "current_hosts": [],
-                "items": [
-                    {
-                        "site_id": item["id"],
-                        "host": item["host"],
-                        "status": "pending",
-                        "verdict": "",
-                        "result": None,
-                    }
-                    for item in targets
-                ],
-                "started_at": now,
-                "finished_at": "",
-                "elapsed_ms": 0,
-                "error": "",
-                "can_cancel": True,
-            }
+            if not site_probe_proxy_view()["active"]:
+                for entry in target_entries:
+                    site = entry.get("site")
+                    site_egress = (
+                        str(site.get("egress_override") or "inherit")
+                        if site is not None
+                        else "inherit"
+                    )
+                    if egress_override in {"direct", "proxy"}:
+                        effective = egress_override
+                    elif site_egress in {"direct", "proxy"}:
+                        effective = site_egress
+                    else:
+                        effective = settings["egress_mode"]
+                    if effective == "proxy":
+                        return 400, {
+                            "detail": "解析后需要走拨测代理，但当前没有启用的拨测代理，请先在出口配置中添加并启用代理（不会回退直连）"
+                        }
             scenario = site_probe_state["run_scenario"]
             site_probe_state["run_scenario"] = "normal"
-            site_probe_state["runs"][run_id] = {
-                "snapshot": snapshot,
-                "polls": 0,
-                "scenario": scenario,
-                "finalized": False,
-                "run_id": run_id,
-                "trigger": "manual",
-                "egress_mode": settings["egress_mode"],
-                "doh_provider": settings["doh_provider"],
-                "probe_mode": settings["probe_mode"],
-            }
-            site_probe_state["active_run_id"] = run_id
+            snapshot = site_probe_build_run(
+                scope=scope,
+                target_entries=target_entries,
+                egress_override=egress_override,
+                scenario=scenario,
+            )
             return 200, snapshot
         if parts and parts[0] == "runs" and len(parts) >= 2:
             run_id = parts[1]
@@ -3298,12 +3556,76 @@ def build_fixtures() -> SimpleNamespace:
                 if run is None:
                     return 404, {"detail": f"拨测轮次不存在: {run_id}"}
                 snapshot = run["snapshot"]
-                if snapshot["status"] in {"done", "cancelled", "failed"}:
+                if snapshot["status"] in {
+                    "done",
+                    "cancelled",
+                    "failed",
+                    "interrupted",
+                }:
                     return 409, {"detail": "拨测轮次已结束，不能取消"}
                 if snapshot["status"] != "cancelling":
                     snapshot["status"] = "cancelling"
                     snapshot["can_cancel"] = False
                 return 200, snapshot
+            if len(parts) == 3 and parts[2] == "retry" and method == "POST":
+                active_id = site_probe_state["active_run_id"]
+                if active_id and active_id in site_probe_state["runs"]:
+                    active_status = site_probe_state["runs"][active_id][
+                        "snapshot"
+                    ]["status"]
+                    if active_status in {"running", "cancelling"}:
+                        return 409, {
+                            "detail": "已有拨测轮次正在运行，请等待完成或先取消"
+                        }
+                run = site_probe_state["runs"].get(run_id)
+                if run is None:
+                    return 404, {"detail": f"拨测轮次不存在: {run_id}"}
+                snapshot = run["snapshot"]
+                if snapshot["status"] in {"running", "cancelling"}:
+                    return 409, {"detail": "拨测轮次尚未结束，不能重试"}
+                retryable_items = [
+                    item
+                    for item in snapshot["items"]
+                    if item.get("status") == "cancelled"
+                    or (
+                        item.get("status") == "done"
+                        and item.get("verdict") == "probe_error"
+                    )
+                ]
+                if not retryable_items:
+                    return 400, {"detail": "没有可重试的探测失败或未完成项"}
+                frozen = {
+                    "doh_provider": snapshot["doh_provider"],
+                    "probe_mode": snapshot["probe_mode"],
+                    "egress_mode": snapshot["egress_mode"],
+                }
+                target_entries: list[dict] = []
+                for item in retryable_items:
+                    site_id = item.get("site_id")
+                    site = (
+                        site_probe_find(int(site_id))
+                        if site_id is not None
+                        else None
+                    )
+                    target_entries.append(
+                        {
+                            "site": site,
+                            "host": item["host"],
+                            "egress_mode": item.get("egress_mode")
+                            or snapshot["egress_mode"],
+                            "probe_mode": item.get("probe_mode")
+                            or snapshot["probe_mode"],
+                        }
+                    )
+                new_snapshot = site_probe_build_run(
+                    scope=snapshot["scope"],
+                    target_entries=target_entries,
+                    egress_override=snapshot.get("egress_override", "inherit"),
+                    retry_of=run_id,
+                    frozen=frozen,
+                    scenario="normal",
+                )
+                return 200, new_snapshot
         if len(parts) == 3 and parts[0] == "sites" and parts[2] == "history" and method == "GET":
             try:
                 site_id = int(parts[1])
@@ -3331,6 +3653,38 @@ def build_fixtures() -> SimpleNamespace:
                     site["note"] = str(payload["note"]).strip()
                 if "enabled" in payload and payload["enabled"] is not None:
                     site["enabled"] = bool(payload["enabled"])
+                if payload.get("probe_mode_override") is not None:
+                    mode_override = str(payload["probe_mode_override"])
+                    if mode_override not in {
+                        "inherit",
+                        "standard",
+                        "head",
+                        "minimal",
+                    }:
+                        return 422, {"detail": "probe_mode_override 无效"}
+                    site["probe_mode_override"] = mode_override
+                if payload.get("egress_override") is not None:
+                    egress_override = str(payload["egress_override"])
+                    if egress_override not in {"inherit", "direct", "proxy"}:
+                        return 422, {"detail": "egress_override 无效"}
+                    if (
+                        egress_override == "proxy"
+                        and not site_probe_proxy_view()["active"]
+                    ):
+                        return 400, {
+                            "detail": "该站点覆盖为走拨测代理，需要至少一个启用的拨测代理，请先在出口配置中添加并启用代理"
+                        }
+                    site["egress_override"] = egress_override
+                if set(payload.keys()) == set() or not any(
+                    key in payload
+                    for key in (
+                        "note",
+                        "enabled",
+                        "probe_mode_override",
+                        "egress_override",
+                    )
+                ):
+                    return 400, {"detail": "请提供要修改的字段"}
                 site["updated_at"] = site_probe_now()
                 return 200, site
             if method == "DELETE":

@@ -1,10 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
+  ApiSiteProbeBulkCreate,
   ApiSiteProbeBulkDeleteResponse,
   ApiSiteProbeBulkResponse,
   ApiSiteProbeBulkStatusResponse,
   ApiSiteProbeDeleteResponse,
+  ApiSiteProbeEgressOverride,
   ApiSiteProbeHistoryResponse,
+  ApiSiteProbeModeOverride,
   ApiSiteProbeOverview,
   ApiSiteProbeProxyConfig,
   ApiSiteProbeProxyDiscoverResponse,
@@ -13,6 +16,7 @@ import type {
   ApiSiteProbeProxyUpdate,
   ApiSiteProbeRun,
   ApiSiteProbeRunCreate,
+  ApiSiteProbeRunListResponse,
   ApiSiteProbeSettings,
   ApiSiteProbeSettingsUpdate,
   ApiSiteProbeSite,
@@ -21,6 +25,7 @@ import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut } from "../clien
 
 export const SITE_PROBES_KEY = ["site-probes"] as const;
 export const SITE_PROBE_PROXY_KEY = ["site-probe-proxy"] as const;
+export const SITE_PROBE_RUNS_KEY = ["site-probe-runs"] as const;
 
 export function siteProbeRunKey(runId: string) {
   return ["site-probe-run", runId] as const;
@@ -35,7 +40,12 @@ export function isSiteProbeRunActive(status: string | undefined): boolean {
 }
 
 export function isSiteProbeRunTerminal(status: string | undefined): boolean {
-  return status === "done" || status === "cancelled" || status === "failed";
+  return (
+    status === "done" ||
+    status === "cancelled" ||
+    status === "failed" ||
+    status === "interrupted"
+  );
 }
 
 export function useSiteProbes() {
@@ -48,6 +58,34 @@ export function useSiteProbes() {
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     staleTime: 500,
+  });
+}
+
+export function useSiteProbeRuns(params: {
+  status?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+} = {}) {
+  const status = params.status ?? "";
+  const q = params.q ?? "";
+  const limit = params.limit ?? 20;
+  const offset = params.offset ?? 0;
+  return useQuery({
+    queryKey: [...SITE_PROBE_RUNS_KEY, status, q, limit, offset],
+    queryFn: async ({ signal }): Promise<ApiSiteProbeRunListResponse> => {
+      const search = new URLSearchParams();
+      if (status) search.set("status", status);
+      if (q.trim()) search.set("q", q.trim());
+      search.set("limit", String(limit));
+      search.set("offset", String(offset));
+      return apiGet<ApiSiteProbeRunListResponse>(
+        `/api/v1/site-probes/runs?${search.toString()}`,
+        { signal },
+      );
+    },
+    staleTime: 1_000,
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -113,10 +151,12 @@ export function useAddSiteProbe() {
 export function useBulkAddSiteProbes() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (content: string): Promise<ApiSiteProbeBulkResponse> =>
+    mutationFn: async (
+      payload: ApiSiteProbeBulkCreate | string,
+    ): Promise<ApiSiteProbeBulkResponse> =>
       apiPost<ApiSiteProbeBulkResponse>(
         "/api/v1/site-probes/sites/bulk",
-        { content },
+        typeof payload === "string" ? { content: payload } : payload,
         { timeoutMs: 30_000 },
       ),
     onSuccess: () => {
@@ -132,6 +172,8 @@ export function useUpdateSiteProbe() {
       siteId: number;
       note?: string;
       enabled?: boolean;
+      probe_mode_override?: ApiSiteProbeModeOverride;
+      egress_override?: ApiSiteProbeEgressOverride;
     }): Promise<ApiSiteProbeSite> => {
       const { siteId, ...patch } = payload;
       return apiPatch<ApiSiteProbeSite>(
@@ -139,8 +181,11 @@ export function useUpdateSiteProbe() {
         patch,
       );
     },
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+      void queryClient.invalidateQueries({
+        queryKey: siteProbeHistoryKey(variables.siteId),
+      });
     },
   });
 }
@@ -177,6 +222,7 @@ export function useBulkDeleteSiteProbes() {
       void queryClient.invalidateQueries({
         queryKey: ["site-probe-history"],
       });
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBE_RUNS_KEY });
     },
   });
 }
@@ -191,6 +237,7 @@ export function useDeleteSiteProbe() {
     onSuccess: (_data, siteId) => {
       void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
       queryClient.removeQueries({ queryKey: siteProbeHistoryKey(siteId) });
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBE_RUNS_KEY });
     },
   });
 }
@@ -207,6 +254,7 @@ export function useStartSiteProbeRun() {
     onSuccess: (data) => {
       queryClient.setQueryData(siteProbeRunKey(data.run_id), data);
       void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBE_RUNS_KEY });
     },
   });
 }
@@ -221,6 +269,24 @@ export function useCancelSiteProbeRun() {
     onSuccess: (data) => {
       queryClient.setQueryData(siteProbeRunKey(data.run_id), data);
       void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBE_RUNS_KEY });
+    },
+  });
+}
+
+export function useRetrySiteProbeRun() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (runId: string): Promise<ApiSiteProbeRun> =>
+      apiPost<ApiSiteProbeRun>(
+        `/api/v1/site-probes/runs/${encodeURIComponent(runId)}/retry`,
+        undefined,
+        { timeoutMs: 30_000 },
+      ),
+    onSuccess: (data) => {
+      queryClient.setQueryData(siteProbeRunKey(data.run_id), data);
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBE_RUNS_KEY });
     },
   });
 }

@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>网站拨测重设计 · 方案总览</title>
+<link rel="stylesheet" href="common.css">
+<style>
+  .overview-hero {
+    display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 14px 24px;
+    padding: 20px 22px; margin-bottom: 14px; background: var(--surface);
+    border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-1);
+  }
+  .overview-hero h1 { margin: 0 0 6px; font-size: 24px; letter-spacing: -0.01em; }
+  .overview-hero p { margin: 0; max-width: 720px; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+  .hero-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+  .concept-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .concept-card { display: flex; flex-direction: column; gap: 10px; padding: 16px 16px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-1); min-width: 0; }
+  .concept-card.recommended { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow-1); }
+  .concept-head { display: flex; align-items: center; gap: 9px; }
+  .concept-letter { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; flex: none; border-radius: 10px; background: var(--accent-soft); color: var(--accent-strong); font-size: 16px; font-weight: 800; }
+  .concept-card b.title { font-size: 15px; display: block; line-height: 1.3; }
+  .concept-card .tagline { color: var(--muted); font-size: 11.5px; }
+  .rec-badge { margin-left: auto; display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 700; white-space: nowrap; }
+  .concept-card p.claim { margin: 0; font-size: 12.5px; line-height: 1.65; }
+  .concept-points { margin: 0; padding-left: 16px; color: var(--muted); font-size: 11.5px; line-height: 1.7; }
+  .concept-points li::marker { color: var(--muted-2); }
+  .concept-points.pros li::marker { content: "+  "; color: var(--ok); font-weight: 700; }
+  .concept-points.cons li::marker { content: "−  "; color: var(--warn); font-weight: 700; }
+  .concept-foot { margin-top: auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 4px; }
+  .concept-foot .meta { color: var(--muted-2); font-size: 11px; }
+  .overview-section { margin-bottom: 14px; padding: 15px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-1); }
+  .overview-section h2 { margin: 0 0 8px; font-size: 15px; }
+  .overview-section p { margin: 0 0 8px; color: var(--muted); font-size: 12px; line-height: 1.65; }
+  .overview-section p:last-child { margin-bottom: 0; }
+  .overview-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 18px; margin: 0; padding-left: 17px; color: var(--muted); font-size: 12px; line-height: 1.7; }
+  .compare-table-wrap { overflow-x: auto; }
+  .compare-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .compare-table th, .compare-table td { padding: 8px 9px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  .compare-table th { color: var(--muted); font-size: 11px; font-weight: 650; background: var(--surface-2); white-space: nowrap; }
+  .compare-table td:first-child { white-space: nowrap; color: var(--muted); font-weight: 600; }
+  .compare-table tr:last-child td { border-bottom: 0; }
+  .compare-table .is-rec { background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface)); }
+  @media (max-width: 980px) {
+    .concept-grid { grid-template-columns: 1fr; }
+    .overview-list { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="proto-bar" role="region" aria-label="原型控制">
+  <div class="proto-title"><strong>网站拨测重设计 · 方案总览</strong><span>可交互原型 · 非生产界面</span></div>
+  <nav class="proto-nav" aria-label="方案切换">
+    <a href="index.html" class="active">方案总览</a>
+    <a href="a-console.html">A 经典清单台</a>
+    <a href="b-master-detail.html">B 总览 + 常驻详情</a>
+    <a href="c-board.html">C 健康看板</a>
+  </nav>
+  <span class="proto-note">按 2026-12-27 确认的长期监测清单优先需求重做</span>
+</div>
+
+<div class="page-wrap">
+  <section class="overview-hero">
+    <div>
+      <h1>网站拨测模块 · 三套界面与交互方案</h1>
+      <p>需求基线已确认：<strong>长期监测清单优先</strong>、模块与拨测出口独立、Cloudflare 面板仅作为域名来源适配器；取消 + 重试失败/未完成，不引入暂停/继续；注册局状态检查后置为可选阶段。以下为同一需求下的三套可点击原型，覆盖站点清单、单站覆盖、批量拨测、Cloudflare 三种导入动作、轮次历史与重试、独立出口配置；已选定<strong>方案 A 经典清单台</strong>作为实现基底，变更规格见 <a href="../../../specs/site-probe-redesign.md">site-probe-redesign.md</a>。</p>
+      <div class="hero-tags">
+        <span class="ws-tag" data-icon="radar">站点清单为主</span>
+        <span class="ws-tag" data-icon="shield">拨测出口独立</span>
+        <span class="ws-tag" data-icon="cloud">Cloudflare 一次性导入 / 拨测</span>
+        <span class="ws-tag" data-icon="history">轮次快照可重试</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="concept-grid" aria-label="三套方案">
+    <article class="concept-card recommended">
+      <div class="concept-head">
+        <span class="concept-letter">A</span>
+        <div><b class="title">经典清单台</b><div class="tagline">表格 + 顶部页签 + 弹窗详情</div></div>
+        <span class="rec-badge">已选定</span>
+      </div>
+      <p class="claim">以站点清单表格为主角，延续成熟运维控制台与项目既有主数据表规范；站点详情、轮次记录与出口配置各有清晰入口。</p>
+      <ul class="concept-points pros">
+        <li>信息密度高，DNS / robots / 首页 / 出口可横向对比</li>
+        <li>与现有表格、批量条、列偏好及弹窗模式一致，落地最稳</li>
+        <li>站点清单、拨测记录、出口配置三个页签职责清楚</li>
+      </ul>
+      <ul class="concept-points cons">
+        <li>单站详情需要打开弹窗，历史查看多一步</li>
+        <li>首屏概览不如看板或 KPI 卡片直观</li>
+      </ul>
+      <div class="concept-foot"><span class="meta">适合：站点持续增长、批量操作频繁</span><a class="btn primary" href="a-console.html">打开方案 A</a></div>
+    </article>
+
+    <article class="concept-card">
+      <div class="concept-head">
+        <span class="concept-letter">B</span>
+        <div><b class="title">总览 + 常驻详情</b><div class="tagline">KPI 卡片 + 左侧清单 + 右侧详情</div></div>
+      </div>
+      <p class="claim">先看“哪里需要处理”，再从左侧清单点选站点，右侧常驻显示该站阶段详情、单站设置与历史，减少来回开关弹窗。</p>
+      <ul class="concept-points pros">
+        <li>“需要关注 / 正常 / 未测或暂停”一屏可点选筛选</li>
+        <li>单站查看、调参数、立即拨测在同一处完成</li>
+        <li>对日常“处理异常站点”的任务路径最短</li>
+      </ul>
+      <ul class="concept-points cons">
+        <li>左侧列表以卡片式摘要呈现，跨站对比指标弱于表格</li>
+        <li>右侧常驻详情占用宽度，窄屏需要上下堆叠</li>
+      </ul>
+      <div class="concept-foot"><span class="meta">适合：日常巡检先看异常再看单站</span><a class="btn" href="b-master-detail.html">打开方案 B</a></div>
+    </article>
+
+    <article class="concept-card">
+      <div class="concept-head">
+        <span class="concept-letter">C</span>
+        <div><b class="title">健康看板</b><div class="tagline">按状态自动分栏的卡片看板</div></div>
+      </div>
+      <p class="claim">把站点按“异常 / 正常 / 未测 / 已暂停”自动分栏，用卡片呈现结论、阶段摘要与操作，状态一眼可见。</p>
+      <ul class="concept-points pros">
+        <li>状态分组非常直观，适合快速扫一眼了解全局</li>
+        <li>卡片内阶段明细与操作完整，小规模站点好用</li>
+        <li>可直接看作为看板/摘要视图的候选</li>
+      </ul>
+      <ul class="concept-points cons">
+        <li>站点多时每栏很长，浏览效率低于表格</li>
+        <li>横向对比数值与列操作弱，后续仍需表格视图</li>
+      </ul>
+      <div class="concept-foot"><span class="meta">适合：站点数量有限或作为辅助视图</span><a class="btn" href="c-board.html">打开方案 C</a></div>
+    </article>
+  </section>
+
+  <section class="overview-section">
+    <h2>三套原型共同覆盖的能力</h2>
+    <ul class="overview-list">
+      <li>独立工作区头部：站点清单 / 拨测记录 / 出口配置 + 拨测设置、Cloudflare 导入、添加站点</li>
+      <li>站点详情：结论原因、DNS/`robots.txt`/首页阶段明细、测量条件、最近历史</li>
+      <li>单站覆盖：参与定时拨测开关、探测方式（跟随默认/标准/轻量/极简）、出口（跟随默认/直连/拨测代理池）</li>
+      <li>批量条：立即拨测所选、启用/暂停自动拨测、清除选择</li>
+      <li>Cloudflare 导入：加入清单 / 立即拨测 / 加入并拨测，预览新增与已在清单，单次出口选择</li>
+      <li>运行进度：真实计数、当前站点、已用时、结论计数、取消本轮</li>
+      <li>拨测记录：持久化轮次列表与详情、筛选搜索、导出（模拟）、重试失败/未完成并关联原轮次</li>
+      <li>独立出口配置：默认出口、代理列表启用/测试/删除/添加/本机发现（模拟）、代理池校验</li>
+    </ul>
+  </section>
+
+  <section class="overview-section">
+    <h2>方案对比</h2>
+    <div class="compare-table-wrap">
+      <table class="compare-table">
+        <thead><tr><th>维度</th><th class="is-rec">A 经典清单台</th><th>B 总览 + 常驻详情</th><th>C 健康看板</th></tr></thead>
+        <tbody>
+          <tr><td>首屏重点</td><td class="is-rec">摘要 + 结论 chips + 完整数据表</td><td>可点击 KPI + 关注优先列表 + 详情</td><td>四状态分栏卡片</td></tr>
+          <tr><td>单站查看</td><td class="is-rec">弹窗详情与单站设置</td><td>右侧常驻面板</td><td>弹窗详情与单站设置</td></tr>
+          <tr><td>批量操作</td><td class="is-rec">表头全选 + 行勾选 + 底部批量条</td><td>列表行勾选 + 底部批量条</td><td>卡片勾选 + 底部批量条</td></tr>
+          <tr><td>扩展性</td><td class="is-rec">列显隐、排序、筛选、分页扩展自然</td><td>列表适合关注摘要，不适合多指标列</td><td>站点多时页面纵向很长</td></tr>
+          <tr><td>主要代价</td><td class="is-rec">概览直观性一般</td><td>横向对比弱、窄屏堆叠</td><td>缺表格对比，仍需表格视图补充</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="overview-section">
+    <h2>原型说明与文档</h2>
+    <p>原型使用固定示例数据与模拟交互，不访问真实 Cloudflare 账号或真实目标站点；详细需求规则见 <a href="REQUIREMENTS.md">REQUIREMENTS.md</a>，文件说明、走查路径、模拟边界与调研来源见 <a href="README.md">README.md</a>。建议先走查方案 A 的站点详情、Cloudflare 导入、取消与重试、出口配置，再对比方案 B 与方案 C。</p>
+  </section>
+</div>
+
+<script src="common.js"></script>
+<script>
+(function () {
+  document.querySelectorAll("[data-icon]").forEach(function (el) {
+    el.insertAdjacentHTML("afterbegin", SP.icon(el.getAttribute("data-icon"), 13));
+  });
+})();
+</script>
+</body>
+</html>

@@ -14,19 +14,27 @@ from typing import Any, Callable, Optional, cast
 from .. import db
 from ..errors import InvalidInputError, NotFoundError, StateConflictError
 from .contracts import (
+    DEFAULT_RUN_LIST_LIMIT,
+    DEFAULT_SOURCE,
+    EGRESS_OVERRIDES,
     MAX_BULK_SITES,
     MAX_HISTORY_LIMIT,
     MAX_NOTE_CHARS,
     MAX_PROBE_PROXIES,
+    MAX_RUN_LIST_LIMIT,
     MAX_SCHEDULE_INTERVAL_MINUTES,
+    MAX_SOURCE_CHARS,
+    MAX_SOURCE_LABEL_CHARS,
     MAX_TERMINAL_RUNS,
     MIN_SCHEDULE_INTERVAL_MINUTES,
     PROBE_MODES,
+    PROBE_MODE_OVERRIDES,
     PROBE_PROXY_TEST_CONCURRENCY,
     SITE_PROBE_WORKERS,
     VERDICTS,
     DoHProvider,
     EgressMode,
+    EgressOverride,
     ProbeMode,
     RunScope,
     Trigger,
@@ -35,8 +43,9 @@ from .checker import test_proxy_connectivity
 from .discovery import discover_proxy_entries
 from .egress import (
     EgressSnapshot,
-    freeze_egress,
     proxy_availability,
+    resolve_effective_egress,
+    resolve_effective_probe_mode,
     sanitize_probe_proxy_url,
     validate_probe_proxy_url,
 )
@@ -126,6 +135,13 @@ class SiteProbeManager:
         self._runs: "OrderedDict[str, ProbeRun]" = OrderedDict()
         self._active: Optional[ProbeRun] = None
         self._next_due_at: Optional[datetime] = None
+        try:
+            self._recovered_runs = self._store.recover_interrupted_runs(
+                self._now_dt()
+            )
+        except Exception:  # noqa: BLE001 - 恢复失败不阻止服务启动
+            logger.exception("恢复中断的网站拨测轮次失败")
+            self._recovered_runs = 0
 
     @staticmethod
     def _default_checker_factory(egress: EgressSnapshot) -> Any:
@@ -139,9 +155,40 @@ class SiteProbeManager:
     def _iso_now(self) -> str:
         return _iso(self._now_dt())
 
+    def _enabled_proxy_urls(self) -> list[str]:
+        return [
+            str(row.get("url") or "").strip()
+            for row in self._proxy_rows_provider()
+            if bool(row.get("enabled")) and str(row.get("url") or "").strip()
+        ]
+
+    def _require_enabled_proxy(self, message: str) -> None:
+        if not self._enabled_proxy_urls():
+            raise InvalidInputError(message)
+
+    def _proxy_required_by_config(
+        self,
+        egress_mode: str,
+        sites: Optional[list[dict[str, Any]]] = None,
+    ) -> bool:
+        if egress_mode == "proxy":
+            return True
+        rows = sites if sites is not None else self._store.list_sites()
+        return any(
+            str(site.get("egress_override") or "inherit") == "proxy"
+            for site in rows
+        )
+
     # ---- 站点清单 ----
 
-    def add_site(self, host: str, note: str = "") -> dict[str, Any]:
+    def add_site(
+        self,
+        host: str,
+        note: str = "",
+        *,
+        source: str = DEFAULT_SOURCE,
+        source_label: str = "",
+    ) -> dict[str, Any]:
         try:
             normalized = normalize_host(host)
         except ValueError as exc:
@@ -149,9 +196,23 @@ class SiteProbeManager:
         clean_note = str(note or "").strip()
         if len(clean_note) > MAX_NOTE_CHARS:
             raise InvalidInputError(f"备注最多 {MAX_NOTE_CHARS} 个字符")
+        clean_source = str(source or "").strip() or DEFAULT_SOURCE
+        if len(clean_source) > MAX_SOURCE_CHARS:
+            raise InvalidInputError(f"来源标记最多 {MAX_SOURCE_CHARS} 个字符")
+        clean_label = str(source_label or "").strip()
+        if len(clean_label) > MAX_SOURCE_LABEL_CHARS:
+            raise InvalidInputError(
+                f"来源说明最多 {MAX_SOURCE_LABEL_CHARS} 个字符"
+            )
         now = self._iso_now()
         site = db.insert_site_probe_site(
-            normalized, clean_note, True, now, now
+            normalized,
+            clean_note,
+            True,
+            now,
+            now,
+            source=clean_source,
+            source_label=clean_label,
         )
         if site is None:
             raise StateConflictError(f"站点已存在: {normalized}")
@@ -160,11 +221,25 @@ class SiteProbeManager:
             raise InvalidInputError("站点创建失败")
         return view
 
-    def bulk_add(self, content: str) -> dict[str, Any]:
+    def bulk_add(
+        self,
+        content: str,
+        *,
+        source: Optional[str] = None,
+        source_label: Optional[str] = None,
+    ) -> dict[str, Any]:
         try:
             parsed = parse_bulk_content(content)
         except ValueError as exc:
             raise InvalidInputError(str(exc) or "导入内容无效") from exc
+        clean_source = str(source or "").strip() or DEFAULT_SOURCE
+        if len(clean_source) > MAX_SOURCE_CHARS:
+            raise InvalidInputError(f"来源标记最多 {MAX_SOURCE_CHARS} 个字符")
+        clean_label = str(source_label or "").strip()
+        if len(clean_label) > MAX_SOURCE_LABEL_CHARS:
+            raise InvalidInputError(
+                f"来源说明最多 {MAX_SOURCE_LABEL_CHARS} 个字符"
+            )
 
         if not parsed.hosts:
             invalid_items = list(parsed.invalid)
@@ -173,28 +248,54 @@ class SiteProbeManager:
                 "existing": 0,
                 "invalid": len(invalid_items),
                 "invalid_items": invalid_items,
+                "added_hosts": [],
+                "existing_hosts": [],
             }
 
         existing_hosts = {site["host"] for site in self._store.list_sites()}
         new_hosts: list[str] = []
+        existing_host_list: list[str] = []
+        existing_seen: set[str] = set()
         seen_new: set[str] = set()
         existing_count = 0
         for host in parsed.hosts:
             if host in existing_hosts or host in seen_new:
                 existing_count += 1
+                if host not in existing_seen:
+                    existing_seen.add(host)
+                    existing_host_list.append(host)
             else:
                 seen_new.add(host)
                 new_hosts.append(host)
 
         now = self._iso_now()
-        added = db.insert_site_probe_sites(new_hosts, now, now)
+        added = db.insert_site_probe_sites(
+            new_hosts,
+            now,
+            now,
+            source=clean_source,
+            source_label=clean_label,
+        )
         existing_count += max(0, len(new_hosts) - added)
+        added_hosts = new_hosts
+        if added < len(new_hosts):
+            # 极端并发下补列实际写入的主机名，保证返回与库一致。
+            current_hosts = {
+                site["host"] for site in self._store.list_sites()
+            }
+            added_hosts = [host for host in new_hosts if host in current_hosts]
+            for host in new_hosts:
+                if host not in current_hosts and host not in existing_seen:
+                    existing_seen.add(host)
+                    existing_host_list.append(host)
         invalid_items = list(parsed.invalid)
         return {
             "added": int(added),
             "existing": int(existing_count),
             "invalid": len(invalid_items),
             "invalid_items": invalid_items,
+            "added_hosts": added_hosts,
+            "existing_hosts": existing_host_list,
         }
 
     def update_site(
@@ -203,9 +304,39 @@ class SiteProbeManager:
         *,
         note: Optional[str] = None,
         enabled: Optional[bool] = None,
+        probe_mode_override: Optional[str] = None,
+        egress_override: Optional[str] = None,
     ) -> dict[str, Any]:
-        if note is None and enabled is None:
+        if (
+            note is None
+            and enabled is None
+            and probe_mode_override is None
+            and egress_override is None
+        ):
             raise InvalidInputError("请提供要修改的字段")
+        if (
+            probe_mode_override is not None
+            and probe_mode_override not in PROBE_MODE_OVERRIDES
+        ):
+            raise InvalidInputError(f"不支持的探测方式覆盖: {probe_mode_override}")
+        if (
+            egress_override is not None
+            and egress_override not in EGRESS_OVERRIDES
+        ):
+            raise InvalidInputError(f"不支持的出口覆盖: {egress_override}")
+        existing = self._store.get_site(int(site_id))
+        if existing is None:
+            raise NotFoundError(f"站点不存在: {site_id}")
+        prospective_egress = (
+            egress_override
+            if egress_override is not None
+            else str(existing.get("egress_override") or "inherit")
+        )
+        if prospective_egress == "proxy":
+            self._require_enabled_proxy(
+                "该站点覆盖为走拨测代理，需要至少一个启用的拨测代理，"
+                "请先在出口配置中添加并启用代理"
+            )
         clean_note: Optional[str] = None
         if note is not None:
             clean_note = str(note).strip()
@@ -216,6 +347,8 @@ class SiteProbeManager:
             note=clean_note,
             enabled=enabled,
             updated_at=self._iso_now(),
+            probe_mode_override=probe_mode_override,
+            egress_override=egress_override,
         )
         if updated is None:
             raise NotFoundError(f"站点不存在: {site_id}")
@@ -333,12 +466,10 @@ class SiteProbeManager:
         mode_value = cast(EgressMode, egress_mode)
         provider_value = cast(DoHProvider, doh_provider)
         probe_mode_value = cast(ProbeMode, probe_mode)
-        if mode_value == "proxy":
-            freeze_egress(
-                "proxy",
-                provider_value,
-                self._proxy_rows_provider(),
-                probe_mode_value,
+        if self._proxy_required_by_config(mode_value):
+            self._require_enabled_proxy(
+                "当前默认出口或单站覆盖使用拨测代理，至少需要一个启用的拨测代理，"
+                "请先在出口配置中添加并启用代理，或改为直连"
             )
         with self._lock:
             saved = self._store.save_settings(
@@ -445,9 +576,11 @@ class SiteProbeManager:
             enabled_count = sum(
                 1 for row in resolved if bool(row["enabled"])
             )
-            if settings.get("egress_mode") == "proxy" and enabled_count == 0:
+            if enabled_count == 0 and self._proxy_required_by_config(
+                str(settings.get("egress_mode") or "direct")
+            ):
                 raise InvalidInputError(
-                    "当前出口模式为走拨测代理，至少保留一个启用的拨测代理，"
+                    "当前默认出口或单站覆盖使用拨测代理，至少保留一个启用的拨测代理，"
                     "或先切换为直连"
                 )
             saved_rows = self._store.save_proxies(resolved, now)
@@ -601,6 +734,8 @@ class SiteProbeManager:
         *,
         scope: str = "all",
         site_ids: Optional[list[int]] = None,
+        hosts: Optional[list[str]] = None,
+        egress_override: str = "inherit",
         trigger: str = "manual",
     ) -> dict[str, Any]:
         with self._lock:
@@ -609,84 +744,212 @@ class SiteProbeManager:
             return self._start_run_locked(
                 scope=scope,
                 site_ids=site_ids or [],
+                hosts=hosts or [],
+                egress_override=egress_override,
                 trigger=trigger,
                 now=self._now_dt(),
             )
+
+    @staticmethod
+    def _normalize_run_hosts(hosts: list[str]) -> list[str]:
+        raw_hosts = list(hosts or [])
+        if not raw_hosts:
+            raise InvalidInputError("请提供要立即拨测的主机")
+        if len(raw_hosts) > MAX_BULK_SITES:
+            raise InvalidInputError(f"单次最多拨测 {MAX_BULK_SITES} 个主机")
+        normalized: list[str] = []
+        seen: set[str] = set()
+        for raw in raw_hosts:
+            try:
+                host = normalize_host(str(raw))
+            except ValueError as exc:
+                raise InvalidInputError(
+                    f"主机名无效：{str(raw)[:80]}（{exc}）"
+                ) from exc
+            if host not in seen:
+                seen.add(host)
+                normalized.append(host)
+        if not normalized:
+            raise InvalidInputError("请提供要立即拨测的主机")
+        return normalized
 
     def _start_run_locked(
         self,
         *,
         scope: str,
         site_ids: list[int],
+        hosts: list[str],
+        egress_override: str,
         trigger: str,
         now: datetime,
+        retry_of: str = "",
     ) -> dict[str, Any]:
         if trigger not in {"manual", "scheduled"}:
             raise InvalidInputError(f"不支持的触发方式: {trigger}")
-        if scope not in {"all", "selected"}:
+        if scope not in {"all", "selected", "hosts"}:
             raise InvalidInputError(f"不支持的拨测范围: {scope}")
+        if egress_override not in EGRESS_OVERRIDES:
+            raise InvalidInputError(f"不支持的单次出口选择: {egress_override}")
         settings = self._store.get_settings()
-        egress = freeze_egress(
-            settings["egress_mode"],
-            settings["doh_provider"],
-            self._proxy_rows_provider(),
-            str(settings.get("probe_mode") or "head"),
-        )
         all_sites = self._store.list_sites()
+        by_id = {int(site["id"]): site for site in all_sites}
+        by_host = {str(site["host"]): site for site in all_sites}
+
+        raw_targets: list[tuple[Optional[int], str, str, str]] = []
         if scope == "selected":
             requested = self._normalize_site_ids(site_ids)
-            by_id = {int(site["id"]): site for site in all_sites}
             missing = [site_id for site_id in requested if site_id not in by_id]
             if missing:
                 raise InvalidInputError(
                     "站点不存在: " + ", ".join(str(i) for i in missing[:10])
                 )
-            targets = [
-                by_id[site_id]
-                for site_id in requested
-                if by_id[site_id]["enabled"]
-            ]
-            if not targets:
-                raise InvalidInputError("所选站点没有启用的拨测站点")
+            for site_id in requested:
+                site = by_id[site_id]
+                raw_targets.append(
+                    (
+                        int(site["id"]),
+                        str(site["host"]),
+                        str(site.get("egress_override") or "inherit"),
+                        str(site.get("probe_mode_override") or "inherit"),
+                    )
+                )
+            if not raw_targets:
+                raise InvalidInputError("请选择要拨测的站点")
+        elif scope == "hosts":
+            normalized_hosts = self._normalize_run_hosts(hosts)
+            for host in normalized_hosts:
+                site = by_host.get(host)
+                if site is None:
+                    raw_targets.append((None, host, "inherit", "inherit"))
+                else:
+                    raw_targets.append(
+                        (
+                            int(site["id"]),
+                            host,
+                            str(site.get("egress_override") or "inherit"),
+                            str(site.get("probe_mode_override") or "inherit"),
+                        )
+                    )
         else:
-            targets = [site for site in all_sites if site["enabled"]]
-            if not targets:
+            for site in all_sites:
+                if not site["enabled"]:
+                    continue
+                raw_targets.append(
+                    (
+                        int(site["id"]),
+                        str(site["host"]),
+                        str(site.get("egress_override") or "inherit"),
+                        str(site.get("probe_mode_override") or "inherit"),
+                    )
+                )
+            if not raw_targets:
                 raise InvalidInputError("没有启用的拨测站点")
 
+        global_mode = str(settings["egress_mode"])
+        global_probe = str(settings.get("probe_mode") or "head")
+        doh_provider = str(settings["doh_provider"])
+        enabled_proxy_urls = self._enabled_proxy_urls()
+        frozen_targets: list[dict[str, Any]] = []
+        for index, (site_id, host, site_egress, site_probe) in enumerate(
+            raw_targets
+        ):
+            effective_mode = resolve_effective_egress(
+                global_mode,
+                egress_override,
+                site_egress,
+            )
+            effective_probe = resolve_effective_probe_mode(
+                global_probe, site_probe
+            )
+            proxy_url = ""
+            if effective_mode == "proxy":
+                if not enabled_proxy_urls:
+                    raise InvalidInputError(
+                        "解析后需要走拨测代理，但当前没有启用的拨测代理，"
+                        "请先在出口配置中添加并启用代理（不会回退直连）"
+                    )
+                proxy_url = enabled_proxy_urls[index % len(enabled_proxy_urls)]
+            frozen_targets.append(
+                {
+                    "site_id": site_id,
+                    "host": host,
+                    "egress_mode": effective_mode,
+                    "probe_mode": effective_probe,
+                    "proxy_url": proxy_url,
+                }
+            )
+
+        base_mode = resolve_effective_egress(
+            global_mode, egress_override, "inherit"
+        )
+        base_probe = resolve_effective_probe_mode(global_probe, "inherit")
+        uses_proxy = base_mode == "proxy" or any(
+            item["egress_mode"] == "proxy" for item in frozen_targets
+        )
+        egress = EgressSnapshot(
+            mode=base_mode,
+            proxy_urls=tuple(enabled_proxy_urls) if uses_proxy else (),
+            doh_provider=cast(DoHProvider, doh_provider),
+            probe_mode=base_probe,
+        )
         run_id = f"sp-{token_hex(8)}"
         run = ProbeRun(
             run_id=run_id,
-            targets=[
-                {"id": int(site["id"]), "host": str(site["host"])}
-                for site in targets
-            ],
+            targets=frozen_targets,
             trigger=cast(Trigger, trigger),
             scope=cast(RunScope, scope),
             egress=egress,
-            doh_provider=str(settings["doh_provider"]),
+            doh_provider=doh_provider,
             started_at=_iso(now),
+            egress_override=cast(EgressOverride, egress_override),
+            retry_of=retry_of,
         )
+        return self._launch_run_locked(run, now, settings)
+
+    def _launch_run_locked(
+        self,
+        run: ProbeRun,
+        now: datetime,
+        settings: dict[str, Any],
+    ) -> dict[str, Any]:
         snapshot = run.snapshot()
-        self._runs[run_id] = run
+        internal_items = [run.item_state(i) for i in range(run.total)]
+        self._store.create_run(
+            snapshot,
+            internal_items,
+            run.egress.proxy_urls,
+            now,
+        )
+        self._runs[run.run_id] = run
         self._active = run
-        if trigger == "scheduled":
+        if run.trigger == "scheduled":
             self._next_due_at = _as_utc(now) + timedelta(
                 minutes=int(settings["schedule_interval_minutes"])
             )
         try:
             self._pool.submit(self._run_job, run)
-        except Exception:
-            self._runs.pop(run_id, None)
-            if self._active is run:
-                self._active = None
+        except Exception as exc:
+            error = _safe_error_text(exc, run.egress.proxy_urls)
+            run.finish(fatal_error=f"启动拨测失败：{error}")
+            self._finalize(run)
             raise
         return snapshot
 
     def _run_job(self, run: ProbeRun) -> None:
         fatal_error = ""
         try:
-            checker = self._checker_factory(run.egress)
-            run_probe_run(run, checker, self._workers)
+            def on_item_done(index: int) -> None:
+                state = run.item_state(index)
+                result = state.get("result")
+                if isinstance(result, dict):
+                    self._store.record_item_done(run.run_id, index, result)
+
+            run_probe_run(
+                run,
+                self._checker_factory,
+                self._workers,
+                on_item_done,
+            )
         except Exception as exc:  # noqa: BLE001 - 轮次级异常收敛为 failed
             error = _safe_error_text(exc, run.egress.proxy_urls)
             fatal_error = f"拨测执行异常：{error}"
@@ -714,6 +977,8 @@ class SiteProbeManager:
                 f"trigger={snapshot.get('trigger', '')} "
                 f"status={snapshot.get('status', '')} "
                 f"scope={snapshot.get('scope', '')} "
+                f"egress_override={snapshot.get('egress_override', 'inherit')} "
+                f"retry_of={snapshot.get('retry_of', '')} "
                 f"total={snapshot.get('total', 0)} "
                 f"ok={counts.get('ok', 0)} "
                 f"suspected_suspended={counts.get('suspected_suspended', 0)} "
@@ -743,15 +1008,198 @@ class SiteProbeManager:
     def get_run(self, run_id: str) -> dict[str, Any]:
         with self._lock:
             run = self._runs.get(run_id)
-        if run is None:
-            raise NotFoundError(f"拨测轮次不存在: {run_id}")
-        return run.snapshot()
+        if run is not None:
+            return run.snapshot()
+        persisted = self._store.get_persisted_run(run_id)
+        if persisted is not None:
+            return persisted
+        raise NotFoundError(f"拨测轮次不存在: {run_id}")
+
+    def list_runs(
+        self,
+        *,
+        status: str = "",
+        q: str = "",
+        limit: int = DEFAULT_RUN_LIST_LIMIT,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        status_value = str(status or "").strip()
+        if status_value and status_value not in {
+            "done",
+            "cancelled",
+            "failed",
+            "interrupted",
+        }:
+            raise InvalidInputError(f"不支持的轮次状态筛选: {status_value}")
+        clamped_limit = max(1, min(MAX_RUN_LIST_LIMIT, int(limit)))
+        clamped_offset = max(0, int(offset))
+        with self._lock:
+            return self._store.list_runs(
+                status=status_value,
+                q=str(q or "").strip(),
+                limit=clamped_limit,
+                offset=clamped_offset,
+            )
+
+    def retry_run(self, run_id: str) -> dict[str, Any]:
+        with self._lock:
+            if self._active is not None and self._active.is_active():
+                if self._active.run_id == run_id:
+                    raise StateConflictError("拨测轮次尚未结束，不能重试")
+                raise StateConflictError("已有拨测轮次正在运行，请等待完成或先取消")
+            memory_run = self._runs.get(run_id)
+            if memory_run is not None and memory_run.is_active():
+                raise StateConflictError("拨测轮次尚未结束，不能重试")
+            frozen: Optional[dict[str, Any]] = self._store.get_run_frozen(run_id)
+            if frozen is None and memory_run is not None:
+                original = memory_run.snapshot()
+                frozen = {
+                    "id": original["run_id"],
+                    "status": original["status"],
+                    "scope": original["scope"],
+                    "egress_mode": original["egress_mode"],
+                    "egress_override": original.get(
+                        "egress_override", "inherit"
+                    ),
+                    "doh_provider": original["doh_provider"],
+                    "probe_mode": original["probe_mode"],
+                    "proxy_urls": list(memory_run.egress.proxy_urls),
+                    "items": [
+                        {
+                            "position": index,
+                            **memory_run.item_state(index),
+                            "incomplete_reason": str(
+                                memory_run.item_state(index).get(
+                                    "incomplete_reason", ""
+                                )
+                            ),
+                        }
+                        for index in range(memory_run.total)
+                    ],
+                }
+            if frozen is None:
+                raise NotFoundError(f"拨测轮次不存在: {run_id}")
+            if str(frozen.get("status") or "") in {"running", "cancelling"}:
+                raise StateConflictError("拨测轮次尚未结束，不能重试")
+            retry_items = [
+                item
+                for item in frozen.get("items") or []
+                if str(item.get("status") or "") == "cancelled"
+                or (
+                    str(item.get("status") or "") == "done"
+                    and str(item.get("verdict") or "") == "probe_error"
+                )
+            ]
+            if not retry_items:
+                raise InvalidInputError("没有可重试的探测失败或未完成项")
+
+            existing_site_ids = {
+                int(site["id"]) for site in self._store.list_sites()
+            }
+            frozen_proxy_urls = [
+                str(url)
+                for url in (frozen.get("proxy_urls") or [])
+                if str(url or "").strip()
+            ]
+            retry_targets: list[dict[str, Any]] = []
+            for item in retry_items:
+                raw_site_id = item.get("site_id")
+                site_id: Optional[int] = (
+                    int(raw_site_id) if raw_site_id is not None else None
+                )
+                if site_id is not None and site_id not in existing_site_ids:
+                    site_id = None
+                egress_mode = str(item.get("egress_mode") or "direct")
+                if egress_mode not in {"direct", "proxy"}:
+                    egress_mode = "direct"
+                probe_mode = str(
+                    item.get("probe_mode")
+                    or frozen.get("probe_mode")
+                    or "head"
+                )
+                if probe_mode not in PROBE_MODES:
+                    probe_mode = "head"
+                proxy_url = str(item.get("proxy_url") or "")
+                if egress_mode == "proxy" and not proxy_url:
+                    if frozen_proxy_urls:
+                        position = int(item.get("position") or 0)
+                        proxy_url = frozen_proxy_urls[
+                            position % len(frozen_proxy_urls)
+                        ]
+                    else:
+                        raise InvalidInputError(
+                            "原轮次缺少冻结的代理配置，无法重试，请重新发起拨测"
+                        )
+                retry_targets.append(
+                    {
+                        "site_id": site_id,
+                        "host": str(item.get("host") or ""),
+                        "egress_mode": egress_mode,
+                        "probe_mode": probe_mode,
+                        "proxy_url": proxy_url if egress_mode == "proxy" else "",
+                    }
+                )
+
+            frozen_doh = str(frozen.get("doh_provider") or "cloudflare")
+            if frozen_doh not in {"cloudflare", "google"}:
+                frozen_doh = "cloudflare"
+            frozen_base_mode: EgressMode = (
+                "proxy"
+                if str(frozen.get("egress_mode") or "direct") == "proxy"
+                else "direct"
+            )
+            frozen_base_probe = str(frozen.get("probe_mode") or "head")
+            if frozen_base_probe not in PROBE_MODES:
+                frozen_base_probe = "head"
+            frozen_override = str(
+                frozen.get("egress_override") or "inherit"
+            )
+            if frozen_override not in EGRESS_OVERRIDES:
+                frozen_override = "inherit"
+            frozen_scope = str(frozen.get("scope") or "selected")
+            if frozen_scope not in {"all", "selected", "hosts"}:
+                frozen_scope = "selected"
+
+            proxy_urls: list[str] = []
+            for url in [
+                *frozen_proxy_urls,
+                *[
+                    str(item["proxy_url"])
+                    for item in retry_targets
+                    if item["proxy_url"]
+                ],
+            ]:
+                if url and url not in proxy_urls:
+                    proxy_urls.append(url)
+            egress = EgressSnapshot(
+                mode=frozen_base_mode,
+                proxy_urls=tuple(proxy_urls),
+                doh_provider=cast(DoHProvider, frozen_doh),
+                probe_mode=cast(ProbeMode, frozen_base_probe),
+            )
+            now = self._now_dt()
+            settings = self._store.get_settings()
+            run = ProbeRun(
+                run_id=f"sp-{token_hex(8)}",
+                targets=retry_targets,
+                trigger="manual",
+                scope=cast(RunScope, frozen_scope),
+                egress=egress,
+                doh_provider=frozen_doh,
+                started_at=_iso(now),
+                egress_override=cast(EgressOverride, frozen_override),
+                retry_of=run_id,
+            )
+            return self._launch_run_locked(run, now, settings)
 
     def cancel_run(self, run_id: str) -> dict[str, Any]:
         with self._lock:
             run = self._runs.get(run_id)
         if run is None:
-            raise NotFoundError(f"拨测轮次不存在: {run_id}")
+            persisted = self._store.get_persisted_run(run_id)
+            if persisted is None:
+                raise NotFoundError(f"拨测轮次不存在: {run_id}")
+            raise StateConflictError("拨测轮次已结束，不能取消")
         if not run.is_active() or not run.request_cancel():
             raise StateConflictError("拨测轮次已结束，不能取消")
         return run.snapshot()
@@ -795,6 +1243,8 @@ class SiteProbeManager:
                 snapshot = self._start_run_locked(
                     scope="all",
                     site_ids=[],
+                    hosts=[],
+                    egress_override="inherit",
                     trigger="scheduled",
                     now=current,
                 )

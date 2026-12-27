@@ -3,15 +3,18 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  Eye,
   History,
   Loader2,
-  Pencil,
+  Pause,
+  Play,
   Plus,
   Radar,
   RefreshCw,
   RotateCcw,
   Search,
   Settings2,
+  ShieldCheck,
   Trash2,
   X,
 } from "lucide-react";
@@ -26,10 +29,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import type {
   ApiSiteProbeRun,
   ApiSiteProbeRunStatus,
+  ApiSiteProbeRunSummary,
   ApiSiteProbeSite,
 } from "../types";
 import { ApiError } from "../api/client";
 import {
+  SITE_PROBE_RUNS_KEY,
   SITE_PROBES_KEY,
   isSiteProbeRunActive,
   isSiteProbeRunTerminal,
@@ -39,19 +44,26 @@ import {
   useBulkSiteProbeStatus,
   useCancelSiteProbeRun,
   useDeleteSiteProbe,
+  useRetrySiteProbeRun,
   useSiteProbeRun,
   useSiteProbes,
+  useSiteProbeRuns,
   useStartSiteProbeRun,
   useUpdateSiteProbe,
   useUpdateSiteProbeSettings,
 } from "../api/hooks";
 import {
   SiteAddDialog,
-  SiteEditDialog,
-  SiteHistoryDialog,
   SiteRemoveDialog,
   SiteSettingsDialog,
 } from "../components/SiteProbeDialogs";
+import {
+  SiteProbeSiteDetailDialog,
+  type SiteDetailSavePayload,
+} from "../components/site-probes/SiteProbeSiteDetailDialog";
+import { SiteProbeRunDetailDialog } from "../components/site-probes/SiteProbeRunDetailDialog";
+import { SiteProbeRunsPanel } from "../components/site-probes/SiteProbeRunsPanel";
+import { SiteProbeEgressPanel } from "../components/site-probes/SiteProbeEgressPanel";
 import { DataTableHead, type DataTableColumn } from "../components/table/DataTableHead";
 import { ResizableColgroup } from "../components/table/TableParts";
 import { TableDisplayControl } from "../components/table/TableDisplayControl";
@@ -63,6 +75,8 @@ import { FilterConditionsPanel } from "../components/table/FilterConditionsPanel
 import { FilterConditionsTrigger } from "../components/table/FilterConditionsTrigger";
 import { normalizeFilterConditionState } from "../components/table/filter-condition-model";
 import { useFilterConditions } from "../components/table/useFilterConditions";
+import { ViewModeToggle } from "../components/table/ViewModeToggle";
+import { useViewMode } from "../components/table/useViewMode";
 import {
   headerSafeMinWidth,
   tableMinWidth,
@@ -80,14 +94,19 @@ import {
   siteProbeDnsDetail,
   siteProbeDnsSummary,
   siteProbeDohLabel,
+  siteProbeEffectiveEgress,
+  siteProbeEffectiveProbeMode,
   siteProbeEgressLabel,
-  siteProbeEnabledCount,
+  siteProbeEgressOverrideFieldLabel,
   siteProbeHomeTone,
   siteProbeHttpDetail,
   siteProbeHttpSummary,
   siteProbeModeLabel,
+  siteProbeModeOverrideLabel,
   siteProbeResultReason,
   siteProbeRunStatusLabel,
+  siteProbeScopeLabel,
+  siteProbeSourceLabel,
   siteProbeTriggerLabel,
   siteProbeVerdictLabel,
   siteProbeVerdictTone,
@@ -100,12 +119,21 @@ import {
 } from "../shared/siteProbeFilterSpec";
 
 const CHECK_W = 44;
-const ACTION_W = 176;
+const ACTION_W = 196;
 const FILLER_MIN = 30;
 const PROBE_COLS_STORAGE_KEY = "cf-site-probes-cols";
+const PROBE_VIEW_MODE_KEY = "cf-site-probes-view-mode";
 
+type ProbeTab = "sites" | "runs" | "egress";
 type SortKey = "host" | "verdict" | "last_checked" | "failures";
-type ProbeColumnId = "host" | "verdict" | "dns" | "robots" | "home" | "failures";
+type ProbeColumnId =
+  | "host"
+  | "verdict"
+  | "dns"
+  | "robots"
+  | "home"
+  | "egress"
+  | "failures";
 type ProbeOptionalColumn = Exclude<ProbeColumnId, "host">;
 
 function probeColumn(
@@ -128,11 +156,12 @@ function probeColumn(
 }
 
 const PROBE_COLUMNS: Array<DataTableColumn<ProbeColumnId>> = [
-  probeColumn("host", "站点", 170, 140, 380, { required: true, sortable: true }),
+  probeColumn("host", "站点", 190, 150, 400, { required: true, sortable: true }),
   probeColumn("verdict", "结论与原因", 185, 150, 360, { sortable: true }),
   probeColumn("dns", "DNS 解析", 140, 112, 320),
   probeColumn("robots", "robots.txt", 130, 112, 280),
   probeColumn("home", "首页", 122, 100, 280),
+  probeColumn("egress", "生效出口", 138, 112, 260),
   probeColumn("failures", "异常 / 最近", 118, 102, 220, { sortable: true }),
 ];
 
@@ -141,6 +170,7 @@ const OPTIONAL_PROBE_COLUMNS: ReadonlyArray<ProbeOptionalColumn> = [
   "dns",
   "robots",
   "home",
+  "egress",
   "failures",
 ];
 
@@ -183,7 +213,27 @@ function compareProbeSites(
   return hostCompare;
 }
 
-function ProbeLoadingSkeleton() {
+function ProbeLoadingSkeleton({ viewMode }: { viewMode: "table" | "card" }) {
+  if (viewMode === "card") {
+    return (
+      <div
+        className="zone-cards zone-cards-skeleton site-probe-cards"
+        aria-busy="true"
+        aria-hidden="true"
+      >
+        {Array.from({ length: 3 }).map((_, index) => (
+          <div className="zone-card-skeleton" key={index}>
+            <div className="zone-skeleton-card-head">
+              <span className="skeleton-line skeleton-w-55" />
+              <span className="skeleton-line skeleton-pill" />
+            </div>
+            <span className="skeleton-line skeleton-w-45 skeleton-second" />
+            <span className="skeleton-line skeleton-w-70 skeleton-second" />
+          </div>
+        ))}
+      </div>
+    );
+  }
   return (
     <div className="zones-loading site-probe-loading" aria-busy="true">
       <div className="table-wrap zones-table-wrap" aria-hidden="true">
@@ -228,47 +278,36 @@ function ProbeLoadingSkeleton() {
           </tbody>
         </table>
       </div>
-      <div className="zone-cards zone-cards-skeleton" aria-hidden="true">
-        {Array.from({ length: 3 }).map((_, index) => (
-          <div className="zone-card-skeleton" key={index}>
-            <div className="zone-skeleton-card-head">
-              <span className="skeleton-line skeleton-w-55" />
-              <span className="skeleton-line skeleton-pill" />
-            </div>
-            <span className="skeleton-line skeleton-w-45 skeleton-second" />
-            <span className="skeleton-line skeleton-w-70 skeleton-second" />
-          </div>
-        ))}
-      </div>
     </div>
   );
 }
 
 function RunProgressPanel({
   run,
-  stale,
   runError,
   retrying,
   canceling,
   onCancel,
-  onRetry,
+  onRetryQuery,
   onDismiss,
-  onStartAgain,
+  onViewRecord,
+  onRetryRun,
 }: {
   run: ApiSiteProbeRun;
-  stale: boolean;
   runError: string;
   retrying: boolean;
   canceling: boolean;
   onCancel: () => void;
-  onRetry: () => void;
+  onRetryQuery: () => void;
   onDismiss: () => void;
-  onStartAgain: () => void;
+  onViewRecord: () => void;
+  onRetryRun: () => void;
 }) {
-  const active = isSiteProbeRunActive(run.status) && !stale;
+  const active = isSiteProbeRunActive(run.status);
   const percent =
     run.total > 0 ? Math.min(100, Math.round((run.processed / run.total) * 100)) : 0;
   const statusClass: ApiSiteProbeRunStatus = run.status;
+  const unfinished = Math.max(0, run.total - run.processed);
   return (
     <section
       className={`site-probe-run-panel is-${statusClass} ${
@@ -277,22 +316,30 @@ function RunProgressPanel({
       data-site-probe-run
       data-run-status={run.status}
       aria-live="polite"
+      aria-label="当前拨测进度"
     >
       <div className="site-probe-run-head">
         <div className="site-probe-run-title-row">
           {active || run.status === "cancelling" ? (
             <Loader2 size={15} className="spin" aria-hidden="true" />
-          ) : run.status === "failed" ? (
+          ) : run.status === "failed" || run.status === "interrupted" ? (
             <AlertTriangle size={15} aria-hidden="true" />
           ) : (
             <CheckCircle2 size={15} aria-hidden="true" />
           )}
           <strong>{siteProbeRunStatusLabel(run.status)}</strong>
           <span className="site-probe-run-tag">
-            {siteProbeTriggerLabel(run.trigger)} · {run.scope === "selected" ? "所选站点" : "全部启用"}
+            {siteProbeTriggerLabel(run.trigger)} ·{" "}
+            {siteProbeScopeLabel(run.scope)}
           </span>
+          {run.retry_of && (
+            <span className="site-probe-run-tag">重试自 {run.retry_of}</span>
+          )}
           <span className="site-probe-run-tag">
             出口：{siteProbeEgressLabel(run.egress_mode)}
+            {run.egress_override !== "inherit"
+              ? ` · ${siteProbeEgressOverrideFieldLabel(run.egress_override)}`
+              : ""}
           </span>
           <span className="site-probe-run-tag">
             方式：{siteProbeModeLabel(run.probe_mode)}
@@ -301,11 +348,12 @@ function RunProgressPanel({
             DoH：{siteProbeDohLabel(run.doh_provider)}
           </span>
           <span className="site-probe-run-meta">
-            <Clock size={12} aria-hidden="true" /> 已用时 {formatElapsed(run.elapsed_ms)}
+            <Clock size={12} aria-hidden="true" /> 已用时{" "}
+            {formatElapsed(run.elapsed_ms)}
           </span>
         </div>
         <div className="site-probe-run-actions">
-          {run.can_cancel && !stale && (
+          {active && run.can_cancel && (
             <button
               type="button"
               className="button ghost danger-text"
@@ -318,17 +366,40 @@ function RunProgressPanel({
               ) : (
                 <X size={14} aria-hidden="true" />
               )}
-              {canceling ? "取消中…" : "取消拨测"}
+              {canceling ? "取消中…" : "取消本轮"}
             </button>
           )}
-          {!active && !stale && (
-            <button
-              type="button"
-              className="button ghost"
-              onClick={onDismiss}
-            >
-              关闭结果
-            </button>
+          {!active && (
+            <>
+              {run.retryable_count > 0 && (
+                <button
+                  type="button"
+                  className="button primary"
+                  onClick={onRetryRun}
+                  disabled={retrying}
+                  data-site-probe-run-retry
+                >
+                  <RotateCcw size={14} aria-hidden="true" />
+                  重试失败/未完成（{run.retryable_count}）
+                </button>
+              )}
+              <button
+                type="button"
+                className="button"
+                onClick={onViewRecord}
+                data-site-probe-run-view
+              >
+                <History size={14} aria-hidden="true" />
+                查看记录
+              </button>
+              <button
+                type="button"
+                className="button ghost"
+                onClick={onDismiss}
+              >
+                关闭
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -344,7 +415,7 @@ function RunProgressPanel({
           <span style={{ width: `${percent}%` }} />
         </div>
         <span className="site-probe-progress-count">
-          已处理 {run.processed}/{run.total}
+          已完成 {run.processed}/{run.total}
         </span>
       </div>
       <div className="site-probe-run-counts">
@@ -363,6 +434,11 @@ function RunProgressPanel({
         <span>
           探测失败 <strong>{run.counts.probe_error}</strong>
         </span>
+        {unfinished > 0 && (
+          <span>
+            未完成 <strong>{unfinished}</strong>
+          </span>
+        )}
         {run.current_hosts.length > 0 && (
           <span className="site-probe-current-hosts">
             当前处理：
@@ -374,6 +450,11 @@ function RunProgressPanel({
             </code>
           </span>
         )}
+        {run.status === "cancelled" && (
+          <span className="site-probe-run-meta">
+            已完成结果已保留；未完成项不写入站点最新结果。
+          </span>
+        )}
       </div>
       {run.error && (
         <div className="inline-warning site-probe-run-error" role="alert">
@@ -381,29 +462,7 @@ function RunProgressPanel({
           <span>{run.error}</span>
         </div>
       )}
-      {stale && (
-        <div className="inline-warning site-probe-run-error" role="alert">
-          <AlertTriangle size={15} aria-hidden="true" />
-          <span>
-            轮次已失效：服务可能已重启，已保留最后快照；请重新发起拨测。
-            <button
-              type="button"
-              className="button ghost"
-              onClick={onDismiss}
-            >
-              关闭快照
-            </button>
-            <button
-              type="button"
-              className="button primary"
-              onClick={onStartAgain}
-            >
-              重新拨测
-            </button>
-          </span>
-        </div>
-      )}
-      {!stale && runError && (
+      {runError && (
         <div className="inline-warning site-probe-run-error" role="alert">
           <AlertTriangle size={15} aria-hidden="true" />
           <span>
@@ -411,9 +470,14 @@ function RunProgressPanel({
             <button
               type="button"
               className="button ghost"
-              onClick={onRetry}
+              onClick={onRetryQuery}
               disabled={retrying}
             >
+              {retrying ? (
+                <Loader2 size={14} className="spin" aria-hidden="true" />
+              ) : (
+                <RefreshCw size={14} aria-hidden="true" />
+              )}
               {retrying ? "重试中…" : "重试"}
             </button>
           </span>
@@ -433,6 +497,7 @@ export default function SiteProbesPage({
   const overview = overviewQuery.data;
   const sites = overview?.items ?? EMPTY_SITES;
   const settings = overview?.settings;
+  const runsCountQuery = useSiteProbeRuns({ limit: 1 });
 
   const addSite = useAddSiteProbe();
   const bulkAdd = useBulkAddSiteProbes();
@@ -442,8 +507,10 @@ export default function SiteProbesPage({
   const deleteSite = useDeleteSiteProbe();
   const startRun = useStartSiteProbeRun();
   const cancelRun = useCancelSiteProbeRun();
+  const retryRunMutation = useRetrySiteProbeRun();
   const updateSettings = useUpdateSiteProbeSettings();
 
+  const [activeTab, setActiveTab] = useState<ProbeTab>("sites");
   const [search, setSearch] = useState("");
   const [verdictFilter, setVerdictFilter] = useState<string>("all");
   const [onlyIssues, setOnlyIssues] = useState(false);
@@ -458,22 +525,30 @@ export default function SiteProbesPage({
   const pageStyle = {
     "--sticky-footer-height": `${stickyFooterHeight}px`,
   } as CSSProperties;
+  const { viewMode, setViewMode } = useViewMode(
+    PROBE_VIEW_MODE_KEY,
+    "(max-width: 1023px)",
+  );
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [addOpen, setAddOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [historySite, setHistorySite] = useState<ApiSiteProbeSite | null>(null);
-  const [editSite, setEditSite] = useState<ApiSiteProbeSite | null>(null);
+  const [detailSiteId, setDetailSiteId] = useState<number | null>(null);
   const [removeSites, setRemoveSites] = useState<
     Array<{ id: number; host: string }> | null
   >(null);
   const [runId, setRunId] = useState<string | null>(null);
   const [observedRun, setObservedRun] = useState<ApiSiteProbeRun | null>(null);
   const [discardedRunId, setDiscardedRunId] = useState<string | null>(null);
+  const [runDialog, setRunDialog] = useState<{
+    runId: string;
+    initialRun?: ApiSiteProbeRun | null;
+  } | null>(null);
+  const [runsRefreshSignal, setRunsRefreshSignal] = useState(0);
   const runQuery = useSiteProbeRun(runId);
-  const run404 =
+  const runNotFound =
     runQuery.error instanceof ApiError && runQuery.error.status === 404;
   const runErrorText =
-    runQuery.error && !run404 ? apiErrorText(runQuery.error) : "";
+    runQuery.error && !runNotFound ? apiErrorText(runQuery.error) : "";
   const activeOverview = overview?.active_run ?? null;
 
   const prefs = useTablePreferences({
@@ -514,10 +589,10 @@ export default function SiteProbesPage({
     normalizedConditions.conditions.some(
       (condition) => condition.field === "verdict",
     )
-      ? "快捷筛选中已有结论条件，结果需同时满足快捷筛选与条件筛选。"
+      ? "快捷结论筛选中已有结论条件，结果需同时满足快捷筛选与条件筛选。"
       : undefined;
 
-  // 运行中的轮次跟随轮次快照；终态落库后刷新总览，页面刷新后从 overview 恢复。
+  // 运行中的轮次跟随轮次快照；终态落库后刷新总览与记录，页面刷新后从 overview 恢复。
   useEffect(() => {
     if (!activeOverview) return;
     if (discardedRunId && activeOverview.run_id === discardedRunId) return;
@@ -546,13 +621,18 @@ export default function SiteProbesPage({
     setObservedRun(data);
     if (isSiteProbeRunTerminal(data.status)) {
       void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBE_RUNS_KEY });
+      void queryClient.invalidateQueries({ queryKey: ["site-probe-history"] });
+      setRunsRefreshSignal((value) => value + 1);
     }
   }, [runQuery.data, queryClient]);
 
   useEffect(() => {
-    if (!run404) return;
+    if (!runNotFound) return;
+    setObservedRun(null);
+    setRunId(null);
     void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
-  }, [run404, queryClient]);
+  }, [runNotFound, queryClient]);
 
   useEffect(() => {
     if (!overview) return;
@@ -562,7 +642,10 @@ export default function SiteProbesPage({
       const next = new Set([...current].filter((id) => valid.has(id)));
       return next.size === current.size ? current : next;
     });
-  }, [overview, sites]);
+    if (detailSiteId !== null && !valid.has(detailSiteId)) {
+      setDetailSiteId(null);
+    }
+  }, [overview, sites, detailSiteId]);
 
   useEffect(() => {
     setPage(1);
@@ -574,7 +657,9 @@ export default function SiteProbesPage({
       if (
         keyword &&
         !site.host.toLowerCase().includes(keyword) &&
-        !site.note.toLowerCase().includes(keyword)
+        !site.note.toLowerCase().includes(keyword) &&
+        !site.source_label.toLowerCase().includes(keyword) &&
+        !siteProbeSourceLabel(site).toLowerCase().includes(keyword)
       ) {
         return false;
       }
@@ -608,56 +693,115 @@ export default function SiteProbesPage({
     () => sites.filter((site) => selected.has(site.id)),
     [sites, selected],
   );
-  const selectedEnabledCount = siteProbeEnabledCount(sites, selected);
 
   const displayRun = observedRun ?? runQuery.data ?? activeOverview;
-  const staleRun = Boolean(displayRun && run404);
   const runInProgress =
-    !staleRun &&
-    (Boolean(observedRun && isSiteProbeRunActive(observedRun.status)) ||
-      Boolean(activeOverview && isSiteProbeRunActive(activeOverview.status)) ||
-      Boolean(runQuery.data && isSiteProbeRunActive(runQuery.data.status)));
+    Boolean(observedRun && isSiteProbeRunActive(observedRun.status)) ||
+    Boolean(activeOverview && isSiteProbeRunActive(activeOverview.status)) ||
+    Boolean(runQuery.data && isSiteProbeRunActive(runQuery.data.status));
   const batchBusy = bulkStatus.isPending || bulkDelete.isPending;
   const enabledTotal = overview?.counts.enabled ?? 0;
+  const detailSite =
+    detailSiteId === null
+      ? null
+      : sites.find((site) => site.id === detailSiteId) ?? null;
+
+  const counts = overview?.counts;
+  const issueCount = counts
+    ? counts.verdicts.suspected_suspended +
+      counts.verdicts.dns_error +
+      counts.verdicts.web_unreachable +
+      counts.verdicts.probe_error
+    : 0;
+  const verdictChips = [
+    { key: "all", label: "全部", count: counts?.total ?? 0, tone: "" },
+    {
+      key: "ok",
+      label: "正常",
+      count: counts?.verdicts.ok ?? 0,
+      tone: "ok",
+    },
+    {
+      key: "suspected_suspended",
+      label: "疑似停止解析",
+      count: counts?.verdicts.suspected_suspended ?? 0,
+      tone: "danger",
+    },
+    {
+      key: "dns_error",
+      label: "解析异常",
+      count: counts?.verdicts.dns_error ?? 0,
+      tone: "warn",
+    },
+    {
+      key: "web_unreachable",
+      label: "无法访问",
+      count: counts?.verdicts.web_unreachable ?? 0,
+      tone: "web",
+    },
+    {
+      key: "probe_error",
+      label: "探测失败",
+      count: counts?.verdicts.probe_error ?? 0,
+      tone: "neutral",
+    },
+    {
+      key: "untested",
+      label: "未拨测",
+      count: counts?.untested ?? 0,
+      tone: "muted",
+    },
+  ];
+
+  const launchRun = useCallback(
+    async (
+      payload: Parameters<typeof startRun.mutateAsync>[0],
+      successMessage: (snapshot: ApiSiteProbeRun) => string,
+    ): Promise<ApiSiteProbeRun | null> => {
+      if (runInProgress || startRun.isPending) return null;
+      try {
+        const snapshot = await startRun.mutateAsync(payload);
+        setDiscardedRunId(null);
+        setRunId(snapshot.run_id);
+        setObservedRun(snapshot);
+        setActiveTab("sites");
+        onNotify(successMessage(snapshot));
+        return snapshot;
+      } catch (cause) {
+        onNotify("启动拨测失败：" + apiErrorText(cause));
+        if (cause instanceof ApiError && cause.status === 409) {
+          void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+        }
+        return null;
+      }
+    },
+    [runInProgress, startRun, onNotify, queryClient],
+  );
 
   const startAll = useCallback(async () => {
-    if (runInProgress || startRun.isPending) return;
-    try {
-      const snapshot = await startRun.mutateAsync({ scope: "all" });
-      setDiscardedRunId(null);
-      setRunId(snapshot.run_id);
-      setObservedRun(snapshot);
-      onNotify(`已开始拨测全部启用站点（${snapshot.total} 个）`);
-    } catch (cause) {
-      onNotify("启动拨测失败：" + apiErrorText(cause));
-      if (cause instanceof ApiError && cause.status === 409) {
-        void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
-      }
-    }
-  }, [runInProgress, startRun, onNotify, queryClient]);
+    await launchRun({ scope: "all" }, (snapshot) => {
+      return `已开始拨测全部启用站点（${snapshot.total} 个）`;
+    });
+  }, [launchRun]);
 
   async function startSelected() {
-    if (runInProgress || startRun.isPending || selectedEnabledCount === 0) {
-      if (selectedEnabledCount === 0 && selected.size > 0) {
-        onNotify("所选站点均未启用，无法拨测");
-      }
-      return;
-    }
-    try {
-      const snapshot = await startRun.mutateAsync({
+    if (selectedSites.length === 0) return;
+    const snapshot = await launchRun(
+      {
         scope: "selected",
         site_ids: selectedSites.map((site) => site.id),
-      });
-      setDiscardedRunId(null);
-      setRunId(snapshot.run_id);
-      setObservedRun(snapshot);
-      onNotify(`已开始拨测所选启用站点（${snapshot.total} 个）`);
-    } catch (cause) {
-      onNotify("启动拨测失败：" + apiErrorText(cause));
-      if (cause instanceof ApiError && cause.status === 409) {
-        void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
-      }
-    }
+      },
+      (snap) => `已开始拨测所选站点（${snap.total} 个，含暂停站点）`,
+    );
+    if (snapshot) setSelected(new Set());
+  }
+
+  async function startSingleSite(site: ApiSiteProbeSite) {
+    setDetailSiteId(null);
+    await launchRun(
+      { scope: "selected", site_ids: [site.id] },
+      (snap) => `已开始拨测 ${site.host}（共 ${snap.total} 个）`,
+    );
   }
 
   async function handleCancelRun() {
@@ -682,28 +826,31 @@ export default function SiteProbesPage({
   async function handleAddSite(host: string, note: string) {
     await addSite.mutateAsync({ host, note });
     setAddOpen(false);
+    setActiveTab("sites");
     onNotify(
-      `已添加站点 ${host.trim() || host}，可在列表中查看并点击“立即拨测”`,
+      `已添加站点 ${host.trim() || host}，可在列表中查看并立即拨测`,
     );
   }
 
   async function handleBulkAdd(content: string) {
-    const result = await bulkAdd.mutateAsync(content);
+    const result = await bulkAdd.mutateAsync({ content });
+    setActiveTab("sites");
     onNotify(
       `批量导入完成：新增 ${result.added} 个，已存在 ${result.existing} 个，无效 ${result.invalid} 个`,
     );
     return result;
   }
 
-  async function handleSaveSite(payload: { note: string; enabled: boolean }) {
-    if (!editSite) return;
+  async function handleSaveSite(payload: SiteDetailSavePayload) {
+    if (!detailSite) return;
     await updateSite.mutateAsync({
-      siteId: editSite.id,
+      siteId: detailSite.id,
       note: payload.note,
       enabled: payload.enabled,
+      probe_mode_override: payload.probe_mode_override,
+      egress_override: payload.egress_override,
     });
-    setEditSite(null);
-    onNotify(`已保存站点 ${editSite.host} 的设置`);
+    onNotify(`已保存站点 ${detailSite.host} 的设置`);
   }
 
   async function handleSaveSettings(payload: {
@@ -718,6 +865,28 @@ export default function SiteProbesPage({
     onNotify("拨测设置已保存");
   }
 
+  async function handleRetryRun(target: ApiSiteProbeRun | ApiSiteProbeRunSummary) {
+    if (retryRunMutation.isPending) return;
+    try {
+      const snapshot = await retryRunMutation.mutateAsync(target.run_id);
+      setDiscardedRunId(null);
+      setRunId(snapshot.run_id);
+      setObservedRun(snapshot);
+      setRunDialog(null);
+      setActiveTab("sites");
+      setRunsRefreshSignal((value) => value + 1);
+      onNotify(
+        `已创建重试轮次（${snapshot.total} 个可重试项），原轮次快照保持不变`,
+      );
+    } catch (cause) {
+      onNotify("重试失败：" + apiErrorText(cause));
+      if (cause instanceof ApiError && cause.status === 409) {
+        void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+        void queryClient.invalidateQueries({ queryKey: SITE_PROBE_RUNS_KEY });
+      }
+    }
+  }
+
   async function handleBulkStatus(enabled: boolean) {
     if (!selected.size || batchBusy) return;
     try {
@@ -726,7 +895,7 @@ export default function SiteProbesPage({
         enabled,
       });
       onNotify(
-        `已${enabled ? "启用" : "暂停"} ${result.updated} 个站点${
+        `已${enabled ? "启用" : "暂停"} ${result.updated} 个站点的自动拨测${
           result.updated < selected.size ? "（其余站点不存在）" : ""
         }`,
       );
@@ -746,8 +915,11 @@ export default function SiteProbesPage({
       ids.forEach((id) => next.delete(id));
       return next;
     });
+    if (detailSiteId !== null && ids.includes(detailSiteId)) {
+      setDetailSiteId(null);
+    }
     setRemoveSites(null);
-    onNotify(`已移出 ${ids.length} 个站点及其历史结果`);
+    onNotify(`已移出 ${ids.length} 个站点及其站点历史结果；轮次快照保留`);
   }
 
   function toggleSite(siteId: number) {
@@ -790,11 +962,18 @@ export default function SiteProbesPage({
   }
 
   function exportCsv() {
-    if (!filtered.length) return;
+    if (!filtered.length || !settings) return;
     const rows = filtered.map((site) => {
       const latest = site.latest_result;
+      const effectiveEgress = siteProbeEffectiveEgress(site, settings.egress_mode);
+      const effectiveProbeMode = siteProbeEffectiveProbeMode(
+        site,
+        settings.probe_mode,
+      );
       return [
         site.host,
+        site.source,
+        site.source_label,
         site.note,
         site.enabled ? "true" : "false",
         latest ? siteProbeVerdictLabel(latest.verdict) : "未拨测",
@@ -814,12 +993,18 @@ export default function SiteProbesPage({
         latest ? siteProbeTriggerLabel(latest.trigger) : "",
         latest ? latest.egress_mode : "",
         latest ? latest.probe_mode : "",
+        site.egress_override,
+        site.probe_mode_override,
+        effectiveEgress,
+        effectiveProbeMode,
       ];
     });
     downloadCsv(
-      `site_probe_results_${timestamp()}.csv`,
+      `site_probe_latest_${timestamp()}.csv`,
       [
         "host",
+        "source",
+        "source_label",
         "note",
         "enabled",
         "verdict",
@@ -839,6 +1024,10 @@ export default function SiteProbesPage({
         "trigger",
         "egress_mode",
         "probe_mode",
+        "egress_override",
+        "probe_mode_override",
+        "effective_egress_mode",
+        "effective_probe_mode",
       ],
       rows,
     );
@@ -851,25 +1040,33 @@ export default function SiteProbesPage({
         <button
           type="button"
           className="table-action"
-          onClick={() => setHistorySite(site)}
+          onClick={() => void startSingleSite(site)}
+          disabled={runInProgress || startRun.isPending}
+          title={
+            runInProgress
+              ? "已有拨测轮次进行中"
+              : site.enabled
+                ? "立即拨测该站点"
+                : "该站点已暂停自动拨测，手动拨测仍可执行"
+          }
+          data-run-site={site.host}
         >
-          <History size={13} aria-hidden="true" />
-          历史
+          <Play size={13} aria-hidden="true" />
+          立即拨测
         </button>
         <button
           type="button"
           className="table-action"
-          onClick={() => setEditSite(site)}
+          onClick={() => setDetailSiteId(site.id)}
+          data-open-site={site.host}
         >
-          <Pencil size={13} aria-hidden="true" />
-          编辑
+          <Eye size={13} aria-hidden="true" />
+          详情
         </button>
         <button
           type="button"
           className="table-action site-probe-delete-button danger-text"
-          onClick={() =>
-            setRemoveSites([{ id: site.id, host: site.host }])
-          }
+          onClick={() => setRemoveSites([{ id: site.id, host: site.host }])}
           disabled={runInProgress}
           title={
             runInProgress ? "拨测进行中，暂不可移出站点" : "移出拨测清单"
@@ -883,17 +1080,22 @@ export default function SiteProbesPage({
   }
 
   const sortValue = sortKey ? `${sortDesc ? "-" : ""}${sortKey}` : "";
+  const runsCount = runsCountQuery.data?.total ?? 0;
+  const detailRunActive = runInProgress;
 
   return (
-    <div className="site-probes-page" data-site-probes-page style={pageStyle}>
-      <header className="page-head site-probes-head">
+    <div
+      className="site-probes-page"
+      data-site-probes-page
+      data-view-mode={viewMode}
+      style={pageStyle}
+    >
+      <header className="page-head site-probes-head site-probes-workspace-head">
         <div className="page-head-copy">
-          <div className="eyebrow">UPTIME & DNS</div>
+          <div className="eyebrow">UPTIME &amp; DNS · 独立模块</div>
           <h1>网站拨测</h1>
           <p className="page-sub">
-            独立站点清单的 DNS 与 Web 可达性检查；robots.txt 以任一 HTTP
-            响应作为可达主判据，首页慢、超时或 5xx 仅作附加提示；支持标准
-            GET、轻量 HEAD 与极简模式。
+            长期监测清单优先：维护站点、策略与独立出口，围绕清单发起手动/定时批量拨测；一次性拨测保留轮次记录，不建立持续同步。
           </p>
         </div>
         <div className="page-actions">
@@ -909,44 +1111,60 @@ export default function SiteProbesPage({
           </button>
           <button
             type="button"
-            className="button"
+            className="button primary"
             onClick={() => setAddOpen(true)}
             data-site-probe-add-trigger
           >
             <Plus size={15} aria-hidden="true" />
             添加站点
           </button>
-          <button
-            type="button"
-            className="button primary"
-            onClick={() => void startAll()}
-            disabled={
-              runInProgress ||
-              startRun.isPending ||
-              enabledTotal === 0 ||
-              !overview
-            }
-            aria-busy={startRun.isPending || undefined}
-            title={
-              enabledTotal === 0
-                ? "没有启用的拨测站点"
-                : "拨测全部启用站点"
-            }
-            data-site-probe-run-all
-          >
-            {startRun.isPending ? (
-              <Loader2 size={15} className="spin" aria-hidden="true" />
-            ) : (
-              <Radar size={15} aria-hidden="true" />
-            )}
-            {startRun.isPending
-              ? "启动中…"
-              : runInProgress
-                ? "拨测进行中…"
-                : "立即拨测"}
-          </button>
         </div>
       </header>
+
+      <nav className="site-probe-tabs" role="tablist" aria-label="拨测工作区">
+        <button
+          type="button"
+          role="tab"
+          id="site-probe-tab-sites"
+          aria-selected={activeTab === "sites"}
+          aria-controls="site-probe-panel-sites"
+          className={`site-probe-tab ${activeTab === "sites" ? "active" : ""}`}
+          onClick={() => setActiveTab("sites")}
+          data-site-probe-tab="sites"
+        >
+          <Radar size={15} aria-hidden="true" />
+          站点清单
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="site-probe-tab-runs"
+          aria-selected={activeTab === "runs"}
+          aria-controls="site-probe-panel-runs"
+          className={`site-probe-tab ${activeTab === "runs" ? "active" : ""}`}
+          onClick={() => setActiveTab("runs")}
+          data-site-probe-tab="runs"
+        >
+          <History size={15} aria-hidden="true" />
+          拨测记录
+          {runsCount > 0 && (
+            <span className="site-probe-tab-count">{runsCount}</span>
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="site-probe-tab-egress"
+          aria-selected={activeTab === "egress"}
+          aria-controls="site-probe-panel-egress"
+          className={`site-probe-tab ${activeTab === "egress" ? "active" : ""}`}
+          onClick={() => setActiveTab("egress")}
+          data-site-probe-tab="egress"
+        >
+          <ShieldCheck size={15} aria-hidden="true" />
+          出口配置
+        </button>
+      </nav>
 
       {overviewQuery.isError && overview && (
         <div className="error-inline site-probe-error-inline" role="alert">
@@ -964,564 +1182,761 @@ export default function SiteProbesPage({
         </div>
       )}
 
-      {overview && (
-        <section className="site-probe-overview" aria-label="拨测摘要">
-          <div className="site-probe-metrics">
-            <div className="site-probe-metric">
-              <span>全部站点</span>
-              <strong>{overview.counts.total}</strong>
-            </div>
-            <div className="site-probe-metric">
-              <span>已启用</span>
-              <strong>{overview.counts.enabled}</strong>
-            </div>
-            <div className="site-probe-metric">
-              <span>未拨测</span>
-              <strong>{overview.counts.untested}</strong>
-            </div>
-            <div className="site-probe-metric is-ok">
-              <span>正常</span>
-              <strong>{overview.counts.verdicts.ok}</strong>
-            </div>
-            <div className="site-probe-metric is-suspected">
-              <span>疑似停止解析</span>
-              <strong>{overview.counts.verdicts.suspected_suspended}</strong>
-            </div>
-            <div className="site-probe-metric is-dns-error">
-              <span>解析异常</span>
-              <strong>{overview.counts.verdicts.dns_error}</strong>
-            </div>
-            <div className="site-probe-metric is-web-unreachable">
-              <span>无法访问</span>
-              <strong>{overview.counts.verdicts.web_unreachable}</strong>
-            </div>
-            <div className="site-probe-metric is-probe-error">
-              <span>探测失败</span>
-              <strong>{overview.counts.verdicts.probe_error}</strong>
-            </div>
-          </div>
-          <div className="site-probe-status-lines">
-            <span>
-              <Clock size={12} aria-hidden="true" />
-              定时拨测：
-              {overview.settings.schedule_enabled
-                ? `每 ${overview.settings.schedule_interval_minutes} 分钟${
-                    overview.settings.next_run_at
-                      ? `，下次 ${formatSiteProbeTime(overview.settings.next_run_at)}`
-                      : ""
-                  }`
-                : "已关闭"}
-            </span>
-            <span
-              className={
-                overview.settings.egress_mode === "proxy" &&
-                !overview.settings.proxy.active
-                  ? "is-warn"
-                  : undefined
-              }
-            >
-              出口：
-              {overview.settings.egress_mode === "proxy"
-                ? overview.settings.proxy.active
-                  ? `走拨测代理（${overview.settings.proxy.enabled_count}/${overview.settings.proxy.total} 启用）`
-                  : "走拨测代理（当前不可用）"
-                : "直连"}
-            </span>
-            <span>
-              探测方式：{siteProbeModeLabel(overview.settings.probe_mode)}
-            </span>
-            <span>
-              DoH 主解析器：
-              {siteProbeDohLabel(overview.settings.doh_provider)}
-            </span>
-            {overview.latest_run && (
-              <span>
-                最近轮次：
-                {siteProbeTriggerLabel(overview.latest_run.trigger)} ·{" "}
-                {siteProbeRunStatusLabel(overview.latest_run.status)} ·{" "}
-                {formatSiteProbeTime(
-                  overview.latest_run.finished_at ||
-                    overview.latest_run.started_at,
-                )}{" "}
-                · {overview.latest_run.total} 站点
-              </span>
-            )}
-          </div>
-        </section>
-      )}
-
       {displayRun && (
         <RunProgressPanel
           run={displayRun}
-          stale={staleRun}
           runError={runErrorText}
-          retrying={runQuery.isFetching}
+          retrying={retryRunMutation.isPending}
           canceling={cancelRun.isPending}
           onCancel={() => void handleCancelRun()}
-          onRetry={() => void runQuery.refetch()}
+          onRetryQuery={() => void runQuery.refetch()}
           onDismiss={dismissRunPanel}
-          onStartAgain={() => {
-            dismissRunPanel();
-            void startAll();
-          }}
+          onViewRecord={() =>
+            setRunDialog({
+              runId: displayRun.run_id,
+              initialRun: displayRun,
+            })
+          }
+          onRetryRun={() => void handleRetryRun(displayRun)}
         />
       )}
 
-      <section
-        className="panel wide zones-panel site-probes-panel"
-        aria-busy={
-          overviewQuery.isFetching && !overview ? true : undefined
-        }
-      >
-        <div className="zones-toolbar site-probe-toolbar">
-          <label className="field zones-search">
-            <span className="field-label">搜索站点</span>
-            <span className="zones-search-input">
-              <Search size={14} aria-hidden="true" />
-              <input
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="过滤主机名或备注"
-                aria-label="搜索站点"
-                autoComplete="off"
-                spellCheck={false}
-              />
-              {search && (
+      {activeTab === "sites" && (
+        <div
+          id="site-probe-panel-sites"
+          role="tabpanel"
+          aria-labelledby="site-probe-tab-sites"
+          className="site-probe-tab-panel"
+        >
+          {overview && (
+            <section className="site-probe-overview" aria-label="拨测摘要">
+              <div className="site-probe-overview-top">
+                <div className="site-probe-summary-counts">
+                  <span>
+                    <strong>{overview.counts.total}</strong> 站点
+                  </span>
+                  <span>
+                    <strong>{overview.counts.enabled}</strong> 启用
+                  </span>
+                  <span className="is-issues">
+                    <strong>{issueCount}</strong> 需要关注
+                  </span>
+                  <span className="is-ok">
+                    <strong>{overview.counts.verdicts.ok}</strong> 正常
+                  </span>
+                  <span>
+                    <strong>{overview.counts.untested}</strong> 未拨测
+                  </span>
+                </div>
+                <div className="site-probe-summary-actions">
+                  <span className="site-probe-schedule-line">
+                    <Clock size={14} aria-hidden="true" />
+                    定时拨测：
+                    <strong>
+                      {overview.settings.schedule_enabled
+                        ? `已开启 · 每 ${overview.settings.schedule_interval_minutes} 分钟`
+                        : "已关闭"}
+                    </strong>
+                  </span>
+                  <button
+                    type="button"
+                    className="button primary"
+                    onClick={() => void startAll()}
+                    disabled={
+                      runInProgress ||
+                      startRun.isPending ||
+                      enabledTotal === 0 ||
+                      !overview
+                    }
+                    aria-busy={startRun.isPending || undefined}
+                    title={
+                      enabledTotal === 0
+                        ? "没有启用的拨测站点"
+                        : "拨测全部启用站点"
+                    }
+                    data-site-probe-run-all
+                  >
+                    {startRun.isPending ? (
+                      <Loader2
+                        size={15}
+                        className="spin"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Play size={14} aria-hidden="true" />
+                    )}
+                    {startRun.isPending
+                      ? "启动中…"
+                      : `立即拨测全部启用（${enabledTotal}）`}
+                  </button>
+                </div>
+              </div>
+              <div className="site-probe-metrics">
+                <div className="site-probe-metric">
+                  <span>全部站点</span>
+                  <strong>{overview.counts.total}</strong>
+                </div>
+                <div className="site-probe-metric">
+                  <span>已启用</span>
+                  <strong>{overview.counts.enabled}</strong>
+                </div>
+                <div className="site-probe-metric is-issues">
+                  <span>需要关注</span>
+                  <strong>{issueCount}</strong>
+                </div>
+                <div className="site-probe-metric">
+                  <span>未拨测</span>
+                  <strong>{overview.counts.untested}</strong>
+                </div>
+                <div className="site-probe-metric is-ok">
+                  <span>正常</span>
+                  <strong>{overview.counts.verdicts.ok}</strong>
+                </div>
+                <div className="site-probe-metric is-suspected">
+                  <span>疑似停止解析</span>
+                  <strong>
+                    {overview.counts.verdicts.suspected_suspended}
+                  </strong>
+                </div>
+                <div className="site-probe-metric is-dns-error">
+                  <span>解析异常</span>
+                  <strong>{overview.counts.verdicts.dns_error}</strong>
+                </div>
+                <div className="site-probe-metric is-web-unreachable">
+                  <span>无法访问</span>
+                  <strong>{overview.counts.verdicts.web_unreachable}</strong>
+                </div>
+                <div className="site-probe-metric is-probe-error">
+                  <span>探测失败</span>
+                  <strong>{overview.counts.verdicts.probe_error}</strong>
+                </div>
+              </div>
+              <div className="site-probe-status-lines">
+                <span
+                  className={
+                    overview.settings.egress_mode === "proxy" &&
+                    !overview.settings.proxy.active
+                      ? "is-warn"
+                      : undefined
+                  }
+                >
+                  默认出口：
+                  {overview.settings.egress_mode === "proxy"
+                    ? overview.settings.proxy.active
+                      ? `走拨测代理池（${overview.settings.proxy.enabled_count}/${overview.settings.proxy.total} 启用）`
+                      : "走拨测代理池（当前不可用）"
+                    : "直连"}
+                </span>
+                <span>
+                  默认探测方式：
+                  {siteProbeModeLabel(overview.settings.probe_mode)}
+                </span>
+                <span>
+                  DoH 主解析器：
+                  {siteProbeDohLabel(overview.settings.doh_provider)}
+                </span>
+                {overview.latest_run && (
+                  <span>
+                    最近轮次：
+                    {siteProbeTriggerLabel(overview.latest_run.trigger)} ·{" "}
+                    {siteProbeRunStatusLabel(overview.latest_run.status)} ·{" "}
+                    {formatSiteProbeTime(
+                      overview.latest_run.finished_at ||
+                        overview.latest_run.started_at,
+                    )}{" "}
+                    · {overview.latest_run.total} 项
+                    {overview.latest_run.retryable_count > 0
+                      ? ` · 可重试 ${overview.latest_run.retryable_count}`
+                      : ""}
+                  </span>
+                )}
+              </div>
+            </section>
+          )}
+
+          {overview && (
+            <div
+              className="site-probe-verdict-chips"
+              role="group"
+              aria-label="按结论筛选"
+            >
+              {verdictChips.map((chip) => (
                 <button
                   type="button"
-                  className="icon-button site-probe-search-clear"
-                  onClick={() => setSearch("")}
-                  aria-label="清空搜索"
-                  title="清空搜索"
+                  key={chip.key}
+                  className={`site-probe-verdict-chip ${
+                    verdictFilter === chip.key ? "is-active" : ""
+                  }`}
+                  aria-pressed={verdictFilter === chip.key}
+                  onClick={() => setVerdictFilter(chip.key)}
+                  data-verdict-chip={chip.key}
                 >
-                  <X size={13} aria-hidden="true" />
+                  {chip.tone && (
+                    <span
+                      className={`site-probe-chip-dot ${chip.tone}`}
+                      aria-hidden="true"
+                    />
+                  )}
+                  {chip.label}
+                  <strong>{chip.count}</strong>
                 </button>
-              )}
-            </span>
-          </label>
-          <label className="field zones-status">
-            <span className="field-label">结论</span>
-            <select
-              value={verdictFilter}
-              onChange={(event) => setVerdictFilter(event.target.value)}
-              aria-label="结论筛选"
-            >
-              <option value="all">全部结论</option>
-              <option value="ok">正常</option>
-              <option value="suspected_suspended">疑似停止解析</option>
-              <option value="dns_error">解析异常</option>
-              <option value="web_unreachable">无法访问</option>
-              <option value="probe_error">探测失败</option>
-              <option value="untested">未拨测</option>
-            </select>
-          </label>
-          <label className="checkbox-line site-probe-only-issues">
-            <input
-              type="checkbox"
-              checked={onlyIssues}
-              onChange={(event) => setOnlyIssues(event.target.checked)}
-            />
-            仅看异常
-          </label>
-          <label className="field zones-sort sort-select">
-            <span className="field-label">排序</span>
-            <select
-              value={sortValue}
-              onChange={(event) => {
-                const value = event.target.value;
-                if (!value) {
-                  setSortKey(null);
-                  setSortDesc(false);
-                } else {
-                  const desc = value.startsWith("-");
-                  setSortKey((desc ? value.slice(1) : value) as SortKey);
-                  setSortDesc(desc);
-                }
-              }}
-              aria-label="排序"
-            >
-              {SORT_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
               ))}
-            </select>
-          </label>
-          {sortKey && (
-            <button
-              type="button"
-              className="button ghost sort-reset"
-              onClick={() => {
-                setSortKey(null);
-                setSortDesc(false);
-              }}
-            >
-              <RotateCcw size={14} aria-hidden="true" />
-              重置排序
-            </button>
+            </div>
           )}
-          <span className="zones-toolbar-spacer" />
-          <span className="zones-count">
-            {overviewQuery.isPending && !overview
-              ? "读取中…"
-              : `显示 ${filtered.length}/${sites.length}`}
-          </span>
-          <span className="sr-only" role="status" aria-live="polite">
-            {drag.liveMessage}
-          </span>
-          <div className="site-probe-toolbar-actions">
-            <FilterConditionsTrigger
-              buttonRef={conditionFilter.triggerRef}
-              open={conditionFilter.open}
-              count={conditionCount}
-              onClick={conditionFilter.toggle}
-            />
-            <TableDisplayControl
-              prefs={prefs}
-              columns={PROBE_COLUMNS}
-              optionalColumns={OPTIONAL_PROBE_COLUMNS}
-            />
-            <button
-              type="button"
-              className="button ghost"
-              onClick={() => void overviewQuery.refetch()}
-              disabled={overviewQuery.isFetching}
-              aria-label="刷新站点列表"
-            >
-              <RefreshCw
-                size={14}
-                className={overviewQuery.isFetching ? "spin" : undefined}
-                aria-hidden="true"
-              />
-              刷新
-            </button>
-            <button
-              type="button"
-              className="button ghost"
-              onClick={exportCsv}
-              disabled={filtered.length === 0}
-              data-site-probe-export
-            >
-              <Download size={14} aria-hidden="true" />
-              导出 CSV
-            </button>
-          </div>
-        </div>
 
-        {conditionCount > 0 && (
-          <div className="table-chips-row" aria-label="生效筛选">
-            <FilterConditionChips
-              state={conditions}
-              spec={SITE_PROBE_CONDITION_SPEC}
-              onEdit={(index) => conditionFilter.openPanel(index)}
-              onRemove={conditionFilter.removeAt}
-              onClearAll={conditionFilter.clearAll}
-            />
-          </div>
-        )}
-
-        {conditionFilter.open && (
-          <FilterConditionsPanel
-            anchorRef={conditionFilter.triggerRef}
-            spec={SITE_PROBE_CONDITION_SPEC}
-            draft={conditionFilter.draft}
-            appliedCount={conditionCount}
-            focusConditionId={conditionFilter.focusConditionId}
-            notice={conditionOverlapNotice}
-            onChange={conditionFilter.setDraft}
-            onApply={conditionFilter.apply}
-            onClearAll={conditionFilter.clearAll}
-            onClose={conditionFilter.closePanel}
-          />
-        )}
-
-        {overviewQuery.isPending && !overview ? (
-          <ProbeLoadingSkeleton />
-        ) : overviewQuery.isError && !overview ? (
-          <div className="empty-state">
-            <p className="empty-title">拨测站点读取失败</p>
-            <p className="empty-copy">{apiErrorText(overviewQuery.error)}</p>
-            <button
-              type="button"
-              className="button ghost"
-              onClick={() => void overviewQuery.refetch()}
-              disabled={overviewQuery.isFetching}
-            >
-              <RefreshCw size={14} aria-hidden="true" />
-              重试
-            </button>
-          </div>
-        ) : sites.length === 0 ? (
-          <div className="empty-state">
-            <Radar size={26} aria-hidden="true" />
-            <p className="empty-title">还没有拨测站点</p>
-            <p className="empty-copy">
-              添加站点后可手动拨测、查看历史或开启定时拨测；也可以在域名管理页勾选域名后“加入拨测”。
-            </p>
-            <button
-              type="button"
-              className="button primary"
-              onClick={() => setAddOpen(true)}
-            >
-              <Plus size={15} aria-hidden="true" /> 添加站点
-            </button>
-          </div>
-        ) : filtered.length === 0 ? (
-          <div className="empty-state">
-            <p className="empty-title">没有匹配站点</p>
-            <p className="empty-copy">调整搜索关键字、快捷筛选、条件筛选或仅看异常条件。</p>
-            <button
-              type="button"
-              className="button ghost"
-              onClick={clearFilters}
-            >
-              <RotateCcw size={14} aria-hidden="true" />
-              清除筛选
-            </button>
-          </div>
-        ) : (
-          <>
-            <div
-              className="table-wrap zones-table-wrap site-probe-table-wrap"
-              role="region"
-              aria-label="拨测站点列表"
-              tabIndex={0}
-            >
-              <table
-                ref={tableRef}
-                className="records-table zones-table site-probe-table"
-                style={{ minWidth: tableWidth }}
-              >
-                <caption className="sr-only">
-                  网站拨测站点列表。拖动表头整格调整列顺序；拖动表头右缘的短分隔线或聚焦后使用方向键调整列宽；打开“显示选项”管理显示列、列顺序与列宽。
-                </caption>
-                <ResizableColgroup
-                  columns={columns}
-                  widths={prefs.prefs.widths}
-                  leadingWidth={CHECK_W}
-                  trailingWidth={ACTION_W}
+          <section
+            className="panel wide zones-panel records-panel site-probes-panel"
+            aria-busy={
+              overviewQuery.isFetching && !overview ? true : undefined
+            }
+            aria-label="站点清单"
+          >
+            <div className="zones-toolbar site-probe-toolbar">
+              <label className="field zones-search">
+                <span className="field-label">搜索站点</span>
+                <span className="zones-search-input">
+                  <Search size={14} aria-hidden="true" />
+                  <input
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    placeholder="过滤主机名、备注或来源"
+                    aria-label="搜索站点"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  {search && (
+                    <button
+                      type="button"
+                      className="icon-button site-probe-search-clear"
+                      onClick={() => setSearch("")}
+                      aria-label="清空搜索"
+                      title="清空搜索"
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  )}
+                </span>
+              </label>
+              <label className="checkbox-line site-probe-only-issues">
+                <input
+                  type="checkbox"
+                  checked={onlyIssues}
+                  onChange={(event) => setOnlyIssues(event.target.checked)}
                 />
-                <DataTableHead
-                  columns={columns}
-                  sortKey={
-                    sortKey && sortKey !== "last_checked" ? sortKey : null
-                  }
-                  sortDesc={sortDesc}
-                  onSort={(key) => {
-                    if (key === "host" || key === "verdict" || key === "failures") {
-                      changeSort(key);
+                仅看异常
+              </label>
+              <label className="field zones-sort sort-select">
+                <span className="field-label">排序</span>
+                <select
+                  value={sortValue}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (!value) {
+                      setSortKey(null);
+                      setSortDesc(false);
+                    } else {
+                      const desc = value.startsWith("-");
+                      setSortKey(
+                        (desc ? value.slice(1) : value) as SortKey,
+                      );
+                      setSortDesc(desc);
                     }
                   }}
-                  prefs={prefs}
-                  onPreviewWidth={previewWidth}
-                  drag={drag}
-                  selection={{
-                    allSelected: allPagedSelected,
-                    partiallySelected: somePagedSelected,
-                    onToggleAll: toggleAllPaged,
-                    label: "全选当前页站点",
+                  aria-label="排序"
+                >
+                  {SORT_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {sortKey && (
+                <button
+                  type="button"
+                  className="button ghost sort-reset"
+                  onClick={() => {
+                    setSortKey(null);
+                    setSortDesc(false);
                   }}
+                >
+                  <RotateCcw size={14} aria-hidden="true" />
+                  重置排序
+                </button>
+              )}
+              <span className="zones-toolbar-spacer" />
+              <span className="zones-count">
+                {overviewQuery.isPending && !overview
+                  ? "读取中…"
+                  : `显示 ${filtered.length}/${sites.length}`}
+              </span>
+              <span className="sr-only" role="status" aria-live="polite">
+                {drag.liveMessage}
+              </span>
+              <div className="site-probe-toolbar-actions">
+                <ViewModeToggle
+                  value={viewMode}
+                  onChange={setViewMode}
+                  className="site-probe-view-switch"
                 />
-                <tbody>
-                  {pagedSites.map((site) => {
-                    const latest = site.latest_result;
-                    const selectedRow = selected.has(site.id);
-                    const tone = siteProbeVerdictTone(latest?.verdict);
-                    return (
-                      <tr
-                        key={site.id}
-                        className={selectedRow ? "selected" : undefined}
-                        data-site-row={site.host}
-                        data-site-id={site.id}
-                        data-site-verdict={latest?.verdict ?? "untested"}
-                      >
-                        <td className="check-cell">
-                          <label className="checkbox-hit">
-                            <input
-                              type="checkbox"
-                              checked={selectedRow}
-                              onChange={() => toggleSite(site.id)}
-                              aria-label={`选择 ${site.host}`}
-                            />
-                          </label>
-                        </td>
-                        {columns.map((column) => {
-                          switch (column.key) {
-                            case "host":
-                              return (
-                                <td key={column.key}>
-                                  <div className="site-probe-host-cell">
-                                    <strong title={site.host}>{site.host}</strong>
-                                    {site.note && (
-                                      <span title={site.note}>{site.note}</span>
-                                    )}
-                                  </div>
-                                </td>
-                              );
-                            case "verdict":
-                              return (
-                                <td key={column.key}>
-                                  <div className="site-probe-verdict-cell">
-                                    <span
-                                      className={`site-probe-verdict ${tone}`}
-                                      title={siteProbeResultReason(latest)}
-                                    >
-                                      {siteProbeVerdictLabel(latest?.verdict)}
-                                    </span>
-                                    <span
-                                      className="site-probe-reason"
-                                      title={siteProbeResultReason(latest)}
-                                    >
-                                      {siteProbeResultReason(latest)}
-                                    </span>
-                                  </div>
-                                </td>
-                              );
-                            case "dns":
-                              return (
-                                <td
-                                  key={column.key}
-                                  title={siteProbeDnsDetail(latest?.dns)}
-                                >
-                                  <span
-                                    className={
-                                      latest?.dns.status === "ok"
-                                        ? "site-probe-value"
-                                        : "site-probe-value is-muted"
-                                    }
-                                  >
-                                    {siteProbeDnsSummary(latest?.dns)}
-                                  </span>
-                                </td>
-                              );
-                            case "robots":
-                              return (
-                                <td
-                                  key={column.key}
-                                  title={siteProbeHttpDetail(latest?.robots)}
-                                >
-                                  <span
-                                    className={`site-probe-value ${
-                                      latest?.robots.reachable
-                                        ? latest.robots.status_code !== null &&
-                                          latest.robots.status_code >= 500
-                                          ? "is-warn"
-                                          : ""
-                                        : latest?.robots.skipped
-                                          ? "is-muted"
-                                          : "is-warn"
-                                    }`}
-                                  >
-                                    {siteProbeHttpSummary(latest?.robots)}
-                                  </span>
-                                </td>
-                              );
-                            case "home":
-                              return (
-                                <td
-                                  key={column.key}
-                                  className={`site-probe-home-cell ${siteProbeHomeTone(
-                                    latest?.home,
-                                  )}`}
-                                  title={siteProbeHttpDetail(latest?.home)}
-                                >
-                                  <span className="site-probe-value">
-                                    {siteProbeHttpSummary(latest?.home)}
-                                  </span>
-                                </td>
-                              );
-                            case "failures":
-                              return (
-                                <td key={column.key}>
-                                  <div className="site-probe-failure-cell">
-                                    <span
-                                      className={
-                                        site.consecutive_failures > 0
-                                          ? "site-probe-failure-count is-bad"
-                                          : "site-probe-failure-count"
-                                      }
-                                    >
-                                      {site.consecutive_failures > 0
-                                        ? `连续异常 ${site.consecutive_failures} 次`
-                                        : "无连续异常"}
-                                    </span>
-                                    <span
-                                      title={
-                                        latest
-                                          ? `${latest.checked_at} · ${siteProbeModeLabel(
-                                              latest.probe_mode,
-                                            )}`
-                                          : ""
-                                      }
-                                    >
-                                      {latest
-                                        ? formatSiteProbeTime(latest.checked_at)
-                                        : "尚未拨测"}
-                                    </span>
-                                  </div>
-                                </td>
-                              );
-                            default:
-                              return null;
-                          }
-                        })}
-                        <td className="filler-cell" aria-hidden="true" />
-                        <td className="sticky-action">{rowActions(site)}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                <FilterConditionsTrigger
+                  buttonRef={conditionFilter.triggerRef}
+                  open={conditionFilter.open}
+                  count={conditionCount}
+                  onClick={conditionFilter.toggle}
+                />
+                <TableDisplayControl
+                  prefs={prefs}
+                  columns={PROBE_COLUMNS}
+                  optionalColumns={OPTIONAL_PROBE_COLUMNS}
+                />
+                <button
+                  type="button"
+                  className="button ghost"
+                  onClick={() => void overviewQuery.refetch()}
+                  disabled={overviewQuery.isFetching}
+                  aria-label="刷新站点列表"
+                >
+                  <RefreshCw
+                    size={14}
+                    className={overviewQuery.isFetching ? "spin" : undefined}
+                    aria-hidden="true"
+                  />
+                  刷新
+                </button>
+                <button
+                  type="button"
+                  className="button ghost"
+                  onClick={exportCsv}
+                  disabled={filtered.length === 0 || !settings}
+                  data-site-probe-export
+                >
+                  <Download size={14} aria-hidden="true" />
+                  导出 CSV
+                </button>
+              </div>
             </div>
 
-            <div className="zone-cards site-probe-cards">
-              {pagedSites.map((site) => {
-                const latest = site.latest_result;
-                const selectedRow = selected.has(site.id);
-                const tone = siteProbeVerdictTone(latest?.verdict);
-                return (
-                  <article
-                    key={site.id}
-                    className={`zone-card ${selectedRow ? "selected" : ""}`}
-                    data-site-card={site.host}
-                    data-site-verdict={latest?.verdict ?? "untested"}
+            {conditionCount > 0 && (
+              <div className="table-chips-row" aria-label="生效筛选">
+                <FilterConditionChips
+                  state={conditions}
+                  spec={SITE_PROBE_CONDITION_SPEC}
+                  onEdit={(index) => conditionFilter.openPanel(index)}
+                  onRemove={conditionFilter.removeAt}
+                  onClearAll={conditionFilter.clearAll}
+                />
+              </div>
+            )}
+
+            {conditionFilter.open && (
+              <FilterConditionsPanel
+                anchorRef={conditionFilter.triggerRef}
+                spec={SITE_PROBE_CONDITION_SPEC}
+                draft={conditionFilter.draft}
+                appliedCount={conditionCount}
+                focusConditionId={conditionFilter.focusConditionId}
+                notice={conditionOverlapNotice}
+                onChange={conditionFilter.setDraft}
+                onApply={conditionFilter.apply}
+                onClearAll={conditionFilter.clearAll}
+                onClose={conditionFilter.closePanel}
+              />
+            )}
+
+            {overviewQuery.isPending && !overview ? (
+              <ProbeLoadingSkeleton viewMode={viewMode} />
+            ) : overviewQuery.isError && !overview ? (
+              <div className="empty-state">
+                <p className="empty-title">拨测站点读取失败</p>
+                <p className="empty-copy">{apiErrorText(overviewQuery.error)}</p>
+                <button
+                  type="button"
+                  className="button ghost"
+                  onClick={() => void overviewQuery.refetch()}
+                  disabled={overviewQuery.isFetching}
+                >
+                  <RefreshCw size={14} aria-hidden="true" />
+                  重试
+                </button>
+              </div>
+            ) : sites.length === 0 ? (
+              <div className="empty-state">
+                <Radar size={26} aria-hidden="true" />
+                <p className="empty-title">还没有拨测站点</p>
+                <p className="empty-copy">
+                  从 Cloudflare 域名管理页发送到拨测，或手动粘贴域名创建长期监测清单；添加后可手动拨测、查看历史或开启定时拨测。
+                </p>
+                <button
+                  type="button"
+                  className="button primary"
+                  onClick={() => setAddOpen(true)}
+                >
+                  <Plus size={15} aria-hidden="true" /> 添加站点
+                </button>
+              </div>
+            ) : filtered.length === 0 ? (
+              <div className="empty-state">
+                <p className="empty-title">没有匹配站点</p>
+                <p className="empty-copy">
+                  调整搜索关键字、结论筛选、条件筛选或仅看异常条件。
+                </p>
+                <button
+                  type="button"
+                  className="button ghost"
+                  onClick={clearFilters}
+                >
+                  <RotateCcw size={14} aria-hidden="true" />
+                  清除筛选
+                </button>
+              </div>
+            ) : viewMode === "table" ? (
+              <>
+                <div
+                  className="table-wrap zones-table-wrap site-probe-table-wrap"
+                  role="region"
+                  aria-label="拨测站点列表"
+                  tabIndex={0}
+                >
+                  <table
+                    ref={tableRef}
+                    className="records-table zones-table site-probe-table"
+                    style={{ minWidth: tableWidth }}
                   >
-                    <div className="zone-card-head">
-                      <label className="checkbox-hit">
-                        <input
-                          type="checkbox"
-                          checked={selectedRow}
-                          onChange={() => toggleSite(site.id)}
-                          aria-label={`选择 ${site.host}`}
-                        />
-                      </label>
-                      <span className="zone-domain-name" title={site.host}>
-                        {site.host}
-                      </span>
+                    <caption className="sr-only">
+                      网站拨测站点列表。拖动表头整格调整列顺序；拖动表头右缘的短分隔线或聚焦后使用方向键调整列宽；打开“显示选项”管理显示列、列顺序与列宽。
+                    </caption>
+                    <ResizableColgroup
+                      columns={columns}
+                      widths={prefs.prefs.widths}
+                      leadingWidth={CHECK_W}
+                      trailingWidth={ACTION_W}
+                    />
+                    <DataTableHead
+                      columns={columns}
+                      sortKey={
+                        sortKey && sortKey !== "last_checked" ? sortKey : null
+                      }
+                      sortDesc={sortDesc}
+                      onSort={(key) => {
+                        if (
+                          key === "host" ||
+                          key === "verdict" ||
+                          key === "failures"
+                        ) {
+                          changeSort(key);
+                        }
+                      }}
+                      prefs={prefs}
+                      onPreviewWidth={previewWidth}
+                      drag={drag}
+                      selection={{
+                        allSelected: allPagedSelected,
+                        partiallySelected: somePagedSelected,
+                        onToggleAll: toggleAllPaged,
+                        label: "全选当前页站点",
+                      }}
+                    />
+                    <tbody>
+                      {pagedSites.map((site) => {
+                        const latest = site.latest_result;
+                        const selectedRow = selected.has(site.id);
+                        const tone = siteProbeVerdictTone(latest?.verdict);
+                        const effectiveEgress = settings
+                          ? siteProbeEffectiveEgress(
+                              site,
+                              settings.egress_mode,
+                            )
+                          : "direct";
+                        const effectiveProbeMode = settings
+                          ? siteProbeEffectiveProbeMode(
+                              site,
+                              settings.probe_mode,
+                            )
+                          : "head";
+                        return (
+                          <tr
+                            key={site.id}
+                            className={selectedRow ? "selected" : undefined}
+                            data-site-row={site.host}
+                            data-site-id={site.id}
+                            data-site-verdict={latest?.verdict ?? "untested"}
+                          >
+                            <td className="check-cell">
+                              <label className="checkbox-hit">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedRow}
+                                  onChange={() => toggleSite(site.id)}
+                                  aria-label={`选择 ${site.host}`}
+                                />
+                              </label>
+                            </td>
+                            {columns.map((column) => {
+                              switch (column.key) {
+                                case "host":
+                                  return (
+                                    <td key={column.key}>
+                                      <div className="site-probe-host-cell">
+                                        <button
+                                          type="button"
+                                          className="site-probe-host-button"
+                                          title={site.host}
+                                          onClick={() =>
+                                            setDetailSiteId(site.id)
+                                          }
+                                          aria-haspopup="dialog"
+                                        >
+                                          {site.host}
+                                        </button>
+                                        <span className="site-probe-host-meta">
+                                          {site.note && (
+                                            <span
+                                              className="site-probe-host-note"
+                                              title={site.note}
+                                            >
+                                              {site.note}
+                                            </span>
+                                          )}
+                                          <span className="site-probe-source-tag">
+                                            {siteProbeSourceLabel(site)}
+                                          </span>
+                                          {!site.enabled && (
+                                            <span className="site-probe-paused-tag">
+                                              已暂停
+                                            </span>
+                                          )}
+                                        </span>
+                                      </div>
+                                    </td>
+                                  );
+                                case "verdict":
+                                  return (
+                                    <td key={column.key}>
+                                      <div className="site-probe-verdict-cell">
+                                        <span
+                                          className={`site-probe-verdict ${tone}`}
+                                          title={siteProbeResultReason(latest)}
+                                        >
+                                          {siteProbeVerdictLabel(latest?.verdict)}
+                                        </span>
+                                        <span
+                                          className="site-probe-reason"
+                                          title={siteProbeResultReason(latest)}
+                                        >
+                                          {siteProbeResultReason(latest)}
+                                        </span>
+                                      </div>
+                                    </td>
+                                  );
+                                case "dns":
+                                  return (
+                                    <td
+                                      key={column.key}
+                                      title={siteProbeDnsDetail(latest?.dns)}
+                                    >
+                                      <span
+                                        className={
+                                          latest?.dns.status === "ok"
+                                            ? "site-probe-value"
+                                            : "site-probe-value is-muted"
+                                        }
+                                      >
+                                        {siteProbeDnsSummary(latest?.dns)}
+                                      </span>
+                                    </td>
+                                  );
+                                case "robots":
+                                  return (
+                                    <td
+                                      key={column.key}
+                                      title={siteProbeHttpDetail(
+                                        latest?.robots,
+                                      )}
+                                    >
+                                      <span
+                                        className={`site-probe-value ${
+                                          latest?.robots.reachable
+                                            ? latest.robots.status_code !==
+                                                null &&
+                                              latest.robots.status_code >= 500
+                                              ? "is-warn"
+                                              : ""
+                                            : latest?.robots.skipped
+                                              ? "is-muted"
+                                              : "is-warn"
+                                        }`}
+                                      >
+                                        {siteProbeHttpSummary(latest?.robots)}
+                                      </span>
+                                    </td>
+                                  );
+                                case "home":
+                                  return (
+                                    <td
+                                      key={column.key}
+                                      className={`site-probe-home-cell ${siteProbeHomeTone(
+                                        latest?.home,
+                                      )}`}
+                                      title={siteProbeHttpDetail(
+                                        latest?.home,
+                                      )}
+                                    >
+                                      <span className="site-probe-value">
+                                        {siteProbeHttpSummary(latest?.home)}
+                                      </span>
+                                    </td>
+                                  );
+                                case "egress":
+                                  return (
+                                    <td
+                                      key={column.key}
+                                      title={`生效出口：${siteProbeEgressLabel(
+                                        effectiveEgress,
+                                      )}（${siteProbeEgressOverrideFieldLabel(
+                                        site.egress_override,
+                                      )}）；生效探测方式：${siteProbeModeLabel(
+                                        effectiveProbeMode,
+                                      )}（${siteProbeModeOverrideLabel(
+                                        site.probe_mode_override,
+                                      )}）`}
+                                    >
+                                      <div className="site-probe-failure-cell">
+                                        <span className="site-probe-value">
+                                          {siteProbeEgressLabel(
+                                            effectiveEgress,
+                                          )}
+                                        </span>
+                                        <span>
+                                          {site.egress_override === "inherit"
+                                            ? "跟随默认"
+                                            : "单站覆盖"}
+                                          {site.probe_mode_override !==
+                                          "inherit"
+                                            ? ` · ${siteProbeModeLabel(
+                                                effectiveProbeMode,
+                                              )}`
+                                            : ""}
+                                        </span>
+                                      </div>
+                                    </td>
+                                  );
+                                case "failures":
+                                  return (
+                                    <td key={column.key}>
+                                      <div className="site-probe-failure-cell">
+                                        <span
+                                          className={
+                                            site.consecutive_failures > 0
+                                              ? "site-probe-failure-count is-bad"
+                                              : "site-probe-failure-count"
+                                          }
+                                        >
+                                          {site.consecutive_failures > 0
+                                            ? `连续异常 ${site.consecutive_failures} 次`
+                                            : "无连续异常"}
+                                        </span>
+                                        <span
+                                          title={
+                                            latest
+                                              ? `${latest.checked_at} · ${siteProbeModeLabel(
+                                                  latest.probe_mode,
+                                                )}`
+                                              : ""
+                                          }
+                                        >
+                                          {latest
+                                            ? formatSiteProbeTime(
+                                                latest.checked_at,
+                                              )
+                                            : "尚未拨测"}
+                                        </span>
+                                      </div>
+                                    </td>
+                                  );
+                                default:
+                                  return null;
+                              }
+                            })}
+                            <td className="filler-cell" aria-hidden="true" />
+                            <td className="sticky-action">
+                              {rowActions(site)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : (
+              <div className="zone-cards site-probe-cards">
+                {pagedSites.map((site) => {
+                  const latest = site.latest_result;
+                  const selectedRow = selected.has(site.id);
+                  const tone = siteProbeVerdictTone(latest?.verdict);
+                  const effectiveEgress = settings
+                    ? siteProbeEffectiveEgress(site, settings.egress_mode)
+                    : "direct";
+                  const effectiveProbeMode = settings
+                    ? siteProbeEffectiveProbeMode(site, settings.probe_mode)
+                    : "head";
+                  return (
+                    <article
+                      key={site.id}
+                      className={`zone-card ${selectedRow ? "selected" : ""}`}
+                      data-site-card={site.host}
+                      data-site-verdict={latest?.verdict ?? "untested"}
+                    >
+                      <div className="zone-card-head">
+                        <label className="checkbox-hit">
+                          <input
+                            type="checkbox"
+                            checked={selectedRow}
+                            onChange={() => toggleSite(site.id)}
+                            aria-label={`选择 ${site.host}`}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="site-probe-host-button zone-domain-name"
+                          title={site.host}
+                          onClick={() => setDetailSiteId(site.id)}
+                        >
+                          {site.host}
+                        </button>
+                        {visibleColumnKeys.has("verdict") && (
+                          <span
+                            className={`site-probe-verdict ${tone}`}
+                            title={siteProbeResultReason(latest)}
+                          >
+                            {siteProbeVerdictLabel(latest?.verdict)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="site-probe-card-tags">
+                        <span className="site-probe-source-tag">
+                          {siteProbeSourceLabel(site)}
+                        </span>
+                        {!site.enabled && (
+                          <span className="site-probe-paused-tag">已暂停</span>
+                        )}
+                        <span className="site-probe-source-tag">
+                          {siteProbeEgressLabel(effectiveEgress)} ·{" "}
+                          {siteProbeModeLabel(effectiveProbeMode)}
+                        </span>
+                      </div>
+                      {site.note && (
+                        <p className="site-probe-card-note">{site.note}</p>
+                      )}
                       {visibleColumnKeys.has("verdict") && (
-                        <span
-                          className={`site-probe-verdict ${tone}`}
+                        <p
+                          className="site-probe-card-reason"
                           title={siteProbeResultReason(latest)}
                         >
-                          {siteProbeVerdictLabel(latest?.verdict)}
-                        </span>
+                          {siteProbeResultReason(latest)}
+                        </p>
                       )}
-                    </div>
-                    {site.note && (
-                      <p className="site-probe-card-note">{site.note}</p>
-                    )}
-                    {visibleColumnKeys.has("verdict") && (
-                      <p
-                        className="site-probe-card-reason"
-                        title={siteProbeResultReason(latest)}
-                      >
-                        {siteProbeResultReason(latest)}
-                      </p>
-                    )}
-                    {(visibleColumnKeys.has("dns") ||
-                      visibleColumnKeys.has("robots") ||
-                      visibleColumnKeys.has("home") ||
-                      visibleColumnKeys.has("failures")) && (
                       <div className="site-probe-card-grid">
                         {visibleColumnKeys.has("dns") && (
                           <div>
@@ -1558,6 +1973,18 @@ export default function SiteProbesPage({
                             </span>
                           </div>
                         )}
+                        {visibleColumnKeys.has("egress") && (
+                          <div>
+                            <span className="zone-card-label">生效出口</span>
+                            <span className="site-probe-value">
+                              {siteProbeEgressLabel(effectiveEgress)}（
+                              {site.egress_override === "inherit"
+                                ? "跟随默认"
+                                : "单站覆盖"}
+                              ）
+                            </span>
+                          </div>
+                        )}
                         {visibleColumnKeys.has("failures") && (
                           <div>
                             <span className="zone-card-label">异常 / 最近</span>
@@ -1572,43 +1999,94 @@ export default function SiteProbesPage({
                           </div>
                         )}
                       </div>
-                    )}
-                    {rowActions(site)}
-                  </article>
-                );
-              })}
-            </div>
+                      {rowActions(site)}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
 
-            <TableFooter
-              className="records-footer zones-pagination"
-              footerRef={setFooterRef}
-              summary={
-                <>
-                  第 {pageStart}–{pageEnd} 条，共 {filtered.length} 条
-                  {filtered.length !== sites.length
-                    ? `（全部 ${sites.length} 个站点）`
-                    : ""}
-                </>
-              }
-              pageSize={{
-                value: perPage,
-                options: TABLE_PAGE_SIZES,
-                onChange: setPerPage,
-              }}
-              pagination={
-                <TablePagination
-                  page={currentPage}
-                  totalPages={pageCount}
-                  onPageChange={setPage}
-                  label="拨测站点分页"
-                />
-              }
-            />
-          </>
-        )}
-      </section>
+            {sites.length > 0 && filtered.length > 0 && (
+              <TableFooter
+                className="records-footer zones-pagination site-probe-footer"
+                footerRef={setFooterRef}
+                sticky={viewMode === "table"}
+                summary={
+                  <>
+                    第 {pageStart}–{pageEnd} 条，共 {filtered.length} 条
+                    {filtered.length !== sites.length
+                      ? `（全部 ${sites.length} 个站点）`
+                      : ""}
+                    {" · "}站点结果保留 30 天，轮次快照独立保留
+                  </>
+                }
+                pageSize={{
+                  value: perPage,
+                  options: TABLE_PAGE_SIZES,
+                  onChange: setPerPage,
+                }}
+                pagination={
+                  <TablePagination
+                    page={currentPage}
+                    totalPages={pageCount}
+                    onPageChange={setPage}
+                    label="拨测站点分页"
+                  />
+                }
+              />
+            )}
+          </section>
+        </div>
+      )}
 
-      {selected.size > 0 && (
+      {activeTab === "runs" && (
+        <div
+          id="site-probe-panel-runs"
+          role="tabpanel"
+          aria-labelledby="site-probe-tab-runs"
+          className="site-probe-tab-panel"
+        >
+          <SiteProbeRunsPanel
+            activeRun={activeOverview}
+            refreshingSignal={runsRefreshSignal}
+            onShowActive={() => setActiveTab("sites")}
+            onOpenRun={(run) =>
+              setRunDialog({ runId: run.run_id, initialRun: null })
+            }
+            onRetry={(run) => handleRetryRun(run)}
+          />
+        </div>
+      )}
+
+      {activeTab === "egress" && settings && (
+        <div
+          id="site-probe-panel-egress"
+          role="tabpanel"
+          aria-labelledby="site-probe-tab-egress"
+          className="site-probe-tab-panel"
+        >
+          <SiteProbeEgressPanel
+            settings={settings}
+            sites={sites}
+            onNotify={onNotify}
+          />
+        </div>
+      )}
+
+      {activeTab === "egress" && !settings && (
+        <section className="panel wide">
+          <div className="empty-state">
+            <p className="empty-title">出口配置读取中</p>
+            <p className="empty-copy">
+              {overviewQuery.isError
+                ? apiErrorText(overviewQuery.error)
+                : "正在读取拨测设置与代理配置…"}
+            </p>
+          </div>
+        </section>
+      )}
+
+      {selected.size > 0 && activeTab === "sites" && (
         <div
           className="bulk-bar zones-bulk-bar site-probe-bulk-bar"
           role="toolbar"
@@ -1617,8 +2095,8 @@ export default function SiteProbesPage({
         >
           <span className="bulk-count">
             已选 {selected.size} 个站点
-            {selectedEnabledCount !== selected.size
-              ? `（启用 ${selectedEnabledCount}）`
+            {selectedSites.some((site) => !site.enabled)
+              ? `（含暂停 ${selectedSites.filter((site) => !site.enabled).length}）`
               : ""}
           </span>
           <span className="bulk-divider" />
@@ -1626,28 +2104,19 @@ export default function SiteProbesPage({
             type="button"
             className="button ghost"
             onClick={() => void startSelected()}
-            disabled={
-              runInProgress ||
-              startRun.isPending ||
-              selectedEnabledCount === 0
-            }
+            disabled={runInProgress || startRun.isPending || selected.size === 0}
             aria-busy={startRun.isPending || undefined}
-            title={
-              selectedEnabledCount === 0
-                ? "所选站点均未启用，请先启用再拨测"
-                : "仅拨测所选站点中已启用的站点"
-            }
+            title="拨测所选全部站点（包含已暂停自动拨测的站点）"
+            data-site-probe-run-selected
           >
             {startRun.isPending ? (
               <Loader2 size={15} className="spin" aria-hidden="true" />
             ) : (
-              <Radar size={15} aria-hidden="true" />
+              <Play size={15} aria-hidden="true" />
             )}
             {runInProgress
               ? "拨测进行中…"
-              : selectedEnabledCount > 0
-                ? `立即拨测所选（${selectedEnabledCount}）`
-                : "立即拨测所选"}
+              : `立即拨测所选（${selected.size}）`}
           </button>
           <button
             type="button"
@@ -1655,7 +2124,8 @@ export default function SiteProbesPage({
             onClick={() => void handleBulkStatus(true)}
             disabled={batchBusy}
           >
-            启用所选
+            <Play size={14} aria-hidden="true" />
+            启用自动拨测
           </button>
           <button
             type="button"
@@ -1663,7 +2133,8 @@ export default function SiteProbesPage({
             onClick={() => void handleBulkStatus(false)}
             disabled={batchBusy}
           >
-            暂停所选
+            <Pause size={14} aria-hidden="true" />
+            暂停自动拨测
           </button>
           <button
             type="button"
@@ -1691,7 +2162,7 @@ export default function SiteProbesPage({
             disabled={batchBusy}
           >
             <X size={15} aria-hidden="true" />
-            清除
+            清除选择
           </button>
         </div>
       )}
@@ -1710,17 +2181,25 @@ export default function SiteProbesPage({
           onSave={handleSaveSettings}
         />
       )}
-      {historySite && (
-        <SiteHistoryDialog
-          site={historySite}
-          onClose={() => setHistorySite(null)}
+      {detailSite && settings && (
+        <SiteProbeSiteDetailDialog
+          site={detailSite}
+          settings={settings}
+          runActive={detailRunActive}
+          onClose={() => setDetailSiteId(null)}
+          onSave={handleSaveSite}
+          onRun={(site) => void startSingleSite(site)}
         />
       )}
-      {editSite && (
-        <SiteEditDialog
-          site={editSite}
-          onClose={() => setEditSite(null)}
-          onSave={handleSaveSite}
+      {runDialog && (
+        <SiteProbeRunDetailDialog
+          key={runDialog.runId}
+          runId={runDialog.runId}
+          initialRun={runDialog.initialRun ?? null}
+          retrying={retryRunMutation.isPending}
+          onClose={() => setRunDialog(null)}
+          onRetry={(run) => handleRetryRun(run)}
+          onNotify={onNotify}
         />
       )}
       {removeSites && (

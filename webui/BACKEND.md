@@ -6,7 +6,7 @@
 
 - 单个 FastAPI 应用进程（Uvicorn 单 worker）托管 `/api/v1` 与构建后的前端静态文件；单进程是当前任务管理器、扫描任务、代理配置和缓存的内存态前提。
 - 引擎是根目录 `cf_engine/` 包，由 `engine_adapter` 直接导入公开 API 并提供受控函数；后端其他模块不直接导入 `cf_engine`。配置、文件解析与协议错误在适配层转为 `EngineError`，由应用层映射为 `502`。
-- 持久化使用标准库 `sqlite3`(WAL，配置同目录 `cf_web.db`)，保存任务终态历史、审计、跨账号域名目录快照与自动拉取设置（`zone_directory_accounts`、`zone_directory_settings`）以及网站拨测站点/设置/历史；其余运行状态驻内存，服务重启后失效并返回明确错误或在页面提示重新提交，目录快照、目录自动拉取设置、拨测站点/设置/历史与配置指纹在重启后恢复并对账。
+- 持久化使用标准库 `sqlite3`(WAL，配置同目录 `cf_web.db`)，保存任务终态历史、审计、跨账号域名目录快照与自动拉取设置（`zone_directory_accounts`、`zone_directory_settings`）以及网站拨测站点/设置/出口代理/轮次/运行项/站点结果；其余运行状态驻内存，服务重启后失效并返回明确错误或在页面提示重新提交。目录快照、目录自动拉取设置、网站拨测持久化数据与配置指纹在重启后恢复并对账；网站拨测服务启动时把仍为 `running`/`cancelling` 的持久化轮次标为 `interrupted`、未完成项标 `cancelled` 并写明“服务重启中断，未执行”，保留已完成项供查看与重试。
 
 ### 模块职责
 
@@ -21,10 +21,10 @@
 | `webui/backend/zone_batches/` | 批量建域完整领域切片：`contracts` 请求/响应模型与校验、`gateway` 引擎网关、`task` 状态机、`runner` 执行器、`manager` 注册表与线程池 | 被前端状态或页面布局反向渗透 |
 | `webui/backend/zone_removals/` | 跨账号域名移除完整领域切片：`contracts`/`list_contracts` 请求/快照模型与校验、`gateway` 引擎网关（fresh zone 列表、规范化、删除与错误分类）、`task`/`list_task` 状态机（待迁移移除复用 MovedRemovalTask；按清单移除新增 ListRemovalTask 与清单匹配/未匹配结算）、`runner`/`list_runner` 执行器、`manager`/`list_manager` 注册表与线程池、`list_parse` 清单解析与账号归一 | 被前端状态或页面布局反向渗透 |
 | `webui/backend/zone_directory/` | 跨账号域名目录完整领域切片：`contracts` 目录/同步/设置/刷新任务/导出任务/按清单匹配模型、`store` 内存与 SQLite 写穿快照、自动拉取策略与动态 TTL、账号单飞锁、严格手动读取与所选条目刷新/失效、`gateway` fresh zone 列表/单 zone 读取/重试日志映射/域名与详细字段规范化/邮箱转发摘要网关、`selection` 按清单解析/账号归一/只读目录匹配、`task`/`runner`/`manager` 目录同步状态机与 4 账号并发执行、`refresh_task`/`refresh_runner`/`refresh_manager` 所选域名刷新任务（单活动、4 并发、取消/重试、最近 20 终态）、`export_task`/`export_runner`/`export_manager` 在线详细导出任务（`ze-*` 单活动、账号发现与逐项导出、取消/重试/下载、最近 20 终态）、`csv_export` 统一详细 CSV 列/行渲染与文件名；契约见 [CROSS_ACCOUNT_DESIGN.md](CROSS_ACCOUNT_DESIGN.md)、[ZONE_DIRECTORY_REFRESH_DESIGN.md](ZONE_DIRECTORY_REFRESH_DESIGN.md)、[ZONE_LIST_SELECTION_DESIGN.md](ZONE_LIST_SELECTION_DESIGN.md) 与 [ZONE_EXPORT_DESIGN.md](ZONE_EXPORT_DESIGN.md) | 直接依赖 FastAPI 类型、让路由访问引擎对象或第二套 zone 缓存 |
-| `webui/backend/site_probes/` | 网站拨测独立领域包：`contracts` 模型/枚举与特征常量、`normalize` 主机名与文本/CSV 解析、`checker` DoH + robots.txt + 首页探测（含 HEAD/GET 回退与代理测试）与判定、`discovery` 本机代理进程/配置/控制 API 只读发现与 DoH 候选验证、`egress` 拨测代理校验/冻结与 DoH 快照、`store` SQLite 视图组装、`task`/`runner`/`manager` 单活动轮次、拨测代理保存/测试/发现与终态落库、`scheduler` 定时线程；契约与设计见 [SITE_PROBE_DESIGN.md](SITE_PROBE_DESIGN.md) | 依赖 FastAPI 类型、导入 `cf_engine`、在结果/日志/审计中保存代理凭据或响应正文 |
+| `webui/backend/site_probes/` | 网站拨测独立领域包：`contracts` 模型/枚举与特征常量、`normalize` 主机名与文本/CSV 解析、`checker` DoH + robots.txt + 首页探测（含 HEAD/GET 回退与代理测试）与判定、`discovery` 本机代理进程/配置/控制 API 只读发现与 DoH 候选验证、`egress` 出口与探测方式优先级解析/代理校验冻结、`store` 站点/轮次/运行项/历史 SQLite 读写与启动中断恢复、`task`/`runner`/`manager` 单活动轮次（`all`/`selected`/`hosts`）、创建即持久化与逐项落库、取消/重试/轮次列表详情/启动恢复、拨测代理保存/测试/发现、`scheduler` 定时线程；契约与设计见 [SITE_PROBE_DESIGN.md](SITE_PROBE_DESIGN.md) | 依赖 FastAPI 类型、导入 `cf_engine`、在结果/日志/审计中保存代理凭据或响应正文 |
 | `webui/backend/engine_adapter.py` | 导入 `cf_engine` 公开 API、`EngineError` 包装、账号读取与脱敏、元信息/速度档位/域名规范化/代理/CSV 字段等受控函数、updater 构造(含重试与显式域名)、任务结果/失败汇总/provision 辅助、记录与邮箱转发基础调用（含严格只读 Email Routing 摘要、设置读取容错、catch-all 归一化与启停、停用、子地址设置、命名规则读取/创建/更新/删除及 `editable/read_only_reason` 计算）、显式日志监听器与受控传输入口(`api_request`)；唯一导入 `cf_engine` 的后端模块 | 承载具体领域任务状态机；让路由、服务与任务执行器直接拿到引擎对象或模块 |
 | `webui/backend/deps.py` | 进程级依赖单例：配置路径、口令/认证记录、代理池与配置、任务/扫描/批量/待迁移移除/按清单移除/目录/刷新任务/导出任务/拨测管理器与拨测定时调度器、账号读取入口；`configure` 可重复调用并在配置路径切换时重置目录/刷新/导出任务管理器与拨测管理器/定时线程 | 存储业务结果或跨请求缓存业务数据 |
-| `webui/backend/db.py` | SQLite 初始化、增量补列与表结构迁移、任务历史、审计、目录快照与自动拉取设置（`zone_directory_settings`）读写、网站拨测站点/轮次/结果/设置读写和 30 天清理 | 领域状态机或 HTTP 错误映射 |
+| `webui/backend/db.py` | SQLite 初始化、增量补列与表结构迁移、任务历史、审计、目录快照与自动拉取设置（`zone_directory_settings`）读写、网站拨测站点/轮次/运行项/站点结果/设置/代理读写和 30 天清理 | 领域状态机或 HTTP 错误映射 |
 | `webui/backend/auth.py`、`auth_store.py` | `X-Auth-Token` 校验依赖；PBKDF2 哈希口令文件读写与原子替换 | 多用户、角色或会话管理 |
 | `webui/backend/pagination.py` | 服务端分页辅助与泛型 `Page[T]` 响应模型 | 领域专属字段或业务校验 |
 | `webui/backend/log_events.py` | 把引擎日志解析为任务时间线事件 | 修改引擎输出格式 |
@@ -36,7 +36,7 @@
 
 - `routers` → 鉴权/`deps`、领域请求与响应模型、`services` 或领域包。
 - `services` / 领域包 → `engine_adapter` 或领域 `gateway` → `cf_engine`；持久化走 `db`/`auth_store`。网站拨测是独立探测板块，只经 `requests` 访问 DoH 与目标站点，不导入 `cf_engine`；使用独立持久化的拨测代理表并在轮次创建时冻结已启用代理快照，不复用 Cloudflare API 的全局代理配置。
-- 领域模块内部保持单向依赖，例如任务由路由调用 `services/jobs` 与 `jobs` 包，批量建域由路由调用 `manager`，`runner` 驱动 `task` 状态机，只有 `gateway` 接触 `engine_adapter`；网站拨测由路由与 `scheduler` 调用 `SiteProbeManager`，`manager` 提交 `runner` 驱动 `ProbeRun` 与 `ProbeChecker`。
+- 领域模块内部保持单向依赖，例如任务由路由调用 `services/jobs` 与 `jobs` 包，批量建域由路由调用 `manager`，`runner` 驱动 `task` 状态机，只有 `gateway` 接触 `engine_adapter`；网站拨测由路由与 `scheduler` 调用 `SiteProbeManager`，`manager` 提交 `runner` 驱动 `ProbeRun` 与 `ProbeChecker`，并经 `store`/`db` 持久化轮次与逐项快照。
 
 新增代码必须遵守：
 
@@ -52,7 +52,7 @@
 | 账号配置、口令 | `deps.py` 与 `auth_store.py` | 进程启动加载，口令可在页面修改并写哈希文件 | 重启后按启动参数/口令文件恢复 |
 | 代理列表、总开关与单项开关 | `deps.py` 内存配置与引擎 `ProxyPool` | 仅当前进程；进行中任务保留原代理池 | 重启恢复启动参数或直连 |
 | 批量任务、批量建域任务、待迁移移除任务、按清单移除任务、查找扫描（单域名/批量） | `jobs.manager.JobManager`、`zone_batches.manager.ZoneBatchManager`、`zone_removals.manager.MovedRemovalManager`、`zone_removals.list_manager.ListRemovalManager`、`services.find.FindScanManager`、`services.find_batch.FindBatchManager` | 内存保存；批量建域、待迁移移除、按清单移除与查找保留最近若干终态任务 | 重启或淘汰后失效，前端提示重新提交/查找/重新扫描 |
-| 网站拨测轮次、站点/设置/历史与定时调度 | `site_probes/manager.py`、`site_probes/scheduler.py`、`site_probes/store.py`、`db.py` | 单活动轮次与最近 20 个终态快照驻内存；站点、设置、终态轮次与逐站结果持久化 SQLite（历史保留 30 天）；定时线程随 FastAPI 应用生命周期启停 | 重启后活动轮次返回 `404` 并保留最后快照提示重新拨测；站点、设置、历史与下次定时从 SQLite 恢复；删除站点连带删除其历史 |
+| 网站拨测轮次、站点/设置/出口代理/运行项/历史与定时调度 | `site_probes/manager.py`、`site_probes/scheduler.py`、`site_probes/store.py`、`db.py` | 单活动轮次与最近 20 个终态快照驻内存；站点、设置、独立拨测代理、轮次、逐项运行项与站点结果持久化 SQLite（历史保留 30 天），轮次创建即写入轮次与全部运行项并逐项落库；定时线程随 FastAPI 应用生命周期启停 | 服务启动把运行中/取消中轮次标为 `interrupted`、未完成项记 `cancelled` 并写明“服务重启中断，未执行”，已完成项保留并可在“拨测记录”查看/重试；删除站点仅删除站点与其站点结果，轮次与运行项快照保留 |
 | zone 目录快照、同步运行、刷新任务与导出任务 | `zone_directory/store.py`、`zone_directory/manager.py`、`zone_directory/refresh_manager.py`、`zone_directory/export_manager.py`；单账号门面 `services/zones.py` | 目录快照（含 zone 详细扩展字段）与自动拉取/同步速度设置写穿 SQLite（`zone_directory_accounts`、`zone_directory_settings`），快照按账号长期保留（新鲜期动态取设置间隔，默认 60 分钟，读取时按配置对账，写操作精确移除或失效）；同步运行快照驻内存并保存最近一次完成运行；刷新任务与导出任务均单活动、最多 4 并发、保留最近 20 个终态任务，服务重启后目录与设置从 SQLite 恢复、同步状态回到 `idle`、刷新/导出任务查询返回 `404`；离线详细导出只读快照存储不访问 Cloudflare | 设置保存即生效；显式同步与重试、开启后懒加载自动同步、严格手动只读缓存与 `409`、所选刷新按 `zone_id` 精确更新并保留账号同步时间、单条删除精确移除、建域/待迁移移除/任务收敛失效、配置变化丢弃指纹不匹配快照、在线导出不写目录快照 |
 | 记录列表缓存 | `services/records.py` | 内存 TTL 缓存 30 秒 | 写入、任务执行与邮箱转发完成/停用等写入后失效，显式刷新绕过 |
 | 任务历史与审计 | `db.py` SQLite | 跨重启保留 | 增量迁移；已有数据库缺列自动补齐 |
@@ -87,7 +87,7 @@
 | `tests/test_zone_directory_match.py` | 目录按清单匹配契约：文本/CSV 解析与清理开关、重复/无效行与 2MB/500 上限、账号范围与未同步账号、四类未命中原因、目录顺序与只读不写缓存、路由错误码与 422 字符串 `detail` |
 | `tests/test_zone_removal_tasks.py` | 待迁移域名跨账号移除契约：扫描、预览确认、删除前状态复核、跳过、取消/重试、审计/缓存与快照不变量 |
 | `tests/test_zone_list_removal_tasks.py` | 按清单移除域名契约：清单解析预览、CSV account 列、账号/范围匹配、未匹配四类原因、确认复核删除、取消/重试、审计/缓存与任务淘汰 |
-| `tests/test_site_probes.py` | 网站拨测契约：主机名/CSV 规范化、DoH 主备与判定矩阵、三种探测方式与 HEAD 回退、停放特征、独立拨测代理保存/测试/脱敏/本机发现与冻结快照、轮次互斥/取消/落库清理、存储失败、定时调度与 API 错误码 |
+| `tests/test_site_probes.py` | 网站拨测契约：主机名/CSV 规范化、DoH 主备与判定矩阵、三种探测方式与 HEAD 回退、停放特征、来源与单站覆盖、批量导入返回、`all`/`selected`/`hosts` 范围与单次出口、独立拨测代理保存/测试/脱敏/本机发现与代理校验、轮次创建即持久化/逐项落库/取消部分结果/失败与未完成重试/冻结参数沿用/已删除站点重试/轮次列表筛选分页与详情/删除站点保留快照/启动中断恢复/30 天清理、存储失败、定时调度与 API 错误码 |
 | `tests/test_zones_api.py` | zone 列表、nameservers、催激活与单账号域名移除接口 |
 | `tests/test_records_api.py`、`tests/test_find_scan.py`、`tests/test_find_batch_scan.py`、`tests/test_webui_email_routing.py`、`tests/test_webui_proxy.py` | 记录 CRUD/缓存与模型校验、跨账号查找（单域名与批量清单解析/任务/取消/继续/限流并发）、邮箱转发账号注册邮箱/目标地址/状态扩展/启停/子地址/catch-all/规则契约、代理配置 |
 | `tests/test_webui_auth.py`、`tests/test_db_migrate.py`、`tests/test_log_events.py` | 访问口令与持久化、SQLite 迁移、任务日志事件解析 |

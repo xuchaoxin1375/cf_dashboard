@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方案 A · 经典清单台 · 网站拨测重设计</title>
+<link rel="stylesheet" href="common.css">
+<style>
+  .a-table { min-width: 1040px; }
+  .a-table td { vertical-align: middle; }
+  .chips-row { margin: -2px 0 12px; }
+  .a-runs-info { margin: 0; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--surface-2); }
+  .egress-page-head { padding: 14px 16px 0; }
+</style>
+</head>
+<body>
+<div class="proto-bar" role="region" aria-label="原型控制">
+  <div class="proto-title"><strong>方案 A · 经典清单台</strong><span>可交互原型 · 非生产界面</span></div>
+  <nav class="proto-nav" aria-label="方案切换">
+    <a href="index.html">方案总览</a>
+    <a href="a-console.html" class="active">A 经典清单台</a>
+    <a href="b-master-detail.html">B 总览 + 常驻详情</a>
+    <a href="c-board.html">C 健康看板</a>
+  </nav>
+  <span class="proto-note">长期监测清单优先 · 示例数据 · 拨测/导入为模拟交互</span>
+</div>
+
+<div class="page-wrap">
+  <header class="ws-header">
+    <div class="brand">
+      <span class="brand-mark" data-icon="radar" data-size="18"></span>
+      <div class="brand-text"><strong>网站拨测</strong><small>长期监测清单 · 独立模块</small></div>
+    </div>
+    <span class="ws-tag" data-icon="shield">拨测出口独立配置</span>
+    <nav class="ws-tabs" aria-label="拨测工作区">
+      <button type="button" class="ws-tab active" data-view="sites" data-icon="list">站点清单</button>
+      <button type="button" class="ws-tab" data-view="runs" data-icon="history">拨测记录 <span class="tag" id="runs-count"></span></button>
+      <button type="button" class="ws-tab" data-view="egress" data-icon="shield">出口配置</button>
+    </nav>
+    <div class="ws-actions">
+      <button type="button" class="btn" id="btn-defaults"><span data-icon="settings" data-size="14"></span>拨测设置</button>
+      <button type="button" class="btn" id="btn-cf"><span data-icon="cloud" data-size="14"></span>从 Cloudflare 导入</button>
+      <button type="button" class="btn primary" id="btn-add"><span data-icon="plus" data-size="14"></span>添加站点</button>
+    </div>
+  </header>
+  <main id="view-root"></main>
+</div>
+<div id="bulk-root"></div>
+<script src="common.js"></script>
+<script>
+(function () {
+  "use strict";
+  var esc = SP.esc;
+  var state = {
+    view: "sites",
+    sites: SP.cloneSites(),
+    settings: SP.defaultSettings(),
+    runs: SP.sampleRuns(),
+    run: null,
+    runHandle: null,
+    filter: { verdict: "all", q: "" },
+    selected: {},
+    focusSearch: false
+  };
+
+  function hydrateIcons(root) {
+    (root || document).querySelectorAll("[data-icon]").forEach(function (el) {
+      if (el.getAttribute("data-icon-ready") === "1") return;
+      el.insertAdjacentHTML("afterbegin", SP.icon(el.getAttribute("data-icon"), Number(el.getAttribute("data-size")) || 15));
+      el.setAttribute("data-icon-ready", "1");
+    });
+  }
+
+  function selectedIds() {
+    return Object.keys(state.selected).filter(function (id) { return state.selected[id]; }).map(Number);
+  }
+  function selectedSites() {
+    return state.sites.filter(function (s) { return !!state.selected[String(s.id)]; });
+  }
+  function stats() {
+    var c = { all: state.sites.length, enabled: 0, ok: 0, suspected_suspended: 0, dns_error: 0, web_unreachable: 0, probe_error: 0, untested: 0, issues: 0 };
+    state.sites.forEach(function (s) {
+      if (s.enabled) c.enabled += 1;
+      var k = s.verdict || "untested";
+      c[k] = (c[k] || 0) + 1;
+      if (s.verdict && s.verdict !== "ok") c.issues += 1;
+    });
+    return c;
+  }
+  function filteredSites() {
+    var q = state.filter.q.trim().toLowerCase();
+    return state.sites.filter(function (s) {
+      if (state.filter.verdict !== "all") {
+        if (state.filter.verdict === "untested") { if (s.verdict) return false; }
+        else if (s.verdict !== state.filter.verdict) return false;
+      }
+      if (q && s.host.toLowerCase().indexOf(q) < 0 && String(s.note || "").toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    }).slice().sort(function (a, b) {
+      var ra = SP.verdictInfo(a.verdict).rank;
+      var rb = SP.verdictInfo(b.verdict).rank;
+      if (ra !== rb) return ra - rb;
+      return a.host.localeCompare(b.host);
+    });
+  }
+  function stageClass(text) {
+    if (!text || text === "—" || text === "未探测") return "is-muted";
+    if (/连接失败|DoH 不可用|SERVFAIL|超时/.test(text)) return "is-warn";
+    return "";
+  }
+  function sourceTag(site) {
+    if (site.source === "cloudflare") return '<span class="tag">Cloudflare · ' + esc(site.cfAccount || "域名") + "</span>";
+    return '<span class="tag">手动</span>';
+  }
+
+  function renderTabs() {
+    document.querySelectorAll(".ws-tab").forEach(function (tab) {
+      var active = tab.getAttribute("data-view") === state.view;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-current", active ? "page" : "false");
+    });
+    var count = document.getElementById("runs-count");
+    if (count) count.textContent = String(state.runs.length);
+  }
+
+  function runMetaText(run) {
+    var egress = run.egressOverride === "inherit" ? "出口跟随站点/默认" : run.egressOverride === "direct" ? "单次直连" : "单次拨测代理池";
+    var mode = run.mode === "inherit" ? "方式跟随站点/默认" : SP.modeLabel(run.mode).replace(/（.*/, "");
+    return { egress: egress, mode: mode };
+  }
+
+  function runStripHtml() {
+    var run = state.run;
+    if (!run) return "";
+    var running = run.status === "running";
+    var cls = running ? "" : "is-" + run.status;
+    var pct = run.total ? Math.round((run.processed / run.total) * 100) : 0;
+    var counts = run.counts || SP.emptyCounts();
+    var unfinished = run.total - run.items.filter(function (it) { return it.status === "done"; }).length;
+    var meta = runMetaText(run);
+    var title = run.scopeLabel || SP.scopeLabel(run.scope);
+    var iconName = running ? "activity" : run.status === "done" ? "check" : "stop";
+    var statusText = running ? "进行中" : run.status === "done" ? "已完成" : run.status === "cancelled" ? "已取消" : "已中断";
+    return '<section class="run-strip ' + cls + '" aria-label="当前拨测进度">' +
+      '<div class="run-head"><div class="run-title">' + SP.icon(iconName, 15) + "<strong>" + esc(title) + '</strong><span class="tag">' + statusText + "</span>" +
+        (run.retryOf ? '<span class="tag">重试 ' + esc(run.retryOf) + "</span>" : "") +
+        '<span class="tag">' + meta.egress + '</span><span class="tag">' + esc(meta.mode) + "</span></div>" +
+        '<div class="run-actions">' + (running
+          ? '<button type="button" class="btn small danger" id="btn-cancel-run">' + SP.icon("stop", 12) + "取消本轮</button>"
+          : '<button type="button" class="btn small" id="btn-view-run">查看记录</button><button type="button" class="btn small ghost" id="btn-close-run">关闭</button>') +
+        "</div></div>" +
+      (running ? '<div class="run-progress-row"><div class="progress"><span style="width:' + pct + '%"></span></div><span class="sub">已完成 ' + run.processed + " / " + run.total + " · 已用时 " + SP.formatElapsed(run.elapsedMs) + "</span></div>" : "") +
+      '<div class="run-counts">' + (running ? '<span class="run-current">当前处理：<code>' + esc(run.currentHost || "等待调度") + "</code></span>" : "") +
+        "<span>正常 <strong>" + counts.ok + "</strong></span>" +
+        "<span>疑似停止解析 <strong>" + counts.suspected_suspended + "</strong></span>" +
+        "<span>解析异常 <strong>" + counts.dns_error + "</strong></span>" +
+        "<span>无法访问 <strong>" + counts.web_unreachable + "</strong></span>" +
+        "<span>探测失败 <strong>" + counts.probe_error + "</strong></span>" +
+        (unfinished ? "<span>未完成 <strong>" + unfinished + "</strong></span>" : "") +
+        (run.status === "cancelled" ? '<span class="sub">已完成结果已保留；未完成项不写入站点最新结果。</span>' : "") +
+      "</div></section>";
+  }
+
+  function emptySitesHtml() {
+    if (!state.sites.length) {
+      return '<div class="empty-state">' + SP.icon("radar", 28) + "<strong>还没有监测站点</strong><span>从 Cloudflare 域名列表导入，或手动粘贴域名创建长期监测清单。</span>" +
+        '<div class="btn-row"><button type="button" class="btn primary" id="empty-cf">从 Cloudflare 导入</button><button type="button" class="btn" id="empty-add">添加站点</button></div></div>';
+    }
+    return '<div class="empty-state">' + SP.icon("search", 26) + "<strong>没有符合条件的站点</strong><span>可以清除筛选或修改搜索关键词。</span>" +
+      '<div class="btn-row"><button type="button" class="btn" id="empty-clear-filter">清除筛选</button></div></div>';
+  }
+
+  function renderSites() {
+    var root = document.getElementById("view-root");
+    var c = stats();
+    var list = filteredSites();
+    var chips = [
+      { key: "all", label: "全部", count: c.all, tone: "" },
+      { key: "ok", label: "正常", count: c.ok, tone: "ok" },
+      { key: "suspected_suspended", label: "疑似停止解析", count: c.suspected_suspended, tone: "danger" },
+      { key: "dns_error", label: "解析异常", count: c.dns_error, tone: "warn" },
+      { key: "web_unreachable", label: "无法访问", count: c.web_unreachable, tone: "web" },
+      { key: "probe_error", label: "探测失败", count: c.probe_error, tone: "neutral" },
+      { key: "untested", label: "未拨测", count: c.untested, tone: "muted" }
+    ];
+    var allSelectedOnPage = list.length > 0 && list.every(function (s) { return !!state.selected[String(s.id)]; });
+    var someSelectedOnPage = list.some(function (s) { return !!state.selected[String(s.id)]; });
+
+    var tableHtml = list.length ? '<div class="table-wrap"><table class="data-table a-table">' +
+      '<thead><tr><th class="col-check"><input type="checkbox" id="select-all-sites" ' + (allSelectedOnPage ? "checked" : "") + ' aria-label="选择当前筛选站点"></th>' +
+      "<th>站点</th><th>结论与原因</th><th class=\"hide-narrow\">DNS 解析</th><th class=\"hide-narrow\">robots.txt</th><th class=\"hide-narrow\">首页（参考）</th><th class=\"hide-narrow\">生效出口</th><th>最近拨测</th><th class=\"col-actions\">操作</th></tr></thead><tbody>" +
+      list.map(function (site) {
+        var eff = SP.effectiveEgress(site, state.settings);
+        var paused = !site.enabled;
+        var checked = !!state.selected[String(site.id)];
+        return '<tr data-site-row="' + site.id + '" class="' + (checked ? "is-selected" : "") + '">' +
+          '<td class="col-check"><input type="checkbox" data-select-site="' + site.id + '" ' + (checked ? "checked" : "") + ' aria-label="选择 ' + esc(site.host) + '"></td>' +
+          '<td><div class="site-cell"><button type="button" class="host-btn" data-open-site="' + site.id + '">' + esc(site.host) + "</button>" +
+            '<div class="site-meta">' + (site.note ? "<span>" + esc(site.note) + "</span>" : '<span class="sub">无备注</span>') + sourceTag(site) + (paused ? '<span class="tag warn">已暂停</span>' : "") + "</div></div></td>" +
+          '<td><div class="verdict-cell">' + SP.verdictBadge(site.verdict) + '<div class="verdict-reason" title="' + esc(site.reason) + '">' + esc(site.reason) + "</div></div></td>" +
+          '<td class="hide-narrow"><span class="stage-sum ' + stageClass(site.dnsSummary) + '">' + esc(site.dnsSummary) + "</span></td>" +
+          '<td class="hide-narrow"><span class="stage-sum ' + stageClass(site.robotsSummary) + '">' + esc(site.robotsSummary) + "</span></td>" +
+          '<td class="hide-narrow"><span class="stage-sum ' + stageClass(site.homeSummary) + '">' + esc(site.homeSummary) + "</span></td>" +
+          '<td class="hide-narrow"><div class="eff-egress"><span>' + SP.egressModeLabel(eff) + "</span><small>" + (site.egressOverride === "inherit" ? "跟随默认" : "单站覆盖") + "</small></div></td>" +
+          '<td><div class="time-cell"><strong>' + esc(site.checked || "—") + "</strong>" + (site.failures ? '<span class="tag danger" style="align-self:flex-start">连续异常 ' + site.failures + " 次</span>" : "") + "</div></td>" +
+          '<td class="col-actions"><button type="button" class="btn small" data-run-site="' + site.id + '" title="' + (paused ? "该站点已暂停自动拨测，手动拨测仍可执行" : "立即拨测该站") + '">立即拨测</button> <button type="button" class="btn small ghost" data-open-site="' + site.id + '">详情</button></td></tr>';
+      }).join("") + "</tbody></table></div>" : emptySitesHtml();
+
+    root.innerHTML =
+      '<section class="summary-strip" aria-label="拨测摘要">' +
+        '<div class="summary-counts"><span><strong>' + c.all + "</strong>站点</span><span><strong>" + c.enabled + "</strong>启用</span><span><strong>" + c.issues + "</strong>需要关注</span><span><strong>" + c.ok + "</strong>正常</span><span><strong>" + c.untested + "</strong>未拨测</span></div>" +
+        '<div class="summary-right"><span class="schedule-line">' + SP.icon("clock", 14) + "定时拨测：<strong>" + (state.settings.scheduleEnabled ? "已开启 · 每 " + state.settings.interval + " 分钟" : "已关闭") + '</strong></span><button type="button" class="btn primary" id="btn-run-all">' + SP.icon("play", 13) + "立即拨测全部启用（" + c.enabled + "）</button></div>" +
+      "</section>" +
+      '<div class="chips chips-row" role="group" aria-label="按结论筛选">' + chips.map(function (ch) {
+        return '<button type="button" class="chip" data-chip="' + ch.key + '" aria-pressed="' + (state.filter.verdict === ch.key ? "true" : "false") + '">' + (ch.tone ? '<span class="dot ' + ch.tone + '"></span>' : "") + ch.label + " <strong>" + ch.count + "</strong></button>";
+      }).join("") + "</div>" +
+      runStripHtml() +
+      '<section class="panel table-card" aria-label="站点清单">' +
+        '<div class="toolbar"><div class="search-wrap">' + SP.icon("search", 14) + '<input class="input" id="site-search" type="search" placeholder="搜索站点域名或备注" value="' + esc(state.filter.q) + '" aria-label="搜索站点"><button type="button" class="search-clear" id="site-search-clear" aria-label="清空搜索" ' + (state.filter.q ? "" : "hidden") + ">" + SP.icon("x", 13) + "</button></div>" +
+          '<span class="toolbar-count">共 ' + state.sites.length + " 个站点 · 当前显示 " + list.length + " 个</span></div>" +
+        tableHtml +
+        (list.length ? '<div class="table-foot"><span>共 ' + list.length + " 个站点 · 每页 50 条（原型）</span><span>站点最新结果与历史保留 30 天 · 轮次快照独立保留</span></div>" : "") +
+      "</section>";
+    bindSites();
+    if (state.focusSearch) {
+      var inp = document.getElementById("site-search");
+      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+      state.focusSearch = false;
+    }
+  }
+
+  function bindSites() {
+    var root = document.getElementById("view-root");
+    var selectAll = root.querySelector("#select-all-sites");
+    if (selectAll) {
+      var list = filteredSites();
+      var selCount = list.filter(function (s) { return !!state.selected[String(s.id)]; }).length;
+      selectAll.indeterminate = selCount > 0 && selCount < list.length;
+      selectAll.addEventListener("change", function () {
+        list.forEach(function (s) { state.selected[String(s.id)] = selectAll.checked; });
+        renderSites(); renderBulk();
+      });
+    }
+    root.querySelectorAll("[data-select-site]").forEach(function (cb) {
+      cb.addEventListener("change", function () {
+        var id = cb.getAttribute("data-select-site");
+        state.selected[id] = cb.checked;
+        var row = root.querySelector('[data-site-row="' + id + '"]');
+        if (row) row.classList.toggle("is-selected", cb.checked);
+        var list = filteredSites();
+        if (selectAll) {
+          var selCount = list.filter(function (s) { return !!state.selected[String(s.id)]; }).length;
+          selectAll.checked = list.length > 0 && selCount === list.length;
+          selectAll.indeterminate = selCount > 0 && selCount < list.length;
+        }
+        renderBulk();
+      });
+    });
+    root.querySelectorAll("[data-open-site]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var site = state.sites.find(function (s) { return s.id === Number(btn.getAttribute("data-open-site")); });
+        if (site) openSite(site);
+      });
+    });
+    root.querySelectorAll("[data-run-site]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var site = state.sites.find(function (s) { return s.id === Number(btn.getAttribute("data-run-site")); });
+        if (site) startRun([site.host], { scope: "selected", scopeLabel: "单站拨测 · " + site.host });
+      });
+    });
+    root.querySelectorAll("[data-chip]").forEach(function (chip) {
+      chip.addEventListener("click", function () {
+        state.filter.verdict = chip.getAttribute("data-chip");
+        renderSites(); renderBulk();
+      });
+    });
+    var search = root.querySelector("#site-search");
+    if (search) {
+      search.addEventListener("input", function () {
+        state.filter.q = search.value;
+        state.focusSearch = true;
+        var sel = search.selectionStart;
+        renderSites();
+        var inp = document.getElementById("site-search");
+        if (inp) inp.setSelectionRange(sel, sel);
+        state.focusSearch = false;
+        renderBulk();
+      });
+    }
+    var clear = root.querySelector("#site-search-clear");
+    if (clear) clear.addEventListener("click", function () { state.filter.q = ""; state.focusSearch = true; renderSites(); renderBulk(); });
+    var runAll = root.querySelector("#btn-run-all");
+    if (runAll) runAll.addEventListener("click", function () {
+      var hosts = state.sites.filter(function (s) { return s.enabled; }).map(function (s) { return s.host; });
+      startRun(hosts, { scope: "all", scopeLabel: "全部启用站点（" + hosts.length + " 个）" });
+    });
+    var cancel = root.querySelector("#btn-cancel-run");
+    if (cancel) cancel.addEventListener("click", function () { if (state.runHandle) state.runHandle.cancel(); });
+    var viewRun = root.querySelector("#btn-view-run");
+    if (viewRun) viewRun.addEventListener("click", function () {
+      if (state.run) SP.openRunDetailDialog(state.run, { onRetry: retryRun });
+    });
+    var closeRun = root.querySelector("#btn-close-run");
+    if (closeRun) closeRun.addEventListener("click", function () { state.run = null; render(); });
+    var emptyCf = root.querySelector("#empty-cf");
+    if (emptyCf) emptyCf.addEventListener("click", openCfImport);
+    var emptyAdd = root.querySelector("#empty-add");
+    if (emptyAdd) emptyAdd.addEventListener("click", openAddDialog);
+    var emptyClear = root.querySelector("#empty-clear-filter");
+    if (emptyClear) emptyClear.addEventListener("click", function () { state.filter = { verdict: "all", q: "" }; renderSites(); renderBulk(); });
+  }
+
+  function renderBulk() {
+    var root = document.getElementById("bulk-root");
+    var sites = selectedSites();
+    if (!sites.length) { root.innerHTML = ""; return; }
+    root.innerHTML = '<div class="bulk-bar" role="region" aria-label="批量操作">' +
+      "<span>已选 <strong>" + sites.length + "</strong> 个站点</span><span class=\"bulk-sep\"></span>" +
+      '<button type="button" class="btn small primary" id="bulk-run">立即拨测所选</button>' +
+      '<button type="button" class="btn small" id="bulk-enable">启用自动拨测</button>' +
+      '<button type="button" class="btn small" id="bulk-pause">暂停自动拨测</button>' +
+      '<span class="bulk-sep"></span><button type="button" class="btn small ghost" id="bulk-clear">清除选择</button></div>';
+    root.querySelector("#bulk-run").addEventListener("click", function () {
+      var hosts = sites.map(function (s) { return s.host; });
+      if (startRun(hosts, { scope: "selected", scopeLabel: "已选 " + sites.length + " 个站点" })) {
+        state.selected = {};
+        render();
+      }
+    });
+    root.querySelector("#bulk-enable").addEventListener("click", function () {
+      sites.forEach(function (s) { s.enabled = true; });
+      SP.toast("已启用 " + sites.length + " 个站点的自动拨测。", "ok");
+      render();
+    });
+    root.querySelector("#bulk-pause").addEventListener("click", function () {
+      sites.forEach(function (s) { s.enabled = false; });
+      SP.toast("已暂停 " + sites.length + " 个站点的自动拨测；手动拨测仍可执行。");
+      render();
+    });
+    root.querySelector("#bulk-clear").addEventListener("click", function () {
+      state.selected = {};
+      render();
+    });
+  }
+
+  function openSite(site) {
+    SP.openSiteDetail(site, {
+      settings: state.settings,
+      onUpdate: function (target, patch) {
+        Object.assign(target, patch);
+        SP.toast("已保存单站设置：" + target.host);
+        render();
+      },
+      onRun: function (target) {
+        SP.closeModal();
+        startRun([target.host], { scope: "selected", scopeLabel: "单站拨测 · " + target.host });
+      }
+    });
+  }
+
+  function startRun(hosts, meta) {
+    if (state.run && state.run.status === "running") {
+      SP.toast("已有拨测轮次进行中，请等待完成或先取消本轮。", "error");
+      return false;
+    }
+    if (!hosts || !hosts.length) {
+      SP.toast("没有可拨测的站点。", "error");
+      return false;
+    }
+    meta = meta || {};
+    state.runHandle = SP.createRunController({
+      hosts: hosts,
+      trigger: meta.trigger || "manual",
+      scope: meta.scope || "selected",
+      scopeLabel: meta.scopeLabel || "",
+      egressOverride: meta.egressOverride || "inherit",
+      mode: meta.mode || "inherit",
+      retryOf: meta.retryOf || null,
+      stepDelay: 460,
+      onTick: function (snap) {
+        SP.applyRunToSites(state.sites, snap);
+        state.run = snap;
+        render();
+      },
+      onDone: function (snap) {
+        SP.applyRunToSites(state.sites, snap);
+        state.run = snap;
+        state.runHandle = null;
+        state.runs.unshift(snap);
+        render();
+        if (snap.status === "done") SP.toast("本轮拨测完成，已写入拨测记录。", "ok");
+        else if (snap.status === "cancelled") SP.toast("已取消本轮拨测；已完成结果已保留。");
+      }
+    });
+    return true;
+  }
+
+  function retryRun(run) {
+    var hosts = SP.retryableHosts(run);
+    if (!hosts.length) { SP.toast("该轮次没有可重试的失败或未完成项。"); return; }
+    var ok = startRun(hosts, {
+      trigger: "manual", scope: "retry",
+      scopeLabel: "重试失败/未完成（" + hosts.length + " 个站点）",
+      egressOverride: run.egressOverride, mode: run.mode, retryOf: run.id
+    });
+    if (ok) { SP.closeModal(); state.view = "sites"; render(); }
+  }
+
+  function renderRuns() {
+    var root = document.getElementById("view-root");
+    var active = state.run && state.run.status === "running";
+    root.innerHTML = '<section class="panel table-card">' +
+      '<div class="panel-head"><div><h2 class="panel-title">拨测记录</h2><p class="hint">保留最近 30 天的手动、定时、一次性与重试轮次快照；轮次完成后不可修改，取消或中断的未完成项可重试。</p></div></div>' +
+      (active ? '<div class="msg info a-runs-info">' + SP.icon("activity", 15) + '<div>已有拨测轮次进行中，完成后将写入记录。<button type="button" class="btn small" id="go-sites-run" style="margin-left:8px">查看进度</button></div></div>' : "") +
+      '<div id="runs-mount"></div></section>';
+    if (active) {
+      var go = root.querySelector("#go-sites-run");
+      if (go) go.addEventListener("click", function () { state.view = "sites"; render(); });
+    }
+    SP.mountRunsTable(document.getElementById("runs-mount"), state.runs, {
+      onOpen: function (run) { SP.openRunDetailDialog(run, { onRetry: retryRun }); }
+    });
+  }
+
+  function renderEgress() {
+    var root = document.getElementById("view-root");
+    root.innerHTML = '<section class="panel"><div class="panel-head"><div><h2 class="panel-title">出口配置</h2><p class="hint">独立维护拨测专用出口与代理列表；不混入 Cloudflare API 出口代理，也不放入普通拨测设置。</p></div></div>' +
+      '<div style="padding:14px 16px 16px" id="egress-mount"></div></section>';
+    SP.mountEgressEditor(document.getElementById("egress-mount"), {
+      settings: state.settings,
+      onSave: function (next) {
+        state.settings = next;
+        SP.toast("已保存拨测出口配置。", "ok");
+        render();
+      }
+    });
+  }
+
+  function renderMain() {
+    if (state.view === "sites") renderSites();
+    else if (state.view === "runs") renderRuns();
+    else renderEgress();
+  }
+
+  function render() {
+    renderTabs();
+    renderMain();
+    renderBulk();
+    hydrateIcons();
+  }
+
+  function openCfImport() {
+    SP.openCfImportDialog({
+      sites: state.sites,
+      defaultAction: "join",
+      onImport: function (payload) {
+        var added = 0;
+        if (payload.action === "join" || payload.action === "join-run") {
+          payload.newHosts.forEach(function (host) {
+            var zone = SP.CF_ZONES.find(function (z) { return z.zone === host; });
+            var res = SP.addSitesFromHosts(state.sites, [host], { source: "cloudflare", cfAccount: zone ? zone.account : "域名目录" });
+            added += res.length;
+          });
+        }
+        if (payload.action === "join") {
+          state.view = "sites";
+          render();
+          SP.toast("已加入 " + added + " 个站点" + (payload.existingHosts.length ? "，跳过 " + payload.existingHosts.length + " 个已在清单站点" : "") + "。", "ok");
+          return;
+        }
+        state.view = "sites";
+        var label = payload.action === "run"
+          ? "一次性拨测（" + payload.hosts.length + " 个域名，不加入清单）"
+          : "从 Cloudflare 加入并拨测（" + payload.hosts.length + " 个域名）";
+        if (startRun(payload.hosts, { scope: payload.action === "run" ? "adhoc" : "selected", scopeLabel: label, egressOverride: payload.egressOverride })) {
+          SP.toast(payload.action === "run" ? "已发起一次性拨测；不加入站点清单，结果保留在拨测记录。" : "已加入 " + added + " 个站点并开始拨测。", "ok");
+        }
+      }
+    });
+  }
+
+  function openAddDialog() {
+    SP.openAddSitesDialog({
+      sites: state.sites,
+      onAdd: function (fresh, info) {
+        SP.addSitesFromHosts(state.sites, fresh, { source: "manual" });
+        state.view = "sites";
+        render();
+        var extra = [];
+        if (info.duplicates) extra.push("跳过 " + info.duplicates + " 个已存在站点");
+        if (info.invalid) extra.push("忽略 " + info.invalid + " 个无效输入");
+        SP.toast("已添加 " + fresh.length + " 个站点" + (extra.length ? "，" + extra.join("，") : "") + "。", "ok");
+      }
+    });
+  }
+
+  document.querySelectorAll(".ws-tab").forEach(function (tab) {
+    tab.addEventListener("click", function () {
+      state.view = tab.getAttribute("data-view");
+      render();
+    });
+  });
+  document.getElementById("btn-defaults").addEventListener("click", function () {
+    SP.openDefaultsDialog({
+      settings: state.settings,
+      onSave: function (next) {
+        state.settings = next;
+        SP.toast("已保存拨测设置。", "ok");
+        render();
+      }
+    });
+  });
+  document.getElementById("btn-cf").addEventListener("click", openCfImport);
+  document.getElementById("btn-add").addEventListener("click", openAddDialog);
+
+  render();
+})();
+</script>
+</body>
+</html>

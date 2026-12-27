@@ -93,7 +93,73 @@ export function siteProbeRunStatusLabel(status: ApiSiteProbeRunStatus | string):
   if (status === "done") return "拨测完成";
   if (status === "cancelled") return "拨测已取消";
   if (status === "failed") return "拨测失败";
+  if (status === "interrupted") return "已中断";
   return status;
+}
+
+export function siteProbeScopeLabel(scope: string): string {
+  if (scope === "hosts") return "指定主机（一次性）";
+  if (scope === "selected") return "所选站点";
+  return "全部启用站点";
+}
+
+export function siteProbeEgressOverrideLabel(value: string): string {
+  if (value === "direct") return "单次直连";
+  if (value === "proxy") return "单次拨测代理池";
+  return "出口跟随站点/默认";
+}
+
+export function siteProbeModeOverrideLabel(value: string): string {
+  if (value === "inherit") return "跟随默认";
+  if (value === "standard") return "标准（GET）";
+  if (value === "head") return "轻量（HEAD）";
+  if (value === "minimal") return "极简（DNS + robots.txt）";
+  return value;
+}
+
+export function siteProbeEgressOverrideFieldLabel(value: string): string {
+  if (value === "direct") return "单站直连";
+  if (value === "proxy") return "单站拨测代理池";
+  return "跟随全局默认";
+}
+
+export function siteProbeEffectiveEgress(
+  site: {
+    egress_override: string;
+    latest_result?: { egress_mode: ApiSiteProbeEgressMode } | null;
+  },
+  globalMode: string,
+): ApiSiteProbeEgressMode {
+  if (site.egress_override === "direct" || site.egress_override === "proxy") {
+    return site.egress_override;
+  }
+  return globalMode === "proxy" ? "proxy" : "direct";
+}
+
+export function siteProbeEffectiveProbeMode(
+  site: { probe_mode_override: string },
+  globalMode: string,
+): ApiSiteProbeProbeMode {
+  if (
+    site.probe_mode_override === "standard" ||
+    site.probe_mode_override === "head" ||
+    site.probe_mode_override === "minimal"
+  ) {
+    return site.probe_mode_override;
+  }
+  if (globalMode === "standard" || globalMode === "minimal") {
+    return globalMode;
+  }
+  return "head";
+}
+
+export function siteProbeSourceLabel(site: {
+  source: string;
+  source_label: string;
+}): string {
+  if (site.source_label) return site.source_label;
+  if (site.source === "cloudflare") return "Cloudflare";
+  return "手动";
 }
 
 export function siteProbeHttpErrorLabel(kind: string): string {

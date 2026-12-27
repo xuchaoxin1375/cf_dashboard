@@ -79,6 +79,7 @@ class FrontendApiPathTest(unittest.TestCase):
         self.assertIn("/api/v1/site-probes/sites/bulk-status", self.front)
         self.assertIn("/api/v1/site-probes/sites/bulk-delete", self.front)
         self.assertIn("/api/v1/site-probes/runs", self.front)
+        self.assertIn("/api/v1/site-probes/runs/{}/retry", self.front)
         self.assertIn("/api/v1/site-probes/settings", self.front)
         self.assertIn("/api/v1/site-probes/proxy", self.front)
         self.assertIn("/api/v1/site-probes/proxy/test", self.front)

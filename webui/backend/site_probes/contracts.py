@@ -30,11 +30,15 @@ HttpErrorKind = Literal[
     "", "timeout", "tls", "connection", "proxy", "redirect", "request"
 ]
 Trigger = Literal["manual", "scheduled"]
-RunStatus = Literal["running", "cancelling", "done", "cancelled", "failed"]
-RunScope = Literal["all", "selected"]
+RunStatus = Literal[
+    "running", "cancelling", "done", "cancelled", "failed", "interrupted"
+]
+RunScope = Literal["all", "selected", "hosts"]
 EgressMode = Literal["direct", "proxy"]
+EgressOverride = Literal["inherit", "direct", "proxy"]
 DoHProvider = Literal["cloudflare", "google"]
 ProbeMode = Literal["standard", "head", "minimal"]
+ProbeModeOverride = Literal["inherit", "standard", "head", "minimal"]
 HttpMethod = Literal["", "GET", "HEAD"]
 RunItemStatus = Literal["pending", "running", "done", "cancelled"]
 SignatureSource = Literal["url", "body"]
@@ -47,7 +51,9 @@ VERDICTS: tuple[Verdict, ...] = (
     "web_unreachable",
     "probe_error",
 )
-TERMINAL_RUN_STATUSES = frozenset({"done", "cancelled", "failed"})
+TERMINAL_RUN_STATUSES = frozenset(
+    {"done", "cancelled", "failed", "interrupted"}
+)
 ACTIVE_RUN_STATUSES = frozenset({"running", "cancelling"})
 
 HISTORY_RETENTION_DAYS = 30
@@ -64,6 +70,20 @@ DEFAULT_EGRESS_MODE: EgressMode = "direct"
 DEFAULT_DOH_PROVIDER: DoHProvider = "cloudflare"
 DEFAULT_PROBE_MODE: ProbeMode = "head"
 PROBE_MODES: tuple[ProbeMode, ...] = ("standard", "head", "minimal")
+PROBE_MODE_OVERRIDES: tuple[ProbeModeOverride, ...] = (
+    "inherit",
+    "standard",
+    "head",
+    "minimal",
+)
+EGRESS_OVERRIDES: tuple[EgressOverride, ...] = ("inherit", "direct", "proxy")
+DEFAULT_SOURCE = "manual"
+MAX_SOURCE_CHARS = 60
+MAX_SOURCE_LABEL_CHARS = 120
+DEFAULT_RUN_LIST_LIMIT = 20
+MAX_RUN_LIST_LIMIT = 100
+INTERRUPTED_ITEM_REASON = "服务重启中断，未执行"
+CANCELLED_ITEM_REASON = "已取消，未执行"
 MAX_PROBE_PROXIES = 50
 PROBE_PROXY_TEST_CONCURRENCY = 4
 MAX_PROXY_DISCOVERY_CANDIDATES = 16
@@ -150,7 +170,7 @@ class HttpStageView(BaseModel):
 
 
 class ProbeResultView(BaseModel):
-    site_id: int
+    site_id: Optional[int] = None
     host: str
     run_id: str = ""
     trigger: Trigger = "manual"
@@ -170,6 +190,10 @@ class SiteView(BaseModel):
     host: str
     note: str = ""
     enabled: bool = True
+    source: str = "manual"
+    source_label: str = ""
+    probe_mode_override: ProbeModeOverride = "inherit"
+    egress_override: EgressOverride = "inherit"
     created_at: str = ""
     updated_at: str = ""
     latest_result: Optional[ProbeResultView] = None
@@ -194,11 +218,15 @@ class SiteOverviewCounts(BaseModel):
 
 
 class RunItemView(BaseModel):
-    site_id: int
+    site_id: Optional[int] = None
     host: str
     status: RunItemStatus
     verdict: str = ""
     result: Optional[ProbeResultView] = None
+    egress_mode: EgressMode = "direct"
+    probe_mode: ProbeMode = "standard"
+    incomplete_reason: str = ""
+    retryable: bool = False
 
 
 class RunSnapshot(BaseModel):
@@ -207,11 +235,14 @@ class RunSnapshot(BaseModel):
     status: RunStatus
     scope: RunScope
     egress_mode: EgressMode
+    egress_override: EgressOverride = "inherit"
+    retry_of: str = ""
     doh_provider: DoHProvider
     probe_mode: ProbeMode = "standard"
     total: int
     processed: int
     counts: VerdictCounts
+    retryable_count: int = 0
     current_hosts: list[str] = Field(default_factory=list)
     items: list[RunItemView] = Field(default_factory=list)
     started_at: str = ""
@@ -227,14 +258,24 @@ class RunSummary(BaseModel):
     status: RunStatus
     scope: RunScope
     egress_mode: EgressMode
+    egress_override: EgressOverride = "inherit"
+    retry_of: str = ""
     doh_provider: DoHProvider
     probe_mode: ProbeMode = "standard"
     total: int
     counts: VerdictCounts
+    retryable_count: int = 0
     started_at: str = ""
     finished_at: str = ""
     elapsed_ms: int = 0
     error: str = ""
+
+
+class RunListResponse(BaseModel):
+    items: list[RunSummary] = Field(default_factory=list)
+    total: int = 0
+    limit: int = DEFAULT_RUN_LIST_LIMIT
+    offset: int = 0
 
 
 class ProbeProxyAvailability(BaseModel):
@@ -287,6 +328,8 @@ class ProbeProxyDiscoverCandidate(BaseModel):
     url: str
     source: ProxyDiscoverySource
     label: str
+    group: str = ""
+    name: str = ""
     elapsed_ms: int = 0
 
 
@@ -324,10 +367,14 @@ class SiteCreateRequest(BaseModel):
 class SiteUpdateRequest(BaseModel):
     note: Optional[str] = Field(default=None, max_length=MAX_NOTE_CHARS)
     enabled: Optional[bool] = None
+    probe_mode_override: Optional[ProbeModeOverride] = None
+    egress_override: Optional[EgressOverride] = None
 
 
 class SiteBulkRequest(BaseModel):
     content: str
+    source: Optional[str] = None
+    source_label: Optional[str] = None
 
 
 class InvalidSiteItem(BaseModel):
@@ -341,6 +388,8 @@ class SiteBulkResponse(BaseModel):
     existing: int
     invalid: int
     invalid_items: list[InvalidSiteItem] = Field(default_factory=list)
+    added_hosts: list[str] = Field(default_factory=list)
+    existing_hosts: list[str] = Field(default_factory=list)
 
 
 class BulkStatusRequest(BaseModel):
@@ -368,6 +417,8 @@ class SiteDeleteResponse(BaseModel):
 class RunCreateRequest(BaseModel):
     scope: RunScope = "all"
     site_ids: list[int] = Field(default_factory=list)
+    hosts: list[str] = Field(default_factory=list)
+    egress_override: EgressOverride = "inherit"
 
 
 class SiteHistoryResponse(BaseModel):

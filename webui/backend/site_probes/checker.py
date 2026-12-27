@@ -2,7 +2,8 @@
 """单站探测：DoH 解析、robots.txt / 首页 HTTP 探测与停放特征判定。
 
 网络访问通过可注入的 ProbeClient 抽象；生产实现使用 requests.Session，
-每次请求禁用环境代理、固定 UA、开启证书校验并限制重定向最多 5 跳。
+每次请求禁用环境代理、使用常见桌面 Chrome 浏览器 UA 与浏览器风格请求头、
+开启证书校验并限制重定向最多 5 跳。
 结果只保存状态、耗时、最终 URL 与特征命中，不保存响应正文或代理地址。
 """
 
@@ -43,7 +44,16 @@ from .contracts import (
 )
 from .egress import EgressSnapshot
 
-HTTP_USER_AGENT = "CFDashboard-SiteProbe/1.0"
+HTTP_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/136.0.0.0 Safari/537.36"
+)
+HTTP_ACCEPT_LANGUAGE = "zh-CN,zh;q=0.9,en;q=0.8"
+HTTP_HOME_ACCEPT = (
+    "text/html,application/xhtml+xml,application/xml;q=0.9,"
+    "image/avif,image/webp,*/*;q=0.8"
+)
 _ERROR_KINDS: frozenset[str] = frozenset(
     {"timeout", "tls", "connection", "proxy", "redirect", "request"}
 )
@@ -788,7 +798,10 @@ class ProbeChecker:
             url = f"{scheme}://{host}{path}"
             headers = {
                 "User-Agent": HTTP_USER_AGENT,
-                "Accept": "*/*",
+                "Accept": (
+                    "*/*" if path == "/robots.txt" else HTTP_HOME_ACCEPT
+                ),
+                "Accept-Language": HTTP_ACCEPT_LANGUAGE,
             }
             result = self.client.fetch(
                 url,

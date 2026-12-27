@@ -29,6 +29,8 @@ from webui.backend.site_probes.discovery import (  # noqa: E402
     ListeningPort,
     LocalProxyProcess,
     RawProxyCandidate,
+    _loopback_controller,
+    _parse_proc_net_tcp,
     discover_local_candidates,
     discover_proxy_entries,
     parse_mihomo_process_paths,
@@ -429,6 +431,122 @@ proxies:
         self.assertEqual(paths["files"], ["C:/Users/demo/verge/clash-verge.yaml"])
         self.assertEqual(paths["controller"], "127.0.0.1:19097")
         self.assertEqual(paths["secret"], "cmd-secret")
+        paths_eq = parse_mihomo_process_paths(
+            "--directory=C:/Users/demo/home "
+            "--config=\"\\\\?\\C:/Users/demo/home/clash-verge.yaml\" "
+            "--ext-ctl=127.0.0.1:29097 --secret=eq-secret"
+        )
+        self.assertEqual(paths_eq["dirs"], ["C:/Users/demo/home"])
+        self.assertEqual(
+            paths_eq["files"], ["C:/Users/demo/home/clash-verge.yaml"]
+        )
+        self.assertEqual(paths_eq["controller"], "127.0.0.1:29097")
+        self.assertEqual(paths_eq["secret"], "eq-secret")
+
+    def test_controller_loopback_validation_and_wildcards(self):
+        self.assertEqual(
+            _loopback_controller("http://127.0.0.1:9097"), ("127.0.0.1", 9097)
+        )
+        self.assertEqual(
+            _loopback_controller("0.0.0.0:9097"), ("127.0.0.1", 9097)
+        )
+        self.assertEqual(
+            _loopback_controller("http://0.0.0.0:9097"), ("127.0.0.1", 9097)
+        )
+        self.assertEqual(_loopback_controller("[::]:9097"), ("::1", 9097))
+        self.assertEqual(
+            _loopback_controller("http://[::]:9097"), ("::1", 9097)
+        )
+        self.assertEqual(_loopback_controller(":::9097"), ("::1", 9097))
+        self.assertIsNone(_loopback_controller("http://192.168.1.2:9097"))
+        self.assertIsNone(
+            _loopback_controller("http://user:pass@127.0.0.1:9097")
+        )
+        self.assertIsNone(_loopback_controller("http://127.0.0.1:9097/configs"))
+        self.assertIsNone(_loopback_controller("unix:/tmp/mihomo.sock"))
+
+    def test_parse_proc_net_tcp_filters_non_loopback_ipv6(self):
+        def line(address_hex: str, port_hex: str, inode: int) -> str:
+            return (
+                f"  0: {address_hex}:{port_hex} "
+                "00000000000000000000000000000000:0000 0A "
+                f"00000000:00000000 00:00000000 00000000 0 0 {inode}"
+            )
+
+        text = "\n".join(
+            [
+                "  sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode",
+                line("00000000000000000000000001000000", "1F90", 101),
+                line("00000000000000000000000002000000", "1F91", 102),
+                line("0000000000000000FFFF00000100007F", "1F92", 103),
+                line("B80D0120000000000000000001000000", "1F93", 104),
+            ]
+        )
+        parsed = _parse_proc_net_tcp(text, True)
+        self.assertEqual(parsed[101], ListeningPort("::1", 8080))
+        self.assertNotIn(102, parsed)
+        self.assertNotIn(104, parsed)
+        self.assertEqual(parsed[103], ListeningPort("127.0.0.1", 8082))
+
+    def test_discover_candidates_resolves_relative_config_and_controller_ports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = os.path.join(tmp, "home")
+            os.makedirs(home)
+            config_path = os.path.join(home, "config.yaml")
+            with open(config_path, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "mixed-port: 7890\n"
+                    "external-controller: 0.0.0.0:9097\n"
+                    "secret: config-secret\n"
+                )
+            configured = LocalProxyProcess(
+                pid=123,
+                name="mihomo.exe",
+                cmdline=(
+                    f'-d "{home}" -f config.yaml '
+                    "--ext-ctl=0.0.0.0:9097 --secret=cmd-secret"
+                ),
+            )
+            controller_only = LocalProxyProcess(
+                pid=456,
+                name="mihomo.exe",
+                cmdline="-ext-ctl 0.0.0.0:19097",
+            )
+            ports = {
+                123: [
+                    ListeningPort("127.0.0.1", 7890),
+                    ListeningPort("127.0.0.1", 9097),
+                ],
+                456: [
+                    ListeningPort("127.0.0.1", 19097),
+                    ListeningPort("127.0.0.1", 1080),
+                ],
+            }
+            calls: list[tuple[str, str]] = []
+
+            def fetcher(controller: str, secret: str) -> dict[str, Any] | None:
+                calls.append((controller, secret))
+                if controller == "0.0.0.0:9097":
+                    return {"mixed-port": 7890}
+                return None
+
+            candidates = discover_local_candidates(
+                process_provider=lambda: (
+                    [controller_only, configured],
+                    ports,
+                ),
+                controller_fetcher=fetcher,
+            )
+        urls = [item.url for item in candidates]
+        self.assertIn("http://127.0.0.1:7890", urls)
+        self.assertIn("http://127.0.0.1:1080", urls)
+        self.assertNotIn("http://127.0.0.1:9097", urls)
+        self.assertNotIn("http://127.0.0.1:19097", urls)
+        self.assertIn(("0.0.0.0:9097", "cmd-secret"), calls)
+        self.assertIn(("0.0.0.0:19097", ""), calls)
+        by_url = {item.url: item for item in candidates}
+        self.assertEqual(by_url["http://127.0.0.1:7890"].source, "mihomo_api")
+        self.assertEqual(by_url["http://127.0.0.1:7890"].group, "mihomo 实例 1")
 
     def test_discover_candidates_combines_config_api_and_process(self):
         config_text = """\
@@ -448,14 +566,16 @@ listeners:
   proxy: PROXY
 """
         with tempfile.TemporaryDirectory() as tmp:
-            config_path = os.path.join(tmp, "clash-verge.yaml")
+            home = os.path.join(tmp, "io.github.clash-verge-rev.clash-verge-rev")
+            os.makedirs(home)
+            config_path = os.path.join(home, "clash-verge.yaml")
             with open(config_path, "w", encoding="utf-8") as handle:
                 handle.write(config_text)
             mihomo = LocalProxyProcess(
                 pid=37976,
                 name="verge-mihomo.exe",
                 cmdline=(
-                    f'-d "{tmp}" -f "{config_path}" '
+                    f'-d "{home}" -f "{config_path}" '
                     "-ext-ctl 127.0.0.1:19097 -secret cmd-secret"
                 ),
             )
@@ -464,17 +584,22 @@ listeners:
                 name="xray.exe",
                 cmdline='"xray.exe" run -c config.json',
             )
+            gui = LocalProxyProcess(
+                pid=38092,
+                name="clash-verge.exe",
+                cmdline='"clash-verge.exe"',
+            )
             ports = {
                 37976: [
                     ListeningPort("127.0.0.1", 7897),
                     ListeningPort("127.0.0.1", 9097),
                     ListeningPort("127.0.0.1", 19097),
-                    ListeningPort("127.0.0.1", 62153),
                 ],
                 18592: [
                     ListeningPort("127.0.0.1", 10808),
                     ListeningPort("::1", 10812),
                 ],
+                38092: [ListeningPort("127.0.0.1", 62153)],
             }
             calls: list[tuple[str, str]] = []
 
@@ -483,7 +608,7 @@ listeners:
                 return {"mixed-port": 7897, "port": 7898, "socks-port": 7899}
 
             candidates = discover_local_candidates(
-                process_provider=lambda: ([mihomo, xray], ports),
+                process_provider=lambda: ([mihomo, xray, gui], ports),
                 controller_fetcher=fetcher,
             )
         urls = [item.url for item in candidates]
@@ -493,17 +618,26 @@ listeners:
                 "http://127.0.0.1:7897",
                 "http://127.0.0.1:7898",
                 "http://127.0.0.1:17200",
-                "http://127.0.0.1:62153",
                 "http://127.0.0.1:10808",
                 "http://[::1]:10812",
+                "http://127.0.0.1:62153",
             ],
         )
         by_url = {item.url: item for item in candidates}
         self.assertEqual(by_url["http://127.0.0.1:7897"].source, "mihomo_api")
         self.assertIn("运行时 API", by_url["http://127.0.0.1:7897"].label)
+        self.assertEqual(by_url["http://127.0.0.1:7897"].group, "Clash Verge")
+        self.assertEqual(by_url["http://127.0.0.1:7897"].name, "运行时 API · mixed-port")
         self.assertEqual(by_url["http://127.0.0.1:17200"].source, "mihomo_config")
+        self.assertEqual(by_url["http://127.0.0.1:17200"].group, "Clash Verge")
+        self.assertEqual(by_url["http://127.0.0.1:17200"].name, "crawler-all")
         self.assertEqual(by_url["http://127.0.0.1:10808"].source, "process")
         self.assertEqual(by_url["http://127.0.0.1:10808"].pid, 18592)
+        self.assertEqual(by_url["http://127.0.0.1:10808"].group, "xray.exe")
+        self.assertEqual(by_url["http://127.0.0.1:10808"].name, "本机监听端口")
+        self.assertEqual(
+            by_url["http://127.0.0.1:62153"].group, "Clash Verge 客户端"
+        )
         self.assertEqual(calls, [("127.0.0.1:19097", "cmd-secret")])
         serialized = json.dumps([item.__dict__ for item in candidates], ensure_ascii=False)
         self.assertNotIn("secret", serialized)
@@ -512,13 +646,87 @@ listeners:
         self.assertNotIn("7899", serialized)
         self.assertNotIn("17201", serialized)
 
+    def test_discover_candidates_groups_multiple_instances_and_listeners(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first_home = os.path.join(tmp, "clash-verge-one")
+            second_home = os.path.join(tmp, "clash-verge-two")
+            os.makedirs(first_home)
+            os.makedirs(second_home)
+            first = os.path.join(first_home, "one.yaml")
+            second = os.path.join(second_home, "two.yaml")
+            with open(first, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "mixed-port: 7890\n"
+                    "listeners:\n"
+                    "- name: crawler-us\n"
+                    "  type: mixed\n"
+                    "  port: 7881\n"
+                )
+            with open(second, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "listeners:\n"
+                    "- name: crawler-jp\n"
+                    "  type: mixed\n"
+                    "  port: 7882\n"
+                )
+            mihomo_second = LocalProxyProcess(
+                pid=200,
+                name="verge-mihomo.exe",
+                cmdline=f'-f "{second}"',
+            )
+            mihomo_first = LocalProxyProcess(
+                pid=100,
+                name="verge-mihomo.exe",
+                cmdline=f'-f "{first}"',
+            )
+            xray_second = LocalProxyProcess(pid=400, name="xray.exe")
+            xray_first = LocalProxyProcess(pid=300, name="xray.exe")
+            ports = {
+                300: [ListeningPort("127.0.0.1", 10808)],
+                400: [ListeningPort("127.0.0.1", 10809)],
+            }
+            candidates = discover_local_candidates(
+                process_provider=lambda: (
+                    [mihomo_second, mihomo_first, xray_second, xray_first],
+                    ports,
+                ),
+                controller_fetcher=lambda _controller, _secret: None,
+            )
+        by_url = {item.url: item for item in candidates}
+        self.assertEqual(
+            list(by_url),
+            [
+                "http://127.0.0.1:7890",
+                "http://127.0.0.1:7881",
+                "http://127.0.0.1:7882",
+                "http://127.0.0.1:10808",
+                "http://127.0.0.1:10809",
+            ],
+        )
+        self.assertEqual(by_url["http://127.0.0.1:7890"].group, "Clash Verge 实例 1")
+        self.assertEqual(
+            by_url["http://127.0.0.1:7890"].name, "混合端口 (mixed-port)"
+        )
+        self.assertEqual(by_url["http://127.0.0.1:7881"].group, "Clash Verge 实例 1")
+        self.assertEqual(by_url["http://127.0.0.1:7881"].name, "crawler-us")
+        self.assertIn(
+            "Clash Verge 实例 1 配置", by_url["http://127.0.0.1:7881"].label
+        )
+        self.assertEqual(by_url["http://127.0.0.1:7882"].group, "Clash Verge 实例 2")
+        self.assertEqual(by_url["http://127.0.0.1:7882"].name, "crawler-jp")
+        self.assertEqual(by_url["http://127.0.0.1:10808"].group, "xray.exe 实例 1")
+        self.assertEqual(by_url["http://127.0.0.1:10808"].name, "本机监听端口")
+        self.assertEqual(by_url["http://127.0.0.1:10809"].group, "xray.exe 实例 2")
+
     def test_discover_proxy_entries_filters_and_caps_candidates(self):
         raw = [
             RawProxyCandidate(
                 url=f"http://127.0.0.1:{port}",
-                source="process",
+                source="mihomo_config" if port <= 2 else "process",
                 label=f"candidate-{port}",
                 port=port,
+                group="Clash Verge" if port <= 2 else "",
+                name=f"listener-{port}" if port <= 2 else "",
             )
             for port in range(1, 21)
         ]
@@ -546,7 +754,17 @@ listeners:
             ["http://127.0.0.1:1", "http://127.0.0.1:2"],
         )
         self.assertTrue(all(item["elapsed_ms"] == 12 for item in result["candidates"]))
-        self.assertTrue(all(item["source"] == "process" for item in result["candidates"]))
+        self.assertEqual(
+            [item["group"] for item in result["candidates"]],
+            ["Clash Verge", "Clash Verge"],
+        )
+        self.assertEqual(
+            [item["name"] for item in result["candidates"]],
+            ["listener-1", "listener-2"],
+        )
+        self.assertTrue(
+            all(item["source"] == "mihomo_config" for item in result["candidates"])
+        )
 
 
 class ProbeCheckerTest(unittest.TestCase):
@@ -584,7 +802,7 @@ class ProbeCheckerTest(unittest.TestCase):
         self.assertEqual(result.home.status_code, 200)
         self.assertEqual(result.probe_mode, "standard")
         self.assertEqual(result.reasons, [])
-        # 所有请求直连、固定 UA 与预期超时。
+        # 所有请求直连、Chrome 浏览器 UA、浏览器风格请求头与预期超时。
         self.assertTrue(all(call["proxies"] is None for call in client.calls))
         self.assertEqual([call["url"] for call in client.calls[:2]], [
             "https://cloudflare-dns.com/dns-query",
@@ -592,7 +810,14 @@ class ProbeCheckerTest(unittest.TestCase):
         ])
         self.assertEqual(client.calls[2]["timeout"], (5.0, 8.0))
         self.assertEqual(client.calls[3]["timeout"], (10.0, 15.0))
-        self.assertIn("CFDashboard-SiteProbe", client.calls[2]["headers"]["User-Agent"])
+        ua = client.calls[2]["headers"]["User-Agent"]
+        self.assertIn("Mozilla/5.0", ua)
+        self.assertIn("Chrome/", ua)
+        self.assertNotIn("CFDashboard-SiteProbe", ua)
+        self.assertEqual(client.calls[2]["headers"]["Accept"], "*/*")
+        self.assertIn("zh-CN", client.calls[2]["headers"]["Accept-Language"])
+        self.assertIn("text/html", client.calls[3]["headers"]["Accept"])
+        self.assertEqual(client.calls[3]["headers"]["User-Agent"], ua)
 
     def test_dns_nxdomain_and_no_records_suspect_suspended(self):
         def nxdomain(url: str, params: dict[str, str], _p: Any, _t: Any) -> FetchResult:
@@ -1090,10 +1315,9 @@ class SiteProbeManagerTest(unittest.TestCase):
             self.assertEqual(manager.get_run(first)["status"], "done")
             third = manager.start_run(scope="all")["run_id"]
             wait_manager_run(manager, third)
-            from webui.backend.errors import NotFoundError
-
-            with self.assertRaises(NotFoundError):
-                manager.get_run(first)
+            # 内存只保留最近终态快照，持久化历史仍可按 run_id 查询。
+            self.assertNotIn(first, manager._runs)
+            self.assertEqual(manager.get_run(first)["status"], "done")
             self.assertEqual(manager.get_run(second)["status"], "done")
             self.assertEqual(manager.get_run(third)["status"], "done")
             self.assertEqual(site["host"], "example.com")
@@ -1635,11 +1859,16 @@ class SiteProbeApiTest(unittest.TestCase):
         self.client.patch(
             f"/api/v1/site-probes/sites/{disabled['id']}", json={"enabled": False}
         )
+        # selected 包含所选暂停站点；不存在的 id 仍拒绝。
         response = self.client.post(
             "/api/v1/site-probes/runs",
             json={"scope": "selected", "site_ids": [disabled["id"]]},
         )
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, 200, response.text)
+        disabled_run = response.json()
+        self.assertEqual(disabled_run["total"], 1)
+        self.assertEqual(disabled_run["items"][0]["host"], "disabled.example.com")
+        wait_run(self.client, disabled_run["run_id"])
         response = self.client.post(
             "/api/v1/site-probes/runs",
             json={"scope": "selected", "site_ids": [99999]},
@@ -1653,8 +1882,11 @@ class SiteProbeApiTest(unittest.TestCase):
         run_id = response.json()["run_id"]
         wait_run(self.client, run_id)
         snap = self.client.get(f"/api/v1/site-probes/runs/{run_id}").json()
-        self.assertEqual(snap["total"], 1)
-        self.assertEqual(snap["items"][0]["host"], "enabled.example.com")
+        self.assertEqual(snap["total"], 2)
+        self.assertEqual(
+            [item["host"] for item in snap["items"]],
+            ["enabled.example.com", "disabled.example.com"],
+        )
 
     def test_run_conflict_and_cancel_with_partial_results(self):
         first = self.add_site("first.example.com")
@@ -1909,6 +2141,8 @@ class SiteProbeApiTest(unittest.TestCase):
                     "url": "http://127.0.0.1:7897",
                     "source": "mihomo_api",
                     "label": "Clash Verge 运行时 API · mixed-port",
+                    "group": "Clash Verge",
+                    "name": "运行时 API · mixed-port",
                     "elapsed_ms": 18,
                 }
             ],
@@ -2181,9 +2415,12 @@ class SiteProbeApiTest(unittest.TestCase):
             deps, "get_site_probe_manager", return_value=self.manager
         )
         self.patcher.start()
-        self.assertEqual(
-            self.client.get(f"/api/v1/site-probes/runs/{run_id}").status_code, 404
-        )
+        # 重启后内存清空，但终态轮次从 SQLite 返回完整快照。
+        persisted = self.client.get(f"/api/v1/site-probes/runs/{run_id}")
+        self.assertEqual(persisted.status_code, 200)
+        self.assertEqual(persisted.json()["status"], "done")
+        self.assertEqual(persisted.json()["items"][0]["host"], "example.com")
+        self.assertFalse(persisted.json()["can_cancel"])
         overview = self.client.get("/api/v1/site-probes/sites").json()
         self.assertIsNone(overview["active_run"])
         self.assertEqual(overview["latest_run"]["run_id"], run_id)
@@ -2192,6 +2429,643 @@ class SiteProbeApiTest(unittest.TestCase):
             f"/api/v1/site-probes/sites/{site['id']}/history"
         ).json()
         self.assertEqual(len(history["items"]), 1)
+
+
+    def test_site_source_overrides_bulk_and_update(self):
+        created = self.add_site("manual.example.com", "主站")
+        self.assertEqual(created["source"], "manual")
+        self.assertEqual(created["source_label"], "")
+        self.assertEqual(created["probe_mode_override"], "inherit")
+        self.assertEqual(created["egress_override"], "inherit")
+
+        patched = self.client.patch(
+            f"/api/v1/site-probes/sites/{created['id']}",
+            json={
+                "probe_mode_override": "minimal",
+                "egress_override": "direct",
+                "enabled": False,
+            },
+        )
+        self.assertEqual(patched.status_code, 200, patched.text)
+        body = patched.json()
+        self.assertEqual(body["probe_mode_override"], "minimal")
+        self.assertEqual(body["egress_override"], "direct")
+        self.assertFalse(body["enabled"])
+
+        refused_proxy = self.client.patch(
+            f"/api/v1/site-probes/sites/{created['id']}",
+            json={"egress_override": "proxy"},
+        )
+        self.assertEqual(refused_proxy.status_code, 400)
+        self.assertIn("代理", refused_proxy.json()["detail"])
+        unchanged = self.client.get("/api/v1/site-probes/sites").json()["items"][0]
+        self.assertEqual(unchanged["egress_override"], "direct")
+
+        bad_override = self.client.patch(
+            f"/api/v1/site-probes/sites/{created['id']}",
+            json={"probe_mode_override": "unknown"},
+        )
+        self.assertEqual(bad_override.status_code, 422)
+
+        bulk = self.client.post(
+            "/api/v1/site-probes/sites/bulk",
+            json={
+                "content": "manual.example.com\nnew.example.com\nnew.example.com\ncf.example.com\nbad host",
+                "source": "cloudflare",
+                "source_label": "Cloudflare · 测试账号",
+            },
+        )
+        self.assertEqual(bulk.status_code, 200, bulk.text)
+        bulk_body = bulk.json()
+        self.assertEqual(bulk_body["added"], 2)
+        self.assertEqual(bulk_body["existing"], 2)
+        self.assertEqual(bulk_body["invalid"], 1)
+        self.assertEqual(
+            bulk_body["added_hosts"], ["new.example.com", "cf.example.com"]
+        )
+        self.assertEqual(
+            bulk_body["existing_hosts"],
+            ["manual.example.com", "new.example.com"],
+        )
+        sites = {
+            item["host"]: item
+            for item in self.client.get("/api/v1/site-probes/sites").json()["items"]
+        }
+        self.assertEqual(sites["manual.example.com"]["source"], "manual")
+        self.assertEqual(sites["manual.example.com"]["note"], "主站")
+        self.assertEqual(sites["manual.example.com"]["probe_mode_override"], "minimal")
+        self.assertEqual(sites["new.example.com"]["source"], "cloudflare")
+        self.assertEqual(
+            sites["new.example.com"]["source_label"], "Cloudflare · 测试账号"
+        )
+
+    def test_override_egress_priority_and_proxy_validation(self):
+        saved_proxy = self.client.put(
+            "/api/v1/site-probes/proxy",
+            json={"entries": [{"url": "http://127.0.0.1:7890", "enabled": True}]},
+        )
+        self.assertEqual(saved_proxy.status_code, 200, saved_proxy.text)
+        proxy_id = saved_proxy.json()["entries"][0]["id"]
+        a = self.add_site("a.example.com")
+        b = self.add_site("b.example.com")
+        c = self.add_site("c.example.com")
+        patched_b = self.client.patch(
+            f"/api/v1/site-probes/sites/{b['id']}",
+            json={"egress_override": "proxy"},
+        )
+        self.assertEqual(patched_b.status_code, 200, patched_b.text)
+        patched_c = self.client.patch(
+            f"/api/v1/site-probes/sites/{c['id']}",
+            json={"egress_override": "direct", "probe_mode_override": "minimal"},
+        )
+        self.assertEqual(patched_c.status_code, 200, patched_c.text)
+
+        # 单站覆盖为代理时，清空启用代理被拒绝。
+        blocked_disable = self.client.put(
+            "/api/v1/site-probes/proxy",
+            json={"entries": [{"id": proxy_id, "enabled": False}]},
+        )
+        self.assertEqual(blocked_disable.status_code, 400)
+        self.assertIn("至少保留一个启用", blocked_disable.json()["detail"])
+
+        seen: dict[str, dict[str, Any]] = {}
+
+        def hook(site_id, host, proxies, egress):
+            seen[host] = {
+                "proxies": proxies,
+                "mode": egress.mode,
+                "probe_mode": egress.probe_mode,
+            }
+            return make_result(
+                site_id,
+                host,
+                egress_mode=egress.mode,
+                probe_mode=egress.probe_mode,
+            )
+
+        self.hook = hook
+        # 全局直连：a 直连、b 单站覆盖代理、c 单站直连 + 极简。
+        started = self.client.post("/api/v1/site-probes/runs", json={"scope": "all"})
+        self.assertEqual(started.status_code, 200, started.text)
+        snap = wait_run(self.client, started.json()["run_id"])
+        items = {item["host"]: item for item in snap["items"]}
+        self.assertEqual(items["a.example.com"]["egress_mode"], "direct")
+        self.assertEqual(items["b.example.com"]["egress_mode"], "proxy")
+        self.assertEqual(items["b.example.com"]["probe_mode"], "head")
+        self.assertEqual(items["c.example.com"]["egress_mode"], "direct")
+        self.assertEqual(items["c.example.com"]["probe_mode"], "minimal")
+        self.assertIsNone(seen["a.example.com"]["proxies"])
+        self.assertEqual(
+            seen["b.example.com"]["proxies"],
+            {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"},
+        )
+        self.assertIsNone(seen["c.example.com"]["proxies"])
+        self.assertEqual(seen["c.example.com"]["probe_mode"], "minimal")
+
+        # 单次显式选择优先于单站覆盖（直连覆盖也可被单次强制代理）。
+        started = self.client.post(
+            "/api/v1/site-probes/runs",
+            json={
+                "scope": "selected",
+                "site_ids": [c["id"]],
+                "egress_override": "proxy",
+            },
+        )
+        self.assertEqual(started.status_code, 200, started.text)
+        snap = wait_run(self.client, started.json()["run_id"])
+        self.assertEqual(snap["egress_override"], "proxy")
+        self.assertEqual(snap["egress_mode"], "proxy")
+        self.assertEqual(snap["items"][0]["egress_mode"], "proxy")
+        self.assertEqual(snap["items"][0]["probe_mode"], "minimal")
+        self.assertEqual(seen["c.example.com"]["mode"], "proxy")
+
+        started = self.client.post(
+            "/api/v1/site-probes/runs",
+            json={
+                "scope": "selected",
+                "site_ids": [b["id"]],
+                "egress_override": "direct",
+            },
+        )
+        self.assertEqual(started.status_code, 200, started.text)
+        snap = wait_run(self.client, started.json()["run_id"])
+        self.assertEqual(snap["items"][0]["egress_mode"], "direct")
+        self.assertIsNone(seen["b.example.com"]["proxies"])
+
+        # 清掉单站代理覆盖后可停用唯一代理；全局 proxy 无启用代理保存被拒。
+        self.client.patch(
+            f"/api/v1/site-probes/sites/{b['id']}",
+            json={"egress_override": "inherit"},
+        )
+        disabled = self.client.put(
+            "/api/v1/site-probes/proxy",
+            json={"entries": [{"id": proxy_id, "enabled": False}]},
+        )
+        self.assertEqual(disabled.status_code, 200, disabled.text)
+        refused_settings = self.client.put(
+            "/api/v1/site-probes/settings",
+            json={
+                "schedule_enabled": False,
+                "schedule_interval_minutes": 60,
+                "egress_mode": "proxy",
+                "doh_provider": "cloudflare",
+                "probe_mode": "head",
+            },
+        )
+        self.assertEqual(refused_settings.status_code, 400)
+        self.assertIn("代理", refused_settings.json()["detail"])
+
+    def test_hosts_scope_one_off_existing_site_and_validation(self):
+        existing = self.add_site("existing.example.com", "保留")
+        self.client.patch(
+            f"/api/v1/site-probes/sites/{existing['id']}",
+            json={"enabled": False, "probe_mode_override": "minimal"},
+        )
+        started = self.client.post(
+            "/api/v1/site-probes/runs",
+            json={
+                "scope": "hosts",
+                "hosts": [
+                    "https://Existing.example.com/x",
+                    "oneoff.example.com",
+                    "ONEOFF.example.com",
+                ],
+            },
+        )
+        self.assertEqual(started.status_code, 200, started.text)
+        snap = started.json()
+        self.assertEqual(snap["scope"], "hosts")
+        self.assertEqual(snap["total"], 2)
+        self.assertEqual(
+            [(item["host"], item["site_id"]) for item in snap["items"]],
+            [("existing.example.com", existing["id"]), ("oneoff.example.com", None)],
+        )
+        self.assertEqual(snap["items"][0]["probe_mode"], "minimal")
+        self.assertEqual(snap["items"][1]["probe_mode"], "head")
+        terminal = wait_run(self.client, snap["run_id"])
+        self.assertEqual(terminal["items"][1]["result"]["site_id"], None)
+
+        overview = self.client.get("/api/v1/site-probes/sites").json()
+        self.assertEqual([item["host"] for item in overview["items"]], ["existing.example.com"])
+        by_host = {item["host"]: item for item in overview["items"]}
+        self.assertEqual(
+            by_host["existing.example.com"]["latest_result"]["run_id"],
+            snap["run_id"],
+        )
+        self.assertEqual(by_host["existing.example.com"]["note"], "保留")
+        history = self.client.get(
+            f"/api/v1/site-probes/sites/{existing['id']}/history"
+        ).json()
+        self.assertEqual(len(history["items"]), 1)
+
+        for payload in (
+            {"scope": "hosts"},
+            {"scope": "hosts", "hosts": ["bad host"]},
+            {
+                "scope": "hosts",
+                "hosts": [f"s{i}.example.com" for i in range(2001)],
+            },
+        ):
+            response = self.client.post("/api/v1/site-probes/runs", json=payload)
+            self.assertEqual(response.status_code, 400, response.text)
+
+        # 删除站点后一次性轮次详情仍完整保留。
+        self.client.delete(f"/api/v1/site-probes/sites/{existing['id']}")
+        run_detail = self.client.get(
+            f"/api/v1/site-probes/runs/{snap['run_id']}"
+        ).json()
+        self.assertEqual(len(run_detail["items"]), 2)
+        self.assertEqual(run_detail["items"][1]["host"], "oneoff.example.com")
+
+    def test_run_persistence_retry_probe_error_and_frozen_params(self):
+        ok_site = self.add_site("ok.example.com")
+        fail_site = self.add_site("probe-fail.example.com")
+        self.client.patch(
+            f"/api/v1/site-probes/sites/{fail_site['id']}",
+            json={"probe_mode_override": "minimal"},
+        )
+
+        seen_probe_modes: dict[str, str] = {}
+
+        def hook(site_id, host, proxies, egress):
+            seen_probe_modes[host] = egress.probe_mode
+            verdict = "probe_error" if host == "probe-fail.example.com" else "ok"
+            return make_result(
+                site_id,
+                host,
+                egress_mode=egress.mode,
+                probe_mode=egress.probe_mode,
+                verdict=verdict,
+            )
+
+        self.hook = hook
+        started = self.client.post("/api/v1/site-probes/runs", json={})
+        self.assertEqual(started.status_code, 200, started.text)
+        old_run_id = started.json()["run_id"]
+        old_terminal = wait_run(self.client, old_run_id)
+        self.assertEqual(old_terminal["retryable_count"], 1)
+        retryable = {item["host"]: item["retryable"] for item in old_terminal["items"]}
+        self.assertFalse(retryable["ok.example.com"])
+        self.assertTrue(retryable["probe-fail.example.com"])
+        self.assertEqual(seen_probe_modes["probe-fail.example.com"], "minimal")
+
+        # 删除故障站点并修改全局设置，验证重试沿用原轮次冻结参数。
+        self.client.delete(f"/api/v1/site-probes/sites/{fail_site['id']}")
+        self.client.put(
+            "/api/v1/site-probes/settings",
+            json={
+                "schedule_enabled": False,
+                "schedule_interval_minutes": 60,
+                "egress_mode": "direct",
+                "doh_provider": "google",
+                "probe_mode": "standard",
+            },
+        )
+        retried = self.client.post(
+            f"/api/v1/site-probes/runs/{old_run_id}/retry"
+        )
+        self.assertEqual(retried.status_code, 200, retried.text)
+        new_snap = retried.json()
+        self.assertNotEqual(new_snap["run_id"], old_run_id)
+        self.assertEqual(new_snap["retry_of"], old_run_id)
+        self.assertEqual(new_snap["trigger"], "manual")
+        self.assertEqual(new_snap["total"], 1)
+        self.assertEqual(new_snap["doh_provider"], "cloudflare")
+        self.assertEqual(new_snap["items"][0]["host"], "probe-fail.example.com")
+        self.assertIsNone(new_snap["items"][0]["site_id"])
+        self.assertEqual(new_snap["items"][0]["probe_mode"], "minimal")
+        self.assertEqual(new_snap["items"][0]["egress_mode"], "direct")
+        wait_run(self.client, new_snap["run_id"])
+
+        # 旧轮次快照不变。
+        old_after = self.client.get(f"/api/v1/site-probes/runs/{old_run_id}").json()
+        self.assertEqual(old_after["status"], "done")
+        self.assertEqual(old_after["total"], 2)
+        self.assertEqual(old_after["retry_of"], "")
+        self.assertEqual(
+            [item["host"] for item in old_after["items"]],
+            ["ok.example.com", "probe-fail.example.com"],
+        )
+
+        # 无重试项返回 400；不存在返回 404。
+        ok_only = self.client.post(
+            "/api/v1/site-probes/runs",
+            json={"scope": "selected", "site_ids": [ok_site["id"]]},
+        )
+        self.assertEqual(ok_only.status_code, 200, ok_only.text)
+        ok_run_id = ok_only.json()["run_id"]
+        wait_run(self.client, ok_run_id)
+        no_retry = self.client.post(
+            f"/api/v1/site-probes/runs/{ok_run_id}/retry"
+        )
+        self.assertEqual(no_retry.status_code, 400)
+        missing = self.client.post("/api/v1/site-probes/runs/sp-missing/retry")
+        self.assertEqual(missing.status_code, 404)
+        history_ok = self.client.get(
+            f"/api/v1/site-probes/sites/{ok_site['id']}/history"
+        ).json()
+        self.assertEqual(len(history_ok["items"]), 2)
+
+    def test_cancel_retry_unfinished_uses_frozen_proxy_and_active_conflict(self):
+        first = self.add_site("first.example.com")
+        second = self.add_site("second.example.com")
+        saved = self.client.put(
+            "/api/v1/site-probes/proxy",
+            json={
+                "entries": [
+                    {"url": "http://user:pass@127.0.0.1:7897", "enabled": True}
+                ]
+            },
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        proxy_id = saved.json()["entries"][0]["id"]
+        self.client.put(
+            "/api/v1/site-probes/settings",
+            json={
+                "schedule_enabled": False,
+                "schedule_interval_minutes": 60,
+                "egress_mode": "proxy",
+                "doh_provider": "cloudflare",
+                "probe_mode": "head",
+            },
+        )
+        second_started = threading.Event()
+        release = threading.Event()
+        blocked_host = "second.example.com"
+        seen_retry_proxies: list[Any] = []
+        retry_started = threading.Event()
+        retry_release = threading.Event()
+
+        def hook(site_id, host, proxies, egress):
+            if host == blocked_host and not retry_started.is_set():
+                second_started.set()
+                release.wait(3.0)
+            if retry_started.is_set():
+                seen_retry_proxies.append(proxies)
+                retry_release.wait(3.0)
+            return make_result(
+                site_id,
+                host,
+                egress_mode=egress.mode,
+                probe_mode=egress.probe_mode,
+            )
+
+        self.hook = hook
+        started = self.client.post("/api/v1/site-probes/runs", json={})
+        self.assertEqual(started.status_code, 200, started.text)
+        old_run_id = started.json()["run_id"]
+        self.assertTrue(second_started.wait(2.0))
+        wait_run(self.client, old_run_id, lambda snap: snap["processed"] >= 1)
+        cancel = self.client.post(f"/api/v1/site-probes/runs/{old_run_id}/cancel")
+        self.assertEqual(cancel.status_code, 200)
+        release.set()
+        terminal = wait_run(self.client, old_run_id)
+        self.assertEqual(terminal["status"], "cancelled")
+        by_host = {item["host"]: item for item in terminal["items"]}
+        self.assertEqual(by_host["first.example.com"]["status"], "done")
+        self.assertEqual(by_host["second.example.com"]["status"], "cancelled")
+        self.assertEqual(
+            by_host["second.example.com"]["incomplete_reason"], "已取消，未执行"
+        )
+        self.assertEqual(terminal["retryable_count"], 1)
+        self.assertEqual(
+            len(
+                self.client.get(
+                    f"/api/v1/site-probes/sites/{first['id']}/history"
+                ).json()["items"]
+            ),
+            1,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/site-probes/sites/{second['id']}/history"
+            ).json()["items"],
+            [],
+        )
+
+        # 修改代理与全局设置；重试取消项仍使用旧轮次冻结的代理和出口。
+        changed = self.client.put(
+            "/api/v1/site-probes/proxy",
+            json={
+                "entries": [
+                    {
+                        "id": proxy_id,
+                        "url": "http://127.0.0.1:9999",
+                        "enabled": True,
+                    }
+                ]
+            },
+        )
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.client.put(
+            "/api/v1/site-probes/settings",
+            json={
+                "schedule_enabled": False,
+                "schedule_interval_minutes": 60,
+                "egress_mode": "direct",
+                "doh_provider": "google",
+                "probe_mode": "standard",
+            },
+        )
+        retry_started.set()
+        retried = self.client.post(f"/api/v1/site-probes/runs/{old_run_id}/retry")
+        self.assertEqual(retried.status_code, 200, retried.text)
+        retry_snap = retried.json()
+        self.assertEqual(retry_snap["retry_of"], old_run_id)
+        self.assertEqual(retry_snap["egress_mode"], "proxy")
+        self.assertEqual(retry_snap["egress_override"], "inherit")
+        self.assertEqual(retry_snap["doh_provider"], "cloudflare")
+        self.assertEqual(retry_snap["total"], 1)
+        self.assertEqual(retry_snap["items"][0]["host"], "second.example.com")
+        self.assertEqual(retry_snap["items"][0]["egress_mode"], "proxy")
+        self.assertEqual(retry_snap["items"][0]["probe_mode"], "head")
+        self.assertTrue(retry_started.is_set() and not retry_release.is_set())
+        # 已有活动轮次时再次重试旧轮次返回 409；取消活动轮次也返回 409 冲突判断在终态后。
+        conflict = self.client.post(
+            f"/api/v1/site-probes/runs/{old_run_id}/retry"
+        )
+        self.assertEqual(conflict.status_code, 409)
+        cancel_retry = self.client.post(
+            f"/api/v1/site-probes/runs/{retry_snap['run_id']}/cancel"
+        )
+        self.assertEqual(cancel_retry.status_code, 200)
+        retry_release.set()
+        retry_terminal = wait_run(self.client, retry_snap["run_id"])
+        self.assertIn(retry_terminal["status"], {"cancelled", "done"})
+        self.assertTrue(seen_retry_proxies)
+        self.assertEqual(
+            seen_retry_proxies[0],
+            {
+                "http": "http://user:pass@127.0.0.1:7897",
+                "https": "http://user:pass@127.0.0.1:7897",
+            },
+        )
+        # 终态轮次取消返回 409；内存外持久化轮次取消也返回 409。
+        late_cancel = self.client.post(
+            f"/api/v1/site-probes/runs/{old_run_id}/cancel"
+        )
+        self.assertEqual(late_cancel.status_code, 409)
+
+    def test_restart_recovery_marks_interrupted_and_retryable(self):
+        one = self.add_site("one.example.com")
+        self.add_site("two.example.com")
+        now = datetime.now(timezone.utc)
+        snapshot = {
+            "run_id": "sp-interrupted",
+            "trigger": "manual",
+            "status": "running",
+            "scope": "all",
+            "egress_mode": "direct",
+            "egress_override": "inherit",
+            "retry_of": "",
+            "doh_provider": "cloudflare",
+            "probe_mode": "head",
+            "total": 2,
+            "counts": {
+                "ok": 0,
+                "suspected_suspended": 0,
+                "dns_error": 0,
+                "web_unreachable": 0,
+                "probe_error": 0,
+            },
+            "started_at": (now - timedelta(seconds=5)).isoformat(
+                timespec="milliseconds"
+            ),
+        }
+        internal_items = [
+            {
+                "site_id": one["id"],
+                "host": "one.example.com",
+                "egress_mode": "direct",
+                "probe_mode": "minimal",
+                "proxy_url": "",
+            },
+            {
+                "site_id": None,
+                "host": "two.example.com",
+                "egress_mode": "direct",
+                "probe_mode": "head",
+                "proxy_url": "",
+            },
+        ]
+        self.manager._store.create_run(snapshot, internal_items, (), now)
+        done_result = make_result(
+            one["id"],
+            "one.example.com",
+            run_id="sp-interrupted",
+            probe_mode="minimal",
+        ).model_dump()
+        db.save_site_probe_item_done(
+            "sp-interrupted",
+            0,
+            verdict="ok",
+            result_json=json.dumps(done_result, ensure_ascii=False),
+            result_row=None,
+        )
+        self.manager.shutdown()
+        self.manager = SiteProbeManager(checker_factory=lambda egress: FakeChecker(egress))
+        self.patcher.stop()
+        self.patcher = mock.patch.object(
+            deps, "get_site_probe_manager", return_value=self.manager
+        )
+        self.patcher.start()
+
+        detail = self.client.get("/api/v1/site-probes/runs/sp-interrupted")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        body = detail.json()
+        self.assertEqual(body["status"], "interrupted")
+        self.assertEqual(body["processed"], 1)
+        self.assertEqual(body["retryable_count"], 1)
+        self.assertFalse(body["can_cancel"])
+        self.assertEqual(body["counts"]["ok"], 1)
+        items = {item["host"]: item for item in body["items"]}
+        self.assertEqual(items["one.example.com"]["status"], "done")
+        self.assertEqual(items["one.example.com"]["result"]["verdict"], "ok")
+        self.assertEqual(
+            items["two.example.com"]["incomplete_reason"],
+            "服务重启中断，未执行",
+        )
+        self.assertEqual(items["two.example.com"]["status"], "cancelled")
+        self.assertTrue(items["two.example.com"]["retryable"])
+        overview = self.client.get("/api/v1/site-probes/sites").json()
+        self.assertIsNone(overview["active_run"])
+        self.assertEqual(overview["latest_run"]["status"], "interrupted")
+        listed = self.client.get(
+            "/api/v1/site-probes/runs?status=interrupted&q=two.example.com"
+        )
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self.assertEqual(listed.json()["total"], 1)
+        self.assertEqual(listed.json()["items"][0]["run_id"], "sp-interrupted")
+
+        retried = self.client.post(
+            "/api/v1/site-probes/runs/sp-interrupted/retry"
+        )
+        self.assertEqual(retried.status_code, 200, retried.text)
+        retry_snap = retried.json()
+        self.assertEqual(retry_snap["retry_of"], "sp-interrupted")
+        self.assertEqual(retry_snap["total"], 1)
+        self.assertEqual(retry_snap["items"][0]["host"], "two.example.com")
+        wait_run(self.client, retry_snap["run_id"])
+
+    def test_run_list_filters_pagination_and_deleted_site_snapshot(self):
+        site = self.add_site("list.example.com")
+        state = {"verdict": "ok"}
+
+        def hook(site_id, host, proxies, egress):
+            return make_result(
+                site_id,
+                host,
+                egress_mode=egress.mode,
+                probe_mode=egress.probe_mode,
+                verdict=state["verdict"],
+            )
+
+        self.hook = hook
+        ids = []
+        for verdict in ("ok", "probe_error"):
+            state["verdict"] = verdict
+            start = self.client.post("/api/v1/site-probes/runs", json={})
+            ids.append(start.json()["run_id"])
+            wait_run(self.client, ids[-1])
+
+        listing = self.client.get("/api/v1/site-probes/runs")
+        self.assertEqual(listing.status_code, 200, listing.text)
+        body = listing.json()
+        self.assertEqual(body["total"], 2)
+        self.assertEqual([item["run_id"] for item in body["items"]], list(reversed(ids)))
+        self.assertEqual(body["items"][0]["status"], "done")
+        self.assertEqual(body["items"][0]["retryable_count"], 1)
+        self.assertEqual(body["items"][1]["retryable_count"], 0)
+
+        filtered = self.client.get(
+            "/api/v1/site-probes/runs?status=interrupted"
+        ).json()
+        self.assertEqual(filtered["total"], 0)
+        search = self.client.get(
+            "/api/v1/site-probes/runs?q=list.example.com&limit=1&offset=1"
+        ).json()
+        self.assertEqual(search["total"], 2)
+        self.assertEqual(len(search["items"]), 1)
+        self.assertEqual(search["limit"], 1)
+        self.assertEqual(search["offset"], 1)
+        by_id = self.client.get(f"/api/v1/site-probes/runs?q={ids[0][3:]}")
+        self.assertEqual(by_id.status_code, 200)
+        self.assertEqual(by_id.json()["total"], 1)
+        self.assertEqual(by_id.json()["items"][0]["run_id"], ids[0])
+        bad_status = self.client.get("/api/v1/site-probes/runs?status=bad")
+        self.assertEqual(bad_status.status_code, 400)
+        clamped = self.client.get("/api/v1/site-probes/runs?limit=500&offset=-5")
+        self.assertEqual(clamped.status_code, 200)
+        self.assertEqual(clamped.json()["limit"], 100)
+        self.assertEqual(clamped.json()["offset"], 0)
+
+        self.client.delete(f"/api/v1/site-probes/sites/{site['id']}")
+        detail = self.client.get(f"/api/v1/site-probes/runs/{ids[0]}").json()
+        self.assertEqual(detail["items"][0]["host"], "list.example.com")
+        still_found = self.client.get(
+            "/api/v1/site-probes/runs?q=list.example.com"
+        ).json()
+        self.assertEqual(still_found["total"], 2)
 
 
 class SiteProbeRetentionTest(unittest.TestCase):

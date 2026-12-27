@@ -1,6 +1,6 @@
 ## 按清单勾选域名设计
 
-本文定义域名管理页（`/zones`）“按清单勾选”功能：粘贴或导入域名清单，在当前账号范围的目录快照中匹配 zone，把命中项加入表格勾选，再沿用现有批量条执行复制 NS、导出所选、刷新所选、加入拨测、批量催激活与移除域名。接口字段与错误模型以 [API_CONTRACT.md](API_CONTRACT.md) 的“目录按清单匹配”为正本，模块职责以 [BACKEND.md](BACKEND.md) 为准；表格与列表沿用现有原语，不新增近似表格或一次性样式。
+本文定义域名管理页（`/zones`）“按清单勾选”功能：粘贴或导入域名清单，在当前账号范围的目录快照中匹配 zone，把命中项加入表格勾选，再沿用现有批量条执行复制 NS、导出所选、刷新所选、发送到拨测、批量催激活与移除域名。接口字段与错误模型以 [API_CONTRACT.md](API_CONTRACT.md) 的“目录按清单匹配”为正本，模块职责以 [BACKEND.md](BACKEND.md) 为准；表格与列表沿用现有原语，不新增近似表格或一次性样式。
 
 > 入口位置更新（2026-12-27）：随域名表单行自适应工具栏与摘要抽屉改版，“按清单勾选”与“仅看已选（N）”动作已从域名工具栏内联位置迁入“更多操作”弹窗（保留 `data-zone-list-select-trigger`、`data-zones-selected-only` 与全部语义）；当前规范见 [specs/zones-card-view-summary-drawer.md](specs/zones-card-view-summary-drawer.md) 与 [TABLE_DESIGN.md](TABLE_DESIGN.md)。
 
