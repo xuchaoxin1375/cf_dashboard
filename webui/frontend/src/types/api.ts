@@ -1466,6 +1466,7 @@ export type ApiSiteProbeProxyDiscoverResponse = {
   candidates: ApiSiteProbeProxyDiscoverCandidate[];
   discovered: number;
   skipped: number;
+  verified: boolean;
   elapsed_ms: number;
   checked_at: string;
 };

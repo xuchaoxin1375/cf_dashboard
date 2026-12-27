@@ -605,6 +605,65 @@
   background: var(--surface-2);
 }
 
+.site-probe-proxy-collapsed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.site-probe-proxy-collapsed-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.site-probe-proxy-collapsed-copy strong {
+  font-size: 12px;
+}
+
+.site-probe-proxy-collapsed-copy .field-hint {
+  margin: 0;
+}
+
+.site-probe-proxy-collapsed .button {
+  flex: none;
+}
+
+.site-probe-proxy-verify-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.site-probe-proxy-verify {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.site-probe-proxy-verify input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+}
+
+.site-probe-proxy-verify-row .field-hint {
+  margin: 0;
+  flex: 1 1 220px;
+}
+
 .site-probe-section-head {
   display: flex;
   flex-wrap: wrap;

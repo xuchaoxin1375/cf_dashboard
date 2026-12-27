@@ -3137,44 +3137,49 @@ def build_fixtures() -> SimpleNamespace:
             provider = str((query.get("doh_provider") or ["cloudflare"])[0])
             if provider not in {"cloudflare", "google"}:
                 return 400, {"detail": f"不支持的 DoH 解析器: {provider}"}
+            verify = str(
+                (query.get("verify_connectivity") or ["false"])[0]
+            ).lower() in {"1", "true", "yes"}
+            candidates = [
+                {
+                    "url": "http://127.0.0.1:7897",
+                    "source": "mihomo_api",
+                    "label": "Clash Verge 运行时 API · mixed-port",
+                    "group": "Clash Verge",
+                    "name": "运行时 API · mixed-port",
+                    "elapsed_ms": 18 if verify else 0,
+                },
+                {
+                    "url": "http://127.0.0.1:7881",
+                    "source": "mihomo_config",
+                    "label": "Clash Verge 配置 · listener crawler-us",
+                    "group": "Clash Verge",
+                    "name": "crawler-us",
+                    "elapsed_ms": 25 if verify else 0,
+                },
+                {
+                    "url": "http://127.0.0.1:7882",
+                    "source": "mihomo_config",
+                    "label": "Clash Verge 配置 · listener crawler-jp",
+                    "group": "Clash Verge",
+                    "name": "crawler-jp",
+                    "elapsed_ms": 32 if verify else 0,
+                },
+                {
+                    "url": "http://127.0.0.1:10808",
+                    "source": "process",
+                    "label": "xray.exe · 本机监听端口",
+                    "group": "xray.exe",
+                    "name": "本机监听端口",
+                    "elapsed_ms": 24 if verify else 0,
+                },
+            ]
             return 200, {
-                "candidates": [
-                    {
-                        "url": "http://127.0.0.1:7897",
-                        "source": "mihomo_api",
-                        "label": "Clash Verge 运行时 API · mixed-port",
-                        "group": "Clash Verge",
-                        "name": "运行时 API · mixed-port",
-                        "elapsed_ms": 18,
-                    },
-                    {
-                        "url": "http://127.0.0.1:7881",
-                        "source": "mihomo_config",
-                        "label": "Clash Verge 配置 · listener crawler-us",
-                        "group": "Clash Verge",
-                        "name": "crawler-us",
-                        "elapsed_ms": 25,
-                    },
-                    {
-                        "url": "http://127.0.0.1:7882",
-                        "source": "mihomo_config",
-                        "label": "Clash Verge 配置 · listener crawler-jp",
-                        "group": "Clash Verge",
-                        "name": "crawler-jp",
-                        "elapsed_ms": 32,
-                    },
-                    {
-                        "url": "http://127.0.0.1:10808",
-                        "source": "process",
-                        "label": "xray.exe · 本机监听端口",
-                        "group": "xray.exe",
-                        "name": "本机监听端口",
-                        "elapsed_ms": 24,
-                    },
-                ],
-                "discovered": 6,
-                "skipped": 2,
-                "elapsed_ms": 42,
+                "candidates": candidates,
+                "discovered": 6 if verify else 4,
+                "skipped": 2 if verify else 0,
+                "verified": verify,
+                "elapsed_ms": 42 if verify else 3,
                 "checked_at": site_probe_now(),
             }
         if parts == ["proxy"] and method == "PUT":

@@ -198,8 +198,11 @@ def update_site_probe_proxy_config(
 )
 def discover_site_probe_proxies(
     doh_provider: str = "cloudflare",
+    verify_connectivity: bool = False,
 ) -> dict[str, Any]:
-    return deps.get_site_probe_manager().discover_proxies(doh_provider)
+    return deps.get_site_probe_manager().discover_proxies(
+        doh_provider, verify_connectivity=verify_connectivity
+    )
 
 
 @router.post(

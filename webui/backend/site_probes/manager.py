@@ -596,11 +596,13 @@ class SiteProbeManager:
                 pass
             return self._proxy_config_view(saved_rows)
 
-    def discover_proxies(self, doh_provider: str = "cloudflare") -> dict[str, Any]:
+    def discover_proxies(
+        self, doh_provider: str = "cloudflare", verify_connectivity: bool = False
+    ) -> dict[str, Any]:
         if doh_provider not in {"cloudflare", "google"}:
             raise InvalidInputError(f"不支持的 DoH 解析器: {doh_provider}")
         provider = cast(DoHProvider, doh_provider)
-        return discover_proxy_entries(provider)
+        return discover_proxy_entries(provider, verify=verify_connectivity)
 
     def test_proxies(
         self,

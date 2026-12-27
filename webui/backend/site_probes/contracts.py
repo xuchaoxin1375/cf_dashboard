@@ -87,7 +87,7 @@ CANCELLED_ITEM_REASON = "已取消，未执行"
 MAX_PROBE_PROXIES = 50
 PROBE_PROXY_TEST_CONCURRENCY = 4
 MAX_PROXY_DISCOVERY_CANDIDATES = 16
-PROBE_PROXY_DISCOVERY_CONCURRENCY = 4
+PROBE_PROXY_DISCOVERY_CONCURRENCY = 16
 PROBE_PROXY_DISCOVERY_TIMEOUT = (3.0, 5.0)
 DEFAULT_HISTORY_LIMIT = 50
 MAX_HISTORY_LIMIT = 200
@@ -338,6 +338,7 @@ class ProbeProxyDiscoverResponse(BaseModel):
     candidates: list[ProbeProxyDiscoverCandidate] = Field(default_factory=list)
     discovered: int = 0
     skipped: int = 0
+    verified: bool = False
     elapsed_ms: int = 0
     checked_at: str
 

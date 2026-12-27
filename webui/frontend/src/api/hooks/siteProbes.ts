@@ -352,12 +352,21 @@ export function useTestSiteProbeProxy() {
 
 export function useDiscoverSiteProbeProxy() {
   return useMutation({
-    mutationFn: async (
-      dohProvider: ApiSiteProbeProxyTestRequest["doh_provider"],
-    ): Promise<ApiSiteProbeProxyDiscoverResponse> =>
-      apiGet<ApiSiteProbeProxyDiscoverResponse>(
-        `/api/v1/site-probes/proxy/discover?doh_provider=${encodeURIComponent(dohProvider)}`,
+    mutationFn: async ({
+      dohProvider,
+      verifyConnectivity,
+    }: {
+      dohProvider: ApiSiteProbeProxyTestRequest["doh_provider"];
+      verifyConnectivity: boolean;
+    }): Promise<ApiSiteProbeProxyDiscoverResponse> => {
+      const params = new URLSearchParams({
+        doh_provider: dohProvider,
+        verify_connectivity: verifyConnectivity ? "true" : "false",
+      });
+      return apiGet<ApiSiteProbeProxyDiscoverResponse>(
+        `/api/v1/site-probes/proxy/discover?${params.toString()}`,
         { timeoutMs: 120_000 },
-      ),
+      );
+    },
   });
 }

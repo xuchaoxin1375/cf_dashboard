@@ -333,15 +333,32 @@ def run(ctx) -> None:
         raise AssertionError("出口配置未强调独立于 Cloudflare API")
     if egress_panel.locator("[data-site-probe-default-egress]").input_value() != "direct":
         raise AssertionError("默认出口默认应为直连")
-    if egress_panel.locator(".site-probe-proxy-presets").count() != 0:
+    collapsed_box = egress_panel.locator("[data-site-probe-proxy-collapsed]")
+    if not collapsed_box.is_visible() or "当前使用直连" not in collapsed_box.inner_text():
+        raise AssertionError("直连且无单站覆盖时未折叠代理配置")
+    if "当前直连，不经过代理池" not in egress_panel.inner_text():
+        raise AssertionError("直连时默认出口提示仍暗示启用代理")
+    if egress_panel.locator("[data-site-probe-proxy-discover]").count() != 0:
+        raise AssertionError("直连折叠状态不应渲染代理配置控件")
+    egress_panel.locator("[data-site-probe-proxy-expand]").click()
+    egress_panel.locator("[data-site-probe-proxy-section]").wait_for(timeout=5_000)
+    egress_panel.locator("[data-site-probe-proxy-collapse]").click()
+    collapsed_box.wait_for(timeout=5_000)
+    if egress_panel.locator("[data-site-probe-proxy-section]").count() != 0:
+        raise AssertionError("点击收起后代理配置未折叠")
+    egress_panel.locator("[data-site-probe-default-egress]").select_option("proxy")
+    egress_panel.locator("[data-site-probe-proxy-section]").wait_for(timeout=5_000)
+    if egress_panel.locator("[data-site-probe-proxy-presets]").count() != 0:
         raise AssertionError("出口配置不应保留本地端口快捷按钮")
     if egress_panel.get_by_role("button", name="mihomo 7890", exact=True).count() != 0:
         raise AssertionError("出口配置不应显示本地端口快捷按钮")
     if "刷新页面后需重新点击扫描" not in egress_panel.inner_text():
         raise AssertionError("出口配置未说明发现结果刷新后需重新点击扫描")
+    verify_toggle = egress_panel.locator("[data-site-probe-proxy-verify]")
+    if verify_toggle.is_checked():
+        raise AssertionError("发现时 DoH 验证开关默认应关闭")
     if not egress_panel.locator("[data-site-probe-egress-save] svg").count():
         raise AssertionError("保存出口配置按钮缺少图标")
-    egress_panel.locator("[data-site-probe-default-egress]").select_option("proxy")
     egress_panel.locator("[data-site-probe-egress-save]").click()
     save_warning = egress_panel.get_by_role("alert").filter(
         has_text="默认出口选择拨测代理池时至少需要一个启用的拨测代理"
@@ -358,17 +375,38 @@ def run(ctx) -> None:
     discovered_text = discovered_box.inner_text()
     if (
         "发现的本机代理" not in discovered_text
-        or "已检查 6 个候选端口" not in discovered_text
-        or "跳过 2 个" not in discovered_text
+        or "发现 4 个本机候选（未验证可用性，按可用处理）" not in discovered_text
         or "上次扫描：" not in discovered_text
         or "刚刚" not in discovered_text
+        or "未验证（按可用处理）" not in discovered_text
+        or "可用 18ms" in discovered_text
     ):
-        raise AssertionError(f"本机代理发现摘要异常: {discovered_text}")
+        raise AssertionError(f"本机代理默认发现摘要异常: {discovered_text}")
     if not any(
         method == "GET" and path == "/api/v1/site-probes/proxy/discover"
         for method, path, _payload in site_probe_state["requests"]
     ):
         raise AssertionError("未调用本机代理发现接口")
+    verify_toggle.check()
+    egress_panel.locator("[data-site-probe-proxy-discover]").click()
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-probe-discovered]')?.textContent?.includes('已检查 6 个候选端口')",
+        timeout=5_000,
+    )
+    discovered_box = egress_panel.locator("[data-site-probe-discovered]")
+    discovered_text = discovered_box.inner_text()
+    if (
+        "跳过 2 个不可用或非 HTTP 端口" not in discovered_text
+        or "上次扫描：" not in discovered_text
+        or "可用 18ms" not in discovered_text
+    ):
+        raise AssertionError(f"本机代理 DoH 验证摘要异常: {discovered_text}")
+    if sum(
+        1
+        for method, path, _payload in site_probe_state["requests"]
+        if method == "GET" and path == "/api/v1/site-probes/proxy/discover"
+    ) < 2:
+        raise AssertionError("未重新调用本机代理发现接口")
     instance_select = egress_panel.locator("[data-site-probe-discovered-group]")
     port_select = egress_panel.locator("[data-site-probe-discovered-url]")
     instance_options = [
@@ -1029,6 +1067,15 @@ def run(ctx) -> None:
         if overflow > 1:
             raise AssertionError(f"390 {tab_name} 页签页面横滚 {overflow}px")
         if tab_name == "egress":
+            collapsed_390 = probe_page.locator(
+                "[data-site-probe-proxy-collapsed]"
+            )
+            if not collapsed_390.is_visible():
+                raise AssertionError("390 直连时出口配置未折叠代理池")
+            probe_page.locator("[data-site-probe-proxy-expand]").click()
+            probe_page.wait_for_selector(
+                "[data-site-probe-proxy-section]", timeout=5_000
+            )
             probe_page.locator("[data-site-probe-proxy-discover]").click()
             probe_page.wait_for_selector(
                 "[data-site-probe-discovered-group]", timeout=5_000

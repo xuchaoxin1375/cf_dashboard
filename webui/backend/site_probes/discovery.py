@@ -581,7 +581,218 @@ def _parse_proc_net_tcp(text: str, ipv6: bool) -> dict[int, ListeningPort]:
     return result
 
 
-def _collect_windows_processes() -> tuple[
+def _parse_windows_listening_table(
+    raw: bytes, ipv6: bool = False
+) -> list[tuple[int, int, str]]:
+    """解析 GetExtendedTcpTable 返回的 OWNER_PID_LISTENER 表：PID、端口、监听地址。"""
+    if len(raw) < 4:
+        raise ValueError("监听端口表为空")
+    count = struct.unpack_from("<I", raw, 0)[0]
+    row_format = "<16sII16sIIII" if ipv6 else "<6I"
+    row_size = struct.calcsize(row_format)
+    if len(raw) < 4 + count * row_size:
+        raise ValueError("监听端口表长度不足")
+    rows: list[tuple[int, int, str]] = []
+    for index in range(count):
+        offset = 4 + index * row_size
+        if ipv6:
+            (
+                local_addr,
+                _local_scope,
+                local_port,
+                _remote_addr,
+                _remote_scope,
+                _remote_port,
+                _state,
+                pid,
+            ) = struct.unpack_from(row_format, raw, offset)
+            address = socket.inet_ntop(socket.AF_INET6, local_addr)
+        else:
+            _state, local_addr, local_port, _remote_addr, _remote_port, pid = (
+                struct.unpack_from(row_format, raw, offset)
+            )
+            address = socket.inet_ntoa(struct.pack("<I", local_addr))
+        rows.append((int(pid), socket.ntohs(local_port & 0xFFFF), address))
+    return rows
+
+
+def _collect_windows_processes_native() -> tuple[
+    list[LocalProxyProcess], dict[int, list[ListeningPort]]
+]:
+    """原生 Win32 枚举代理进程、命令行与监听端口，避免 PowerShell/WMI 启动开销。"""
+    import ctypes
+    from ctypes import wintypes
+
+    process_query_limited_information = 0x1000
+    process_command_line_information = 60
+    th32cs_snapprocess = 0x00000002
+    tcp_table_owner_pid_listener = 3
+    af_inet = 2
+    af_inet6 = 23
+    error_insufficient_buffer = 122
+    invalid_handle_value = ctypes.c_void_p(-1).value
+
+    class ProcessEntry32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    class UnicodeString(ctypes.Structure):
+        _fields_ = [
+            ("Length", wintypes.USHORT),
+            ("MaximumLength", wintypes.USHORT),
+            ("Buffer", wintypes.LPWSTR),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll")
+    iphlpapi = ctypes.WinDLL("iphlpapi")
+
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(ProcessEntry32W),
+    ]
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(ProcessEntry32W),
+    ]
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    ntdll.NtQueryInformationProcess.argtypes = [
+        wintypes.HANDLE,
+        wintypes.ULONG,
+        wintypes.LPVOID,
+        wintypes.ULONG,
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+    ntdll.NtQueryInformationProcess.restype = wintypes.LONG
+
+    def read_command_line(pid: int) -> str:
+        handle = kernel32.OpenProcess(
+            process_query_limited_information, False, pid
+        )
+        if not handle:
+            return ""
+        try:
+            needed = wintypes.ULONG(0)
+            ntdll.NtQueryInformationProcess(
+                handle,
+                process_command_line_information,
+                None,
+                0,
+                ctypes.byref(needed),
+            )
+            if needed.value <= 0:
+                return ""
+            buffer = ctypes.create_string_buffer(needed.value)
+            status = ntdll.NtQueryInformationProcess(
+                handle,
+                process_command_line_information,
+                buffer,
+                len(buffer),
+                ctypes.byref(needed),
+            )
+            if status != 0:
+                return ""
+            value = UnicodeString.from_buffer(buffer)
+            if not value.Buffer or value.Length <= 0:
+                return ""
+            return ctypes.wstring_at(value.Buffer, value.Length // 2)
+        finally:
+            kernel32.CloseHandle(handle)
+
+    snapshot = kernel32.CreateToolhelp32Snapshot(th32cs_snapprocess, 0)
+    if not snapshot or snapshot == invalid_handle_value:
+        raise OSError("无法枚举 Windows 进程")
+    processes: list[LocalProxyProcess] = []
+    try:
+        entry = ProcessEntry32W()
+        entry.dwSize = ctypes.sizeof(ProcessEntry32W)
+        has_entry = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        if not has_entry:
+            raise OSError("无法读取 Windows 进程列表")
+        while has_entry:
+            name = str(entry.szExeFile)
+            pid = int(entry.th32ProcessID)
+            if pid and PROXY_PROCESS_RE.search(name):
+                processes.append(
+                    LocalProxyProcess(
+                        pid=pid, name=name, cmdline=read_command_line(pid)
+                    )
+                )
+            has_entry = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(snapshot)
+
+    get_table = iphlpapi.GetExtendedTcpTable
+    get_table.argtypes = [
+        wintypes.LPVOID,
+        ctypes.POINTER(wintypes.DWORD),
+        wintypes.BOOL,
+        wintypes.ULONG,
+        wintypes.ULONG,
+        wintypes.ULONG,
+    ]
+    get_table.restype = wintypes.DWORD
+
+    def read_table(af: int, ipv6: bool) -> list[tuple[int, int, str]]:
+        size = wintypes.DWORD(0)
+        result = get_table(
+            None,
+            ctypes.byref(size),
+            False,
+            af,
+            tcp_table_owner_pid_listener,
+            0,
+        )
+        if result not in (0, error_insufficient_buffer) or size.value < 4:
+            raise OSError(f"无法读取 Windows 监听端口表 ({result})")
+        buffer = ctypes.create_string_buffer(size.value)
+        result = get_table(
+            buffer,
+            ctypes.byref(size),
+            False,
+            af,
+            tcp_table_owner_pid_listener,
+            0,
+        )
+        if result != 0:
+            raise OSError(f"无法读取 Windows 监听端口表 ({result})")
+        return _parse_windows_listening_table(buffer.raw[: size.value], ipv6)
+
+    listener_rows = read_table(af_inet, False)
+    try:
+        listener_rows.extend(read_table(af_inet6, True))
+    except OSError:
+        pass
+
+    proxy_pids = {proc.pid for proc in processes}
+    ports: dict[int, list[ListeningPort]] = {}
+    for pid, port, address in listener_rows:
+        if pid not in proxy_pids:
+            continue
+        host = _normalize_listen_host(address)
+        if host and port:
+            ports.setdefault(pid, []).append(ListeningPort(host=host, port=port))
+    return processes, ports
+
+
+def _collect_windows_processes_powershell() -> tuple[
     list[LocalProxyProcess], dict[int, list[ListeningPort]]
 ]:
     pattern = (
@@ -679,6 +890,15 @@ def _collect_windows_processes() -> tuple[
         if pid and host and port:
             ports.setdefault(pid, []).append(ListeningPort(host=host, port=port))
     return processes, ports
+
+
+def _collect_windows_processes() -> tuple[
+    list[LocalProxyProcess], dict[int, list[ListeningPort]]
+]:
+    try:
+        return _collect_windows_processes_native()
+    except (AttributeError, ImportError, OSError, ValueError):
+        return _collect_windows_processes_powershell()
 
 
 def _collect_linux_processes() -> tuple[
@@ -878,10 +1098,11 @@ def discover_proxy_entries(
     *,
     candidate_provider: Optional[Callable[[], list[RawProxyCandidate]]] = None,
     tester: Optional[Callable[[str, DoHProvider], tuple[bool, int, str]]] = None,
+    verify: bool = False,
     timeout: tuple[float, float] = PROBE_PROXY_DISCOVERY_TIMEOUT,
     concurrency: int = PROBE_PROXY_DISCOVERY_CONCURRENCY,
 ) -> dict[str, Any]:
-    """发现本机 HTTP 代理候选，并用 DoH 验证可用性；不保存、不回显凭据。"""
+    """发现本机 HTTP 代理候选；默认按可用返回，verify=True 时再经 DoH 验证。"""
     started = time.monotonic()
     provider = cast(DoHProvider, doh_provider)
     candidates = merge_proxy_candidates(
@@ -897,7 +1118,7 @@ def discover_proxy_entries(
         )
         return func(url, current_provider)
 
-    if candidates:
+    if verify and candidates:
         workers = max(1, min(int(concurrency), len(candidates)))
         with ThreadPoolExecutor(
             max_workers=workers, thread_name_prefix="site-probe-proxy-discover"
@@ -913,6 +1134,11 @@ def discover_proxy_entries(
                     ok, elapsed_ms = False, 0
                 if ok:
                     usable.append((candidate, max(0, int(elapsed_ms))))
+        returned = usable
+        skipped = len(candidates) - len(usable)
+    else:
+        returned = [(candidate, 0) for candidate in candidates]
+        skipped = 0
 
     return {
         "candidates": [
@@ -924,10 +1150,11 @@ def discover_proxy_entries(
                 "name": candidate.name or candidate.label,
                 "elapsed_ms": elapsed_ms,
             }
-            for candidate, elapsed_ms in usable
+            for candidate, elapsed_ms in returned
         ],
         "discovered": len(candidates),
-        "skipped": len(candidates) - len(usable),
+        "skipped": skipped,
+        "verified": verify,
         "elapsed_ms": max(0, int((time.monotonic() - started) * 1000)),
         "checked_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
     }

@@ -2,6 +2,8 @@ import {
   Activity,
   AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Loader2,
   Plus,
   Radar,
@@ -119,6 +121,12 @@ export function SiteProbeEgressPanel({
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [discovering, setDiscovering] = useState(false);
+  const [verifyDiscovery, setVerifyDiscovery] = useState(false);
+  const [proxySectionExpanded, setProxySectionExpanded] = useState(
+    () =>
+      settings.egress_mode === "proxy" ||
+      sites.some((site) => site.egress_override === "proxy"),
+  );
   const [discoveredProxies, setDiscoveredProxies] = useState<
     ApiSiteProbeProxyDiscoverCandidate[]
   >([]);
@@ -127,6 +135,7 @@ export function SiteProbeEgressPanel({
   const [discoverySummary, setDiscoverySummary] = useState<{
     discovered: number;
     skipped: number;
+    verified: boolean;
     checkedAt: string;
   } | null>(null);
   const [testResults, setTestResults] = useState<
@@ -164,14 +173,23 @@ export function SiteProbeEgressPanel({
     (site) => site.egress_override === "proxy",
   ).length;
   const proxyRequired = egressMode === "proxy" || siteProxyOverrideCount > 0;
+  const showProxySection = proxySectionExpanded || proxyRequired;
   const proxyBlocked = proxyLoaded && proxyRequired && enabledCount === 0;
   const proxyHint = !proxyLoaded
     ? "正在读取拨测代理配置…"
-    : enabledCount > 0
-      ? `当前将启用 ${enabledCount}/${entries.length} 个拨测代理`
+    : proxyRequired
+      ? enabledCount > 0
+        ? `当前将启用 ${enabledCount}/${entries.length} 个拨测代理`
+        : entries.length > 0
+          ? "拨测代理均已关闭"
+          : "尚未配置拨测代理"
       : entries.length > 0
-        ? "拨测代理均已关闭"
-        : "尚未配置拨测代理";
+        ? `当前直连，不经过代理池（已保存 ${entries.length} 个代理，${enabledCount} 启用）`
+        : "当前直连，不经过代理池（尚未配置拨测代理）";
+
+  useEffect(() => {
+    if (proxyRequired) setProxySectionExpanded(true);
+  }, [proxyRequired]);
 
   function clearTestResults() {
     setTestResults({});
@@ -269,11 +287,15 @@ export function SiteProbeEgressPanel({
     setSelectedDiscoveredUrl("");
     setDiscoverySummary(null);
     try {
-      const response = await discoverProxy.mutateAsync(settings.doh_provider);
+      const response = await discoverProxy.mutateAsync({
+        dohProvider: settings.doh_provider,
+        verifyConnectivity: verifyDiscovery,
+      });
       setDiscoveredProxies(response.candidates);
       setDiscoverySummary({
         discovered: response.discovered,
         skipped: response.skipped,
+        verified: response.verified,
         checkedAt: response.checked_at,
       });
       const groups = groupDiscoveredProxies(response.candidates);
@@ -393,6 +415,9 @@ export function SiteProbeEgressPanel({
         clearTestResults();
       }
       setEgressMode(egressMode);
+      if (egressMode === "direct" && siteProxyOverrideCount === 0) {
+        setProxySectionExpanded(false);
+      }
       onNotify("已保存拨测出口配置");
     } catch (cause) {
       setError(apiErrorText(cause));
@@ -519,7 +544,40 @@ export function SiteProbeEgressPanel({
           </div>
         )}
 
-        <div className="site-probe-proxy-section">
+        {!showProxySection && (
+          <div
+            className="site-probe-proxy-collapsed"
+            data-site-probe-proxy-collapsed
+          >
+            <div className="site-probe-proxy-collapsed-copy">
+              <strong>当前使用直连，拨测不经过代理池</strong>
+              <span className="field-hint">
+                {entries.length > 0
+                  ? `已保存 ${entries.length} 个拨测代理（${enabledCount} 启用），暂未使用。`
+                  : "尚未配置拨测代理。"}
+                需要预配置或维护代理池时可展开。
+              </span>
+            </div>
+            <button
+              type="button"
+              className="button ghost"
+              onClick={() => setProxySectionExpanded(true)}
+              aria-expanded={false}
+              aria-controls="site-probe-proxy-section"
+              data-site-probe-proxy-expand
+            >
+              <ChevronDown size={14} aria-hidden="true" />
+              展开配置代理池
+            </button>
+          </div>
+        )}
+
+        {showProxySection && (
+        <div
+          className="site-probe-proxy-section"
+          id="site-probe-proxy-section"
+          data-site-probe-proxy-section
+        >
           <div className="site-probe-section-head">
             <div>
               <strong>拨测出口代理</strong>
@@ -529,6 +587,19 @@ export function SiteProbeEgressPanel({
               </span>
             </div>
             <div className="site-probe-proxy-actions">
+              {!proxyRequired && (
+                <button
+                  type="button"
+                  className="button ghost"
+                  onClick={() => setProxySectionExpanded(false)}
+                  aria-expanded={true}
+                  aria-controls="site-probe-proxy-section"
+                  data-site-probe-proxy-collapse
+                >
+                  <ChevronUp size={14} aria-hidden="true" />
+                  收起
+                </button>
+              )}
               <button
                 type="button"
                 className="button ghost"
@@ -558,6 +629,27 @@ export function SiteProbeEgressPanel({
                 {testing ? "测试中…" : "测试连通性"}
               </button>
             </div>
+          </div>
+
+          <div className="site-probe-proxy-verify-row">
+            <label
+              className="site-probe-proxy-verify"
+              title="DoH（DNS over HTTPS）会经每个候选代理查询一次 example.com 的 A 记录，用于验证代理能否访问 HTTPS 并过滤 SOCKS 或客户端内部端口；开启后会明显变慢。"
+            >
+              <input
+                type="checkbox"
+                checked={verifyDiscovery}
+                disabled={proxyDisabled || discovering}
+                onChange={(event) =>
+                  setVerifyDiscovery(event.target.checked)
+                }
+                data-site-probe-proxy-verify
+              />
+              <span>发现时用 DoH 验证可用性（较慢）</span>
+            </label>
+            <span className="field-hint">
+              关闭时按本机候选可用处理；添加后可再点“测试连通性”。
+            </span>
           </div>
 
           {proxyError && (
@@ -680,10 +772,18 @@ export function SiteProbeEgressPanel({
                   className="field-hint"
                   title={`上次扫描完成时间：${formatSiteProbeTime(discoverySummary.checkedAt)}`}
                 >
-                  已检查 {discoverySummary.discovered} 个候选端口
-                  {discoverySummary.skipped > 0
-                    ? `，跳过 ${discoverySummary.skipped} 个不可用或非 HTTP 端口`
-                    : ""}
+                  {discoverySummary.verified ? (
+                    <>
+                      已检查 {discoverySummary.discovered} 个候选端口
+                      {discoverySummary.skipped > 0
+                        ? `，跳过 ${discoverySummary.skipped} 个不可用或非 HTTP 端口`
+                        : ""}
+                    </>
+                  ) : (
+                    <>
+                      发现 {discoverySummary.discovered} 个本机候选（未验证可用性，按可用处理）
+                    </>
+                  )}
                   {discoverySummary.checkedAt
                     ? ` · 上次扫描：${formatSiteProbeRelativeTime(discoverySummary.checkedAt, nowMs)}（${formatSiteProbeTime(discoverySummary.checkedAt)}）`
                     : ""}
@@ -754,8 +854,9 @@ export function SiteProbeEgressPanel({
                     <div className="site-probe-discovered-copy">
                       <code>{selectedDiscovered.url}</code>
                       <span className="field-hint">
-                        {selectedDiscovered.label} · 可用{" "}
-                        {selectedDiscovered.elapsed_ms}ms
+                        {discoverySummary.verified
+                          ? `${selectedDiscovered.label} · 可用 ${selectedDiscovered.elapsed_ms}ms`
+                          : `${selectedDiscovered.label} · 未验证（按可用处理）`}
                         {selectedDiscoveredAdded ? " · 已在代理列表" : ""}
                       </span>
                     </div>
@@ -790,11 +891,13 @@ export function SiteProbeEgressPanel({
             <span>
               仅支持 HTTP/HTTPS，SOCKS5
               端口请改用客户端提供的 HTTP 端口；“发现本机代理”按需只读扫描本机进程、mihomo
-              配置与控制 API，点击后才显示本次结果，不保存且刷新页面后需重新点击扫描；“测试连通性”经代理查询一次
-              DoH。
+              配置与控制 API，点击后才显示本次结果，不保存且刷新页面后需重新点击扫描；默认直接列出本机候选并假设可用，开启“发现时用
+              DoH 验证可用性”后才会经每个候选查询一次
+              DoH（较慢）；“测试连通性”同样经代理查询一次 DoH。
             </span>
           </p>
         </div>
+        )}
 
         <div className="site-probe-egress-actions">
           <span className="field-hint">

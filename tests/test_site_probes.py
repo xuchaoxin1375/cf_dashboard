@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import os
+import socket
+import struct
 import sys
 import tempfile
 import threading
@@ -29,8 +31,10 @@ from webui.backend.site_probes.discovery import (  # noqa: E402
     ListeningPort,
     LocalProxyProcess,
     RawProxyCandidate,
+    _collect_windows_processes,
     _loopback_controller,
     _parse_proc_net_tcp,
+    _parse_windows_listening_table,
     discover_local_candidates,
     discover_proxy_entries,
     parse_mihomo_process_paths,
@@ -488,6 +492,83 @@ proxies:
         self.assertNotIn(104, parsed)
         self.assertEqual(parsed[103], ListeningPort("127.0.0.1", 8082))
 
+    def test_parse_windows_listening_table_ipv4_and_ipv6(self):
+        v4_rows = [
+            struct.pack(
+                "<6I",
+                2,
+                int.from_bytes(socket.inet_aton("127.0.0.1"), "little"),
+                socket.htons(7897),
+                0,
+                0,
+                37976,
+            ),
+            struct.pack(
+                "<6I",
+                2,
+                int.from_bytes(socket.inet_aton("0.0.0.0"), "little"),
+                socket.htons(9097),
+                0,
+                0,
+                37976,
+            ),
+        ]
+        parsed_v4 = _parse_windows_listening_table(
+            struct.pack("<I", len(v4_rows)) + b"".join(v4_rows)
+        )
+        self.assertEqual(
+            parsed_v4,
+            [(37976, 7897, "127.0.0.1"), (37976, 9097, "0.0.0.0")],
+        )
+        v6_rows = [
+            struct.pack(
+                "<16sII16sIIII",
+                socket.inet_pton(socket.AF_INET6, "::1"),
+                0,
+                socket.htons(10808),
+                b"\x00" * 16,
+                0,
+                0,
+                2,
+                18592,
+            ),
+            struct.pack(
+                "<16sII16sIIII",
+                socket.inet_pton(socket.AF_INET6, "::"),
+                0,
+                socket.htons(10809),
+                b"\x00" * 16,
+                0,
+                0,
+                2,
+                18592,
+            ),
+        ]
+        parsed_v6 = _parse_windows_listening_table(
+            struct.pack("<I", len(v6_rows)) + b"".join(v6_rows), ipv6=True
+        )
+        self.assertEqual(
+            parsed_v6,
+            [(18592, 10808, "::1"), (18592, 10809, "::")],
+        )
+        with self.assertRaises(ValueError):
+            _parse_windows_listening_table(b"\x01\x00\x00\x00")
+
+    def test_windows_collector_falls_back_to_powershell(self):
+        fallback = (
+            [LocalProxyProcess(pid=100, name="mihomo.exe", cmdline="-f x.yaml")],
+            {100: [ListeningPort("127.0.0.1", 7890)]},
+        )
+        with mock.patch(
+            "webui.backend.site_probes.discovery._collect_windows_processes_native",
+            side_effect=OSError("native failed"),
+        ), mock.patch(
+            "webui.backend.site_probes.discovery._collect_windows_processes_powershell",
+            return_value=fallback,
+        ) as mocked:
+            self.assertEqual(_collect_windows_processes(), fallback)
+        mocked.assert_called_once()
+
     def test_discover_candidates_resolves_relative_config_and_controller_ports(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = os.path.join(tmp, "home")
@@ -718,6 +799,62 @@ listeners:
         self.assertEqual(by_url["http://127.0.0.1:10808"].name, "本机监听端口")
         self.assertEqual(by_url["http://127.0.0.1:10809"].group, "xray.exe 实例 2")
 
+    def test_discover_proxy_entries_defaults_to_assume_available(self):
+        raw = [
+            RawProxyCandidate(
+                url=f"http://127.0.0.1:{port}",
+                source="process",
+                label=f"candidate-{port}",
+                port=port,
+            )
+            for port in range(1, 4)
+        ]
+        called: list[str] = []
+
+        def tester(url: str, provider: Any) -> tuple[bool, int, str]:
+            called.append(url)
+            return False, 10, "代理连接失败"
+
+        result = discover_proxy_entries(
+            "cloudflare",
+            candidate_provider=lambda: raw,
+            tester=tester,
+        )
+        self.assertEqual(called, [])
+        self.assertEqual(result["discovered"], 3)
+        self.assertEqual(result["skipped"], 0)
+        self.assertFalse(result["verified"])
+        self.assertEqual(len(result["candidates"]), 3)
+        self.assertTrue(
+            all(int(item["elapsed_ms"]) == 0 for item in result["candidates"])
+        )
+
+    def test_discover_proxy_entries_default_concurrency_runs_all_candidates(self):
+        raw = [
+            RawProxyCandidate(
+                url=f"http://127.0.0.1:{port}",
+                source="process",
+                label=f"candidate-{port}",
+                port=port,
+            )
+            for port in range(1, 17)
+        ]
+        barrier = threading.Barrier(16)
+
+        def tester(url: str, provider: Any) -> tuple[bool, int, str]:
+            barrier.wait(timeout=2.0)
+            return True, 5, ""
+
+        result = discover_proxy_entries(
+            "cloudflare",
+            candidate_provider=lambda: raw,
+            tester=tester,
+            verify=True,
+        )
+        self.assertEqual(result["discovered"], 16)
+        self.assertEqual(len(result["candidates"]), 16)
+        self.assertTrue(result["verified"])
+
     def test_discover_proxy_entries_filters_and_caps_candidates(self):
         raw = [
             RawProxyCandidate(
@@ -744,11 +881,13 @@ listeners:
             "google",
             candidate_provider=lambda: raw,
             tester=tester,
+            verify=True,
             concurrency=4,
         )
         self.assertEqual(seen_providers, {"google"})
         self.assertEqual(result["discovered"], 16)
         self.assertEqual(result["skipped"], 14)
+        self.assertTrue(result["verified"])
         self.assertEqual(
             [item["url"] for item in result["candidates"]],
             ["http://127.0.0.1:1", "http://127.0.0.1:2"],
@@ -2151,6 +2290,7 @@ class SiteProbeApiTest(unittest.TestCase):
             ],
             "discovered": 3,
             "skipped": 2,
+            "verified": False,
             "elapsed_ms": 45,
             "checked_at": NOW,
         }
@@ -2162,8 +2302,19 @@ class SiteProbeApiTest(unittest.TestCase):
                 "/api/v1/site-probes/proxy/discover?doh_provider=google"
             )
         self.assertEqual(response.status_code, 200, response.text)
-        discover.assert_called_once_with("google")
+        discover.assert_called_once_with("google", verify=False)
         self.assertEqual(response.json(), fake)
+        verified_fake = {**fake, "verified": True}
+        with mock.patch(
+            "webui.backend.site_probes.manager.discover_proxy_entries",
+            return_value=verified_fake,
+        ) as discover:
+            verified_response = self.client.get(
+                "/api/v1/site-probes/proxy/discover?doh_provider=google&verify_connectivity=true"
+            )
+        self.assertEqual(verified_response.status_code, 200, verified_response.text)
+        discover.assert_called_once_with("google", verify=True)
+        self.assertEqual(verified_response.json(), verified_fake)
         self.assertNotIn("secret", response.text)
         self.assertEqual(
             self.client.get("/api/v1/site-probes/proxy").json()["total"], 0
