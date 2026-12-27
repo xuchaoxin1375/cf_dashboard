@@ -11,25 +11,27 @@ import type {
   ApiSiteProbeVerdict,
 } from "../types";
 
+export const DEFAULT_SITE_PROBE_PATH = "/robots.txt";
+
 export const SITE_PROBE_MODES: Array<{
   value: ApiSiteProbeProbeMode;
   label: string;
   hint: string;
 }> = [
   {
-    value: "standard",
-    label: "标准（GET）",
-    hint: "读取正文前 64KB，检测停放或投诉关键词",
+    value: "minimal",
+    label: "快速（DNS + 探测路径）",
+    hint: "默认：仅做 DoH 与探测路径头探测，不请求首页、不读取正文",
   },
   {
     value: "head",
-    label: "轻量（HEAD）",
-    hint: "不下载正文，仅检测最终 URL；无响应时按条件回退 GET",
+    label: "含首页参考（HEAD）",
+    hint: "显式启用：额外请求首页参考状态，不读取正文；慢站与反爬挑战只作参考",
   },
   {
-    value: "minimal",
-    label: "极简（仅 DNS + robots.txt）",
-    hint: "跳过首页，最省流量",
+    value: "standard",
+    label: "含首页正文（GET 前 64KB）",
+    hint: "显式启用：请求首页并读取正文前 64KB 检测停放或投诉关键词，流量与耗时最高",
   },
 ];
 
@@ -111,10 +113,31 @@ export function siteProbeEgressOverrideLabel(value: string): string {
 
 export function siteProbeModeOverrideLabel(value: string): string {
   if (value === "inherit") return "跟随默认";
-  if (value === "standard") return "标准（GET）";
-  if (value === "head") return "轻量（HEAD）";
-  if (value === "minimal") return "极简（DNS + robots.txt）";
-  return value;
+  return siteProbeModeLabel(value);
+}
+
+export function siteProbePathError(raw: string): string {
+  const text = raw.trim();
+  if (!text) return "";
+  if (text.length > 200) return "探测路径最多 200 个字符";
+  if (!text.startsWith("/") || text.startsWith("//")) {
+    return "探测路径必须以单个 / 开头";
+  }
+  if (/[?#\\\s]/.test(text) || /[\u0000-\u001f\u007f]/.test(text)) {
+    return "探测路径不能包含查询串、片段、空白、反斜杠或控制字符";
+  }
+  if (!/^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$/.test(text)) {
+    return "探测路径包含不支持的字符";
+  }
+  if (text.split("/").includes("..")) return "探测路径不能包含 .. 段";
+  return "";
+}
+
+export function siteProbeEffectivePath(
+  site: { probe_path?: string; probe_path_override?: string } | null | undefined,
+): string {
+  if (!site) return DEFAULT_SITE_PROBE_PATH;
+  return site.probe_path || site.probe_path_override || DEFAULT_SITE_PROBE_PATH;
 }
 
 export function siteProbeEgressOverrideFieldLabel(value: string): string {
@@ -147,10 +170,10 @@ export function siteProbeEffectiveProbeMode(
   ) {
     return site.probe_mode_override;
   }
-  if (globalMode === "standard" || globalMode === "minimal") {
+  if (globalMode === "standard" || globalMode === "head") {
     return globalMode;
   }
-  return "head";
+  return "minimal";
 }
 
 export function siteProbeSourceLabel(site: {
@@ -206,7 +229,8 @@ export function siteProbeHttpSummary(stage: ApiSiteProbeHttpStage | null | undef
   if (stage.skipped) return "未探测";
   if (stage.reachable) {
     const status = stage.status_code ?? 0;
-    return `${status} · ${stage.elapsed_ms}ms`;
+    const challenge = stage.challenge ? " · 挑战" : "";
+    return `${status} · ${stage.elapsed_ms}ms${challenge}`;
   }
   if (stage.error_kind) {
     return `${siteProbeHttpErrorLabel(stage.error_kind)} · ${stage.elapsed_ms}ms`;
@@ -221,10 +245,12 @@ export function siteProbeHttpDetail(
   if (stage.skipped) return "本阶段未探测";
   const lines = [
     stage.reachable ? "已收到 HTTP 响应" : "未收到 HTTP 响应",
+    stage.path ? `探测路径：${stage.path}` : "",
     stage.protocol ? `协议：${stage.protocol.toUpperCase()}` : "",
     stage.method ? `请求方法：${stage.method}` : "",
     stage.status_code !== null ? `状态码：${stage.status_code}` : "",
     stage.final_url ? `最终 URL：${stage.final_url}` : "",
+    stage.challenge ? "反爬/JavaScript 挑战：未执行脚本，按 HTTP 可达处理" : "",
     `耗时：${stage.elapsed_ms}ms`,
     stage.error ? `错误：${stage.error}` : "",
   ];
@@ -238,7 +264,12 @@ export function siteProbeHttpDetail(
 
 export function siteProbeHomeTone(stage: ApiSiteProbeHttpStage | null | undefined): string {
   if (!stage || stage.skipped) return "muted";
-  if (!stage.reachable || (stage.status_code ?? 0) >= 500 || stage.elapsed_ms >= 3000) {
+  if (
+    !stage.reachable ||
+    stage.challenge ||
+    (stage.status_code ?? 0) >= 500 ||
+    stage.elapsed_ms >= 3000
+  ) {
     return "warn";
   }
   return "";

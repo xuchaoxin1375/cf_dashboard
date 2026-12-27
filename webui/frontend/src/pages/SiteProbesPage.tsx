@@ -4,6 +4,7 @@ import {
   Clock,
   Download,
   Eye,
+  ExternalLink,
   History,
   Loader2,
   Pause,
@@ -89,12 +90,14 @@ import { downloadCsv } from "../shared/csv";
 import { apiErrorText } from "../shared/errors";
 import { formatElapsed, timestamp } from "../shared/format";
 import {
+  DEFAULT_SITE_PROBE_PATH,
   SITE_PROBE_VERDICT_RANK,
   formatSiteProbeTime,
   siteProbeDnsDetail,
   siteProbeDnsSummary,
   siteProbeDohLabel,
   siteProbeEffectiveEgress,
+  siteProbeEffectivePath,
   siteProbeEffectiveProbeMode,
   siteProbeEgressLabel,
   siteProbeEgressOverrideFieldLabel,
@@ -103,6 +106,7 @@ import {
   siteProbeHttpSummary,
   siteProbeModeLabel,
   siteProbeModeOverrideLabel,
+  siteProbePathError,
   siteProbeResultReason,
   siteProbeRunStatusLabel,
   siteProbeScopeLabel,
@@ -159,8 +163,8 @@ const PROBE_COLUMNS: Array<DataTableColumn<ProbeColumnId>> = [
   probeColumn("host", "站点", 190, 150, 400, { required: true, sortable: true }),
   probeColumn("verdict", "结论与原因", 185, 150, 360, { sortable: true }),
   probeColumn("dns", "DNS 解析", 140, 112, 320),
-  probeColumn("robots", "robots.txt", 130, 112, 280),
-  probeColumn("home", "首页", 122, 100, 280),
+  probeColumn("robots", "探测路径", 130, 112, 280),
+  probeColumn("home", "首页（可选）", 122, 100, 280),
   probeColumn("egress", "生效出口", 138, 112, 260),
   probeColumn("failures", "异常 / 最近", 118, 102, 220, { sortable: true }),
 ];
@@ -343,6 +347,9 @@ function RunProgressPanel({
           </span>
           <span className="site-probe-run-tag">
             方式：{siteProbeModeLabel(run.probe_mode)}
+          </span>
+          <span className="site-probe-run-tag">
+            并发：{run.concurrency ?? 4}
           </span>
           <span className="site-probe-run-tag">
             DoH：{siteProbeDohLabel(run.doh_provider)}
@@ -843,11 +850,14 @@ export default function SiteProbesPage({
 
   async function handleSaveSite(payload: SiteDetailSavePayload) {
     if (!detailSite) return;
+    const pathError = siteProbePathError(payload.probe_path_override);
+    if (pathError) throw new Error(pathError);
     await updateSite.mutateAsync({
       siteId: detailSite.id,
       note: payload.note,
       enabled: payload.enabled,
       probe_mode_override: payload.probe_mode_override,
+      probe_path_override: payload.probe_path_override,
       egress_override: payload.egress_override,
     });
     onNotify(`已保存站点 ${detailSite.host} 的设置`);
@@ -859,6 +869,7 @@ export default function SiteProbesPage({
     egress_mode: "direct" | "proxy";
     doh_provider: "cloudflare" | "google";
     probe_mode: "standard" | "head" | "minimal";
+    probe_concurrency: number;
   }) {
     await updateSettings.mutateAsync(payload);
     setSettingsOpen(false);
@@ -997,6 +1008,9 @@ export default function SiteProbesPage({
         site.probe_mode_override,
         effectiveEgress,
         effectiveProbeMode,
+        site.probe_path_override,
+        siteProbeEffectivePath(site),
+        latest ? latest.probe_path || DEFAULT_SITE_PROBE_PATH : "",
       ];
     });
     downloadCsv(
@@ -1028,6 +1042,9 @@ export default function SiteProbesPage({
         "probe_mode_override",
         "effective_egress_mode",
         "effective_probe_mode",
+        "probe_path_override",
+        "effective_probe_path",
+        "last_probe_path",
       ],
       rows,
     );
@@ -1330,6 +1347,10 @@ export default function SiteProbesPage({
                 <span>
                   默认探测方式：
                   {siteProbeModeLabel(overview.settings.probe_mode)}
+                </span>
+                <span>
+                  每轮并发：
+                  {overview.settings.probe_concurrency ?? 32}
                 </span>
                 <span>
                   DoH 主解析器：
@@ -1653,7 +1674,7 @@ export default function SiteProbesPage({
                               site,
                               settings.probe_mode,
                             )
-                          : "head";
+                          : "minimal";
                         return (
                           <tr
                             key={site.id}
@@ -1678,17 +1699,33 @@ export default function SiteProbesPage({
                                   return (
                                     <td key={column.key}>
                                       <div className="site-probe-host-cell">
-                                        <button
-                                          type="button"
-                                          className="site-probe-host-button"
-                                          title={site.host}
-                                          onClick={() =>
-                                            setDetailSiteId(site.id)
-                                          }
-                                          aria-haspopup="dialog"
-                                        >
-                                          {site.host}
-                                        </button>
+                                        <span className="site-probe-host-row">
+                                          <button
+                                            type="button"
+                                            className="site-probe-host-button"
+                                            title={site.host}
+                                            onClick={() =>
+                                              setDetailSiteId(site.id)
+                                            }
+                                            aria-haspopup="dialog"
+                                          >
+                                            {site.host}
+                                          </button>
+                                          <a
+                                            className="site-probe-open-site-link"
+                                            href={`https://${site.host}/`}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            title="在浏览器新标签页打开网站（不作为检测项）"
+                                            aria-label={`打开网站 ${site.host}（新标签页）`}
+                                            data-site-probe-open-site={site.host}
+                                          >
+                                            <ExternalLink
+                                              size={13}
+                                              aria-hidden="true"
+                                            />
+                                          </a>
+                                        </span>
                                         <span className="site-probe-host-meta">
                                           {site.note && (
                                             <span
@@ -1750,9 +1787,7 @@ export default function SiteProbesPage({
                                   return (
                                     <td
                                       key={column.key}
-                                      title={siteProbeHttpDetail(
-                                        latest?.robots,
-                                      )}
+                                      title={`当前生效探测路径：${siteProbeEffectivePath(site)}${site.latest_result?.probe_path ? `；最近探测路径：${site.latest_result.probe_path}` : ""}\n${siteProbeHttpDetail(latest?.robots)}`}
                                     >
                                       <span
                                         className={`site-probe-value ${
@@ -1799,7 +1834,9 @@ export default function SiteProbesPage({
                                         effectiveProbeMode,
                                       )}（${siteProbeModeOverrideLabel(
                                         site.probe_mode_override,
-                                      )}）`}
+                                      )}）；生效探测路径：${siteProbeEffectivePath(
+                                        site,
+                                      )}`}
                                     >
                                       <div className="site-probe-failure-cell">
                                         <span className="site-probe-value">
@@ -1880,7 +1917,7 @@ export default function SiteProbesPage({
                     : "direct";
                   const effectiveProbeMode = settings
                     ? siteProbeEffectiveProbeMode(site, settings.probe_mode)
-                    : "head";
+                    : "minimal";
                   return (
                     <article
                       key={site.id}
@@ -1905,6 +1942,17 @@ export default function SiteProbesPage({
                         >
                           {site.host}
                         </button>
+                        <a
+                          className="site-probe-open-site-link"
+                          href={`https://${site.host}/`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="在浏览器新标签页打开网站（不作为检测项）"
+                          aria-label={`打开网站 ${site.host}（新标签页）`}
+                          data-site-probe-open-site={site.host}
+                        >
+                          <ExternalLink size={13} aria-hidden="true" />
+                        </a>
                         {visibleColumnKeys.has("verdict") && (
                           <span
                             className={`site-probe-verdict ${tone}`}
@@ -1923,7 +1971,8 @@ export default function SiteProbesPage({
                         )}
                         <span className="site-probe-source-tag">
                           {siteProbeEgressLabel(effectiveEgress)} ·{" "}
-                          {siteProbeModeLabel(effectiveProbeMode)}
+                          {siteProbeModeLabel(effectiveProbeMode)} ·{" "}
+                          {siteProbeEffectivePath(site)}
                         </span>
                       </div>
                       {site.note && (
@@ -1951,7 +2000,7 @@ export default function SiteProbesPage({
                         )}
                         {visibleColumnKeys.has("robots") && (
                           <div>
-                            <span className="zone-card-label">robots.txt</span>
+                            <span className="zone-card-label">探测路径</span>
                             <span
                               className="site-probe-value"
                               title={siteProbeHttpDetail(latest?.robots)}
@@ -1962,7 +2011,7 @@ export default function SiteProbesPage({
                         )}
                         {visibleColumnKeys.has("home") && (
                           <div>
-                            <span className="zone-card-label">首页</span>
+                            <span className="zone-card-label">首页（可选）</span>
                             <span
                               className={`site-probe-value ${siteProbeHomeTone(
                                 latest?.home,

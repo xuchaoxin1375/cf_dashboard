@@ -2526,7 +2526,8 @@ def build_fixtures() -> SimpleNamespace:
             "schedule_interval_minutes": 60,
             "egress_mode": "direct",
             "doh_provider": "cloudflare",
-            "probe_mode": "head",
+            "probe_mode": "minimal",
+            "probe_concurrency": 32,
             "updated_at": "2026-12-24T00:00:00.000+00:00",
         },
         "proxies": [],
@@ -2654,6 +2655,7 @@ def build_fixtures() -> SimpleNamespace:
             "retry_of": snapshot.get("retry_of", ""),
             "doh_provider": snapshot["doh_provider"],
             "probe_mode": snapshot["probe_mode"],
+            "concurrency": snapshot.get("concurrency", 32),
             "total": snapshot["total"],
             "counts": dict(snapshot["counts"]),
             "retryable_count": int(snapshot.get("retryable_count", 0)),
@@ -2700,6 +2702,8 @@ def build_fixtures() -> SimpleNamespace:
             "source": source or "manual",
             "source_label": source_label,
             "probe_mode_override": "inherit",
+            "probe_path_override": "",
+            "probe_path": "/robots.txt",
             "egress_override": "inherit",
             "created_at": now,
             "updated_at": now,
@@ -2754,10 +2758,17 @@ def build_fixtures() -> SimpleNamespace:
         checked_at: str,
         egress_mode: str | None = None,
         probe_mode: str | None = None,
+        probe_path: str | None = None,
     ) -> dict:
         host = site["host"]
-        probe_mode = str(probe_mode or run.get("probe_mode") or "standard")
+        probe_mode = str(probe_mode or run.get("probe_mode") or "minimal")
         egress_mode = str(egress_mode or run.get("egress_mode") or "direct")
+        probe_path = str(
+            probe_path
+            or site.get("probe_path_override")
+            or site.get("probe_path")
+            or "/robots.txt"
+        )
         http_method = "GET" if probe_mode == "standard" else "HEAD"
         minimal = probe_mode == "minimal"
         reason_map = {
@@ -2765,7 +2776,7 @@ def build_fixtures() -> SimpleNamespace:
                 [
                     {
                         "code": "home_skipped",
-                        "message": "极简模式跳过首页探测",
+                        "message": "快速模式跳过首页探测（未请求首页）",
                     }
                 ]
                 if minimal
@@ -2833,15 +2844,17 @@ def build_fixtures() -> SimpleNamespace:
                 200 if dns_ok and verdict != "web_unreachable" else None
             ),
             "final_url": (
-                f"https://{host}/robots.txt"
+                f"https://{host}{probe_path}"
                 if dns_ok and verdict != "web_unreachable"
                 else ""
             ),
+            "path": probe_path,
             "elapsed_ms": 18 if dns_ok else 0,
             "error_kind": (
                 "connection" if verdict == "web_unreachable" else ""
             ),
             "error": "连接失败" if verdict == "web_unreachable" else "",
+            "challenge": False,
             "signatures": robots_signatures,
         }
         home_skipped = not dns_ok or verdict == "web_unreachable" or minimal
@@ -2852,9 +2865,11 @@ def build_fixtures() -> SimpleNamespace:
             "method": "" if home_skipped else http_method,
             "status_code": 200 if not home_skipped else None,
             "final_url": f"https://{host}/" if not home_skipped else "",
+            "path": "" if home_skipped else "/",
             "elapsed_ms": 120 if not home_skipped else 0,
             "error_kind": "",
             "error": "",
+            "challenge": False,
             "signatures": (
                 [
                     {
@@ -2878,6 +2893,7 @@ def build_fixtures() -> SimpleNamespace:
             "trigger": run["trigger"],
             "egress_mode": egress_mode,
             "probe_mode": probe_mode,
+            "probe_path": probe_path,
             "checked_at": checked_at,
             "verdict": verdict,
             "reasons": reason_map[verdict],
@@ -2997,6 +3013,7 @@ def build_fixtures() -> SimpleNamespace:
                     checked_at=checked,
                     egress_mode=first.get("egress_mode"),
                     probe_mode=first.get("probe_mode"),
+                    probe_path=first.get("probe_path"),
                 )
                 first.update(
                     status="done",
@@ -3031,6 +3048,7 @@ def build_fixtures() -> SimpleNamespace:
                 checked_at=checked,
                 egress_mode=item.get("egress_mode"),
                 probe_mode=item.get("probe_mode"),
+                probe_path=item.get("probe_path"),
             )
             item.update(
                 status="done",
@@ -3302,9 +3320,17 @@ def build_fixtures() -> SimpleNamespace:
                 return 400, {
                     "detail": "当前默认出口或单站覆盖使用拨测代理，请先在出口配置中添加并启用代理"
                 }
-            probe_mode = str(payload.get("probe_mode") or "head")
+            probe_mode = str(payload.get("probe_mode") or "minimal")
             if probe_mode not in {"standard", "head", "minimal"}:
                 return 422, {"detail": "probe_mode 无效"}
+            probe_concurrency = payload.get("probe_concurrency", 32)
+            if (
+                isinstance(probe_concurrency, bool)
+                or not isinstance(probe_concurrency, int)
+                or probe_concurrency < 1
+                or probe_concurrency > 200
+            ):
+                return 400, {"detail": "探测并发需为 1 到 200 的整数"}
             site_probe_state["settings"].update(
                 {
                     "schedule_enabled": bool(payload.get("schedule_enabled")),
@@ -3314,6 +3340,7 @@ def build_fixtures() -> SimpleNamespace:
                         payload.get("doh_provider") or "cloudflare"
                     ),
                     "probe_mode": probe_mode,
+                    "probe_concurrency": probe_concurrency,
                     "updated_at": site_probe_now(),
                 }
             )
@@ -3334,6 +3361,11 @@ def build_fixtures() -> SimpleNamespace:
             base_doh = str((frozen or {}).get("doh_provider") or settings["doh_provider"])
             base_probe = str((frozen or {}).get("probe_mode") or settings["probe_mode"])
             base_egress = str((frozen or {}).get("egress_mode") or settings["egress_mode"])
+            base_concurrency = int(
+                (frozen or {}).get("concurrency")
+                or settings.get("probe_concurrency")
+                or 32
+            )
             if frozen is None:
                 if egress_override == "direct":
                     base_egress = "direct"
@@ -3345,6 +3377,11 @@ def build_fixtures() -> SimpleNamespace:
                 if frozen is not None:
                     egress = str(entry.get("egress_mode") or "direct")
                     probe = str(entry.get("probe_mode") or base_probe)
+                    probe_path = str(
+                        entry.get("probe_path")
+                        or (site.get("probe_path_override") if site is not None else "")
+                        or "/robots.txt"
+                    )
                 else:
                     site_egress = (
                         str(site.get("egress_override") or "inherit")
@@ -3371,6 +3408,10 @@ def build_fixtures() -> SimpleNamespace:
                         if site_probe in {"standard", "head", "minimal"}
                         else base_probe
                     )
+                    probe_path = str(
+                        (site.get("probe_path_override") if site is not None else "")
+                        or "/robots.txt"
+                    )
                 items.append(
                     {
                         "site_id": site["id"] if site is not None else None,
@@ -3380,6 +3421,7 @@ def build_fixtures() -> SimpleNamespace:
                         "result": None,
                         "egress_mode": egress,
                         "probe_mode": probe,
+                        "probe_path": probe_path,
                         "incomplete_reason": "",
                         "retryable": False,
                     }
@@ -3394,6 +3436,7 @@ def build_fixtures() -> SimpleNamespace:
                 "retry_of": retry_of,
                 "doh_provider": base_doh,
                 "probe_mode": base_probe,
+                "concurrency": base_concurrency,
                 "total": len(items),
                 "processed": 0,
                 "counts": site_probe_empty_counts(),
@@ -3418,6 +3461,7 @@ def build_fixtures() -> SimpleNamespace:
                 "retry_of": retry_of,
                 "doh_provider": base_doh,
                 "probe_mode": base_probe,
+                "concurrency": base_concurrency,
                 "scope": scope,
             }
             site_probe_state["active_run_id"] = run_id
@@ -3610,6 +3654,7 @@ def build_fixtures() -> SimpleNamespace:
                     "doh_provider": snapshot["doh_provider"],
                     "probe_mode": snapshot["probe_mode"],
                     "egress_mode": snapshot["egress_mode"],
+                    "concurrency": snapshot.get("concurrency", 32),
                 }
                 target_entries: list[dict] = []
                 for item in retryable_items:
@@ -3627,6 +3672,8 @@ def build_fixtures() -> SimpleNamespace:
                             or snapshot["egress_mode"],
                             "probe_mode": item.get("probe_mode")
                             or snapshot["probe_mode"],
+                            "probe_path": item.get("probe_path")
+                            or "/robots.txt",
                         }
                     )
                 new_snapshot = site_probe_build_run(
@@ -3675,6 +3722,21 @@ def build_fixtures() -> SimpleNamespace:
                     }:
                         return 422, {"detail": "probe_mode_override 无效"}
                     site["probe_mode_override"] = mode_override
+                if payload.get("probe_path_override") is not None:
+                    path_value = str(payload["probe_path_override"]).strip()
+                    if path_value:
+                        invalid_path = (
+                            len(path_value) > 200
+                            or not path_value.startswith("/")
+                            or path_value.startswith("//")
+                            or any(ch in path_value for ch in "?#\\")
+                            or any(ch.isspace() for ch in path_value)
+                            or ".." in path_value.split("/")
+                        )
+                        if invalid_path:
+                            return 400, {"detail": "探测路径格式错误"}
+                    site["probe_path_override"] = path_value
+                    site["probe_path"] = path_value or "/robots.txt"
                 if payload.get("egress_override") is not None:
                     egress_override = str(payload["egress_override"])
                     if egress_override not in {"inherit", "direct", "proxy"}:
@@ -3693,6 +3755,7 @@ def build_fixtures() -> SimpleNamespace:
                         "note",
                         "enabled",
                         "probe_mode_override",
+                        "probe_path_override",
                         "egress_override",
                     )
                 ):

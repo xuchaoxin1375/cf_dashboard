@@ -180,6 +180,7 @@ export function SiteProbeRunDetailDialog({
       "retryable",
       "egress_mode",
       "probe_mode",
+      "probe_path",
       "trigger",
       "checked_at",
       "dns_summary",
@@ -206,6 +207,7 @@ export function SiteProbeRunDetailDialog({
         item.retryable ? "true" : "false",
         item.egress_mode,
         item.probe_mode,
+        item.probe_path || "/robots.txt",
         run.trigger,
         result?.checked_at ?? "",
         result ? siteProbeDnsSummary(result.dns) : "",
@@ -360,6 +362,10 @@ export function SiteProbeRunDetailDialog({
                       {siteProbeEgressLabel(run.egress_mode)} ·{" "}
                       {siteProbeModeLabel(run.probe_mode)}
                     </dd>
+                  </div>
+                  <div>
+                    <dt>每轮并发</dt>
+                    <dd>{run.concurrency ?? 4}</dd>
                   </div>
                   <div>
                     <dt>单次出口选择</dt>
@@ -575,7 +581,8 @@ export function SiteProbeRunDetailDialog({
                             </td>
                             <td>
                               {siteProbeEgressLabel(item.egress_mode)} ·{" "}
-                              {siteProbeModeLabel(item.probe_mode)}
+                              {siteProbeModeLabel(item.probe_mode)} ·{" "}
+                              {item.probe_path || "/robots.txt"}
                             </td>
                           </tr>
                         );

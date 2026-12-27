@@ -1303,9 +1303,11 @@ export type ApiSiteProbeHttpStage = {
   method: "" | "GET" | "HEAD";
   status_code: number | null;
   final_url: string;
+  path: string;
   elapsed_ms: number;
   error_kind: ApiSiteProbeHttpErrorKind;
   error: string;
+  challenge: boolean;
   signatures: ApiSiteProbeSignature[];
 };
 
@@ -1316,6 +1318,7 @@ export type ApiSiteProbeResult = {
   trigger: ApiSiteProbeTrigger;
   egress_mode: ApiSiteProbeEgressMode;
   probe_mode: ApiSiteProbeProbeMode;
+  probe_path: string;
   checked_at: string;
   verdict: ApiSiteProbeVerdict;
   reasons: ApiSiteProbeReason[];
@@ -1333,6 +1336,8 @@ export type ApiSiteProbeSite = {
   source: string;
   source_label: string;
   probe_mode_override: ApiSiteProbeModeOverride;
+  probe_path_override: string;
+  probe_path: string;
   egress_override: ApiSiteProbeEgressOverride;
   created_at: string;
   updated_at: string;
@@ -1365,6 +1370,7 @@ export type ApiSiteProbeRunItem = {
   result: ApiSiteProbeResult | null;
   egress_mode: ApiSiteProbeEgressMode;
   probe_mode: ApiSiteProbeProbeMode;
+  probe_path: string;
   incomplete_reason: string;
   retryable: boolean;
 };
@@ -1379,6 +1385,7 @@ export type ApiSiteProbeRun = {
   retry_of: string;
   doh_provider: ApiSiteProbeDohProvider;
   probe_mode: ApiSiteProbeProbeMode;
+  concurrency: number;
   total: number;
   processed: number;
   counts: ApiSiteProbeVerdictCounts;
@@ -1402,6 +1409,7 @@ export type ApiSiteProbeRunSummary = {
   retry_of: string;
   doh_provider: ApiSiteProbeDohProvider;
   probe_mode: ApiSiteProbeProbeMode;
+  concurrency: number;
   total: number;
   counts: ApiSiteProbeVerdictCounts;
   retryable_count: number;
@@ -1494,6 +1502,7 @@ export type ApiSiteProbeSettings = {
   egress_mode: ApiSiteProbeEgressMode;
   doh_provider: ApiSiteProbeDohProvider;
   probe_mode: ApiSiteProbeProbeMode;
+  probe_concurrency: number;
   updated_at: string;
   next_run_at: string;
   proxy: ApiSiteProbeProxyAvailability;
@@ -1561,4 +1570,5 @@ export type ApiSiteProbeSettingsUpdate = {
   egress_mode: ApiSiteProbeEgressMode;
   doh_provider: ApiSiteProbeDohProvider;
   probe_mode: ApiSiteProbeProbeMode;
+  probe_concurrency: number;
 };

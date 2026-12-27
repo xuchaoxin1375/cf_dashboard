@@ -179,11 +179,17 @@ class OldDbMigrateTest(unittest.TestCase):
             egress_mode="proxy",
             doh_provider="google",
             probe_mode="minimal",
+            probe_concurrency=24,
             updated_at="t1",
         )
         self.assertTrue(saved["schedule_enabled"])
         self.assertEqual(saved["probe_mode"], "minimal")
-        self.assertEqual(db.get_site_probe_settings()["doh_provider"], "google")
+        self.assertEqual(saved["probe_concurrency"], 24)
+        stored = db.get_site_probe_settings()
+        self.assertIsNotNone(stored)
+        self.assertEqual(stored["doh_provider"], "google")
+        self.assertEqual(stored["probe_concurrency"], 24)
+        self.assertEqual(site["probe_path_override"], "")
 
     def test_existing_site_probe_tables_add_probe_mode_and_proxies(self):
         tmp = tempfile.mkdtemp(prefix="cf_oldprobe_test_")
@@ -215,12 +221,14 @@ class OldDbMigrateTest(unittest.TestCase):
                 " schedule_interval_minutes INTEGER NOT NULL DEFAULT 60,"
                 " egress_mode TEXT NOT NULL DEFAULT 'direct',"
                 " doh_provider TEXT NOT NULL DEFAULT 'cloudflare',"
+                " probe_mode TEXT NOT NULL DEFAULT 'head',"
                 " updated_at TEXT NOT NULL DEFAULT '')"
             )
             conn.execute(
                 "INSERT INTO site_probe_settings("
                 "id, schedule_enabled, schedule_interval_minutes, egress_mode,"
-                " doh_provider, updated_at) VALUES(1,1,30,'direct','google','t0')"
+                " doh_provider, probe_mode, updated_at)"
+                " VALUES(1,1,30,'direct','google','head','t0')"
             )
             conn.commit()
         finally:
@@ -229,11 +237,28 @@ class OldDbMigrateTest(unittest.TestCase):
         restored = db.get_site_probe_settings()
         self.assertIsNotNone(restored)
         self.assertTrue(restored["schedule_enabled"])
-        self.assertEqual(restored["probe_mode"], "head")
+        self.assertEqual(restored["probe_mode"], "minimal")
+        self.assertEqual(restored["probe_concurrency"], 32)
         latest = db.get_latest_site_probe_run()
         self.assertIsNotNone(latest)
-        self.assertEqual(latest["probe_mode"], "standard")
+        self.assertEqual(latest["probe_mode"], "minimal")
+        self.assertEqual(latest["concurrency"], 4)
         self.assertEqual(db.list_site_probe_proxies(), [])
+        # 一次性迁移后用户再次显式选择 head 不会被后续初始化重置。
+        db.upsert_site_probe_settings(
+            schedule_enabled=True,
+            schedule_interval_minutes=30,
+            egress_mode="direct",
+            doh_provider="google",
+            probe_mode="head",
+            probe_concurrency=16,
+            updated_at="t2",
+        )
+        db.init_db(cfg)
+        restored_again = db.get_site_probe_settings()
+        self.assertIsNotNone(restored_again)
+        self.assertEqual(restored_again["probe_mode"], "head")
+        self.assertEqual(restored_again["probe_concurrency"], 16)
 
 
 if __name__ == "__main__":

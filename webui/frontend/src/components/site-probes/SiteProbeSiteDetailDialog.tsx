@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  ExternalLink,
   Loader2,
   Play,
   Radar,
@@ -20,6 +21,7 @@ import type {
 import { useSiteProbeHistory } from "../../api/hooks";
 import { apiErrorText } from "../../shared/errors";
 import {
+  DEFAULT_SITE_PROBE_PATH,
   SITE_PROBE_MODES,
   formatSiteProbeTime,
   siteProbeDnsDetail,
@@ -32,6 +34,7 @@ import {
   siteProbeHttpDetail,
   siteProbeModeLabel,
   siteProbeModeOverrideLabel,
+  siteProbePathError,
   siteProbeResultReason,
   siteProbeSourceLabel,
   siteProbeTriggerLabel,
@@ -44,6 +47,7 @@ export type SiteDetailSavePayload = {
   note: string;
   enabled: boolean;
   probe_mode_override: ApiSiteProbeModeOverride;
+  probe_path_override: string;
   egress_override: ApiSiteProbeEgressOverride;
 };
 
@@ -66,6 +70,9 @@ export function SiteProbeSiteDetailDialog({
   const [enabled, setEnabled] = useState(site.enabled);
   const [probeModeOverride, setProbeModeOverride] =
     useState<ApiSiteProbeModeOverride>(site.probe_mode_override);
+  const [probePathOverride, setProbePathOverride] = useState(
+    site.probe_path_override ?? "",
+  );
   const [egressOverride, setEgressOverride] =
     useState<ApiSiteProbeEgressOverride>(site.egress_override);
   const [error, setError] = useState("");
@@ -89,11 +96,19 @@ export function SiteProbeSiteDetailDialog({
     { probe_mode_override: probeModeOverride },
     settings.probe_mode,
   );
+  const effectiveProbePath =
+    probePathOverride.trim() || DEFAULT_SITE_PROBE_PATH;
   const proxyActive = settings.proxy.active;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
+    const pathError = siteProbePathError(probePathOverride);
+    if (pathError) {
+      setError(pathError);
+      document.getElementById("site-probe-detail-path")?.focus();
+      return;
+    }
     if (egressOverride === "proxy" && !proxyActive) {
       setError(
         "该站点覆盖为单站拨测代理池，但当前没有启用的拨测代理；请先在“出口配置”启用代理，或改为跟随默认/直连。",
@@ -109,6 +124,7 @@ export function SiteProbeSiteDetailDialog({
         note: note.trim(),
         enabled,
         probe_mode_override: probeModeOverride,
+        probe_path_override: probePathOverride.trim(),
         egress_override: egressOverride,
       });
       setSuccess("单站设置已保存，后续轮次将使用新的生效参数。");
@@ -141,6 +157,17 @@ export function SiteProbeSiteDetailDialog({
               <strong>{site.host}</strong> · 来源：{siteProbeSourceLabel(site)}
             </p>
           </div>
+          <a
+            className="button ghost site-probe-open-site"
+            href={`https://${site.host}/`}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="在浏览器新标签页打开网站（不作为检测项）"
+            data-site-probe-open-site={site.host}
+          >
+            <ExternalLink size={14} aria-hidden="true" />
+            打开网站
+          </a>
           <button
             type="button"
             className="icon-button"
@@ -182,9 +209,9 @@ export function SiteProbeSiteDetailDialog({
                   {latest ? formatSiteProbeTime(latest.checked_at) : "尚未拨测"}
                 </span>
                 <span>
-                  触发 / 出口 / 方式：
+                  触发 / 出口 / 方式 / 路径：
                   {latest
-                    ? `${siteProbeTriggerLabel(latest.trigger)} · ${siteProbeEgressLabel(latest.egress_mode)} · ${siteProbeModeLabel(latest.probe_mode)}`
+                    ? `${siteProbeTriggerLabel(latest.trigger)} · ${siteProbeEgressLabel(latest.egress_mode)} · ${siteProbeModeLabel(latest.probe_mode)} · ${latest.probe_path || DEFAULT_SITE_PROBE_PATH}`
                     : "—"}
                 </span>
                 {site.consecutive_failures > 0 && (
@@ -214,11 +241,11 @@ export function SiteProbeSiteDetailDialog({
                 </p>
               </div>
               <div className="site-probe-detail-card">
-                <h3>robots.txt</h3>
+                <h3>探测路径</h3>
                 <p>
                   {latest
                     ? siteProbeHttpDetail(latest.robots).replace(/\n/g, "；")
-                    : "尚无探测结果"}
+                    : `生效路径：${effectiveProbePath}；尚无探测结果`}
                 </p>
               </div>
               <div
@@ -226,11 +253,11 @@ export function SiteProbeSiteDetailDialog({
                   latest ? siteProbeHomeTone(latest.home) : ""
                 }`}
               >
-                <h3>首页（参考）</h3>
+                <h3>首页（参考，仅显式启用时探测）</h3>
                 <p>
                   {latest
                     ? siteProbeHttpDetail(latest.home).replace(/\n/g, "；")
-                    : "尚无探测结果"}
+                    : "默认快速模式跳过首页；如需查看真实页面请点击“打开网站”。"}
                 </p>
               </div>
               <div className="site-probe-detail-card">
@@ -239,7 +266,8 @@ export function SiteProbeSiteDetailDialog({
                   出口：{siteProbeEgressLabel(effectiveEgress)}（
                   {siteProbeEgressOverrideFieldLabel(egressOverride)}）；探测方式：
                   {siteProbeModeLabel(effectiveProbeMode)}（
-                  {siteProbeModeOverrideLabel(probeModeOverride)}）；DoH：
+                  {siteProbeModeOverrideLabel(probeModeOverride)}）；探测路径：
+                  {effectiveProbePath}；DoH：
                   {siteProbeDohLabel(settings.doh_provider)}。
                 </p>
               </div>
@@ -305,6 +333,26 @@ export function SiteProbeSiteDetailDialog({
                       </option>
                     ))}
                   </select>
+                </label>
+                <label className="field" htmlFor="site-probe-detail-path">
+                  <span>探测路径覆盖（健康检查路径）</span>
+                  <input
+                    id="site-probe-detail-path"
+                    value={probePathOverride}
+                    maxLength={200}
+                    onChange={(event) =>
+                      setProbePathOverride(event.target.value)
+                    }
+                    placeholder="/robots.txt"
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={busy}
+                    aria-describedby="site-probe-detail-path-hint"
+                  />
+                  <span className="field-hint" id="site-probe-detail-path-hint">
+                    留空使用默认 {DEFAULT_SITE_PROBE_PATH}；可填后端健康检查路径（如
+                    /healthz），仅同主机路径且不读取正文。
+                  </span>
                 </label>
                 <label className="field" htmlFor="site-probe-detail-egress">
                   <span>出口覆盖</span>
@@ -379,7 +427,7 @@ export function SiteProbeSiteDetailDialog({
                     <thead>
                       <tr>
                         <th scope="col">检查时间</th>
-                        <th scope="col">触发 / 出口 / 方式</th>
+                        <th scope="col">触发 / 出口 / 方式 / 路径</th>
                         <th scope="col">结论</th>
                         <th scope="col">原因</th>
                       </tr>
@@ -391,7 +439,8 @@ export function SiteProbeSiteDetailDialog({
                           <td>
                             {siteProbeTriggerLabel(item.trigger)} ·{" "}
                             {siteProbeEgressLabel(item.egress_mode)} ·{" "}
-                            {siteProbeModeLabel(item.probe_mode)}
+                            {siteProbeModeLabel(item.probe_mode)} ·{" "}
+                            {item.probe_path || DEFAULT_SITE_PROBE_PATH}
                           </td>
                           <td>
                             <span

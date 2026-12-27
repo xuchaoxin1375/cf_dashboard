@@ -331,7 +331,8 @@ export function SiteProbeRunsPanel({
                       <div className="site-probe-failure-cell">
                         <span>{siteProbeEgressLabel(run.egress_mode)}</span>
                         <span>
-                          {siteProbeModeLabel(run.probe_mode)} ·{" "}
+                          {siteProbeModeLabel(run.probe_mode)} · 并发{" "}
+                          {run.concurrency ?? 4} ·{" "}
                           {siteProbeDohLabel(run.doh_provider)}
                         </span>
                         {run.egress_override !== "inherit" && (

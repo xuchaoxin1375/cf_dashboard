@@ -385,6 +385,9 @@ export function SiteSettingsDialog({
   const [probeMode, setProbeMode] = useState<ApiSiteProbeProbeMode>(
     settings.probe_mode,
   );
+  const [concurrency, setConcurrency] = useState(
+    String(settings.probe_concurrency ?? 32),
+  );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -406,6 +409,16 @@ export function SiteSettingsDialog({
       document.getElementById("site-probe-interval")?.focus();
       return;
     }
+    const workerCount = Number(concurrency);
+    if (
+      !Number.isInteger(workerCount) ||
+      workerCount < 1 ||
+      workerCount > 200
+    ) {
+      setError("每轮并发数需为 1 到 200 之间的整数");
+      document.getElementById("site-probe-concurrency")?.focus();
+      return;
+    }
     setError("");
     setBusy(true);
     try {
@@ -415,6 +428,7 @@ export function SiteSettingsDialog({
         egress_mode: settings.egress_mode,
         doh_provider: dohProvider,
         probe_mode: probeMode,
+        probe_concurrency: workerCount,
       });
     } catch (cause) {
       setError(apiErrorText(cause));
@@ -439,7 +453,7 @@ export function SiteSettingsDialog({
               <Settings2 size={16} aria-hidden="true" /> 拨测设置
             </h2>
             <p className="modal-subtitle">
-              定时调度、默认探测方式与 DNS 解析器 · 修改仅影响之后发起的轮次
+              定时调度、默认探测方式、并发与 DNS 解析器 · 修改仅影响之后发起的轮次
             </p>
           </div>
           <button
@@ -519,7 +533,24 @@ export function SiteSettingsDialog({
                 ))}
               </select>
               <span className="field-hint" id="site-probe-mode-hint">
-                {probeModeHint}。单站可在站点详情覆盖探测方式。
+                {probeModeHint}。单站可在站点详情覆盖探测方式与健康检查路径。
+              </span>
+            </label>
+            <label className="field" htmlFor="site-probe-concurrency">
+              <span>每轮并发数</span>
+              <input
+                id="site-probe-concurrency"
+                type="number"
+                min={1}
+                max={200}
+                step={1}
+                value={concurrency}
+                onChange={(event) => setConcurrency(event.target.value)}
+                disabled={busy}
+                aria-describedby="site-probe-concurrency-hint"
+              />
+              <span className="field-hint" id="site-probe-concurrency-hint">
+                范围 1 至 200，默认 32；创建轮次时冻结，修改只影响之后的轮次。
               </span>
             </label>
             <label className="field" htmlFor="site-probe-doh">
@@ -551,10 +582,9 @@ export function SiteSettingsDialog({
               </div>
             </div>
             <p className="site-probe-dialog-note">
-              每轮最多 4 个站点并发；轻量 HEAD 收到任一 HTTP 响应（含
-              405/501）即视为可达，无响应时连接或 TLS 错误同协议回退 GET
-              一次；首页慢、超时或 5xx 不判失败。站点结果与轮次记录默认保留 30
-              天。
+              默认快速方式只做 DoH 与探测路径（默认 robots.txt，或单站健康检查路径）头探测，不请求首页、不读取正文；任一
+              HTTP 响应（含 405/501 与反爬挑战响应）即视为可达。首页探测仅在显式选择含首页方式时作为参考，慢站、超时、5xx
+              或 JavaScript 挑战不判失败；需要查看真实页面可点击“打开网站”。站点结果与轮次记录默认保留 30 天。
             </p>
           </div>
           <footer className="modal-actions">

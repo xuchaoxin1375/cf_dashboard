@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from ..errors import InvalidInputError
 from .contracts import (
     DEFAULT_PROBE_MODE,
+    DEFAULT_PROBE_PATH,
     PROBE_MODES,
     DoHProvider,
     EgressMode,
@@ -24,12 +25,13 @@ from .contracts import (
 
 @dataclass(frozen=True)
 class EgressSnapshot:
-    """一轮拨测冻结的出口与探测方式。"""
+    """一轮拨测冻结的出口、探测方式与快速探测路径。"""
 
     mode: EgressMode
     proxy_urls: tuple[str, ...] = field(default=(), repr=False)
     doh_provider: DoHProvider = "cloudflare"
-    probe_mode: ProbeMode = "standard"
+    probe_mode: ProbeMode = DEFAULT_PROBE_MODE
+    probe_path: str = DEFAULT_PROBE_PATH
 
     def proxies_for(self, index: int) -> Optional[dict[str, str]]:
         """返回第 index 个站点应使用的 requests proxies 映射；直连为 None。"""
@@ -129,17 +131,20 @@ def freeze_egress(
     doh_provider: str,
     proxy_rows: list[dict[str, Any]],
     probe_mode: str = DEFAULT_PROBE_MODE,
+    probe_path: str = DEFAULT_PROBE_PATH,
 ) -> EgressSnapshot:
     """校验并冻结本轮出口；proxy 模式无可用拨测代理时拒绝，不回退直连。"""
     normalized_mode: EgressMode = "proxy" if mode == "proxy" else "direct"
     provider: DoHProvider = "google" if doh_provider == "google" else "cloudflare"
     mode_value = _normalized_probe_mode(probe_mode)
+    path_value = str(probe_path or "").strip() or DEFAULT_PROBE_PATH
     if normalized_mode == "direct":
         return EgressSnapshot(
             mode="direct",
             proxy_urls=(),
             doh_provider=provider,
             probe_mode=mode_value,
+            probe_path=path_value,
         )
 
     urls = tuple(
@@ -156,4 +161,5 @@ def freeze_egress(
         proxy_urls=urls,
         doh_provider=provider,
         probe_mode=mode_value,
+        probe_path=path_value,
     )

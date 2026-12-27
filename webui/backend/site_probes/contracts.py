@@ -58,7 +58,11 @@ ACTIVE_RUN_STATUSES = frozenset({"running", "cancelling"})
 
 HISTORY_RETENTION_DAYS = 30
 MAX_TERMINAL_RUNS = 20
-SITE_PROBE_WORKERS = 4
+DEFAULT_PROBE_CONCURRENCY = 32
+MIN_PROBE_CONCURRENCY = 1
+MAX_PROBE_CONCURRENCY = 200
+LEGACY_PROBE_CONCURRENCY = 4
+SITE_PROBE_WORKERS = DEFAULT_PROBE_CONCURRENCY
 MAX_BULK_SITES = 2000
 MAX_BULK_BYTES = 2 * 1024 * 1024
 MAX_NOTE_CHARS = 200
@@ -68,7 +72,9 @@ MIN_SCHEDULE_INTERVAL_MINUTES = 5
 MAX_SCHEDULE_INTERVAL_MINUTES = 1440
 DEFAULT_EGRESS_MODE: EgressMode = "direct"
 DEFAULT_DOH_PROVIDER: DoHProvider = "cloudflare"
-DEFAULT_PROBE_MODE: ProbeMode = "head"
+DEFAULT_PROBE_MODE: ProbeMode = "minimal"
+DEFAULT_PROBE_PATH = "/robots.txt"
+MAX_PROBE_PATH_CHARS = 200
 PROBE_MODES: tuple[ProbeMode, ...] = ("standard", "head", "minimal")
 PROBE_MODE_OVERRIDES: tuple[ProbeModeOverride, ...] = (
     "inherit",
@@ -163,9 +169,11 @@ class HttpStageView(BaseModel):
     method: HttpMethod = ""
     status_code: Optional[int] = None
     final_url: str = ""
+    path: str = ""
     elapsed_ms: int = 0
     error_kind: HttpErrorKind = ""
     error: str = ""
+    challenge: bool = False
     signatures: list[SignatureHit] = Field(default_factory=list)
 
 
@@ -175,7 +183,8 @@ class ProbeResultView(BaseModel):
     run_id: str = ""
     trigger: Trigger = "manual"
     egress_mode: EgressMode = "direct"
-    probe_mode: ProbeMode = "standard"
+    probe_mode: ProbeMode = DEFAULT_PROBE_MODE
+    probe_path: str = DEFAULT_PROBE_PATH
     checked_at: str
     verdict: Verdict
     reasons: list[ReasonView] = Field(default_factory=list)
@@ -193,6 +202,8 @@ class SiteView(BaseModel):
     source: str = "manual"
     source_label: str = ""
     probe_mode_override: ProbeModeOverride = "inherit"
+    probe_path_override: str = ""
+    probe_path: str = DEFAULT_PROBE_PATH
     egress_override: EgressOverride = "inherit"
     created_at: str = ""
     updated_at: str = ""
@@ -224,7 +235,8 @@ class RunItemView(BaseModel):
     verdict: str = ""
     result: Optional[ProbeResultView] = None
     egress_mode: EgressMode = "direct"
-    probe_mode: ProbeMode = "standard"
+    probe_mode: ProbeMode = DEFAULT_PROBE_MODE
+    probe_path: str = DEFAULT_PROBE_PATH
     incomplete_reason: str = ""
     retryable: bool = False
 
@@ -238,7 +250,8 @@ class RunSnapshot(BaseModel):
     egress_override: EgressOverride = "inherit"
     retry_of: str = ""
     doh_provider: DoHProvider
-    probe_mode: ProbeMode = "standard"
+    probe_mode: ProbeMode = DEFAULT_PROBE_MODE
+    concurrency: int = DEFAULT_PROBE_CONCURRENCY
     total: int
     processed: int
     counts: VerdictCounts
@@ -261,7 +274,8 @@ class RunSummary(BaseModel):
     egress_override: EgressOverride = "inherit"
     retry_of: str = ""
     doh_provider: DoHProvider
-    probe_mode: ProbeMode = "standard"
+    probe_mode: ProbeMode = DEFAULT_PROBE_MODE
+    concurrency: int = DEFAULT_PROBE_CONCURRENCY
     total: int
     counts: VerdictCounts
     retryable_count: int = 0
@@ -348,7 +362,8 @@ class SiteProbeSettingsView(BaseModel):
     schedule_interval_minutes: int = 60
     egress_mode: EgressMode = "direct"
     doh_provider: DoHProvider = "cloudflare"
-    probe_mode: ProbeMode = "head"
+    probe_mode: ProbeMode = DEFAULT_PROBE_MODE
+    probe_concurrency: int = DEFAULT_PROBE_CONCURRENCY
     updated_at: str = ""
     next_run_at: str = ""
     proxy: ProbeProxyAvailability = Field(default_factory=ProbeProxyAvailability)
@@ -371,6 +386,7 @@ class SiteUpdateRequest(BaseModel):
     note: Optional[str] = Field(default=None, max_length=MAX_NOTE_CHARS)
     enabled: Optional[bool] = None
     probe_mode_override: Optional[ProbeModeOverride] = None
+    probe_path_override: Optional[str] = None
     egress_override: Optional[EgressOverride] = None
 
 
@@ -437,3 +453,4 @@ class SiteProbeSettingsUpdate(BaseModel):
     egress_mode: EgressMode
     doh_provider: DoHProvider
     probe_mode: ProbeMode
+    probe_concurrency: int = DEFAULT_PROBE_CONCURRENCY

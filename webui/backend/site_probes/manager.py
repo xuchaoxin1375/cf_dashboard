@@ -14,23 +14,28 @@ from typing import Any, Callable, Optional, cast
 from .. import db
 from ..errors import InvalidInputError, NotFoundError, StateConflictError
 from .contracts import (
+    DEFAULT_PROBE_CONCURRENCY,
+    DEFAULT_PROBE_MODE,
+    DEFAULT_PROBE_PATH,
     DEFAULT_RUN_LIST_LIMIT,
     DEFAULT_SOURCE,
     EGRESS_OVERRIDES,
+    LEGACY_PROBE_CONCURRENCY,
     MAX_BULK_SITES,
     MAX_HISTORY_LIMIT,
     MAX_NOTE_CHARS,
+    MAX_PROBE_CONCURRENCY,
     MAX_PROBE_PROXIES,
     MAX_RUN_LIST_LIMIT,
     MAX_SCHEDULE_INTERVAL_MINUTES,
     MAX_SOURCE_CHARS,
     MAX_SOURCE_LABEL_CHARS,
     MAX_TERMINAL_RUNS,
+    MIN_PROBE_CONCURRENCY,
     MIN_SCHEDULE_INTERVAL_MINUTES,
     PROBE_MODES,
     PROBE_MODE_OVERRIDES,
     PROBE_PROXY_TEST_CONCURRENCY,
-    SITE_PROBE_WORKERS,
     VERDICTS,
     DoHProvider,
     EgressMode,
@@ -49,7 +54,11 @@ from .egress import (
     sanitize_probe_proxy_url,
     validate_probe_proxy_url,
 )
-from .normalize import normalize_host, parse_bulk_content
+from .normalize import (
+    normalize_host,
+    normalize_probe_path,
+    parse_bulk_content,
+)
 from .runner import run_probe_run
 from .store import SiteProbeStore
 from .task import ProbeRun
@@ -114,7 +123,7 @@ class SiteProbeManager:
         store: Optional[SiteProbeStore] = None,
         checker_factory: Optional[Callable[[EgressSnapshot], Any]] = None,
         proxy_rows_provider: Optional[Callable[[], list[dict[str, Any]]]] = None,
-        workers: int = SITE_PROBE_WORKERS,
+        workers: Optional[int] = None,
         max_terminal_runs: int = MAX_TERMINAL_RUNS,
         now_fn: Optional[Callable[[], datetime]] = None,
     ) -> None:
@@ -125,7 +134,9 @@ class SiteProbeManager:
         self._proxy_rows_provider = (
             proxy_rows_provider or self._store.list_proxies
         )
-        self._workers = max(1, int(workers))
+        self._workers_override = (
+            max(1, int(workers)) if workers is not None else None
+        )
         self._max_terminal_runs = max(1, int(max_terminal_runs))
         self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
         self._pool = ThreadPoolExecutor(
@@ -305,12 +316,14 @@ class SiteProbeManager:
         note: Optional[str] = None,
         enabled: Optional[bool] = None,
         probe_mode_override: Optional[str] = None,
+        probe_path_override: Optional[str] = None,
         egress_override: Optional[str] = None,
     ) -> dict[str, Any]:
         if (
             note is None
             and enabled is None
             and probe_mode_override is None
+            and probe_path_override is None
             and egress_override is None
         ):
             raise InvalidInputError("请提供要修改的字段")
@@ -319,6 +332,14 @@ class SiteProbeManager:
             and probe_mode_override not in PROBE_MODE_OVERRIDES
         ):
             raise InvalidInputError(f"不支持的探测方式覆盖: {probe_mode_override}")
+        clean_probe_path: Optional[str] = None
+        if probe_path_override is not None:
+            try:
+                clean_probe_path = normalize_probe_path(probe_path_override)
+            except ValueError as exc:
+                raise InvalidInputError(
+                    str(exc) or "探测路径格式错误"
+                ) from exc
         if (
             egress_override is not None
             and egress_override not in EGRESS_OVERRIDES
@@ -348,6 +369,7 @@ class SiteProbeManager:
             enabled=enabled,
             updated_at=self._iso_now(),
             probe_mode_override=probe_mode_override,
+            probe_path_override=clean_probe_path,
             egress_override=egress_override,
         )
         if updated is None:
@@ -430,7 +452,12 @@ class SiteProbeManager:
             ),
             "egress_mode": str(data["egress_mode"]),
             "doh_provider": str(data["doh_provider"]),
-            "probe_mode": str(data.get("probe_mode") or "head"),
+            "probe_mode": str(
+                data.get("probe_mode") or DEFAULT_PROBE_MODE
+            ),
+            "probe_concurrency": int(
+                data.get("probe_concurrency") or DEFAULT_PROBE_CONCURRENCY
+            ),
             "updated_at": str(data.get("updated_at", "")),
             "next_run_at": next_run_at,
             "proxy": proxy,
@@ -448,6 +475,7 @@ class SiteProbeManager:
         egress_mode: str,
         doh_provider: str,
         probe_mode: str,
+        probe_concurrency: int = DEFAULT_PROBE_CONCURRENCY,
     ) -> dict[str, Any]:
         if (
             int(schedule_interval_minutes) < MIN_SCHEDULE_INTERVAL_MINUTES
@@ -456,6 +484,21 @@ class SiteProbeManager:
             raise InvalidInputError(
                 f"定时间隔需在 {MIN_SCHEDULE_INTERVAL_MINUTES} 到 "
                 f"{MAX_SCHEDULE_INTERVAL_MINUTES} 分钟之间"
+            )
+        if isinstance(probe_concurrency, bool) or not isinstance(
+            probe_concurrency, int
+        ):
+            raise InvalidInputError(
+                f"探测并发需为 {MIN_PROBE_CONCURRENCY} 到 "
+                f"{MAX_PROBE_CONCURRENCY} 的整数"
+            )
+        if (
+            probe_concurrency < MIN_PROBE_CONCURRENCY
+            or probe_concurrency > MAX_PROBE_CONCURRENCY
+        ):
+            raise InvalidInputError(
+                f"探测并发需为 {MIN_PROBE_CONCURRENCY} 到 "
+                f"{MAX_PROBE_CONCURRENCY} 的整数"
             )
         if egress_mode not in {"direct", "proxy"}:
             raise InvalidInputError(f"不支持的出口模式: {egress_mode}")
@@ -478,6 +521,7 @@ class SiteProbeManager:
                 egress_mode=mode_value,
                 doh_provider=provider_value,
                 probe_mode=probe_mode_value,
+                probe_concurrency=int(probe_concurrency),
                 updated_at=self._iso_now(),
             )
             self._next_due_at = None
@@ -798,7 +842,7 @@ class SiteProbeManager:
         by_id = {int(site["id"]): site for site in all_sites}
         by_host = {str(site["host"]): site for site in all_sites}
 
-        raw_targets: list[tuple[Optional[int], str, str, str]] = []
+        raw_targets: list[tuple[Optional[int], str, str, str, str]] = []
         if scope == "selected":
             requested = self._normalize_site_ids(site_ids)
             missing = [site_id for site_id in requested if site_id not in by_id]
@@ -814,6 +858,7 @@ class SiteProbeManager:
                         str(site["host"]),
                         str(site.get("egress_override") or "inherit"),
                         str(site.get("probe_mode_override") or "inherit"),
+                        str(site.get("probe_path_override") or ""),
                     )
                 )
             if not raw_targets:
@@ -823,7 +868,7 @@ class SiteProbeManager:
             for host in normalized_hosts:
                 site = by_host.get(host)
                 if site is None:
-                    raw_targets.append((None, host, "inherit", "inherit"))
+                    raw_targets.append((None, host, "inherit", "inherit", ""))
                 else:
                     raw_targets.append(
                         (
@@ -831,6 +876,7 @@ class SiteProbeManager:
                             host,
                             str(site.get("egress_override") or "inherit"),
                             str(site.get("probe_mode_override") or "inherit"),
+                            str(site.get("probe_path_override") or ""),
                         )
                     )
         else:
@@ -843,19 +889,37 @@ class SiteProbeManager:
                         str(site["host"]),
                         str(site.get("egress_override") or "inherit"),
                         str(site.get("probe_mode_override") or "inherit"),
+                        str(site.get("probe_path_override") or ""),
                     )
                 )
             if not raw_targets:
                 raise InvalidInputError("没有启用的拨测站点")
 
         global_mode = str(settings["egress_mode"])
-        global_probe = str(settings.get("probe_mode") or "head")
+        global_probe = str(settings.get("probe_mode") or DEFAULT_PROBE_MODE)
         doh_provider = str(settings["doh_provider"])
+        if self._workers_override is not None:
+            concurrency = self._workers_override
+        else:
+            configured_concurrency = int(
+                settings.get("probe_concurrency")
+                or DEFAULT_PROBE_CONCURRENCY
+            )
+            if (
+                configured_concurrency < MIN_PROBE_CONCURRENCY
+                or configured_concurrency > MAX_PROBE_CONCURRENCY
+            ):
+                configured_concurrency = DEFAULT_PROBE_CONCURRENCY
+            concurrency = configured_concurrency
         enabled_proxy_urls = self._enabled_proxy_urls()
         frozen_targets: list[dict[str, Any]] = []
-        for index, (site_id, host, site_egress, site_probe) in enumerate(
-            raw_targets
-        ):
+        for index, (
+            site_id,
+            host,
+            site_egress,
+            site_probe,
+            site_probe_path,
+        ) in enumerate(raw_targets):
             effective_mode = resolve_effective_egress(
                 global_mode,
                 egress_override,
@@ -864,6 +928,13 @@ class SiteProbeManager:
             effective_probe = resolve_effective_probe_mode(
                 global_probe, site_probe
             )
+            try:
+                effective_path = (
+                    normalize_probe_path(site_probe_path)
+                    or DEFAULT_PROBE_PATH
+                )
+            except ValueError:
+                effective_path = DEFAULT_PROBE_PATH
             proxy_url = ""
             if effective_mode == "proxy":
                 if not enabled_proxy_urls:
@@ -878,6 +949,7 @@ class SiteProbeManager:
                     "host": host,
                     "egress_mode": effective_mode,
                     "probe_mode": effective_probe,
+                    "probe_path": effective_path,
                     "proxy_url": proxy_url,
                 }
             )
@@ -906,6 +978,7 @@ class SiteProbeManager:
             started_at=_iso(now),
             egress_override=cast(EgressOverride, egress_override),
             retry_of=retry_of,
+            concurrency=concurrency,
         )
         return self._launch_run_locked(run, now, settings)
 
@@ -950,7 +1023,7 @@ class SiteProbeManager:
             run_probe_run(
                 run,
                 self._checker_factory,
-                self._workers,
+                run.concurrency,
                 on_item_done,
             )
         except Exception as exc:  # noqa: BLE001 - 轮次级异常收敛为 failed
@@ -990,7 +1063,8 @@ class SiteProbeManager:
                 f"probe_error={counts.get('probe_error', 0)} "
                 f"egress={snapshot.get('egress_mode', '')} "
                 f"doh={snapshot.get('doh_provider', '')} "
-                f"probe_mode={snapshot.get('probe_mode', '')}"
+                f"probe_mode={snapshot.get('probe_mode', '')} "
+                f"concurrency={snapshot.get('concurrency', '')}"
             )
             db.audit("site_probe_run", account="", detail=detail)
         except Exception:  # noqa: BLE001 - 审计失败不影响轮次结果
@@ -1066,6 +1140,8 @@ class SiteProbeManager:
                     ),
                     "doh_provider": original["doh_provider"],
                     "probe_mode": original["probe_mode"],
+                    "concurrency": original.get("concurrency")
+                    or memory_run.concurrency,
                     "proxy_urls": list(memory_run.egress.proxy_urls),
                     "items": [
                         {
@@ -1118,10 +1194,13 @@ class SiteProbeManager:
                 probe_mode = str(
                     item.get("probe_mode")
                     or frozen.get("probe_mode")
-                    or "head"
+                    or DEFAULT_PROBE_MODE
                 )
                 if probe_mode not in PROBE_MODES:
-                    probe_mode = "head"
+                    probe_mode = DEFAULT_PROBE_MODE
+                probe_path = str(
+                    item.get("probe_path") or DEFAULT_PROBE_PATH
+                )
                 proxy_url = str(item.get("proxy_url") or "")
                 if egress_mode == "proxy" and not proxy_url:
                     if frozen_proxy_urls:
@@ -1139,6 +1218,7 @@ class SiteProbeManager:
                         "host": str(item.get("host") or ""),
                         "egress_mode": egress_mode,
                         "probe_mode": probe_mode,
+                        "probe_path": probe_path,
                         "proxy_url": proxy_url if egress_mode == "proxy" else "",
                     }
                 )
@@ -1151,9 +1231,11 @@ class SiteProbeManager:
                 if str(frozen.get("egress_mode") or "direct") == "proxy"
                 else "direct"
             )
-            frozen_base_probe = str(frozen.get("probe_mode") or "head")
+            frozen_base_probe = str(
+                frozen.get("probe_mode") or DEFAULT_PROBE_MODE
+            )
             if frozen_base_probe not in PROBE_MODES:
-                frozen_base_probe = "head"
+                frozen_base_probe = DEFAULT_PROBE_MODE
             frozen_override = str(
                 frozen.get("egress_override") or "inherit"
             )
@@ -1180,6 +1262,14 @@ class SiteProbeManager:
                 doh_provider=cast(DoHProvider, frozen_doh),
                 probe_mode=cast(ProbeMode, frozen_base_probe),
             )
+            frozen_concurrency = int(
+                frozen.get("concurrency") or LEGACY_PROBE_CONCURRENCY
+            )
+            if (
+                frozen_concurrency < MIN_PROBE_CONCURRENCY
+                or frozen_concurrency > MAX_PROBE_CONCURRENCY
+            ):
+                frozen_concurrency = LEGACY_PROBE_CONCURRENCY
             now = self._now_dt()
             settings = self._store.get_settings()
             run = ProbeRun(
@@ -1192,6 +1282,7 @@ class SiteProbeManager:
                 started_at=_iso(now),
                 egress_override=cast(EgressOverride, frozen_override),
                 retry_of=run_id,
+                concurrency=frozen_concurrency,
             )
             return self._launch_run_locked(run, now, settings)
 

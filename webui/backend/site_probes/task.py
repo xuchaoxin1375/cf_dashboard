@@ -15,6 +15,9 @@ from typing import Any, Optional, cast
 from .contracts import (
     ACTIVE_RUN_STATUSES,
     CANCELLED_ITEM_REASON,
+    DEFAULT_PROBE_CONCURRENCY,
+    DEFAULT_PROBE_MODE,
+    DEFAULT_PROBE_PATH,
     TERMINAL_RUN_STATUSES,
     VERDICTS,
     DoHProvider,
@@ -50,6 +53,7 @@ class ProbeRun:
         started_at: str = "",
         egress_override: EgressOverride = "inherit",
         retry_of: str = "",
+        concurrency: int = DEFAULT_PROBE_CONCURRENCY,
     ) -> None:
         self.run_id = run_id
         self.trigger: Trigger = trigger
@@ -58,6 +62,7 @@ class ProbeRun:
         self.egress_override: EgressOverride = egress_override
         self.retry_of = str(retry_of or "")
         self.doh_provider = doh_provider
+        self.concurrency = max(1, int(concurrency))
         self.status: RunStatus = "running"
         self.started_at = started_at or utc_now_ms()
         self.finished_at = ""
@@ -74,10 +79,15 @@ class ProbeRun:
             if egress_mode not in {"direct", "proxy"}:
                 egress_mode = "direct"
             probe_mode = str(
-                target.get("probe_mode") or egress.probe_mode or "standard"
+                target.get("probe_mode") or egress.probe_mode or DEFAULT_PROBE_MODE
             )
             if probe_mode not in {"standard", "head", "minimal"}:
-                probe_mode = "standard"
+                probe_mode = DEFAULT_PROBE_MODE
+            probe_path = (
+                str(target.get("probe_path") or "").strip()
+                or egress.probe_path
+                or DEFAULT_PROBE_PATH
+            )
             self.items.append(
                 {
                     "site_id": site_id,
@@ -87,6 +97,7 @@ class ProbeRun:
                     "result": None,
                     "egress_mode": egress_mode,
                     "probe_mode": probe_mode,
+                    "probe_path": probe_path,
                     "proxy_url": str(target.get("proxy_url") or ""),
                     "incomplete_reason": "",
                 }
@@ -142,7 +153,11 @@ class ProbeRun:
                 if mode == "proxy" and proxy_url
                 else (),
                 doh_provider=cast(DoHProvider, self.doh_provider),
-                probe_mode=cast(ProbeMode, str(item.get("probe_mode") or "head")),
+                probe_mode=cast(
+                    ProbeMode,
+                    str(item.get("probe_mode") or DEFAULT_PROBE_MODE),
+                ),
+                probe_path=str(item.get("probe_path") or DEFAULT_PROBE_PATH),
             )
 
     def item_state(self, index: int) -> dict[str, Any]:
@@ -276,7 +291,12 @@ class ProbeRun:
                         "verdict": verdict if status == "done" else "",
                         "result": result if status == "done" else None,
                         "egress_mode": str(item.get("egress_mode") or "direct"),
-                        "probe_mode": str(item.get("probe_mode") or "head"),
+                        "probe_mode": str(
+                            item.get("probe_mode") or DEFAULT_PROBE_MODE
+                        ),
+                        "probe_path": str(
+                            item.get("probe_path") or DEFAULT_PROBE_PATH
+                        ),
                         "incomplete_reason": incomplete_reason,
                         "retryable": retryable,
                     }
@@ -292,6 +312,7 @@ class ProbeRun:
                 "retry_of": self.retry_of,
                 "doh_provider": self.doh_provider,
                 "probe_mode": self.egress.probe_mode,
+                "concurrency": self.concurrency,
                 "total": len(self.items),
                 "processed": processed,
                 "counts": counts,

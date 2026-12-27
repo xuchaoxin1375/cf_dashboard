@@ -173,6 +173,7 @@ export function useUpdateSiteProbe() {
       note?: string;
       enabled?: boolean;
       probe_mode_override?: ApiSiteProbeModeOverride;
+      probe_path_override?: string;
       egress_override?: ApiSiteProbeEgressOverride;
     }): Promise<ApiSiteProbeSite> => {
       const { siteId, ...patch } = payload;

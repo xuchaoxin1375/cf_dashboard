@@ -14,9 +14,14 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
-from .contracts import MAX_BULK_BYTES, MAX_BULK_SITES
+from .contracts import (
+    MAX_BULK_BYTES,
+    MAX_BULK_SITES,
+    MAX_PROBE_PATH_CHARS,
+)
 
 _LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_PROBE_PATH_RE = re.compile(r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$")
 _HEADER_KEYS = {
     "host",
     "hostname",
@@ -109,6 +114,24 @@ def normalize_host(raw: str) -> str:
         raise ValueError("主机名格式错误") from exc
 
     return _validate_host(host)
+
+
+def normalize_probe_path(raw: str) -> str:
+    """规范化单站探测路径覆盖；空字符串表示跟随默认路径。"""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if len(text) > MAX_PROBE_PATH_CHARS:
+        raise ValueError(f"探测路径最多 {MAX_PROBE_PATH_CHARS} 个字符")
+    if not text.startswith("/") or text.startswith("//"):
+        raise ValueError("探测路径必须以单个 / 开头")
+    if "?" in text or "#" in text or "\\" in text:
+        raise ValueError("探测路径不能包含查询串、片段或反斜杠")
+    if not _PROBE_PATH_RE.match(text):
+        raise ValueError("探测路径包含不支持的字符")
+    if any(segment == ".." for segment in text.split("/")):
+        raise ValueError("探测路径不能包含 .. 段")
+    return text
 
 
 def _first_non_empty(cells: list[str]) -> str:

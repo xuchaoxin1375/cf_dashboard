@@ -62,7 +62,8 @@ def run(ctx) -> None:
         "schedule_interval_minutes": 60,
         "egress_mode": "direct",
         "doh_provider": "cloudflare",
-        "probe_mode": "head",
+        "probe_mode": "minimal",
+        "probe_concurrency": 32,
         "updated_at": "2026-12-24T00:00:00.000+00:00",
     }
     site_probe_state["proxies"] = []
@@ -290,14 +291,42 @@ def run(ctx) -> None:
         raise AssertionError("站点详情缺少测量条件")
     if "暂无拨测历史" not in detail_text:
         raise AssertionError("站点详情缺少空历史提示")
+    open_link = detail_modal.locator("[data-site-probe-open-site]")
+    if (
+        open_link.get_attribute("href") != "https://example.com/"
+        or open_link.get_attribute("target") != "_blank"
+        or "noopener" not in (open_link.get_attribute("rel") or "")
+        or "noreferrer" not in (open_link.get_attribute("rel") or "")
+    ):
+        raise AssertionError("站点详情缺少新标签打开网站外链")
+    table_open_link = probe_page.locator(
+        '.site-probe-table [data-site-probe-open-site="example.com"]'
+    )
+    if (
+        table_open_link.get_attribute("href") != "https://example.com/"
+        or table_open_link.get_attribute("target") != "_blank"
+    ):
+        raise AssertionError("站点清单缺少新标签打开网站外链")
     detail_modal.locator("#site-probe-detail-note").fill("=1+1 主站")
     detail_modal.locator("#site-probe-detail-mode").select_option("minimal")
+    detail_modal.locator("#site-probe-detail-path").fill("healthz")
     detail_modal.get_by_role("button", name="保存修改", exact=True).click()
-    detail_modal.locator(".inline-success").wait_for(timeout=5_000)
+    detail_modal.locator(".inline-warning").wait_for(timeout=5_000)
+    if "探测路径必须以单个 / 开头" not in detail_modal.locator(".inline-warning").inner_text():
+        raise AssertionError("站点探测路径缺少前端格式校验")
     example_site = next(
         item for item in site_probe_state["items"] if item["host"] == "example.com"
     )
-    if example_site["note"] != "=1+1 主站" or example_site["probe_mode_override"] != "minimal":
+    if example_site.get("probe_path_override"):
+        raise AssertionError("非法探测路径不应保存")
+    detail_modal.locator("#site-probe-detail-path").fill("/healthz")
+    detail_modal.get_by_role("button", name="保存修改", exact=True).click()
+    detail_modal.locator(".inline-success").wait_for(timeout=5_000)
+    if (
+        example_site["note"] != "=1+1 主站"
+        or example_site["probe_mode_override"] != "minimal"
+        or example_site["probe_path_override"] != "/healthz"
+    ):
         raise AssertionError(f"单站设置未保存: {example_site}")
     # 无启用代理时单站代理覆盖被拒绝
     detail_modal.locator("#site-probe-detail-egress").select_option("proxy")
@@ -678,8 +707,10 @@ def run(ctx) -> None:
         raise AssertionError("定时拨测默认应关闭")
     if settings_modal.get_by_label("定时间隔（分钟）").input_value() != "60":
         raise AssertionError("定时间隔默认应为 60")
-    if settings_modal.get_by_label("默认探测方式").input_value() != "head":
-        raise AssertionError("默认探测方式应为轻量 HEAD")
+    if settings_modal.get_by_label("默认探测方式").input_value() != "minimal":
+        raise AssertionError("默认探测方式应为快速 minimal")
+    if settings_modal.get_by_label("每轮并发数").input_value() != "32":
+        raise AssertionError("每轮并发默认应为 32")
     if settings_modal.get_by_label("DoH 主解析器").input_value() != "cloudflare":
         raise AssertionError("DoH 默认应为 cloudflare")
     settings_modal.get_by_label("定时间隔（分钟）").fill("4")
@@ -689,6 +720,13 @@ def run(ctx) -> None:
         timeout=5_000,
     )
     settings_modal.get_by_label("定时间隔（分钟）").fill("15")
+    settings_modal.get_by_label("每轮并发数").fill("0")
+    settings_modal.get_by_role("button", name="保存设置", exact=True).click()
+    probe_page.wait_for_function(
+        "document.querySelector('.site-probe-settings-modal')?.textContent?.includes('每轮并发数需为 1 到 200')",
+        timeout=5_000,
+    )
+    settings_modal.get_by_label("每轮并发数").fill("48")
     settings_modal.get_by_label("默认探测方式").select_option("standard")
     settings_modal.get_by_label("DoH 主解析器").select_option("google")
     settings_modal.locator(".switch-row .switch").click()
@@ -700,8 +738,12 @@ def run(ctx) -> None:
         timeout=5_000,
     )
     status_text = probe_page.locator(".site-probe-overview").inner_text()
-    if "标准（GET）" not in status_text or "走拨测代理池（2/2 启用）" not in status_text:
-        raise AssertionError(f"拨测摘要未显示探测方式或代理状态: {status_text}")
+    if (
+        "含首页正文（GET 前 64KB）" not in status_text
+        or "走拨测代理池（2/2 启用）" not in status_text
+        or "每轮并发：48" not in status_text
+    ):
+        raise AssertionError(f"拨测摘要未显示探测方式、并发或代理状态: {status_text}")
     if "secret" in status_text:
         raise AssertionError("拨测摘要泄露代理凭据")
     saved_settings = site_probe_state["settings"]
@@ -710,6 +752,7 @@ def run(ctx) -> None:
         or saved_settings["schedule_interval_minutes"] != 15
         or saved_settings["doh_provider"] != "google"
         or saved_settings["probe_mode"] != "standard"
+        or saved_settings["probe_concurrency"] != 48
         or saved_settings["egress_mode"] != "proxy"
     ):
         raise AssertionError(f"拨测设置未保存: {saved_settings}")
@@ -752,7 +795,11 @@ def run(ctx) -> None:
     run_panel_text = probe_page.locator(".site-probe-run-panel").inner_text()
     if "拨测完成" not in run_panel_text:
         raise AssertionError("轮次完成态文案缺失")
-    if "方式：标准（GET）" not in run_panel_text or "出口：走拨测代理" not in run_panel_text:
+    if (
+        "方式：含首页正文（GET 前 64KB）" not in run_panel_text
+        or "出口：走拨测代理" not in run_panel_text
+        or "并发：48" not in run_panel_text
+    ):
         raise AssertionError(f"运行面板未显示冻结参数: {run_panel_text[:200]}")
     if "重试失败/未完成（1）" not in run_panel_text:
         raise AssertionError(f"运行面板缺少可重试数量: {run_panel_text}")
@@ -765,6 +812,10 @@ def run(ctx) -> None:
         raise AssertionError("暂停站点不应参与全部启用轮次")
     if by_host["example.com"]["probe_mode"] != "minimal":
         raise AssertionError("单站探测方式覆盖未在轮次生效")
+    if by_host["example.com"]["probe_path"] != "/healthz":
+        raise AssertionError("单站探测路径覆盖未在轮次生效")
+    if first_run.get("concurrency") != 48:
+        raise AssertionError("轮次并发未冻结")
     probe_page.screenshot(path=os.path.join(shots, "site_probes_run_done_1440.png"))
 
     # 结论 chips 与仅看异常
@@ -822,8 +873,12 @@ def run(ctx) -> None:
     exported_example = next(row for row in exported_rows if row["host"] == "example.com")
     if exported_example["note"] != "'=1+1 主站":
         raise AssertionError(f"CSV 公式注入防护未生效: {exported_example['note']!r}")
-    if exported_example["effective_probe_mode"] != "minimal":
-        raise AssertionError("最新导出缺少站点覆盖生效值")
+    if (
+        exported_example["effective_probe_mode"] != "minimal"
+        or exported_example["probe_path_override"] != "/healthz"
+        or exported_example["effective_probe_path"] != "/healthz"
+    ):
+        raise AssertionError("最新导出缺少站点路径或探测方式生效值")
     if exported_example["source"] != "manual":
         raise AssertionError("最新导出缺少来源字段")
 
@@ -836,7 +891,7 @@ def run(ctx) -> None:
     if (
         "疑似停止解析" not in history_text
         or "domain is parked" not in history_text
-        or "标准（GET）" not in history_text
+        or "含首页正文（GET 前 64KB）" not in history_text
     ):
         raise AssertionError(f"站点详情历史异常: {history_text[:300]}")
     probe_page.screenshot(path=os.path.join(shots, "site_probes_history_1440.png"))
@@ -1072,6 +1127,7 @@ def run(ctx) -> None:
         "retry_of": "",
         "doh_provider": "cloudflare",
         "probe_mode": "head",
+        "concurrency": 4,
         "total": 2,
         "processed": 1,
         "counts": site_probe_state["runs"][first_run_id]["snapshot"]["counts"].copy(),
@@ -1086,6 +1142,7 @@ def run(ctx) -> None:
                 "result": done_result,
                 "egress_mode": "direct",
                 "probe_mode": "head",
+                "probe_path": "/robots.txt",
                 "incomplete_reason": "",
                 "retryable": False,
             },
@@ -1097,6 +1154,7 @@ def run(ctx) -> None:
                 "result": None,
                 "egress_mode": "direct",
                 "probe_mode": "head",
+                "probe_path": "/robots.txt",
                 "incomplete_reason": "服务重启中断，未执行",
                 "retryable": True,
             },

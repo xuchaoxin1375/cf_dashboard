@@ -86,6 +86,7 @@ def update_site_probe_site(
         note=payload.note,
         enabled=payload.enabled,
         probe_mode_override=payload.probe_mode_override,
+        probe_path_override=payload.probe_path_override,
         egress_override=payload.egress_override,
     )
 
@@ -171,6 +172,7 @@ def update_site_probe_settings(
         egress_mode=payload.egress_mode,
         doh_provider=payload.doh_provider,
         probe_mode=payload.probe_mode,
+        probe_concurrency=payload.probe_concurrency,
     )
 
 

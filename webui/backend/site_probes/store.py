@@ -14,11 +14,14 @@ from .. import db
 from .contracts import (
     DEFAULT_DOH_PROVIDER,
     DEFAULT_EGRESS_MODE,
+    DEFAULT_PROBE_CONCURRENCY,
     DEFAULT_PROBE_MODE,
+    DEFAULT_PROBE_PATH,
     DEFAULT_SCHEDULE_ENABLED,
     DEFAULT_SCHEDULE_INTERVAL_MINUTES,
     HISTORY_RETENTION_DAYS,
     INTERRUPTED_ITEM_REASON,
+    LEGACY_PROBE_CONCURRENCY,
     VERDICTS,
     VerdictCounts,
 )
@@ -74,7 +77,8 @@ def _result_from_row(row: dict[str, Any]) -> dict[str, Any]:
         "run_id": str(row.get("run_id", "")),
         "trigger": str(row.get("trigger") or "manual"),
         "egress_mode": str(row.get("egress_mode") or "direct"),
-        "probe_mode": str(row.get("probe_mode") or "standard"),
+        "probe_mode": str(row.get("probe_mode") or DEFAULT_PROBE_MODE),
+        "probe_path": str(robots.get("path") or DEFAULT_PROBE_PATH),
         "checked_at": str(row.get("checked_at", "")),
         "verdict": str(row.get("verdict", "")),
         "reasons": _json_loads(row.get("reasons_json"), []),
@@ -121,6 +125,7 @@ class SiteProbeStore:
                 "egress_mode": DEFAULT_EGRESS_MODE,
                 "doh_provider": DEFAULT_DOH_PROVIDER,
                 "probe_mode": DEFAULT_PROBE_MODE,
+                "probe_concurrency": DEFAULT_PROBE_CONCURRENCY,
                 "updated_at": "",
             }
         return {
@@ -132,6 +137,9 @@ class SiteProbeStore:
             "egress_mode": str(row.get("egress_mode") or DEFAULT_EGRESS_MODE),
             "doh_provider": str(row.get("doh_provider") or DEFAULT_DOH_PROVIDER),
             "probe_mode": str(row.get("probe_mode") or DEFAULT_PROBE_MODE),
+            "probe_concurrency": int(
+                row.get("probe_concurrency") or DEFAULT_PROBE_CONCURRENCY
+            ),
             "updated_at": str(row.get("updated_at", "")),
         }
 
@@ -144,6 +152,7 @@ class SiteProbeStore:
         doh_provider: str,
         probe_mode: str,
         updated_at: str,
+        probe_concurrency: int = DEFAULT_PROBE_CONCURRENCY,
     ) -> dict[str, Any]:
         return db.upsert_site_probe_settings(
             schedule_enabled=schedule_enabled,
@@ -151,6 +160,7 @@ class SiteProbeStore:
             egress_mode=egress_mode,
             doh_provider=doh_provider,
             probe_mode=probe_mode,
+            probe_concurrency=probe_concurrency,
             updated_at=updated_at,
         )
 
@@ -184,6 +194,7 @@ class SiteProbeStore:
             consecutive, first_failure_at = db.site_probe_consecutive_failures(
                 int(site["id"])
             )
+        probe_path_override = str(site.get("probe_path_override") or "")
         return {
             "id": int(site["id"]),
             "host": str(site["host"]),
@@ -194,6 +205,8 @@ class SiteProbeStore:
             "probe_mode_override": str(
                 site.get("probe_mode_override") or "inherit"
             ),
+            "probe_path_override": probe_path_override,
+            "probe_path": probe_path_override or DEFAULT_PROBE_PATH,
             "egress_override": str(site.get("egress_override") or "inherit"),
             "created_at": str(site["created_at"]),
             "updated_at": str(site["updated_at"]),
@@ -240,7 +253,10 @@ class SiteProbeStore:
             "egress_override": str(row.get("egress_override") or "inherit"),
             "retry_of": str(row.get("retry_of") or ""),
             "doh_provider": str(row.get("doh_provider") or "cloudflare"),
-            "probe_mode": str(row.get("probe_mode") or "head"),
+            "probe_mode": str(row.get("probe_mode") or DEFAULT_PROBE_MODE),
+            "concurrency": int(
+                row.get("concurrency") or LEGACY_PROBE_CONCURRENCY
+            ),
             "total": int(row.get("total", 0) or 0),
             "counts": counts.model_dump(),
             "retryable_count": int(row.get("retryable_count", 0) or 0),
@@ -306,7 +322,12 @@ class SiteProbeStore:
                     "verdict": verdict if status == "done" else "",
                     "result": result if status == "done" else None,
                     "egress_mode": str(item_row["egress_mode"] or "direct"),
-                    "probe_mode": str(item_row["probe_mode"] or "head"),
+                    "probe_mode": str(
+                        item_row["probe_mode"] or DEFAULT_PROBE_MODE
+                    ),
+                    "probe_path": str(
+                        item_row.get("probe_path") or DEFAULT_PROBE_PATH
+                    ),
                     "incomplete_reason": str(
                         item_row["incomplete_reason"] or ""
                     ),
@@ -322,7 +343,10 @@ class SiteProbeStore:
             "egress_override": str(row["egress_override"] or "inherit"),
             "retry_of": str(row["retry_of"] or ""),
             "doh_provider": str(row["doh_provider"] or "cloudflare"),
-            "probe_mode": str(row["probe_mode"] or "head"),
+            "probe_mode": str(row["probe_mode"] or DEFAULT_PROBE_MODE),
+            "concurrency": int(
+                row.get("concurrency") or LEGACY_PROBE_CONCURRENCY
+            ),
             "total": int(row["total"] or len(items)),
             "processed": processed,
             "counts": counts,
@@ -376,7 +400,12 @@ class SiteProbeStore:
             ),
             "retry_of": str(snapshot.get("retry_of") or ""),
             "doh_provider": str(snapshot["doh_provider"]),
-            "probe_mode": str(snapshot.get("probe_mode") or "head"),
+            "probe_mode": str(
+                snapshot.get("probe_mode") or DEFAULT_PROBE_MODE
+            ),
+            "concurrency": int(
+                snapshot.get("concurrency") or DEFAULT_PROBE_CONCURRENCY
+            ),
             "proxy_urls_json": _json_dumps(list(proxy_urls)),
             "total": int(snapshot["total"]),
             "counts_json": _json_dumps(counts_payload),
@@ -398,7 +427,12 @@ class SiteProbeStore:
                     "verdict": "",
                     "result_json": "",
                     "egress_mode": str(item.get("egress_mode") or "direct"),
-                    "probe_mode": str(item.get("probe_mode") or "head"),
+                    "probe_mode": str(
+                        item.get("probe_mode") or DEFAULT_PROBE_MODE
+                    ),
+                    "probe_path": str(
+                        item.get("probe_path") or DEFAULT_PROBE_PATH
+                    ),
                     "proxy_url": str(item.get("proxy_url") or ""),
                     "incomplete_reason": "",
                 }
@@ -446,7 +480,14 @@ class SiteProbeStore:
             ),
             "retry_of": str(snapshot.get("retry_of") or ""),
             "doh_provider": str(snapshot["doh_provider"]),
-            "probe_mode": str(snapshot.get("probe_mode") or "head"),
+            "probe_mode": str(
+                snapshot.get("probe_mode") or DEFAULT_PROBE_MODE
+            ),
+            "concurrency": int(
+                snapshot.get("concurrency")
+                or (existing_run or {}).get("concurrency")
+                or LEGACY_PROBE_CONCURRENCY
+            ),
             "proxy_urls_json": str(
                 (existing_run or {}).get("proxy_urls_json") or "[]"
             ),
@@ -487,7 +528,12 @@ class SiteProbeStore:
                     "probe_mode": str(
                         item.get("probe_mode")
                         or existing.get("probe_mode")
-                        or "head"
+                        or DEFAULT_PROBE_MODE
+                    ),
+                    "probe_path": str(
+                        item.get("probe_path")
+                        or existing.get("probe_path")
+                        or DEFAULT_PROBE_PATH
                     ),
                     "proxy_url": str(existing.get("proxy_url") or ""),
                     "incomplete_reason": str(

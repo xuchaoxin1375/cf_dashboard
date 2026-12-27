@@ -24,6 +24,7 @@ from webui.backend.errors import InvalidInputError  # noqa: E402
 from webui.backend.site_probes.checker import (  # noqa: E402
     FetchResult,
     ProbeChecker,
+    RequestsProbeClient,
     find_signatures,
     test_proxy_connectivity,
 )
@@ -56,6 +57,7 @@ from webui.backend.site_probes.egress import (  # noqa: E402
 from webui.backend.site_probes.manager import SiteProbeManager  # noqa: E402
 from webui.backend.site_probes.normalize import (  # noqa: E402
     normalize_host,
+    normalize_probe_path,
     parse_bulk_content,
 )
 from webui.backend.site_probes.scheduler import SiteProbeScheduler  # noqa: E402
@@ -101,6 +103,7 @@ class FakeClient:
         headers: Optional[dict[str, str]] = None,
         proxies: Optional[dict[str, str]] = None,
         timeout: tuple[float, float] = (5.0, 8.0),
+        read_body: bool = True,
     ) -> FetchResult:
         self.calls.append(
             {
@@ -110,6 +113,7 @@ class FakeClient:
                 "headers": dict(headers or {}),
                 "proxies": proxies,
                 "timeout": timeout,
+                "read_body": read_body,
             }
         )
         return self.handler(url, params or {}, proxies, timeout)
@@ -131,6 +135,7 @@ class MethodFakeClient(FakeClient):
         headers: Optional[dict[str, str]] = None,
         proxies: Optional[dict[str, str]] = None,
         timeout: tuple[float, float] = (5.0, 8.0),
+        read_body: bool = True,
     ) -> FetchResult:
         self.calls.append(
             {
@@ -140,6 +145,7 @@ class MethodFakeClient(FakeClient):
                 "headers": dict(headers or {}),
                 "proxies": proxies,
                 "timeout": timeout,
+                "read_body": read_body,
             }
         )
         return self.method_handler(url, params or {}, proxies, timeout, method)
@@ -264,6 +270,10 @@ class FakeChecker:
                 "trigger": trigger,
                 "egress_mode": self.egress.mode,
                 "probe_mode": self.egress.probe_mode,
+                "probe_path": self.egress.probe_path,
+                "robots": result.robots.model_copy(
+                    update={"path": self.egress.probe_path}
+                ),
             }
         )
 
@@ -321,6 +331,29 @@ class NormalizeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_bulk_content("a" * (2 * 1024 * 1024 + 1))
 
+    def test_normalize_probe_path_validation(self):
+        self.assertEqual(normalize_probe_path(""), "")
+        self.assertEqual(normalize_probe_path(" /healthz "), "/healthz")
+        self.assertEqual(normalize_probe_path("/health-check_1.json"), "/health-check_1.json")
+        self.assertEqual(normalize_probe_path("/"), "/")
+        for raw in [
+            "healthz",
+            "//example.com/healthz",
+            "https://example.com/healthz",
+            "http://example.com",
+            "/health?x=1",
+            "/health#frag",
+            "/health path",
+            "/health\x00",
+            "/health\\x",
+            "/../health",
+            "/a/../b",
+            "/" + "a" * 200,
+        ]:
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValueError):
+                    normalize_probe_path(raw)
+
 
 class EgressTest(unittest.TestCase):
     def test_proxy_availability_and_freeze(self):
@@ -358,7 +391,8 @@ class EgressTest(unittest.TestCase):
         self.assertNotIn("u:p", repr(snapshot))
         direct = freeze_egress("direct", "cloudflare", rows)
         self.assertIsNone(direct.proxies_for(0))
-        self.assertEqual(direct.probe_mode, "head")
+        self.assertEqual(direct.probe_mode, "minimal")
+        self.assertEqual(direct.probe_path, "/robots.txt")
 
     def test_proxy_url_validation_and_sanitize(self):
         self.assertEqual(
@@ -943,9 +977,18 @@ class ProbeCheckerTest(unittest.TestCase):
         self.assertEqual(result.home.method, "GET")
         self.assertEqual(result.home.status_code, 200)
         self.assertEqual(result.probe_mode, "standard")
+        self.assertEqual(result.probe_path, "/robots.txt")
+        self.assertEqual(result.robots.path, "/robots.txt")
         self.assertEqual(result.reasons, [])
         # 所有请求直连、Chrome 浏览器 UA、浏览器风格请求头与预期超时。
         self.assertTrue(all(call["proxies"] is None for call in client.calls))
+        self.assertTrue(
+            all(
+                call["read_body"] is True
+                for call in client.calls
+                if not is_doh(call["url"])
+            )
+        )
         self.assertEqual([call["url"] for call in client.calls[:2]], [
             "https://cloudflare-dns.com/dns-query",
             "https://cloudflare-dns.com/dns-query",
@@ -1104,7 +1147,7 @@ class ProbeCheckerTest(unittest.TestCase):
         self.assertEqual(result.robots.status_code, 503)
         self.assertEqual(result.home.error_kind, "timeout")
         codes = {reason.code for reason in result.reasons}
-        self.assertIn("robots_http_error", codes)
+        self.assertIn("probe_path_http_error", codes)
         self.assertIn("home_timeout", codes)
 
         def home_5xx(
@@ -1160,6 +1203,7 @@ class ProbeCheckerTest(unittest.TestCase):
             mode="proxy",
             proxy_urls=(secret_proxy,),
             doh_provider="cloudflare",
+            probe_mode="head",
         )
         seen_proxies: list[Any] = []
 
@@ -1275,7 +1319,7 @@ class ProbeCheckerTest(unittest.TestCase):
         )
         checker = ProbeChecker(egress, client=client, clock=lambda: NOW)
         result = checker.check(site_id=1, host="example.com")
-        self.assertEqual(result.verdict, "suspected_suspended")
+        self.assertEqual(result.verdict, "ok")
         self.assertEqual(result.robots.method, "GET")
         self.assertEqual(result.home.method, "GET")
         self.assertIn(
@@ -1284,8 +1328,11 @@ class ProbeCheckerTest(unittest.TestCase):
         self.assertIn(
             ("https://example.com/robots.txt", "GET"), calls_by_method
         )
-        sources = {(hit.code, hit.source) for hit in result.signatures}
-        self.assertIn(("parking_keyword", "body"), sources)
+        http_calls = [call for call in client.calls if not is_doh(call["url"])]
+        self.assertTrue(
+            all(call["read_body"] is False for call in http_calls)
+        )
+        self.assertEqual(result.signatures, [])
 
         # 超时：HEAD 超时后不立即回退 GET，只尝试下一个协议。
         timeout_calls: list[tuple[str, str]] = []
@@ -1312,6 +1359,171 @@ class ProbeCheckerTest(unittest.TestCase):
             ],
         )
 
+    def test_default_mode_is_minimal_and_skips_home(self):
+        checker, client = self.make_checker(ok_fetch, probe_mode="minimal")
+        result = checker.check(site_id=1, host="example.com")
+        self.assertEqual(result.verdict, "ok")
+        self.assertEqual(result.probe_mode, "minimal")
+        self.assertEqual(result.probe_path, "/robots.txt")
+        self.assertTrue(result.home.skipped)
+        self.assertEqual(
+            [reason.code for reason in result.reasons], ["home_skipped"]
+        )
+        http_calls = [c for c in client.calls if not is_doh(c["url"])]
+        self.assertEqual(
+            [c["url"] for c in http_calls], ["https://example.com/robots.txt"]
+        )
+        self.assertTrue(all(c["read_body"] is False for c in http_calls))
+
+    def test_custom_probe_path_is_recorded_and_headers_only(self):
+        calls: list[dict[str, Any]] = []
+
+        def handler(
+            url: str, params: dict[str, str], proxies: Any, timeout: Any, method: str
+        ) -> FetchResult:
+            if is_doh(url):
+                return ok_fetch(url, params, proxies, timeout)
+            calls.append({"url": url, "method": method})
+            if url.endswith("/healthz"):
+                return FetchResult(
+                    status_code=204,
+                    url=url,
+                    body=b"SECRET_BODY_SHOULD_NOT_BE_READ",
+                )
+            raise AssertionError(f"不应请求其他路径: {url}")
+
+        egress = EgressSnapshot(
+            mode="direct",
+            doh_provider="cloudflare",
+            probe_mode="minimal",
+            probe_path="/healthz",
+        )
+        client = MethodFakeClient(handler)
+        checker = ProbeChecker(egress, client=client, clock=lambda: NOW)
+        result = checker.check(site_id=1, host="example.com")
+        self.assertEqual(result.verdict, "ok")
+        self.assertEqual(result.probe_path, "/healthz")
+        self.assertEqual(result.robots.path, "/healthz")
+        self.assertEqual(result.robots.status_code, 204)
+        self.assertEqual(calls, [{"url": "https://example.com/healthz", "method": "HEAD"}])
+        http_calls = [c for c in client.calls if not is_doh(c["url"])]
+        self.assertTrue(all(c["read_body"] is False for c in http_calls))
+        self.assertEqual(result.signatures, [])
+        self.assertNotIn("SECRET_BODY", json.dumps(result.model_dump()))
+
+    def test_challenge_header_is_reachable_with_reason_and_no_retry(self):
+        calls = {"http": 0}
+
+        def handler(
+            url: str, params: dict[str, str], proxies: Any, timeout: Any
+        ) -> FetchResult:
+            if is_doh(url):
+                return ok_fetch(url, params, proxies, timeout)
+            calls["http"] += 1
+            return FetchResult(
+                status_code=503,
+                url=url,
+                headers={"cf-mitigated": "challenge", "Server": "cloudflare"},
+            )
+
+        client = FakeClient(handler)
+        egress = EgressSnapshot(
+            mode="direct", doh_provider="cloudflare", probe_mode="minimal"
+        )
+        checker = ProbeChecker(egress, client=client, clock=lambda: NOW)
+        result = checker.check(site_id=1, host="example.com")
+        self.assertEqual(result.verdict, "ok")
+        self.assertTrue(result.robots.reachable)
+        self.assertTrue(result.robots.challenge)
+        self.assertEqual(calls["http"], 1)
+        codes = [reason.code for reason in result.reasons]
+        self.assertIn("http_challenge", codes)
+        self.assertNotIn("probe_path_http_error", codes)
+        self.assertIn("JavaScript", result.reasons[0].message)
+
+    def test_standard_mode_detects_challenge_body_marker(self):
+        def handler(
+            url: str, params: dict[str, str], proxies: Any, timeout: Any, method: str
+        ) -> FetchResult:
+            if is_doh(url):
+                return ok_fetch(url, params, proxies, timeout)
+            if url.endswith("/robots.txt"):
+                return FetchResult(status_code=200, url=url)
+            return FetchResult(
+                status_code=403,
+                url=url,
+                body=b"<html><title>Just a moment...</title></html>",
+            )
+
+        client = MethodFakeClient(handler)
+        egress = EgressSnapshot(
+            mode="direct",
+            doh_provider="cloudflare",
+            probe_mode="standard",
+        )
+        checker = ProbeChecker(egress, client=client, clock=lambda: NOW)
+        result = checker.check(site_id=1, host="example.com")
+        self.assertEqual(result.verdict, "ok")
+        self.assertTrue(result.home.reachable)
+        self.assertTrue(result.home.challenge)
+        self.assertIn("home_js_challenge", {r.code for r in result.reasons})
+
+    def test_requests_probe_client_read_body_false_skips_content(self):
+        response = mock.Mock()
+        response.status_code = 204
+        response.url = "https://example.com/healthz"
+        response.headers = {"Server": "nginx", "CF-Mitigated": "challenge"}
+        response.iter_content.side_effect = AssertionError("不应读取正文")
+        session = mock.Mock()
+        session.request.return_value = response
+        with mock.patch(
+            "webui.backend.site_probes.checker.requests.Session",
+            return_value=session,
+        ):
+            result = RequestsProbeClient().fetch(
+                "https://example.com/healthz",
+                method="GET",
+                read_body=False,
+            )
+        self.assertEqual(result.status_code, 204)
+        self.assertEqual(result.body, b"")
+        self.assertEqual(result.headers["cf-mitigated"], "challenge")
+        response.iter_content.assert_not_called()
+        response.close.assert_called_once()
+        session.close.assert_called_once()
+
+    def test_optional_home_challenge_is_reference_only_with_head_mode(self):
+        def handler(
+            url: str, params: dict[str, str], proxies: Any, timeout: Any, method: str
+        ) -> FetchResult:
+            if is_doh(url):
+                return ok_fetch(url, params, proxies, timeout)
+            if url.endswith("/robots.txt"):
+                return FetchResult(status_code=200, url=url)
+            return FetchResult(
+                status_code=403,
+                url=url,
+                headers={"cf-mitigated": "challenge"},
+            )
+
+        client = MethodFakeClient(handler)
+        egress = EgressSnapshot(
+            mode="direct",
+            doh_provider="cloudflare",
+            probe_mode="head",
+            probe_path="/robots.txt",
+        )
+        checker = ProbeChecker(egress, client=client, clock=lambda: NOW)
+        result = checker.check(site_id=1, host="example.com")
+        self.assertEqual(result.verdict, "ok")
+        self.assertTrue(result.home.reachable)
+        self.assertTrue(result.home.challenge)
+        codes = [reason.code for reason in result.reasons]
+        self.assertIn("home_js_challenge", codes)
+        self.assertNotIn("home_http_error", codes)
+        http_calls = [c for c in client.calls if not is_doh(c["url"])]
+        self.assertTrue(all(c["read_body"] is False for c in http_calls))
+
     def test_minimal_mode_skips_home_and_writes_reason(self):
         def handler(
             url: str, params: dict[str, str], proxies: Any, timeout: Any, method: str
@@ -1331,6 +1543,7 @@ class ProbeCheckerTest(unittest.TestCase):
         self.assertEqual(result.verdict, "ok")
         self.assertEqual(result.probe_mode, "minimal")
         self.assertEqual(result.robots.method, "HEAD")
+        self.assertEqual(result.robots.path, "/robots.txt")
         self.assertTrue(result.home.skipped)
         self.assertEqual(
             [reason.code for reason in result.reasons], ["home_skipped"]
@@ -1338,6 +1551,7 @@ class ProbeCheckerTest(unittest.TestCase):
         http_calls = [call for call in client.calls if not is_doh(call["url"])]
         self.assertEqual(len(http_calls), 1)
         self.assertEqual(http_calls[0]["method"], "HEAD")
+        self.assertFalse(http_calls[0]["read_body"])
 
     def test_test_proxy_connectivity_uses_doh_and_classifies_errors(self):
         calls: list[dict[str, Any]] = []
@@ -1609,7 +1823,7 @@ class SiteProbeManagerTest(unittest.TestCase):
         finally:
             manager.shutdown()
 
-    def test_concurrency_limited_to_four_sites(self):
+    def test_concurrency_setting_limits_workers_and_freezes_run(self):
         lock = threading.Lock()
         active = 0
         max_active = 0
@@ -1628,13 +1842,25 @@ class SiteProbeManagerTest(unittest.TestCase):
         try:
             for index in range(8):
                 manager.add_site(f"s{index}.example.com")
+            saved = manager.update_settings(
+                schedule_enabled=False,
+                schedule_interval_minutes=60,
+                egress_mode="direct",
+                doh_provider="cloudflare",
+                probe_mode="minimal",
+                probe_concurrency=2,
+            )
+            self.assertEqual(saved["probe_concurrency"], 2)
             run_id = manager.start_run(scope="all")["run_id"]
             snap = wait_manager_run(manager, run_id)
             self.assertEqual(snap["status"], "done")
             self.assertEqual(snap["processed"], 8)
             self.assertEqual(snap["counts"]["ok"], 8)
-            self.assertLessEqual(max_active, 4)
+            self.assertEqual(snap["concurrency"], 2)
+            self.assertLessEqual(max_active, 2)
             self.assertGreaterEqual(max_active, 2)
+            persisted = manager.get_run(run_id)
+            self.assertEqual(persisted["concurrency"], 2)
         finally:
             manager.shutdown()
 
@@ -1727,7 +1953,8 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertEqual(settings["schedule_interval_minutes"], 60)
         self.assertEqual(settings["egress_mode"], "direct")
         self.assertEqual(settings["doh_provider"], "cloudflare")
-        self.assertEqual(settings["probe_mode"], "head")
+        self.assertEqual(settings["probe_mode"], "minimal")
+        self.assertEqual(settings["probe_concurrency"], 32)
         self.assertEqual(settings["next_run_at"], "")
         self.assertEqual(
             settings["proxy"],
@@ -1887,7 +2114,9 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertEqual(snap["trigger"], "manual")
         self.assertEqual(snap["egress_mode"], "direct")
         self.assertEqual(snap["doh_provider"], "cloudflare")
-        self.assertEqual(snap["probe_mode"], "head")
+        self.assertEqual(snap["probe_mode"], "minimal")
+        self.assertEqual(snap["concurrency"], 32)
+        self.assertTrue(all(item["probe_path"] == "/robots.txt" for item in snap["items"]))
 
         terminal = wait_run(self.client, run_id)
         self.assertEqual(terminal["status"], "done")
@@ -1904,7 +2133,8 @@ class SiteProbeApiTest(unittest.TestCase):
             self.assertEqual(result["run_id"], run_id)
             self.assertEqual(result["trigger"], "manual")
             self.assertEqual(result["egress_mode"], "direct")
-            self.assertEqual(result["probe_mode"], "head")
+            self.assertEqual(result["probe_mode"], "minimal")
+            self.assertEqual(result["probe_path"], "/robots.txt")
 
         overview = self.client.get("/api/v1/site-probes/sites").json()
         self.assertIsNone(overview["active_run"])
@@ -1930,7 +2160,8 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertEqual(len(body["items"]), 1)
         self.assertEqual(body["items"][0]["trigger"], "manual")
         self.assertEqual(body["items"][0]["egress_mode"], "direct")
-        self.assertEqual(body["items"][0]["probe_mode"], "head")
+        self.assertEqual(body["items"][0]["probe_mode"], "minimal")
+        self.assertEqual(body["items"][0]["probe_path"], "/robots.txt")
         self.assertEqual(body["items"][0]["host"], "second.example.com")
         self.assertEqual(body["items"][0]["verdict"], "suspected_suspended")
 
@@ -1942,7 +2173,8 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertIn("trigger=manual", detail)
         self.assertIn("suspected_suspended=1", detail)
         self.assertIn("egress=direct", detail)
-        self.assertIn("probe_mode=head", detail)
+        self.assertIn("probe_mode=minimal", detail)
+        self.assertIn("concurrency=32", detail)
 
         # 删除站点连带删除其历史结果。
         self.client.delete(f"/api/v1/site-probes/sites/{two['id']}")
@@ -2528,6 +2760,33 @@ class SiteProbeApiTest(unittest.TestCase):
             },
         )
         self.assertEqual(invalid_mode.status_code, 422)
+        for concurrency in (0, 201):
+            bad_concurrency = self.client.put(
+                "/api/v1/site-probes/settings",
+                json={
+                    "schedule_enabled": True,
+                    "schedule_interval_minutes": 15,
+                    "egress_mode": "direct",
+                    "doh_provider": "google",
+                    "probe_mode": "head",
+                    "probe_concurrency": concurrency,
+                },
+            )
+            self.assertEqual(bad_concurrency.status_code, 400)
+            self.assertIsInstance(bad_concurrency.json()["detail"], str)
+        bad_type = self.client.put(
+            "/api/v1/site-probes/settings",
+            json={
+                "schedule_enabled": True,
+                "schedule_interval_minutes": 15,
+                "egress_mode": "direct",
+                "doh_provider": "google",
+                "probe_mode": "head",
+                "probe_concurrency": "bad",
+            },
+        )
+        self.assertEqual(bad_type.status_code, 422)
+        self.assertIsInstance(bad_type.json()["detail"], str)
         response = self.client.put(
             "/api/v1/site-probes/settings",
             json={
@@ -2536,6 +2795,7 @@ class SiteProbeApiTest(unittest.TestCase):
                 "egress_mode": "direct",
                 "doh_provider": "google",
                 "probe_mode": "standard",
+                "probe_concurrency": 64,
             },
         )
         self.assertEqual(response.status_code, 200, response.text)
@@ -2544,6 +2804,7 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertEqual(settings["schedule_interval_minutes"], 15)
         self.assertEqual(settings["doh_provider"], "google")
         self.assertEqual(settings["probe_mode"], "standard")
+        self.assertEqual(settings["probe_concurrency"], 64)
         self.assertTrue(settings["next_run_at"])
         # 重新构造管理器（模拟重启）后设置与数据库仍保留。
         self.manager.shutdown()
@@ -2558,6 +2819,7 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertEqual(restored["schedule_interval_minutes"], 15)
         self.assertEqual(restored["doh_provider"], "google")
         self.assertEqual(restored["probe_mode"], "standard")
+        self.assertEqual(restored["probe_concurrency"], 64)
         self.assertEqual(restored["updated_at"], settings["updated_at"])
 
     def test_restart_clears_memory_run_but_keeps_history_and_settings(self):
@@ -2658,6 +2920,130 @@ class SiteProbeApiTest(unittest.TestCase):
             sites["new.example.com"]["source_label"], "Cloudflare · 测试账号"
         )
 
+    def test_site_probe_path_override_validation_freeze_and_retry(self):
+        ok_site = self.add_site("ok-path.example.com")
+        fail_site = self.add_site("fail-path.example.com")
+        self.assertEqual(ok_site["probe_path_override"], "")
+        self.assertEqual(ok_site["probe_path"], "/robots.txt")
+        for bad in [
+            "healthz",
+            "//example.com/healthz",
+            "https://example.com/healthz",
+            "/health?x=1",
+            "/health#frag",
+            "/health path",
+            "/a/../b",
+            "/" + "a" * 200,
+        ]:
+            response = self.client.patch(
+                f"/api/v1/site-probes/sites/{ok_site['id']}",
+                json={"probe_path_override": bad},
+            )
+            self.assertEqual(response.status_code, 400, (bad, response.text))
+            self.assertIsInstance(response.json()["detail"], str)
+        unchanged = self.client.get("/api/v1/site-probes/sites").json()["items"]
+        by_id = {item["id"]: item for item in unchanged}
+        self.assertEqual(by_id[ok_site["id"]]["probe_path_override"], "")
+        self.assertEqual(by_id[ok_site["id"]]["probe_path"], "/robots.txt")
+
+        patched_ok = self.client.patch(
+            f"/api/v1/site-probes/sites/{ok_site['id']}",
+            json={"probe_path_override": "/healthz"},
+        )
+        self.assertEqual(patched_ok.status_code, 200, patched_ok.text)
+        self.assertEqual(patched_ok.json()["probe_path_override"], "/healthz")
+        self.assertEqual(patched_ok.json()["probe_path"], "/healthz")
+        patched_fail = self.client.patch(
+            f"/api/v1/site-probes/sites/{fail_site['id']}",
+            json={"probe_path_override": "/status"},
+        )
+        self.assertEqual(patched_fail.status_code, 200, patched_fail.text)
+        saved_settings = self.client.put(
+            "/api/v1/site-probes/settings",
+            json={
+                "schedule_enabled": False,
+                "schedule_interval_minutes": 60,
+                "egress_mode": "direct",
+                "doh_provider": "cloudflare",
+                "probe_mode": "head",
+                "probe_concurrency": 12,
+            },
+        )
+        self.assertEqual(saved_settings.status_code, 200, saved_settings.text)
+
+        seen_paths: dict[str, str] = {}
+
+        def hook(site_id, host, proxies, egress):
+            seen_paths[host] = egress.probe_path
+            verdict = (
+                "probe_error" if host == "fail-path.example.com" else "ok"
+            )
+            return make_result(
+                site_id,
+                host,
+                egress_mode=egress.mode,
+                probe_mode=egress.probe_mode,
+                verdict=verdict,
+            )
+
+        self.hook = hook
+        started = self.client.post("/api/v1/site-probes/runs", json={})
+        self.assertEqual(started.status_code, 200, started.text)
+        original = started.json()
+        old_run_id = original["run_id"]
+        self.assertEqual(original["concurrency"], 12)
+        item_paths = {item["host"]: item["probe_path"] for item in original["items"]}
+        self.assertEqual(item_paths["ok-path.example.com"], "/healthz")
+        self.assertEqual(item_paths["fail-path.example.com"], "/status")
+        terminal = wait_run(self.client, old_run_id)
+        self.assertEqual(seen_paths["ok-path.example.com"], "/healthz")
+        self.assertEqual(seen_paths["fail-path.example.com"], "/status")
+        by_host = {item["host"]: item for item in terminal["items"]}
+        self.assertEqual(by_host["ok-path.example.com"]["result"]["probe_path"], "/healthz")
+        history = self.client.get(
+            f"/api/v1/site-probes/sites/{ok_site['id']}/history"
+        ).json()
+        self.assertEqual(history["items"][0]["probe_path"], "/healthz")
+        self.assertEqual(history["items"][0]["robots"]["path"], "/healthz")
+
+        # 修改当前配置后重试，仍沿用原轮次冻结的路径、方式、并发与 DoH。
+        changed = self.client.put(
+            "/api/v1/site-probes/settings",
+            json={
+                "schedule_enabled": False,
+                "schedule_interval_minutes": 60,
+                "egress_mode": "direct",
+                "doh_provider": "google",
+                "probe_mode": "standard",
+                "probe_concurrency": 5,
+            },
+        )
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.client.patch(
+            f"/api/v1/site-probes/sites/{fail_site['id']}",
+            json={"probe_path_override": "/changed"},
+        )
+        retried = self.client.post(
+            f"/api/v1/site-probes/runs/{old_run_id}/retry"
+        )
+        self.assertEqual(retried.status_code, 200, retried.text)
+        retry_snap = retried.json()
+        self.assertEqual(retry_snap["concurrency"], 12)
+        self.assertEqual(retry_snap["probe_mode"], "head")
+        self.assertEqual(retry_snap["doh_provider"], "cloudflare")
+        self.assertEqual(retry_snap["items"][0]["probe_path"], "/status")
+        wait_run(self.client, retry_snap["run_id"])
+        self.assertEqual(seen_paths["fail-path.example.com"], "/status")
+
+        # 清空单站覆盖回到默认路径。
+        cleared = self.client.patch(
+            f"/api/v1/site-probes/sites/{fail_site['id']}",
+            json={"probe_path_override": ""},
+        )
+        self.assertEqual(cleared.status_code, 200, cleared.text)
+        self.assertEqual(cleared.json()["probe_path_override"], "")
+        self.assertEqual(cleared.json()["probe_path"], "/robots.txt")
+
     def test_override_egress_priority_and_proxy_validation(self):
         saved_proxy = self.client.put(
             "/api/v1/site-probes/proxy",
@@ -2710,7 +3096,7 @@ class SiteProbeApiTest(unittest.TestCase):
         items = {item["host"]: item for item in snap["items"]}
         self.assertEqual(items["a.example.com"]["egress_mode"], "direct")
         self.assertEqual(items["b.example.com"]["egress_mode"], "proxy")
-        self.assertEqual(items["b.example.com"]["probe_mode"], "head")
+        self.assertEqual(items["b.example.com"]["probe_mode"], "minimal")
         self.assertEqual(items["c.example.com"]["egress_mode"], "direct")
         self.assertEqual(items["c.example.com"]["probe_mode"], "minimal")
         self.assertIsNone(seen["a.example.com"]["proxies"])
@@ -2800,7 +3186,8 @@ class SiteProbeApiTest(unittest.TestCase):
             [("existing.example.com", existing["id"]), ("oneoff.example.com", None)],
         )
         self.assertEqual(snap["items"][0]["probe_mode"], "minimal")
-        self.assertEqual(snap["items"][1]["probe_mode"], "head")
+        self.assertEqual(snap["items"][1]["probe_mode"], "minimal")
+        self.assertEqual(snap["items"][1]["probe_path"], "/robots.txt")
         terminal = wait_run(self.client, snap["run_id"])
         self.assertEqual(terminal["items"][1]["result"]["site_id"], None)
 

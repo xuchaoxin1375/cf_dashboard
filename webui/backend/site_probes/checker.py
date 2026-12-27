@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Literal, Optional, Protocol, cast
 from urllib.parse import urlsplit
@@ -20,6 +20,8 @@ import requests
 
 from .contracts import (
     BODY_PREFIX_BYTES,
+    DEFAULT_PROBE_MODE,
+    DEFAULT_PROBE_PATH,
     DOH_ENDPOINTS,
     DOH_TIMEOUT,
     FALLBACK_DOH_PROVIDER,
@@ -65,6 +67,14 @@ _ERROR_LABELS = {
     "redirect": "重定向次数过多",
     "request": "请求失败",
 }
+_CHALLENGE_MARKERS = (
+    "just a moment",
+    "attention required",
+    "challenge-platform",
+    "enable javascript and cookies",
+    "__cf_chl",
+    "cf-chl",
+)
 
 
 def utc_now_ms() -> str:
@@ -78,6 +88,7 @@ class FetchResult:
     status_code: int = 0
     url: str = ""
     body: bytes = b""
+    headers: dict[str, str] = field(default_factory=dict)
     error_kind: str = ""
     error: str = ""
 
@@ -98,6 +109,7 @@ class ProbeClient(Protocol):
         headers: Optional[dict[str, str]] = None,
         proxies: Optional[dict[str, str]] = None,
         timeout: tuple[float, float] = (5.0, 8.0),
+        read_body: bool = True,
     ) -> FetchResult: ...
 
 
@@ -118,9 +130,10 @@ def _classify_request_error(exc: BaseException) -> tuple[str, str]:
 
 
 class RequestsProbeClient:
-    """生产网络客户端：独立 Session、trust_env=False、流式读取前 64KB。
+    """生产网络客户端：独立 Session、trust_env=False、可按需跳过正文读取。
 
-    HEAD 请求只读取响应头并立即关闭，不读取正文。
+    HEAD 与 read_body=False 的 GET 只读取响应头并立即关闭；standard 模式
+    的 GET 流式读取前 64KB。
     """
 
     def fetch(
@@ -132,6 +145,7 @@ class RequestsProbeClient:
         headers: Optional[dict[str, str]] = None,
         proxies: Optional[dict[str, str]] = None,
         timeout: tuple[float, float] = (5.0, 8.0),
+        read_body: bool = True,
     ) -> FetchResult:
         normalized = "HEAD" if str(method).upper() == "HEAD" else "GET"
         session = requests.Session()
@@ -150,7 +164,7 @@ class RequestsProbeClient:
                 verify=True,
             )
             chunks: list[bytes] = []
-            if normalized == "GET":
+            if normalized == "GET" and read_body:
                 total = 0
                 try:
                     for chunk in response.iter_content(chunk_size=8192):
@@ -166,11 +180,16 @@ class RequestsProbeClient:
                 except requests.exceptions.RequestException:
                     # 已收到 HTTP 响应头但正文读取中断，仍视为收到 HTTP 响应。
                     pass
+            response_headers = {
+                str(key).lower(): str(value)
+                for key, value in response.headers.items()
+            }
             response.close()
             return FetchResult(
                 status_code=int(response.status_code),
                 url=str(response.url or url),
                 body=b"".join(chunks),
+                headers=response_headers,
             )
         except BaseException as exc:  # noqa: BLE001 - 统一转换为无响应错误分类
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
@@ -231,6 +250,24 @@ def _normalized_error_kind(kind: str) -> HttpErrorKind:
 
 def _error_label(kind: str) -> str:
     return _ERROR_LABELS.get(kind, "请求失败")
+
+
+def _is_challenge_response(
+    status_code: int, headers: dict[str, str], body: bytes
+) -> bool:
+    """仅识别明确的挑战信号，不执行脚本也不猜测普通错误页。"""
+    normalized_headers = {
+        str(key).lower(): str(value) for key, value in headers.items()
+    }
+    mitigated = normalized_headers.get("cf-mitigated", "").lower()
+    if "challenge" in mitigated:
+        return True
+    if body and int(status_code) in {403, 429, 503}:
+        text = bytes(body[:BODY_PREFIX_BYTES]).decode(
+            "utf-8", errors="ignore"
+        ).lower()
+        return any(marker in text for marker in _CHALLENGE_MARKERS)
+    return False
 
 
 def find_signatures(final_url: str, body: bytes) -> list[SignatureHit]:
@@ -294,11 +331,31 @@ class ProbeChecker:
         trigger: str = "manual",
         proxies: Optional[dict[str, str]] = None,
     ) -> ProbeResultView:
+        probe_path = self.egress.probe_path or DEFAULT_PROBE_PATH
+        result = self._check_impl(
+            site_id=site_id,
+            host=host,
+            run_id=run_id,
+            trigger=trigger,
+            proxies=proxies,
+        )
+        return result.model_copy(update={"probe_path": probe_path})
+
+    def _check_impl(
+        self,
+        *,
+        site_id: int,
+        host: str,
+        run_id: str = "",
+        trigger: str = "manual",
+        proxies: Optional[dict[str, str]] = None,
+    ) -> ProbeResultView:
         trigger_value: Trigger = (
             "scheduled" if trigger == "scheduled" else "manual"
         )
         egress_mode: EgressMode = self.egress.mode
         probe_mode: ProbeMode = self.egress.probe_mode
+        probe_path = self.egress.probe_path or DEFAULT_PROBE_PATH
         checked_at = self._clock()
         dns = self._resolve(host, proxies)
 
@@ -374,7 +431,12 @@ class ProbeChecker:
             )
 
         robots = self._fetch_stage(
-            host, "/robots.txt", ROBOTS_TIMEOUT, proxies, probe_mode
+            host,
+            probe_path,
+            ROBOTS_TIMEOUT,
+            proxies,
+            probe_mode,
+            accept="*/*",
         )
         if robots.error_kind == "proxy":
             return ProbeResultView(
@@ -388,7 +450,8 @@ class ProbeChecker:
                 verdict="probe_error",
                 reasons=[
                     ReasonView(
-                        code="proxy_error", message="robots.txt 请求代理连接失败"
+                        code="proxy_error",
+                        message=f"探测路径 {probe_path} 请求代理连接失败",
                     )
                 ],
                 dns=dns,
@@ -412,7 +475,7 @@ class ProbeChecker:
                     ReasonView(
                         code="web_unreachable",
                         message=(
-                            "robots.txt 在 HTTPS 与 HTTP 尝试后均无 HTTP 响应"
+                            f"探测路径 {probe_path} 在 HTTPS 与 HTTP 尝试后均无 HTTP 响应"
                             f"（{error_hint}）"
                         ),
                     )
@@ -427,7 +490,12 @@ class ProbeChecker:
             home = HttpStageView(skipped=True)
         else:
             home = self._fetch_stage(
-                host, "/", HOME_TIMEOUT, proxies, probe_mode
+                host,
+                "/",
+                HOME_TIMEOUT,
+                proxies,
+                probe_mode,
+                accept=HTTP_HOME_ACCEPT,
             )
         aggregated: list[SignatureHit] = []
         seen_hits: set[tuple[str, str, str]] = set()
@@ -488,12 +556,22 @@ class ProbeChecker:
             )
 
         reasons: list[ReasonView] = []
-        if robots.status_code is not None and robots.status_code >= 500:
+        if robots.challenge:
             reasons.append(
                 ReasonView(
-                    code="robots_http_error",
+                    code="http_challenge",
                     message=(
-                        f"robots.txt 返回 HTTP {robots.status_code}，"
+                        f"探测路径 {probe_path} 返回反爬/JavaScript 挑战响应"
+                        f"（HTTP {robots.status_code}），未执行脚本，按 HTTP 可达处理"
+                    ),
+                )
+            )
+        elif robots.status_code is not None and robots.status_code >= 500:
+            reasons.append(
+                ReasonView(
+                    code="probe_path_http_error",
+                    message=(
+                        f"探测路径 {probe_path} 返回 HTTP {robots.status_code}，"
                         "已收到 HTTP 响应，仍视为可达"
                     ),
                 )
@@ -502,7 +580,17 @@ class ProbeChecker:
             reasons.append(
                 ReasonView(
                     code="home_skipped",
-                    message="极简模式跳过首页探测",
+                    message="快速模式跳过首页探测（未请求首页）",
+                )
+            )
+        elif home.challenge:
+            reasons.append(
+                ReasonView(
+                    code="home_js_challenge",
+                    message=(
+                        f"首页返回反爬/JavaScript 挑战响应（HTTP {home.status_code}），"
+                        "未执行脚本，不影响站点结论"
+                    ),
                 )
             )
         elif home.error_kind == "timeout":
@@ -742,7 +830,9 @@ class ProbeChecker:
         path: str,
         timeout: tuple[float, float],
         proxies: Optional[dict[str, str]],
-        probe_mode: str = "standard",
+        probe_mode: str = DEFAULT_PROBE_MODE,
+        *,
+        accept: str = "*/*",
     ) -> HttpStageView:
         started = time.monotonic()
         last_result: Optional[FetchResult] = None
@@ -750,6 +840,7 @@ class ProbeChecker:
             "GET" if probe_mode == "standard" else "HEAD"
         )
         last_method: HttpMethod = primary_method
+        read_body = probe_mode == "standard"
 
         def success(
             result: FetchResult,
@@ -766,17 +857,22 @@ class ProbeChecker:
             protocol: Literal["http", "https"] = (
                 "http" if final_scheme == "http" else "https"
             )
-            body = result.body if method == "GET" else b""
+            body = result.body if method == "GET" and read_body else b""
+            status_code = int(result.status_code)
             return HttpStageView(
                 skipped=False,
                 reachable=True,
                 protocol=protocol,
                 method=method,
-                status_code=int(result.status_code),
+                status_code=status_code,
                 final_url=final_url,
+                path=path,
                 elapsed_ms=elapsed,
                 error_kind="",
                 error="",
+                challenge=_is_challenge_response(
+                    status_code, result.headers, body
+                ),
                 signatures=find_signatures(final_url, body),
             )
 
@@ -789,6 +885,7 @@ class ProbeChecker:
                 method=method,
                 status_code=None,
                 final_url="",
+                path=path,
                 elapsed_ms=elapsed,
                 error_kind="proxy",
                 error=result.error or "代理连接失败",
@@ -798,9 +895,7 @@ class ProbeChecker:
             url = f"{scheme}://{host}{path}"
             headers = {
                 "User-Agent": HTTP_USER_AGENT,
-                "Accept": (
-                    "*/*" if path == "/robots.txt" else HTTP_HOME_ACCEPT
-                ),
+                "Accept": accept,
                 "Accept-Language": HTTP_ACCEPT_LANGUAGE,
             }
             result = self.client.fetch(
@@ -810,6 +905,7 @@ class ProbeChecker:
                 headers=headers,
                 proxies=proxies,
                 timeout=timeout,
+                read_body=read_body,
             )
             last_method = primary_method
             if result.error_kind == "proxy":
@@ -831,6 +927,7 @@ class ProbeChecker:
                 headers=headers,
                 proxies=proxies,
                 timeout=timeout,
+                read_body=read_body,
             )
             last_method = "GET"
             if get_result.error_kind == "proxy":
@@ -850,6 +947,7 @@ class ProbeChecker:
             method=last_method,
             status_code=None,
             final_url="",
+            path=path,
             elapsed_ms=elapsed,
             error_kind=error_kind,
             error=(

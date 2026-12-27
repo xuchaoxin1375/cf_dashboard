@@ -436,6 +436,7 @@ export function SiteProbeEgressPanel({
       egress_mode: egressMode,
       doh_provider: settings.doh_provider,
       probe_mode: settings.probe_mode,
+      probe_concurrency: settings.probe_concurrency,
     };
     try {
       let savedProxy: ApiSiteProbeProxyConfig | null = null;
