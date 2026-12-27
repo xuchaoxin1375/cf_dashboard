@@ -6,6 +6,8 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from typing import Any
 from unittest import mock
@@ -167,6 +169,148 @@ class EnginePrimitivesTest(unittest.TestCase):
         anomalies = updater.request_anomalies()
         self.assertEqual(len(anomalies), 1)
         self.assertEqual(anomalies[0]["resolved"], "yes")
+
+
+class ZonePaginationTest(unittest.TestCase):
+    def test_concurrent_pages_preserve_order_limit_and_rate_limit(self) -> None:
+        updater = CloudflareDNSUpdater(
+            auth_method="token",
+            api_token="dummy-token",
+            rate_limiter=ApiRateLimiter(min_interval=0.01),
+        )
+        lock = threading.Lock()
+        active = 0
+        max_active = 0
+        pages: list[int] = []
+
+        def fake_request(
+            method: str, endpoint: str, **kwargs: Any
+        ) -> dict[str, Any]:
+            nonlocal active, max_active
+            self.assertEqual(method, "GET")
+            self.assertEqual(endpoint, "/zones")
+            self.assertEqual(kwargs["params"]["per_page"], 50)
+            page = int(kwargs["params"]["page"])
+            with lock:
+                active += 1
+                max_active = max(max_active, active)
+                pages.append(page)
+            try:
+                time.sleep(0.03)
+                return {
+                    "result": [
+                        {
+                            "id": f"z{page}",
+                            "name": f"page{page}.example.com",
+                        }
+                    ],
+                    "result_info": {"total_pages": 6},
+                }
+            finally:
+                with lock:
+                    active -= 1
+
+        with (
+            mock.patch.object(
+                updater, "_request", side_effect=fake_request
+            ),
+            mock.patch(
+                "cf_engine.zones.interruptible_sleep"
+            ) as sleep_mock,
+        ):
+            zones = updater.get_all_zones(page_workers=4)
+        self.assertEqual(
+            [zone["id"] for zone in zones],
+            [f"z{page}" for page in range(1, 7)],
+        )
+        self.assertEqual(sorted(pages), [1, 2, 3, 4, 5, 6])
+        self.assertLessEqual(max_active, 4)
+        self.assertGreaterEqual(max_active, 2)
+        self.assertEqual(sleep_mock.call_count, 0)
+
+    def test_sequential_without_rate_limiter_keeps_page_sleep(self) -> None:
+        updater = CloudflareDNSUpdater(
+            auth_method="token", api_token="dummy-token"
+        )
+        pages: list[int] = []
+
+        def fake_request(
+            method: str, endpoint: str, **kwargs: Any
+        ) -> dict[str, Any]:
+            page = int(kwargs["params"]["page"])
+            pages.append(page)
+            return {
+                "result": [
+                    {"id": f"z{page}", "name": f"page{page}.example.com"}
+                ],
+                "result_info": {"total_pages": 3},
+            }
+
+        with (
+            mock.patch.object(
+                updater, "_request", side_effect=fake_request
+            ),
+            mock.patch(
+                "cf_engine.zones.interruptible_sleep"
+            ) as sleep_mock,
+        ):
+            zones = updater.get_all_zones(page_workers=4)
+        self.assertEqual([zone["id"] for zone in zones], ["z1", "z2", "z3"])
+        self.assertEqual(pages, [1, 2, 3])
+        self.assertEqual(sleep_mock.call_count, 2)
+
+    def test_concurrent_pages_stop_event_prevents_remaining_requests(self) -> None:
+        stop_event = threading.Event()
+        updater = CloudflareDNSUpdater(
+            auth_method="token",
+            api_token="dummy-token",
+            stop_event=stop_event,
+            rate_limiter=ApiRateLimiter(
+                min_interval=0.01, stop_event=stop_event
+            ),
+        )
+        pages: list[int] = []
+
+        def fake_request(
+            method: str, endpoint: str, **kwargs: Any
+        ) -> dict[str, Any]:
+            page = int(kwargs["params"]["page"])
+            pages.append(page)
+            stop_event.set()
+            return {
+                "result": [{"id": "z1", "name": "page1.example.com"}],
+                "result_info": {"total_pages": 4},
+            }
+
+        with mock.patch.object(updater, "_request", side_effect=fake_request):
+            with self.assertRaises(KeyboardInterrupt):
+                updater.get_all_zones(page_workers=4)
+        self.assertEqual(pages, [1])
+
+    def test_concurrent_page_failure_propagates(self) -> None:
+        updater = CloudflareDNSUpdater(
+            auth_method="token",
+            api_token="dummy-token",
+            rate_limiter=ApiRateLimiter(min_interval=0.01),
+        )
+
+        def fake_request(
+            method: str, endpoint: str, **kwargs: Any
+        ) -> dict[str, Any]:
+            page = int(kwargs["params"]["page"])
+            if page == 2:
+                raise RuntimeError("page 2 failed")
+            return {
+                "result": [
+                    {"id": f"z{page}", "name": f"page{page}.example.com"}
+                ],
+                "result_info": {"total_pages": 4},
+            }
+
+        with mock.patch.object(updater, "_request", side_effect=fake_request):
+            with self.assertRaises(RuntimeError) as raised:
+                updater.get_all_zones(page_workers=4)
+        self.assertIn("page 2 failed", str(raised.exception))
 
 
 class RecordIdsFilterTest(unittest.TestCase):

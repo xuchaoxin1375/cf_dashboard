@@ -100,6 +100,46 @@ class OldDbMigrateTest(unittest.TestCase):
         self.assertEqual(rows[0]["id"], "job-new")
         self.assertEqual(rows[0]["status"], "failed")
 
+    def test_legacy_zone_directory_settings_get_sync_speed_defaults(self):
+        tmp = tempfile.mkdtemp(prefix="cf_oldsyncspeed_test_")
+        cfg = os.path.join(tmp, "cf_config.json")
+        with open(cfg, "w", encoding="utf-8") as fh:
+            fh.write('{"accounts":{"u":{"cf_api_token":"dummy"}}}')
+        path = os.path.join(tmp, "cf_web.db")
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(
+                "CREATE TABLE zone_directory_settings("
+                "id INTEGER PRIMARY KEY CHECK (id = 1),"
+                " auto_sync_enabled INTEGER NOT NULL DEFAULT 0,"
+                " auto_sync_interval_minutes INTEGER NOT NULL DEFAULT 60,"
+                " updated_at TEXT NOT NULL DEFAULT '')"
+            )
+            conn.execute(
+                "INSERT INTO zone_directory_settings("
+                "id, auto_sync_enabled, auto_sync_interval_minutes, updated_at)"
+                " VALUES(1, 1, 15, 't0')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        db.init_db(cfg)
+        restored = db.get_zone_directory_settings()
+        self.assertIsNotNone(restored)
+        self.assertTrue(restored["auto_sync_enabled"])
+        self.assertEqual(restored["auto_sync_interval_minutes"], 15)
+        self.assertEqual(restored["sync_account_workers"], 8)
+        self.assertEqual(restored["sync_request_interval"], 0.5)
+        updated = db.upsert_zone_directory_settings(
+            auto_sync_enabled=True,
+            auto_sync_interval_minutes=15,
+            sync_account_workers=12,
+            sync_request_interval=0.25,
+            updated_at="t1",
+        )
+        self.assertEqual(updated["sync_account_workers"], 12)
+        self.assertEqual(updated["sync_request_interval"], 0.25)
+
     def test_site_probe_tables_created_on_old_db(self):
         cfg = make_old_db()
         path = db.init_db(cfg)

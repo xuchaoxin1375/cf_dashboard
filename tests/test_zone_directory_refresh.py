@@ -292,6 +292,8 @@ class ZoneDirectoryRefreshTest(unittest.TestCase):
             {
                 "auto_sync_enabled": False,
                 "auto_sync_interval_minutes": 60,
+                "sync_account_workers": 8,
+                "sync_request_interval": 0.5,
                 "updated_at": "",
             },
         )
@@ -304,12 +306,16 @@ class ZoneDirectoryRefreshTest(unittest.TestCase):
             json={
                 "auto_sync_enabled": True,
                 "auto_sync_interval_minutes": 15,
+                "sync_account_workers": 12,
+                "sync_request_interval": 0.25,
             },
         )
         self.assertEqual(saved.status_code, 200, saved.text)
         body = saved.json()
         self.assertTrue(body["auto_sync_enabled"])
         self.assertEqual(body["auto_sync_interval_minutes"], 15)
+        self.assertEqual(body["sync_account_workers"], 12)
+        self.assertEqual(body["sync_request_interval"], 0.25)
         self.assertTrue(body["updated_at"])
         self.assertEqual(
             self.client.get("/api/v1/settings/zone-directory").json(), body
@@ -318,6 +324,8 @@ class ZoneDirectoryRefreshTest(unittest.TestCase):
         self.assertIsNotNone(persisted)
         self.assertTrue(persisted["auto_sync_enabled"])
         self.assertEqual(persisted["auto_sync_interval_minutes"], 15)
+        self.assertEqual(persisted["sync_account_workers"], 12)
+        self.assertEqual(persisted["sync_request_interval"], 0.25)
         after = self.client.get("/api/v1/zones/directory").json()
         self.assertEqual(after["ttl_seconds"], 900)
         self.assertEqual(after["revision"], revision)
@@ -330,21 +338,63 @@ class ZoneDirectoryRefreshTest(unittest.TestCase):
             self.client.get("/api/v1/zones/directory").json()["ttl_seconds"],
             900,
         )
+        idle = self.client.get("/api/v1/zones/directory/sync").json()
+        self.assertEqual(
+            idle["params"],
+            {"account_workers": 12, "interval": 0.25, "max_retries": 5},
+        )
 
     def test_settings_validation_and_422(self) -> None:
+        valid = {
+            "auto_sync_enabled": True,
+            "auto_sync_interval_minutes": 60,
+            "sync_account_workers": 8,
+            "sync_request_interval": 0.5,
+        }
         for minutes in (4, 0, -1, 1441):
             response = self.client.put(
                 "/api/v1/settings/zone-directory",
-                json={
-                    "auto_sync_enabled": True,
-                    "auto_sync_interval_minutes": minutes,
-                },
+                json={**valid, "auto_sync_interval_minutes": minutes},
             )
             self.assertEqual(response.status_code, 400, response.text)
             self.assertEqual(
                 response.json()["detail"],
                 "自动拉取间隔需为 5~1440 分钟",
             )
+        for workers in (0, 21, -1):
+            response = self.client.put(
+                "/api/v1/settings/zone-directory",
+                json={**valid, "sync_account_workers": workers},
+            )
+            self.assertEqual(response.status_code, 400, response.text)
+            self.assertEqual(
+                response.json()["detail"],
+                "同步账号并发需为 1~20 的整数",
+            )
+        for interval in (0.05, 5.1, -0.1):
+            response = self.client.put(
+                "/api/v1/settings/zone-directory",
+                json={**valid, "sync_request_interval": interval},
+            )
+            self.assertEqual(response.status_code, 400, response.text)
+            self.assertEqual(
+                response.json()["detail"],
+                "账号内请求间隔需为 0.1~5 秒",
+            )
+        for bad_workers in (1.5, True, "many"):
+            response = self.client.put(
+                "/api/v1/settings/zone-directory",
+                json={**valid, "sync_account_workers": bad_workers},
+            )
+            self.assertEqual(response.status_code, 422, response.text)
+            self.assertIsInstance(response.json()["detail"], str)
+        for bad_interval in (True, "fast"):
+            response = self.client.put(
+                "/api/v1/settings/zone-directory",
+                json={**valid, "sync_request_interval": bad_interval},
+            )
+            self.assertEqual(response.status_code, 422, response.text)
+            self.assertIsInstance(response.json()["detail"], str)
         self.assertIsNone(db.get_zone_directory_settings())
         missing = self.client.put(
             "/api/v1/settings/zone-directory",
@@ -353,35 +403,52 @@ class ZoneDirectoryRefreshTest(unittest.TestCase):
         self.assertEqual(missing.status_code, 422, missing.text)
         self.assertIsInstance(missing.json()["detail"], str)
         self.assertIn("请求参数格式错误：", missing.json()["detail"])
+        missing_speed = self.client.put(
+            "/api/v1/settings/zone-directory",
+            json={
+                "auto_sync_enabled": True,
+                "auto_sync_interval_minutes": 10,
+            },
+        )
+        self.assertEqual(missing_speed.status_code, 422, missing_speed.text)
+        self.assertIn("请求参数格式错误：", missing_speed.json()["detail"])
         wrong = self.client.put(
             "/api/v1/settings/zone-directory",
             json={
+                **valid,
                 "auto_sync_enabled": {"unexpected": True},
-                "auto_sync_interval_minutes": 10,
             },
         )
         self.assertEqual(wrong.status_code, 422, wrong.text)
         self.assertIsInstance(wrong.json()["detail"], str)
-        # 边界值可保存；关闭时仍可保存间隔供后续开启。
+        # 边界值可保存；关闭时仍可保存间隔与同步速度供后续使用。
         ok = self.client.put(
             "/api/v1/settings/zone-directory",
             json={
                 "auto_sync_enabled": False,
                 "auto_sync_interval_minutes": 1440,
+                "sync_account_workers": 1,
+                "sync_request_interval": 0.1,
             },
         )
         self.assertEqual(ok.status_code, 200, ok.text)
         self.assertFalse(ok.json()["auto_sync_enabled"])
         self.assertEqual(ok.json()["auto_sync_interval_minutes"], 1440)
+        self.assertEqual(ok.json()["sync_account_workers"], 1)
+        self.assertEqual(ok.json()["sync_request_interval"], 0.1)
         ok2 = self.client.put(
             "/api/v1/settings/zone-directory",
             json={
                 "auto_sync_enabled": True,
                 "auto_sync_interval_minutes": 5,
+                "sync_account_workers": 20,
+                "sync_request_interval": 5,
             },
         )
         self.assertEqual(ok2.status_code, 200, ok2.text)
         self.assertEqual(ok2.json()["auto_sync_interval_minutes"], 5)
+        self.assertEqual(ok2.json()["sync_account_workers"], 20)
+        self.assertEqual(ok2.json()["sync_request_interval"], 5.0)
         self.assertEqual(
             self.client.get("/api/v1/zones/directory").json()["ttl_seconds"],
             300,
@@ -522,6 +589,8 @@ class ZoneDirectoryRefreshTest(unittest.TestCase):
             json={
                 "auto_sync_enabled": True,
                 "auto_sync_interval_minutes": 5,
+                "sync_account_workers": 8,
+                "sync_request_interval": 0.5,
             },
         )
         self.assertEqual(
@@ -554,6 +623,8 @@ class ZoneDirectoryRefreshTest(unittest.TestCase):
             json={
                 "auto_sync_enabled": True,
                 "auto_sync_interval_minutes": 30,
+                "sync_account_workers": 8,
+                "sync_request_interval": 0.5,
             },
         )
         directory = self.client.get("/api/v1/zones/directory").json()
@@ -564,6 +635,8 @@ class ZoneDirectoryRefreshTest(unittest.TestCase):
             json={
                 "auto_sync_enabled": True,
                 "auto_sync_interval_minutes": 5,
+                "sync_account_workers": 8,
+                "sync_request_interval": 0.5,
             },
         )
         directory = self.client.get("/api/v1/zones/directory").json()

@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 from . import gateway
+from .contracts import ZONE_PAGE_WORKERS
 from .store import FetchCancelled, ZoneSnapshotStore, account_fingerprint
 from .task import DirectorySyncTask
 
@@ -49,6 +50,7 @@ def _sync_account(
             max_retries=task.max_retries,
             proxy_pool=proxy_pool,
             stop_event=task.stop_event,
+            page_workers=ZONE_PAGE_WORKERS,
         )
         try:
             client.set_log_listener(

@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from typing import Any, Callable, Optional
 
-from .contracts import ACCOUNT_WORKERS, INTERVAL, MAX_RETRIES
+from .contracts import MAX_RETRIES
 from .runner import run_directory_sync
 from .store import ZoneSnapshotStore
 from .task import DirectorySyncTask, idle_snapshot
@@ -21,14 +21,16 @@ class ZoneDirectoryManager:
         self,
         store: Optional[ZoneSnapshotStore] = None,
         runner: Callable[..., None] = run_directory_sync,
-        account_workers: int = ACCOUNT_WORKERS,
-        interval: float = INTERVAL,
+        account_workers: Optional[int] = None,
+        interval: Optional[float] = None,
         max_retries: int = MAX_RETRIES,
     ) -> None:
         self._store = store or ZoneSnapshotStore()
         self._runner = runner
-        self._account_workers = int(account_workers)
-        self._interval = float(interval)
+        self._account_workers = (
+            None if account_workers is None else int(account_workers)
+        )
+        self._interval = None if interval is None else float(interval)
         self._max_retries = int(max_retries)
         self._pool = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="zone-directory-run"
@@ -40,6 +42,23 @@ class ZoneDirectoryManager:
     @property
     def store(self) -> ZoneSnapshotStore:
         return self._store
+
+    def _effective_params(self) -> tuple[int, float]:
+        """返回本次/当前生效的账号并发与账号内请求间隔。
+
+        未显式构造覆盖时读取目录存储当前保存的同步速度设置。
+        """
+        workers = (
+            self._account_workers
+            if self._account_workers is not None
+            else self._store.sync_account_workers
+        )
+        interval = (
+            self._interval
+            if self._interval is not None
+            else self._store.sync_request_interval
+        )
+        return int(workers), float(interval)
 
     def has_active(self) -> bool:
         with self._lock:
@@ -69,12 +88,13 @@ class ZoneDirectoryManager:
                 str(account.get("name") or account.get("email") or "unknown")
                 for account in accounts
             ]
+            account_workers, interval = self._effective_params()
             task = DirectorySyncTask(
                 id=sync_id,
                 account_names=account_names,
                 stale_only=bool(stale_only),
-                account_workers=self._account_workers,
-                interval=self._interval,
+                account_workers=account_workers,
+                interval=interval,
                 max_retries=self._max_retries,
             )
             task.append_event(
@@ -99,7 +119,13 @@ class ZoneDirectoryManager:
             task = self._task
         revision = self._store.revision
         if task is None:
-            return idle_snapshot(revision)
+            account_workers, interval = self._effective_params()
+            return idle_snapshot(
+                revision,
+                account_workers=account_workers,
+                interval=interval,
+                max_retries=self._max_retries,
+            )
         return task.snapshot(revision)
 
     def shutdown(self) -> None:

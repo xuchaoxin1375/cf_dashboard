@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Mapping, Optional
 
 from .client import CloudflareClientBase
@@ -27,22 +28,79 @@ class ZoneOperations(CloudflareClientBase):
                 return True
         return False
 
-    def get_all_zones(self) -> list[dict]:
-        """分页读取当前账号下所有 zone。"""
-        zones: list[dict] = []
-        page = 1
-        while True:
-            self._check_stop()
-            data = self._request("GET", "/zones", params={"page": page, "per_page": 50})
-            zones.extend(data.get("result", []))
+    def _fetch_zone_page(self, page: int) -> list[dict]:
+        """读取单个 zone 列表页；供串行与并发分页复用。"""
+        self._check_stop()
+        data = self._request(
+            "GET", "/zones", params={"page": page, "per_page": 50}
+        )
+        result = data.get("result", [])
+        if not isinstance(result, list):
+            return []
+        return [item for item in result if isinstance(item, dict)]
 
-            result_info = data.get("result_info", {})
+    def _rate_limiter_active(self) -> bool:
+        limiter = getattr(self, "_rate_limiter", None)
+        return bool(limiter is not None and limiter.enabled)
+
+    def get_all_zones(self, page_workers: int = 1) -> list[dict]:
+        """分页读取当前账号下所有 zone。
+
+        page_workers > 1 且账号限速器启用时并发读取首页之后的各页；所有页
+        共用同一客户端与限速器，结果仍按页码顺序拼接。未启用限速器或
+        page_workers=1 时保持串行读取。
+        """
+        limiter_active = self._rate_limiter_active()
+        workers = max(1, int(page_workers or 1))
+        if not limiter_active:
+            workers = 1
+        first = self._request(
+            "GET", "/zones", params={"page": 1, "per_page": 50}
+        )
+        page_results: dict[int, list[dict]] = {}
+        first_result = first.get("result", [])
+        page_results[1] = (
+            [item for item in first_result if isinstance(item, dict)]
+            if isinstance(first_result, list)
+            else []
+        )
+        result_info = first.get("result_info", {})
+        if not isinstance(result_info, dict):
+            result_info = {}
+        try:
             total_pages = int(result_info.get("total_pages", 1) or 1)
-            if page >= total_pages:
-                break
-            page += 1
-            # 分页间隔走可中断 sleep；真正的请求节流由 ApiRateLimiter 承担。
-            interruptible_sleep(0.2, self._stop_event)
+        except (TypeError, ValueError):
+            total_pages = 1
+        total_pages = max(1, total_pages)
+        if total_pages > 1 and workers > 1:
+            executor = ThreadPoolExecutor(
+                max_workers=min(workers, total_pages - 1),
+                thread_name_prefix="cf-zone-pages",
+            )
+            futures = {
+                executor.submit(self._fetch_zone_page, page): page
+                for page in range(2, total_pages + 1)
+            }
+            try:
+                for future, page in futures.items():
+                    self._check_stop()
+                    page_results[page] = future.result()
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
+            finally:
+                executor.shutdown(wait=True)
+        elif total_pages > 1:
+            for page in range(2, total_pages + 1):
+                if not limiter_active:
+                    # 无账号限速器时保留原有分页间隔；启用限速器时由
+                    # ApiRateLimiter 统一控制请求开始间隔。
+                    interruptible_sleep(0.2, self._stop_event)
+                page_results[page] = self._fetch_zone_page(page)
+        zones: list[dict] = []
+        for page in range(1, total_pages + 1):
+            zones.extend(page_results.get(page, []))
         for zone in zones:
             zone_id = str(zone.get("id") or "")
             zone_name = str(zone.get("name") or "")

@@ -14,8 +14,8 @@ from threading import Event, RLock
 from typing import Any
 
 from .contracts import (
-    ACCOUNT_WORKERS,
-    INTERVAL,
+    DEFAULT_SYNC_ACCOUNT_WORKERS,
+    DEFAULT_SYNC_REQUEST_INTERVAL,
     MAX_EVENTS,
     MAX_RETRIES,
 )
@@ -61,16 +61,22 @@ def _new_account(account: str) -> dict[str, Any]:
     }
 
 
-def idle_snapshot(revision: int) -> dict[str, Any]:
+def idle_snapshot(
+    revision: int,
+    *,
+    account_workers: int = DEFAULT_SYNC_ACCOUNT_WORKERS,
+    interval: float = DEFAULT_SYNC_REQUEST_INTERVAL,
+    max_retries: int = MAX_RETRIES,
+) -> dict[str, Any]:
     """本进程尚无同步运行时的 idle 快照。"""
     return {
         "sync_id": "",
         "status": "idle",
         "stale_only": False,
         "params": {
-            "account_workers": ACCOUNT_WORKERS,
-            "interval": INTERVAL,
-            "max_retries": MAX_RETRIES,
+            "account_workers": int(account_workers),
+            "interval": float(interval),
+            "max_retries": int(max_retries),
         },
         "accounts_total": 0,
         "accounts_finished": 0,
@@ -99,8 +105,8 @@ class DirectorySyncTask:
     id: str
     account_names: list[str]
     stale_only: bool = False
-    account_workers: int = ACCOUNT_WORKERS
-    interval: float = INTERVAL
+    account_workers: int = DEFAULT_SYNC_ACCOUNT_WORKERS
+    interval: float = DEFAULT_SYNC_REQUEST_INTERVAL
     max_retries: int = MAX_RETRIES
     accounts: list[dict[str, Any]] = field(default_factory=list)
     events: list[dict[str, Any]] = field(default_factory=list)

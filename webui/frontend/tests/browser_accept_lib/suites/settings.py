@@ -45,6 +45,8 @@ def run(ctx) -> None:
         for key in (
             "auto_sync_enabled",
             "auto_sync_interval_minutes",
+            "sync_account_workers",
+            "sync_request_interval",
             "updated_at",
         )
     }
@@ -54,6 +56,8 @@ def run(ctx) -> None:
             {
                 "auto_sync_enabled": False,
                 "auto_sync_interval_minutes": 60,
+                "sync_account_workers": 8,
+                "sync_request_interval": 0.5,
                 "updated_at": "",
                 "get_failures": 2,
                 "put_failures": 0,
@@ -123,7 +127,7 @@ def run(ctx) -> None:
                 not in settings_page.locator(
                     "[data-settings-category-nav]"
                 ).inner_text()
-                or "(2)" not in settings_page.locator(
+                or "(4)" not in settings_page.locator(
                     "[data-settings-category-nav]"
                 ).inner_text()
             ):
@@ -139,6 +143,20 @@ def run(ctx) -> None:
                 != "60"
             ):
                 raise AssertionError("自动拉取间隔默认应为 60 分钟")
+            if (
+                settings_page.locator(
+                    "[data-sync-account-workers]"
+                ).input_value()
+                != "8"
+            ):
+                raise AssertionError("同步账号并发默认应为 8")
+            if (
+                settings_page.locator(
+                    "[data-sync-request-interval]"
+                ).input_value()
+                != "0.5"
+            ):
+                raise AssertionError("账号内请求间隔默认应为 0.5 秒")
             if (
                 settings_page.locator("[data-settings-mode]").get_attribute(
                     "data-settings-mode"
@@ -189,7 +207,7 @@ def run(ctx) -> None:
                 != 1
             ):
                 raise AssertionError("搜索“分钟”应只展示间隔设置项")
-            if "找到 1 项 / 共 2 项" not in settings_page.locator(
+            if "找到 1 项 / 共 4 项" not in settings_page.locator(
                 "[data-settings-count]"
             ).inner_text():
                 raise AssertionError("搜索结果计数文案异常")
@@ -300,6 +318,8 @@ def run(ctx) -> None:
                 != {
                     "auto_sync_enabled": True,
                     "auto_sync_interval_minutes": 60,
+                    "sync_account_workers": 8,
+                    "sync_request_interval": 0.5,
                 }
             ):
                 raise AssertionError(f"开关保存请求异常: {failed_puts}")
@@ -446,7 +466,7 @@ def run(ctx) -> None:
                 != 2
             ):
                 raise AssertionError("仅已修改筛选应展示两个已修改设置项")
-            if "已修改 2 项 / 共 2 项" not in settings_page.locator(
+            if "已修改 2 项 / 共 4 项" not in settings_page.locator(
                 "[data-settings-count]"
             ).inner_text():
                 raise AssertionError("仅已修改筛选计数文案异常")
@@ -550,6 +570,147 @@ def run(ctx) -> None:
                 or page_overflow["sh"] > page_overflow["ch"] + 1
             ):
                 raise AssertionError(f"设置工作台出现页面级滚动: {page_overflow}")
+
+            # 同步速度设置：校验、即时保存、仅已修改与恢复默认。
+            workers_input = settings_page.locator(
+                "[data-sync-account-workers]"
+            )
+            request_interval_input = settings_page.locator(
+                "[data-sync-request-interval]"
+            )
+            puts_before = sum(
+                1
+                for method, _payload in zone_directory_settings[
+                    "requests"
+                ]
+                if method == "PUT"
+            )
+            workers_input.fill("0")
+            workers_input.press("Enter")
+            settings_page.wait_for_selector(
+                "#zone-directory-workers-error", timeout=5_000
+            )
+            if "1~20" not in settings_page.locator(
+                "#zone-directory-workers-error"
+            ).inner_text():
+                raise AssertionError("同步账号并发范围校验文案异常")
+            if workers_input.input_value() != "0":
+                raise AssertionError("并发校验失败后不应清空输入")
+            request_interval_input.fill("0.05")
+            request_interval_input.press("Enter")
+            settings_page.wait_for_selector(
+                "#zone-directory-request-interval-error", timeout=5_000
+            )
+            if "0.1~5" not in settings_page.locator(
+                "#zone-directory-request-interval-error"
+            ).inner_text():
+                raise AssertionError("请求间隔范围校验文案异常")
+            if (
+                sum(
+                    1
+                    for method, _payload in zone_directory_settings[
+                        "requests"
+                    ]
+                    if method == "PUT"
+                )
+                != puts_before
+            ):
+                raise AssertionError("同步速度前端校验失败不应提交保存请求")
+
+            workers_input.fill("12")
+            workers_input.press("Enter")
+            settings_page.wait_for_selector(
+                '[data-settings-saved]:has-text("同步账号并发为 12")',
+                timeout=10_000,
+            )
+            if (
+                zone_directory_settings["sync_account_workers"] != 12
+                or settings_page.locator(
+                    "#zone-directory-workers-error"
+                ).count()
+                != 0
+            ):
+                raise AssertionError("同步账号并发即时保存失败")
+            request_interval_input.fill("0.2")
+            request_interval_input.press("Enter")
+            settings_page.wait_for_selector(
+                '[data-settings-saved]:has-text("账号内请求间隔为 0.2 秒")',
+                timeout=10_000,
+            )
+            if (
+                zone_directory_settings["sync_request_interval"] != 0.2
+                or workers_input.input_value() != "12"
+                or request_interval_input.input_value() != "0.2"
+                or settings_page.locator("[data-settings-field-error]").count()
+                != 0
+            ):
+                raise AssertionError("账号内请求间隔即时保存失败")
+            if (
+                settings_page.locator('[data-setting-reset="workers"]').count()
+                != 1
+                or settings_page.locator(
+                    '[data-setting-reset="request-interval"]'
+                ).count()
+                != 1
+            ):
+                raise AssertionError("同步速度设置修改后缺少恢复默认按钮")
+
+            # 搜索关键字可命中同步速度设置项。
+            search_input.fill("并发")
+            settings_page.wait_for_selector(
+                "[data-settings-search-results]", timeout=5_000
+            )
+            if (
+                settings_page.locator(
+                    '[data-settings-search-results] [data-setting-row-id="workers"]'
+                ).count()
+                != 1
+                or settings_page.locator(
+                    "[data-settings-search-results] [data-setting-row-id]"
+                ).count()
+                != 1
+            ):
+                raise AssertionError("搜索“并发”应命中同步账号并发设置项")
+            search_input.fill("请求间隔")
+            settings_page.wait_for_selector(
+                "[data-settings-search-results]", timeout=5_000
+            )
+            if (
+                settings_page.locator(
+                    '[data-settings-search-results] [data-setting-row-id="request-interval"]'
+                ).count()
+                != 1
+            ):
+                raise AssertionError("搜索“请求间隔”应命中账号内请求间隔设置项")
+            search_input.fill("")
+            settings_page.wait_for_selector(
+                '[data-settings-section="auto-sync"]', timeout=5_000
+            )
+
+            settings_page.locator('[data-setting-reset="workers"]').click()
+            settings_page.wait_for_selector(
+                '[data-settings-saved]:has-text("恢复默认：同步账号并发为 8")',
+                timeout=10_000,
+            )
+            if (
+                zone_directory_settings["sync_account_workers"] != 8
+                or workers_input.input_value() != "8"
+                or zone_directory_settings["sync_request_interval"] != 0.2
+            ):
+                raise AssertionError("同步账号并发恢复默认失败或影响了其他设置")
+            settings_page.locator(
+                '[data-setting-reset="request-interval"]'
+            ).click()
+            settings_page.wait_for_selector(
+                '[data-settings-saved]:has-text("恢复默认：账号内请求间隔为 0.5 秒")',
+                timeout=10_000,
+            )
+            if (
+                zone_directory_settings["sync_request_interval"] != 0.5
+                or request_interval_input.input_value() != "0.5"
+                or zone_directory_settings["auto_sync_interval_minutes"] != 45
+            ):
+                raise AssertionError("账号内请求间隔恢复默认失败或影响了其他设置")
         finally:
             settings_page.close()
 
@@ -558,6 +719,8 @@ def run(ctx) -> None:
             {
                 "auto_sync_enabled": True,
                 "auto_sync_interval_minutes": 45,
+                "sync_account_workers": 8,
+                "sync_request_interval": 0.5,
                 "updated_at": "2026-12-25T10:00:00.000+00:00",
                 "get_failures": 0,
                 "put_failures": 0,
@@ -661,6 +824,8 @@ def run(ctx) -> None:
             {
                 "auto_sync_enabled": False,
                 "auto_sync_interval_minutes": 60,
+                "sync_account_workers": 8,
+                "sync_request_interval": 0.5,
                 "updated_at": "2026-12-25T10:00:00.000+00:00",
                 "get_failures": 0,
                 "put_failures": 0,

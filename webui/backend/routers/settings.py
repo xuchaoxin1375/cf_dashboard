@@ -38,11 +38,13 @@ def get_zone_directory_settings() -> dict[str, Any]:
 def put_zone_directory_settings(
     payload: ZoneDirectorySettingsUpdate,
 ) -> dict[str, Any]:
-    """校验并保存目录自动拉取设置。"""
+    """校验并保存目录自动拉取与同步速度设置。"""
     try:
         return deps.get_zone_directory_store().save_settings(
             auto_sync_enabled=payload.auto_sync_enabled,
             auto_sync_interval_minutes=payload.auto_sync_interval_minutes,
+            sync_account_workers=payload.sync_account_workers,
+            sync_request_interval=payload.sync_request_interval,
         )
     except ValueError as exc:
         raise InvalidInputError(str(exc)) from exc

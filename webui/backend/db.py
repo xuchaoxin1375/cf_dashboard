@@ -5,7 +5,7 @@
 - jobs_history：终态 upsert，供任务页历史查询。
 - audit_log：execute 提交与单条增删改审计。
 - zone_directory_accounts：跨账号域名目录的按账号快照与最近尝试状态。
-- zone_directory_settings：域名目录自动拉取开关与间隔的单行设置。
+- zone_directory_settings：域名目录自动拉取开关、间隔与同步速度的单行设置。
 - site_probe_sites / site_probe_runs / site_probe_results / site_probe_settings /
   site_probe_proxies：网站拨测站点清单、终态轮次、逐站结果、单行设置与拨测代理。
 
@@ -56,6 +56,8 @@ ZONE_DIRECTORY_SETTINGS_COLUMNS = [
     ("id", "INTEGER PRIMARY KEY CHECK (id = 1)"),
     ("auto_sync_enabled", "INTEGER NOT NULL DEFAULT 0"),
     ("auto_sync_interval_minutes", "INTEGER NOT NULL DEFAULT 60"),
+    ("sync_account_workers", "INTEGER NOT NULL DEFAULT 8"),
+    ("sync_request_interval", "REAL NOT NULL DEFAULT 0.5"),
     ("updated_at", "TEXT NOT NULL DEFAULT ''"),
 ]
 
@@ -450,7 +452,8 @@ def get_zone_directory_settings() -> dict[str, Any] | None:
                 ZONE_DIRECTORY_SETTINGS_COLUMNS,
             )
             row = conn.execute(
-                "SELECT auto_sync_enabled, auto_sync_interval_minutes, updated_at"
+                "SELECT auto_sync_enabled, auto_sync_interval_minutes,"
+                " sync_account_workers, sync_request_interval, updated_at"
                 " FROM zone_directory_settings WHERE id = 1"
             ).fetchone()
             if row is None:
@@ -460,6 +463,8 @@ def get_zone_directory_settings() -> dict[str, Any] | None:
                 "auto_sync_interval_minutes": int(
                     row["auto_sync_interval_minutes"]
                 ),
+                "sync_account_workers": int(row["sync_account_workers"]),
+                "sync_request_interval": float(row["sync_request_interval"]),
                 "updated_at": str(row["updated_at"] or ""),
             }
         finally:
@@ -470,9 +475,11 @@ def upsert_zone_directory_settings(
     *,
     auto_sync_enabled: bool,
     auto_sync_interval_minutes: int,
+    sync_account_workers: int,
+    sync_request_interval: float,
     updated_at: str,
 ) -> dict[str, Any]:
-    """写入目录自动拉取设置单行并返回保存值。"""
+    """写入目录自动拉取与同步速度设置单行并返回保存值。"""
     _require_db()
     with _lock:
         conn = _connect()
@@ -484,15 +491,20 @@ def upsert_zone_directory_settings(
             )
             conn.execute(
                 "INSERT INTO zone_directory_settings("
-                "id, auto_sync_enabled, auto_sync_interval_minutes, updated_at"
-                ") VALUES(1,?,?,?)"
+                "id, auto_sync_enabled, auto_sync_interval_minutes,"
+                " sync_account_workers, sync_request_interval, updated_at"
+                ") VALUES(1,?,?,?,?,?)"
                 " ON CONFLICT(id) DO UPDATE SET"
                 " auto_sync_enabled=excluded.auto_sync_enabled,"
                 " auto_sync_interval_minutes=excluded.auto_sync_interval_minutes,"
+                " sync_account_workers=excluded.sync_account_workers,"
+                " sync_request_interval=excluded.sync_request_interval,"
                 " updated_at=excluded.updated_at",
                 (
                     1 if auto_sync_enabled else 0,
                     int(auto_sync_interval_minutes),
+                    int(sync_account_workers),
+                    float(sync_request_interval),
                     str(updated_at or ""),
                 ),
             )
@@ -500,6 +512,8 @@ def upsert_zone_directory_settings(
             return {
                 "auto_sync_enabled": bool(auto_sync_enabled),
                 "auto_sync_interval_minutes": int(auto_sync_interval_minutes),
+                "sync_account_workers": int(sync_account_workers),
+                "sync_request_interval": float(sync_request_interval),
                 "updated_at": str(updated_at or ""),
             }
         finally:

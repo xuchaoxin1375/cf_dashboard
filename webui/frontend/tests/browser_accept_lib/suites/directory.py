@@ -831,6 +831,8 @@ def run(ctx) -> None:
         "settings": {
             "auto_sync_enabled": True,
             "auto_sync_interval_minutes": 5,
+            "sync_account_workers": 8,
+            "sync_request_interval": 0.5,
             "updated_at": "2026-12-25T09:00:00.000+00:00",
         },
     }
@@ -1427,8 +1429,13 @@ def run(ctx) -> None:
                             payload.get("auto_sync_enabled")
                         ),
                         "auto_sync_interval_minutes": int(
-                            payload.get("auto_sync_interval_minutes")
-                            or 60
+                            payload.get("auto_sync_interval_minutes") or 60
+                        ),
+                        "sync_account_workers": int(
+                            payload.get("sync_account_workers") or 8
+                        ),
+                        "sync_request_interval": float(
+                            payload.get("sync_request_interval") or 0.5
                         ),
                         "updated_at": "2026-12-25T09:30:00.000+00:00",
                     }

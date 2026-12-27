@@ -53,7 +53,7 @@
 | 代理列表、总开关与单项开关 | `deps.py` 内存配置与引擎 `ProxyPool` | 仅当前进程；进行中任务保留原代理池 | 重启恢复启动参数或直连 |
 | 批量任务、批量建域任务、待迁移移除任务、按清单移除任务、查找扫描（单域名/批量） | `jobs.manager.JobManager`、`zone_batches.manager.ZoneBatchManager`、`zone_removals.manager.MovedRemovalManager`、`zone_removals.list_manager.ListRemovalManager`、`services.find.FindScanManager`、`services.find_batch.FindBatchManager` | 内存保存；批量建域、待迁移移除、按清单移除与查找保留最近若干终态任务 | 重启或淘汰后失效，前端提示重新提交/查找/重新扫描 |
 | 网站拨测轮次、站点/设置/历史与定时调度 | `site_probes/manager.py`、`site_probes/scheduler.py`、`site_probes/store.py`、`db.py` | 单活动轮次与最近 20 个终态快照驻内存；站点、设置、终态轮次与逐站结果持久化 SQLite（历史保留 30 天）；定时线程随 FastAPI 应用生命周期启停 | 重启后活动轮次返回 `404` 并保留最后快照提示重新拨测；站点、设置、历史与下次定时从 SQLite 恢复；删除站点连带删除其历史 |
-| zone 目录快照、同步运行、刷新任务与导出任务 | `zone_directory/store.py`、`zone_directory/manager.py`、`zone_directory/refresh_manager.py`、`zone_directory/export_manager.py`；单账号门面 `services/zones.py` | 目录快照（含 zone 详细扩展字段）与自动拉取设置写穿 SQLite（`zone_directory_accounts`、`zone_directory_settings`），快照按账号长期保留（新鲜期动态取设置间隔，默认 60 分钟，读取时按配置对账，写操作精确移除或失效）；同步运行快照驻内存并保存最近一次完成运行；刷新任务与导出任务均单活动、最多 4 并发、保留最近 20 个终态任务，服务重启后目录与设置从 SQLite 恢复、同步状态回到 `idle`、刷新/导出任务查询返回 `404`；离线详细导出只读快照存储不访问 Cloudflare | 设置保存即生效；显式同步与重试、开启后懒加载自动同步、严格手动只读缓存与 `409`、所选刷新按 `zone_id` 精确更新并保留账号同步时间、单条删除精确移除、建域/待迁移移除/任务收敛失效、配置变化丢弃指纹不匹配快照、在线导出不写目录快照 |
+| zone 目录快照、同步运行、刷新任务与导出任务 | `zone_directory/store.py`、`zone_directory/manager.py`、`zone_directory/refresh_manager.py`、`zone_directory/export_manager.py`；单账号门面 `services/zones.py` | 目录快照（含 zone 详细扩展字段）与自动拉取/同步速度设置写穿 SQLite（`zone_directory_accounts`、`zone_directory_settings`），快照按账号长期保留（新鲜期动态取设置间隔，默认 60 分钟，读取时按配置对账，写操作精确移除或失效）；同步运行快照驻内存并保存最近一次完成运行；刷新任务与导出任务均单活动、最多 4 并发、保留最近 20 个终态任务，服务重启后目录与设置从 SQLite 恢复、同步状态回到 `idle`、刷新/导出任务查询返回 `404`；离线详细导出只读快照存储不访问 Cloudflare | 设置保存即生效；显式同步与重试、开启后懒加载自动同步、严格手动只读缓存与 `409`、所选刷新按 `zone_id` 精确更新并保留账号同步时间、单条删除精确移除、建域/待迁移移除/任务收敛失效、配置变化丢弃指纹不匹配快照、在线导出不写目录快照 |
 | 记录列表缓存 | `services/records.py` | 内存 TTL 缓存 30 秒 | 写入、任务执行与邮箱转发完成/停用等写入后失效，显式刷新绕过 |
 | 任务历史与审计 | `db.py` SQLite | 跨重启保留 | 增量迁移；已有数据库缺列自动补齐 |
 | 导出、快照、日志、口令文件 | 配置文件同目录或用户配置目录 | 文件系统 | 不进入仓库；按部署/安全文档保护 |
@@ -82,7 +82,7 @@
 | `tests/test_cf_engine.py` | 引擎包领域规则、失败分类与最终结论、自适应限速器、代理池、配置读取错误与 429 重试/异常记录 |
 | `tests/test_zone_batch_tasks.py` | 批量建域契约、生命周期、取消/继续/重试、边界值、限流重试日志映射、管理器淘汰 |
 | `tests/test_zone_directory.py` | 跨账号域名目录：快照缓存与 SQLite 持久化、新鲜度与对账、同步并发/取消/重试/不变量、统一读取与失效、目录 CSV 响应头 |
-| `tests/test_zone_directory_refresh.py` | 目录自动拉取设置与严格手动模式、单 zone 适配原语、所选域名刷新任务校验/并发/取消/重试/持久化/404 与管理器保留 |
+| `tests/test_zone_directory_refresh.py` | 目录自动拉取与同步速度设置（默认值/校验/旧库补列/重启恢复/运行参数冻结）、严格手动模式、单 zone 适配原语、所选域名刷新任务校验/并发/取消/重试/持久化/404 与管理器保留 |
 | `tests/test_zone_export.py` | 域名详细导出契约：在线导出任务创建校验/账号发现并发与账号恢复重试/所选详情与邮箱摘要/失败错误行/取消/下载/404、离线全部与所选导出过滤/覆盖响应头/旧快照缺字段/缺失行错误/无快照 409、快照详细字段扩展与刷新写穿、Email Routing 摘要适配 |
 | `tests/test_zone_directory_match.py` | 目录按清单匹配契约：文本/CSV 解析与清理开关、重复/无效行与 2MB/500 上限、账号范围与未同步账号、四类未命中原因、目录顺序与只读不写缓存、路由错误码与 422 字符串 `detail` |
 | `tests/test_zone_removal_tasks.py` | 待迁移域名跨账号移除契约：扫描、预览确认、删除前状态复核、跳过、取消/重试、审计/缓存与快照不变量 |

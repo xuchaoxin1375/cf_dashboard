@@ -56,8 +56,9 @@ def normalize_zone_name(text: str) -> str:
 class DirectoryAccountClient:
     """单账号目录读取客户端；封装引擎 updater，只暴露读取能力。"""
 
-    def __init__(self, updater: Any) -> None:
+    def __init__(self, updater: Any, *, page_workers: int = 1) -> None:
         self._updater = updater
+        self._page_workers = max(1, int(page_workers))
 
     def set_log_listener(self, listener: Callable[[str], None]) -> None:
         """监听引擎重试日志；回调异常不影响原日志与请求。"""
@@ -66,7 +67,10 @@ class DirectoryAccountClient:
             setter(listener)
 
     def list_zones(self) -> list[dict[str, Any]]:
-        zones = self._updater.get_all_zones()
+        if self._page_workers > 1:
+            zones = self._updater.get_all_zones(page_workers=self._page_workers)
+        else:
+            zones = self._updater.get_all_zones()
         return [zone for zone in (zones or []) if isinstance(zone, dict)]
 
     def get_zone(self, zone_id: str) -> dict[str, Any]:
@@ -86,6 +90,7 @@ def create_directory_client(
     max_retries: int = 5,
     proxy_pool: Any = None,
     stop_event: Optional[Event] = None,
+    page_workers: int = 1,
 ) -> DirectoryAccountClient:
     """为目录同步构造单账号客户端，保留自适应限速与重试。"""
     updater = engine_adapter.build_updater(
@@ -97,7 +102,7 @@ def create_directory_client(
         stop_event=stop_event,
         always_rate_limit=True,
     )
-    return DirectoryAccountClient(updater)
+    return DirectoryAccountClient(updater, page_workers=page_workers)
 
 
 def fetch_zones(account: dict[str, Any]) -> list[dict[str, Any]]:

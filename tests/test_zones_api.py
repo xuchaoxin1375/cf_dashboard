@@ -58,6 +58,8 @@ class ZonesApiTest(unittest.TestCase):
         deps.get_zone_directory_store().save_settings(
             auto_sync_enabled=True,
             auto_sync_interval_minutes=5,
+            sync_account_workers=8,
+            sync_request_interval=0.5,
         )
 
     def setUp(self) -> None:

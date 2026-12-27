@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from datetime import datetime, timezone
 from threading import Lock, RLock
 from typing import Any, Callable, Optional
@@ -15,8 +16,14 @@ from . import gateway
 from .contracts import (
     DEFAULT_AUTO_SYNC_ENABLED,
     DEFAULT_AUTO_SYNC_INTERVAL_MINUTES,
+    DEFAULT_SYNC_ACCOUNT_WORKERS,
+    DEFAULT_SYNC_REQUEST_INTERVAL,
     MAX_AUTO_SYNC_INTERVAL_MINUTES,
+    MAX_SYNC_ACCOUNT_WORKERS,
+    MAX_SYNC_REQUEST_INTERVAL,
     MIN_AUTO_SYNC_INTERVAL_MINUTES,
+    MIN_SYNC_ACCOUNT_WORKERS,
+    MIN_SYNC_REQUEST_INTERVAL,
 )
 
 MAX_ERROR_CHARS = 500
@@ -71,6 +78,8 @@ class ZoneSnapshotStore:
         self._settings_loaded = False
         self._auto_sync_enabled = DEFAULT_AUTO_SYNC_ENABLED
         self._auto_sync_interval_minutes = DEFAULT_AUTO_SYNC_INTERVAL_MINUTES
+        self._sync_account_workers = DEFAULT_SYNC_ACCOUNT_WORKERS
+        self._sync_request_interval = DEFAULT_SYNC_REQUEST_INTERVAL
         self._settings_updated_at = ""
         self._load_from_db()
         self._ensure_settings_loaded()
@@ -90,6 +99,8 @@ class ZoneSnapshotStore:
                 self._auto_sync_interval_minutes = (
                     DEFAULT_AUTO_SYNC_INTERVAL_MINUTES
                 )
+                self._sync_account_workers = DEFAULT_SYNC_ACCOUNT_WORKERS
+                self._sync_request_interval = DEFAULT_SYNC_REQUEST_INTERVAL
                 self._settings_updated_at = ""
             else:
                 self._auto_sync_enabled = bool(row.get("auto_sync_enabled"))
@@ -102,6 +113,31 @@ class ZoneSnapshotStore:
                             or DEFAULT_AUTO_SYNC_INTERVAL_MINUTES
                         ),
                     ),
+                )
+                try:
+                    workers = int(
+                        row.get("sync_account_workers")
+                        or DEFAULT_SYNC_ACCOUNT_WORKERS
+                    )
+                except (TypeError, ValueError):
+                    workers = DEFAULT_SYNC_ACCOUNT_WORKERS
+                self._sync_account_workers = max(
+                    MIN_SYNC_ACCOUNT_WORKERS,
+                    min(MAX_SYNC_ACCOUNT_WORKERS, workers),
+                )
+                raw_interval = row.get("sync_request_interval")
+                try:
+                    if raw_interval is None:
+                        interval = float(DEFAULT_SYNC_REQUEST_INTERVAL)
+                    else:
+                        interval = float(raw_interval)
+                except (TypeError, ValueError):
+                    interval = DEFAULT_SYNC_REQUEST_INTERVAL
+                if not math.isfinite(interval):
+                    interval = DEFAULT_SYNC_REQUEST_INTERVAL
+                self._sync_request_interval = max(
+                    MIN_SYNC_REQUEST_INTERVAL,
+                    min(MAX_SYNC_REQUEST_INTERVAL, interval),
                 )
                 self._settings_updated_at = str(row.get("updated_at") or "")
             self._settings_loaded = True
@@ -119,6 +155,18 @@ class ZoneSnapshotStore:
             return int(self._auto_sync_interval_minutes)
 
     @property
+    def sync_account_workers(self) -> int:
+        self._ensure_settings_loaded()
+        with self._lock:
+            return int(self._sync_account_workers)
+
+    @property
+    def sync_request_interval(self) -> float:
+        self._ensure_settings_loaded()
+        with self._lock:
+            return float(self._sync_request_interval)
+
+    @property
     def ttl_seconds(self) -> int:
         if self._fixed_ttl_seconds is not None:
             return self._fixed_ttl_seconds
@@ -130,7 +178,7 @@ class ZoneSnapshotStore:
         return max(1, int(self._auto_sync_interval_minutes) * 60)
 
     def settings_view(self) -> dict[str, Any]:
-        """返回当前目录自动拉取设置；无持久化记录时为默认值。"""
+        """返回当前目录自动拉取与同步速度设置；无持久化记录时为默认值。"""
         self._ensure_settings_loaded()
         with self._lock:
             return {
@@ -138,13 +186,20 @@ class ZoneSnapshotStore:
                 "auto_sync_interval_minutes": int(
                     self._auto_sync_interval_minutes
                 ),
+                "sync_account_workers": int(self._sync_account_workers),
+                "sync_request_interval": float(self._sync_request_interval),
                 "updated_at": str(self._settings_updated_at),
             }
 
     def save_settings(
-        self, *, auto_sync_enabled: bool, auto_sync_interval_minutes: int
+        self,
+        *,
+        auto_sync_enabled: bool,
+        auto_sync_interval_minutes: int,
+        sync_account_workers: int,
+        sync_request_interval: float,
     ) -> dict[str, Any]:
-        """校验并保存目录自动拉取设置，立即更新进程内生效策略。"""
+        """校验并保存目录自动拉取与同步速度设置，立即更新进程内生效策略。"""
         try:
             minutes = int(auto_sync_interval_minutes)
         except (TypeError, ValueError) as exc:
@@ -162,16 +217,60 @@ class ZoneSnapshotStore:
                 f"自动拉取间隔需为 {MIN_AUTO_SYNC_INTERVAL_MINUTES}~"
                 f"{MAX_AUTO_SYNC_INTERVAL_MINUTES} 分钟"
             )
+        try:
+            workers = int(sync_account_workers)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"同步账号并发需为 {MIN_SYNC_ACCOUNT_WORKERS}~"
+                f"{MAX_SYNC_ACCOUNT_WORKERS} 的整数"
+            ) from exc
+        if (
+            isinstance(sync_account_workers, bool)
+            or workers != sync_account_workers
+            or workers < MIN_SYNC_ACCOUNT_WORKERS
+            or workers > MAX_SYNC_ACCOUNT_WORKERS
+        ):
+            raise ValueError(
+                f"同步账号并发需为 {MIN_SYNC_ACCOUNT_WORKERS}~"
+                f"{MAX_SYNC_ACCOUNT_WORKERS} 的整数"
+            )
+        try:
+            interval = float(sync_request_interval)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"账号内请求间隔需为 {MIN_SYNC_REQUEST_INTERVAL:g}~"
+                f"{MAX_SYNC_REQUEST_INTERVAL:g} 秒"
+            ) from exc
+        if (
+            isinstance(sync_request_interval, bool)
+            or not math.isfinite(interval)
+            or interval < MIN_SYNC_REQUEST_INTERVAL
+            or interval > MAX_SYNC_REQUEST_INTERVAL
+            or (
+                isinstance(sync_request_interval, str)
+                and interval != sync_request_interval
+            )
+        ):
+            raise ValueError(
+                f"账号内请求间隔需为 {MIN_SYNC_REQUEST_INTERVAL:g}~"
+                f"{MAX_SYNC_REQUEST_INTERVAL:g} 秒"
+            )
         updated_at = _utc_now()
         saved = db.upsert_zone_directory_settings(
             auto_sync_enabled=bool(auto_sync_enabled),
             auto_sync_interval_minutes=minutes,
+            sync_account_workers=workers,
+            sync_request_interval=interval,
             updated_at=updated_at,
         )
         with self._lock:
             self._auto_sync_enabled = bool(saved["auto_sync_enabled"])
             self._auto_sync_interval_minutes = int(
                 saved["auto_sync_interval_minutes"]
+            )
+            self._sync_account_workers = int(saved["sync_account_workers"])
+            self._sync_request_interval = float(
+                saved["sync_request_interval"]
             )
             self._settings_updated_at = str(saved["updated_at"])
             self._settings_loaded = True

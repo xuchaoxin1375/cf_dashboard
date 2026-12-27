@@ -236,7 +236,7 @@ export default function ZoneDirectorySyncPanel({
     isDirectorySyncActive(displayStatus) &&
     (allScope || scopeRows.length > 0);
   const counts = scopedCounts(sync, scopeRows, allScope);
-  const workers = sync?.params.account_workers ?? 4;
+  const workers = sync?.params.account_workers ?? 8;
   const activeSlots = counts.inFlight.slice(0, workers);
   const failedAccounts = scopeRows
     .filter((row) => row.status === "error")

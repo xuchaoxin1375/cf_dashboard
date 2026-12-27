@@ -97,6 +97,8 @@ def build_fixtures() -> SimpleNamespace:
     zone_directory_settings = {
         "auto_sync_enabled": False,
         "auto_sync_interval_minutes": 60,
+        "sync_account_workers": 8,
+        "sync_request_interval": 0.5,
         "updated_at": "",
         "get_failures": 0,
         "put_failures": 0,
@@ -3446,6 +3448,12 @@ def build_fixtures() -> SimpleNamespace:
                     "auto_sync_interval_minutes": zone_directory_settings[
                         "auto_sync_interval_minutes"
                     ],
+                    "sync_account_workers": zone_directory_settings[
+                        "sync_account_workers"
+                    ],
+                    "sync_request_interval": zone_directory_settings[
+                        "sync_request_interval"
+                    ],
                     "updated_at": zone_directory_settings["updated_at"],
                 }
             elif method == "PUT":
@@ -3460,6 +3468,8 @@ def build_fixtures() -> SimpleNamespace:
                 if (
                     "auto_sync_enabled" not in payload
                     or "auto_sync_interval_minutes" not in payload
+                    or "sync_account_workers" not in payload
+                    or "sync_request_interval" not in payload
                 ):
                     route.fulfill(
                         status=422,
@@ -3470,6 +3480,8 @@ def build_fixtures() -> SimpleNamespace:
                     )
                     return
                 minutes = payload.get("auto_sync_interval_minutes")
+                workers = payload.get("sync_account_workers")
+                interval = payload.get("sync_request_interval")
                 if (
                     isinstance(minutes, bool)
                     or not isinstance(minutes, int)
@@ -3484,10 +3496,42 @@ def build_fixtures() -> SimpleNamespace:
                         ),
                     )
                     return
+                if (
+                    isinstance(workers, bool)
+                    or not isinstance(workers, int)
+                    or workers < 1
+                    or workers > 20
+                ):
+                    route.fulfill(
+                        status=400,
+                        content_type="application/json",
+                        body=json.dumps(
+                            {"detail": "同步账号并发需为 1~20 的整数"}
+                        ),
+                    )
+                    return
+                if (
+                    isinstance(interval, bool)
+                    or not isinstance(interval, (int, float))
+                    or interval < 0.1
+                    or interval > 5
+                ):
+                    route.fulfill(
+                        status=400,
+                        content_type="application/json",
+                        body=json.dumps(
+                            {"detail": "账号内请求间隔需为 0.1~5 秒"}
+                        ),
+                    )
+                    return
                 zone_directory_settings["auto_sync_enabled"] = bool(
                     payload.get("auto_sync_enabled")
                 )
                 zone_directory_settings["auto_sync_interval_minutes"] = minutes
+                zone_directory_settings["sync_account_workers"] = int(workers)
+                zone_directory_settings["sync_request_interval"] = float(
+                    interval
+                )
                 zone_directory_settings["updated_at"] = (
                     "2026-12-25T10:00:00.000+00:00"
                 )
@@ -3497,6 +3541,12 @@ def build_fixtures() -> SimpleNamespace:
                     ],
                     "auto_sync_interval_minutes": zone_directory_settings[
                         "auto_sync_interval_minutes"
+                    ],
+                    "sync_account_workers": zone_directory_settings[
+                        "sync_account_workers"
+                    ],
+                    "sync_request_interval": zone_directory_settings[
+                        "sync_request_interval"
                     ],
                     "updated_at": zone_directory_settings["updated_at"],
                 }

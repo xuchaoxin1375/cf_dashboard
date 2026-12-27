@@ -191,12 +191,16 @@ export type ApiDirectorySyncRequest = {
 export type ApiZoneDirectorySettings = {
   auto_sync_enabled: boolean;
   auto_sync_interval_minutes: number;
+  sync_account_workers: number;
+  sync_request_interval: number;
   updated_at: string;
 };
 
 export type ApiZoneDirectorySettingsUpdate = {
   auto_sync_enabled: boolean;
   auto_sync_interval_minutes: number;
+  sync_account_workers: number;
+  sync_request_interval: number;
 };
 
 export type ApiZoneRefreshStatus =

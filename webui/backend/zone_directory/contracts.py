@@ -7,16 +7,23 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+import math
+from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 DEFAULT_AUTO_SYNC_ENABLED = False
 DEFAULT_AUTO_SYNC_INTERVAL_MINUTES = 60
 MIN_AUTO_SYNC_INTERVAL_MINUTES = 5
 MAX_AUTO_SYNC_INTERVAL_MINUTES = 1440
 TTL_SECONDS = DEFAULT_AUTO_SYNC_INTERVAL_MINUTES * 60
-ACCOUNT_WORKERS = 4
+DEFAULT_SYNC_ACCOUNT_WORKERS = 8
+MIN_SYNC_ACCOUNT_WORKERS = 1
+MAX_SYNC_ACCOUNT_WORKERS = 20
+DEFAULT_SYNC_REQUEST_INTERVAL = 0.5
+MIN_SYNC_REQUEST_INTERVAL = 0.1
+MAX_SYNC_REQUEST_INTERVAL = 5.0
+ZONE_PAGE_WORKERS = 4
 INTERVAL = 0.5
 MAX_RETRIES = 5
 MAX_EVENTS = 400
@@ -168,8 +175,8 @@ class ZoneDirectoryMatchResponse(BaseModel):
 class DirectorySyncParams(BaseModel):
     """同步运行生效的并发与限流参数。"""
 
-    account_workers: int = ACCOUNT_WORKERS
-    interval: float = INTERVAL
+    account_workers: int = DEFAULT_SYNC_ACCOUNT_WORKERS
+    interval: float = DEFAULT_SYNC_REQUEST_INTERVAL
     max_retries: int = MAX_RETRIES
 
 
@@ -227,18 +234,33 @@ class DirectorySyncSnapshot(BaseModel):
 
 
 class ZoneDirectorySettings(BaseModel):
-    """域名目录自动拉取设置。"""
+    """域名目录自动拉取与同步速度设置。"""
 
     auto_sync_enabled: bool = DEFAULT_AUTO_SYNC_ENABLED
     auto_sync_interval_minutes: int = DEFAULT_AUTO_SYNC_INTERVAL_MINUTES
+    sync_account_workers: int = DEFAULT_SYNC_ACCOUNT_WORKERS
+    sync_request_interval: float = DEFAULT_SYNC_REQUEST_INTERVAL
     updated_at: str = ""
 
 
 class ZoneDirectorySettingsUpdate(BaseModel):
-    """保存域名目录自动拉取设置的请求体。"""
+    """保存域名目录自动拉取与同步速度设置的请求体。"""
 
     auto_sync_enabled: bool
     auto_sync_interval_minutes: int
+    sync_account_workers: int
+    sync_request_interval: float
+
+    @field_validator(
+        "sync_account_workers", "sync_request_interval", mode="before"
+    )
+    @classmethod
+    def _reject_bool_and_non_finite(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("必须为数值，不能为布尔值")
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError("必须为有限数值")
+        return value
 
 
 RefreshTaskStatus = Literal[

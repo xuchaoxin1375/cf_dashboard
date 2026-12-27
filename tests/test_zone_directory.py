@@ -237,6 +237,8 @@ class ZoneDirectoryApiTest(unittest.TestCase):
         deps.get_zone_directory_store().save_settings(
             auto_sync_enabled=True,
             auto_sync_interval_minutes=5,
+            sync_account_workers=8,
+            sync_request_interval=0.5,
         )
 
     def tearDown(self) -> None:
@@ -268,7 +270,7 @@ class ZoneDirectoryApiTest(unittest.TestCase):
         assert_sync_invariants(self, sync)
         self.assertEqual(sync["status"], "idle")
         self.assertEqual(sync["sync_id"], "")
-        self.assertEqual(sync["params"], {"account_workers": 4, "interval": 0.5, "max_retries": 5})
+        self.assertEqual(sync["params"], {"account_workers": 8, "interval": 0.5, "max_retries": 5})
         self.assertEqual(sync["accounts"], [])
         self.assertEqual(sync["events"], [])
         self.assertEqual(sync["revision"], body["revision"])
@@ -342,6 +344,7 @@ class ZoneDirectoryApiTest(unittest.TestCase):
             self.assertEqual(row["kwargs"]["workers"], 1)
             self.assertEqual(row["kwargs"]["interval"], 0.5)
             self.assertEqual(row["kwargs"]["max_retries"], 5)
+            self.assertEqual(row["kwargs"]["page_workers"], 4)
             self.assertIsNotNone(row["kwargs"]["stop_event"])
 
         directory = self.client.get("/api/v1/zones/directory").json()
@@ -494,7 +497,13 @@ class ZoneDirectoryApiTest(unittest.TestCase):
         self.assertEqual(done["status"], "done")
         self.assertEqual(done["accounts_done"], 2)
 
-    def test_concurrency_limit_four_and_queue_order(self) -> None:
+    def test_concurrency_limit_and_queue_order(self) -> None:
+        deps.get_zone_directory_store().save_settings(
+            auto_sync_enabled=True,
+            auto_sync_interval_minutes=5,
+            sync_account_workers=4,
+            sync_request_interval=0.5,
+        )
         names = [f"a{i}" for i in range(1, 7)]
         accounts = [account(name) for name in names]
         state = FakeDirectoryState()
@@ -536,6 +545,100 @@ class ZoneDirectoryApiTest(unittest.TestCase):
         self.assertEqual([row["account"] for row in done["accounts"]], names)
         self.assertEqual(state.max_active, 4)
         self.assertEqual(set(state.started[4:]), set(names[4:]))
+
+    def test_sync_speed_settings_apply_to_new_runs_and_freeze_active(self) -> None:
+        saved = self.client.put(
+            "/api/v1/settings/zone-directory",
+            json={
+                "auto_sync_enabled": True,
+                "auto_sync_interval_minutes": 5,
+                "sync_account_workers": 1,
+                "sync_request_interval": 0.25,
+            },
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        idle = self.client.get("/api/v1/zones/directory/sync").json()
+        self.assertEqual(idle["status"], "idle")
+        self.assertEqual(
+            idle["params"],
+            {"account_workers": 1, "interval": 0.25, "max_retries": 5},
+        )
+        state = FakeDirectoryState()
+        gate = threading.Event()
+
+        def block(client: FakeDirectoryClient, _attempt: int) -> list[dict[str, Any]]:
+            gate.wait(3)
+            return [zone(f"z-{client.name}", f"{client.name}.example.com")]
+
+        state.hooks["t1"] = block
+        state.hooks["t2"] = block
+        captured: list[dict[str, Any]] = []
+        with mock.patch(
+            "webui.backend.zone_directory.runner.gateway.create_directory_client",
+            side_effect=fake_factory(state, captured),
+        ):
+            started = self.client.post("/api/v1/zones/directory/sync").json()
+            self.assertEqual(
+                started["params"],
+                {"account_workers": 1, "interval": 0.25, "max_retries": 5},
+            )
+            wait_sync(
+                self.client,
+                predicate=lambda snap: snap["status"] == "running"
+                and "t1" in snap["in_flight"],
+            )
+            changed = self.client.put(
+                "/api/v1/settings/zone-directory",
+                json={
+                    "auto_sync_enabled": True,
+                    "auto_sync_interval_minutes": 5,
+                    "sync_account_workers": 3,
+                    "sync_request_interval": 0.4,
+                },
+            )
+            self.assertEqual(changed.status_code, 200, changed.text)
+            active_snap = self.client.get(
+                "/api/v1/zones/directory/sync"
+            ).json()
+            self.assertEqual(
+                active_snap["params"],
+                {"account_workers": 1, "interval": 0.25, "max_retries": 5},
+            )
+            gate.set()
+            done = wait_sync(self.client)
+        self.assertEqual(done["status"], "done")
+        self.assertEqual(state.max_active, 1)
+        self.assertEqual(done["params"]["account_workers"], 1)
+        self.assertEqual(done["params"]["interval"], 0.25)
+        self.assertEqual(len(captured), 2)
+        for row in captured:
+            self.assertEqual(row["kwargs"]["workers"], 1)
+            self.assertEqual(row["kwargs"]["interval"], 0.25)
+            self.assertEqual(row["kwargs"]["page_workers"], 4)
+
+        # 新设置只作用于之后新建的运行。
+        state.max_active = 0
+        state.active = 0
+        captured.clear()
+        with mock.patch(
+            "webui.backend.zone_directory.runner.gateway.create_directory_client",
+            side_effect=fake_factory(state, captured),
+        ):
+            started2 = self.client.post("/api/v1/zones/directory/sync").json()
+            self.assertEqual(
+                started2["params"],
+                {"account_workers": 3, "interval": 0.4, "max_retries": 5},
+            )
+            done2 = wait_sync(self.client)
+        self.assertEqual(done2["status"], "done")
+        self.assertEqual(done2["params"]["account_workers"], 3)
+        self.assertEqual(done2["params"]["interval"], 0.4)
+        self.assertEqual(len(captured), 2)
+        for row in captured:
+            self.assertEqual(row["kwargs"]["workers"], 1)
+            self.assertEqual(row["kwargs"]["interval"], 0.4)
+            self.assertEqual(row["kwargs"]["page_workers"], 4)
+        self.assertLessEqual(state.max_active, 3)
 
     # ---- 重试、失败与重试失败账号 ----
 
@@ -764,6 +867,12 @@ class ZoneDirectoryApiTest(unittest.TestCase):
         self.assertEqual(response.json()["detail"], "当前没有可取消的同步任务")
 
     def test_cancel_pending_accounts_never_start(self) -> None:
+        deps.get_zone_directory_store().save_settings(
+            auto_sync_enabled=True,
+            auto_sync_interval_minutes=5,
+            sync_account_workers=4,
+            sync_request_interval=0.5,
+        )
         names = [f"a{i}" for i in range(1, 7)]
         accounts = [account(name) for name in names]
         state = FakeDirectoryState()
