@@ -46,6 +46,7 @@ function itemStatusLabel(
 ): string {
   if (item.status === "refreshing") return "刷新中…";
   if (item.status === "done") return "已刷新";
+  if (item.status === "removed") return "已移除";
   if (item.status === "error") return "失败";
   if (item.status === "cancelled") return "已取消";
   return terminal ? "未执行" : "等待";
@@ -53,7 +54,7 @@ function itemStatusLabel(
 
 function itemStatusTone(item: ApiZoneRefreshItem): string {
   if (item.status === "refreshing") return "running";
-  if (item.status === "done") return "done";
+  if (item.status === "done" || item.status === "removed") return "done";
   if (item.status === "error") return "failed";
   if (item.status === "cancelled") return "warning";
   return "muted";
@@ -61,7 +62,8 @@ function itemStatusTone(item: ApiZoneRefreshItem): string {
 
 function itemRowClass(item: ApiZoneRefreshItem): string {
   if (item.status === "refreshing") return "is-active";
-  if (item.status === "done") return "is-removed";
+  if (item.status === "done" || item.status === "removed")
+    return "is-removed";
   if (item.status === "error") return "is-error";
   return "is-muted";
 }
@@ -70,7 +72,7 @@ function ItemStatusIcon({ item }: { item: ApiZoneRefreshItem }) {
   if (item.status === "refreshing") {
     return <Loader2 size={11} className="spin" aria-hidden="true" />;
   }
-  if (item.status === "done") {
+  if (item.status === "done" || item.status === "removed") {
     return <CheckCircle2 size={11} aria-hidden="true" />;
   }
   if (item.status === "error") {
@@ -90,6 +92,9 @@ function itemMessage(item: ApiZoneRefreshItem, terminal: boolean): string {
     }
     return "正在读取 zone 信息…";
   }
+  if (item.status === "removed") {
+    return item.message || "该账号已无此域名，已从目录移除";
+  }
   if (item.status === "error") {
     return `${item.message || "刷新失败"}${item.retryable ? "（可重试）" : ""}`;
   }
@@ -107,24 +112,42 @@ function outcomeMeta(task: ApiZoneRefreshSnapshot): {
   barTone: string;
 } {
   if (task.status === "done") {
+    const hasRemoved = task.removed > 0;
+    const title = hasRemoved
+      ? task.done > 0
+        ? `已刷新 ${task.done} 个，移除 ${task.removed} 个失效条目`
+        : `已移除 ${task.removed} 个失效条目`
+      : `已刷新 ${task.done} 个域名`;
+    const description = hasRemoved
+      ? task.done > 0
+        ? "已刷新域名的名称、状态与 nameservers 已更新到域名目录；确认已不在对应账号的失效条目已从目录移除，其他域名与账号同步时间保持不变。"
+        : "所选域名已不在对应账号（可能已迁移或删除），失效条目已从目录移除；其他域名与账号同步时间保持不变。"
+      : "所选域名的名称、状态与 nameservers 已更新到域名目录，其他域名与账号同步时间保持不变。";
     return {
       tone: "is-done",
       icon: <CheckCircle2 size={18} aria-hidden="true" />,
-      title: `已刷新 ${task.done} 个域名`,
-      description:
-        "所选域名的名称、状态与 nameservers 已更新到域名目录，其他域名与账号同步时间保持不变。",
+      title,
+      description,
       barTone: "done",
     };
   }
   if (task.status === "partial") {
+    const title =
+      task.removed > 0
+        ? `已刷新 ${task.done} 个，移除 ${task.removed} 个，失败 ${task.failed} 个`
+        : `已刷新 ${task.done} 个，失败 ${task.failed} 个`;
+    const base =
+      task.removed > 0
+        ? "失效条目已从目录移除；失败项保留原目录行"
+        : "失败项保留原目录行";
     return {
       tone: "is-warning",
       icon: <AlertTriangle size={18} aria-hidden="true" />,
-      title: `已刷新 ${task.done} 个，失败 ${task.failed} 个`,
+      title,
       description:
         task.retryable_failed > 0
-          ? `失败项中有 ${task.retryable_failed} 个可重试；失败项保留原目录行，可查看说明后重试或重新选择刷新。`
-          : "失败项保留原目录行，可按说明处理后重新选择刷新。",
+          ? `${base}，其中 ${task.retryable_failed} 个可重试；可查看说明后重试或重新选择刷新。`
+          : `${base}，可按说明处理后重新选择刷新。`,
       barTone: "partial",
     };
   }
@@ -144,7 +167,10 @@ function outcomeMeta(task: ApiZoneRefreshSnapshot): {
     tone: "is-warning",
     icon: <XCircle size={18} aria-hidden="true" />,
     title: "刷新已取消",
-    description: `已完成 ${task.done} 个，已取消 ${task.cancelled} 个，失败 ${task.failed} 个；已完成的更新已保留在域名目录。`,
+    description:
+      task.removed > 0
+        ? `已刷新 ${task.done} 个，移除 ${task.removed} 个，已取消 ${task.cancelled} 个，失败 ${task.failed} 个；已完成的更新与移除已保留在域名目录。`
+        : `已完成 ${task.done} 个，已取消 ${task.cancelled} 个，失败 ${task.failed} 个；已完成的更新已保留在域名目录。`,
     barTone: "cancelled",
   };
 }
@@ -523,6 +549,11 @@ export default function ZoneRefreshDialog({
                     <span>
                       成功 <strong>{currentTask.done}</strong>
                     </span>
+                    {currentTask.removed > 0 && (
+                      <span>
+                        移除 <strong>{currentTask.removed}</strong>
+                      </span>
+                    )}
                     <span>
                       失败{" "}
                       <strong
@@ -595,8 +626,12 @@ export default function ZoneRefreshDialog({
                 <div className="moved-removal-section-head">
                   <strong>刷新明细</strong>
                   <span>
-                    成功 {currentTask.done} · 失败 {currentTask.failed} · 取消{" "}
-                    {currentTask.cancelled} · 共 {currentTask.total} 个
+                    成功 {currentTask.done} ·{" "}
+                    {currentTask.removed > 0
+                      ? `移除 ${currentTask.removed} · `
+                      : ""}
+                    失败 {currentTask.failed} · 取消 {currentTask.cancelled} ·
+                    共 {currentTask.total} 个
                   </span>
                 </div>
                 <div

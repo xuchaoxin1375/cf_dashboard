@@ -814,6 +814,79 @@ class ZoneSnapshotStore:
                 "revision": revision,
             }
 
+    def remove_zone_from_refresh_snapshot(
+        self,
+        account: dict[str, Any],
+        zone_id: str,
+    ) -> dict[str, Any]:
+        """刷新确认目标账号已无此域名时，精确移除失效条目并写穿 SQLite。
+
+        仅移除已成功同步且指纹匹配快照中的匹配条目，保留账号级同步时间、
+        最近尝试时间与最近错误；写库失败不推翻内存移除。
+        """
+        self.ensure_loaded()
+        name = gateway.account_name(account)
+        fingerprint = account_fingerprint(account)
+        target_id = str(zone_id or "").strip()
+        with self._lock:
+            snapshot = self._snapshots.get(name)
+            if (
+                snapshot is None
+                or not snapshot.get("synced_at")
+                or snapshot.get("config_fingerprint") != fingerprint
+            ):
+                return {
+                    "ok": False,
+                    "reason": "missing_snapshot",
+                    "message": "账号目录快照不存在，请先完整同步该账号",
+                    "db_error": "",
+                    "revision": self._revision,
+                }
+            zones = list(snapshot.get("zones") or [])
+            remaining = [
+                item
+                for item in zones
+                if str(item.get("id") or "") != target_id
+            ]
+            if len(remaining) == len(zones):
+                return {
+                    "ok": False,
+                    "reason": "missing_item",
+                    "message": "域名已不在目录快照中，请重新同步该账号",
+                    "db_error": "",
+                    "revision": self._revision,
+                }
+            snapshot["zones"] = remaining
+            self._commit_versions[name] = (
+                self._commit_versions.get(name, 0) + 1
+            )
+            self._revision += 1
+            revision = self._revision
+            db_error = ""
+            try:
+                db.upsert_zone_directory_snapshot(
+                    {
+                        "account": name,
+                        "config_fingerprint": fingerprint,
+                        "zones_json": json.dumps(remaining, ensure_ascii=False),
+                        "zone_count": len(remaining),
+                        "synced_at": str(snapshot.get("synced_at") or ""),
+                        "last_attempt_at": str(
+                            snapshot.get("last_attempt_at") or ""
+                        ),
+                        "last_error": str(snapshot.get("last_error") or ""),
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001 - 写库失败不推翻内存移除
+                db_error = str(exc).strip() or "写入本地数据库失败"
+            return {
+                "ok": True,
+                "reason": "",
+                "message": "",
+                "db_error": db_error,
+                "revision": revision,
+            }
+
     # ---- 目录视图与待同步筛选 ----
 
     def needs_sync_accounts(

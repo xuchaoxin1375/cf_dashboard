@@ -1151,7 +1151,7 @@ flowchart LR
 
 #### 所选域名刷新任务
 
-`ZoneRefreshSnapshot` 用于创建、读取、取消与重试所选刷新任务的响应。刷新任务只读取单个 zone 详情并更新目标账号目录快照中匹配 `zone_id` 的条目；不刷新账号内其他域名，不改变账号 `synced_at`、`last_attempt_at`、`last_error` 与 `zone_count`，不更新 DNS 记录、邮箱转发或代理配置等其他缓存。同一时间最多一个活动刷新任务；服务重启后任务快照丢失，查询返回 `404`，已写入的目录条目更新保留在内存快照与 SQLite 中。
+`ZoneRefreshSnapshot` 用于创建、读取、取消与重试所选刷新任务的响应。刷新任务只读取单个 zone 详情并更新目标账号目录快照中匹配 `zone_id` 的条目；当 Cloudflare 明确返回该账号已无此域名（HTTP `404` 或 API 错误码 `1001`/`7003`、`Invalid zone identifier` 等标识符无效载荷）时，从目标账号快照精确移除该失效条目并写穿 SQLite。不刷新账号内其他域名，不改变账号 `synced_at`、`last_attempt_at` 与 `last_error`（`zone_count` 随条目移除同步更新为剩余条目数），不更新 DNS 记录、邮箱转发或代理配置等其他缓存。同一时间最多一个活动刷新任务；服务重启后任务快照丢失，查询返回 `404`，已写入的目录条目更新或移除保留在内存快照与 SQLite 中。
 
 任务状态：`pending`、`running`、`cancelling`、`done`、`partial`、`failed`、`cancelled`。`pending`、`running`、`cancelling` 为活动状态，建议每 `1000ms` 轮询；`done`、`partial`、`failed`、`cancelled` 为终态。任务标识格式 `zf-0001` 递增；内存保留最近 `20` 个终态任务，超过后淘汰最早进入终态的任务。
 
@@ -1164,8 +1164,9 @@ flowchart LR
 | `run_seq` | integer | 运行序号，创建时为 `1`；每次成功发起重试递增 `1` |
 | `params` | object | 生效参数：`workers`（固定 `4`）、`interval`（固定 `0.5` 秒）、`max_retries`（固定 `5`） |
 | `total` | integer | 任务条目总数，等于 `len(items)` |
-| `finished` | integer | 已到终态条目数，等于 `done + failed + cancelled` |
+| `finished` | integer | 已到终态条目数，等于 `done + removed + failed + cancelled` |
 | `done` | integer | 刷新成功并更新目录条目的条目数 |
+| `removed` | integer | 刷新时确认该账号已无此域名并从目录快照移除的失效条目数 |
 | `failed` | integer | 刷新失败条目数 |
 | `retryable_failed` | integer | `failed` 中 `retryable=true` 的数量 |
 | `cancelled` | integer | 因取消未完成的条目数 |
@@ -1188,10 +1189,10 @@ flowchart LR
 | `account` | string | 目标账号名 |
 | `zone_id` | string | 目标 zone 标识 |
 | `zone` | string | 域名展示名；创建时可取自目录快照，刷新成功后更新为最新 zone 名称，未知为空字符串 |
-| `status` | enum | `pending` / `refreshing` / `done` / `error` / `cancelled` |
-| `message` | string | 说明；失败时为错误原因，重试等待时含重试信息，成功为更新说明 |
+| `status` | enum | `pending` / `refreshing` / `done` / `removed` / `error` / `cancelled` |
+| `message` | string | 说明；失败时为错误原因，重试等待时含重试信息，成功为更新说明，移除为失效条目移除说明 |
 | `retryable` | boolean | 仅 `status=error` 时可能为 `true`，表示限流、服务端临时错误或网络错误 |
-| `error_kind` | enum | `rate_limit` / `server_error` / `network_error` / `cancelled` / `manual`，非失败为空字符串 |
+| `error_kind` | enum | `rate_limit` / `server_error` / `network_error` / `cancelled` / `manual`，非失败（含 `done`/`removed`）为空字符串 |
 | `attempts` | integer | 本轮观测到的引擎自动重试次数 |
 | `retry_delay` | number | 当前退避等待秒数，等待重试时有效，否则为 `0` |
 | `retry_until` | string | 当前退避预计结束时间，等待重试时有效，否则为空字符串 |
@@ -1200,17 +1201,18 @@ flowchart LR
 | `finished_at` | string | 该条目进入终态的时间，未终态为空字符串 |
 | `elapsed_ms` | integer | 该条目本轮处理耗时；进行中为快照时刻已用时间 |
 
-事件字段：`ts`（string）、`level`（`info` / `success` / `warning` / `error`）、`account`（string，可为空）、`zone_id`（string，可为空）、`message`（string）。事件覆盖任务创建、开始、逐项完成与失败、自动重试等待、写库 warning、取消与终态汇总。
+事件字段：`ts`（string）、`level`（`info` / `success` / `warning` / `error`）、`account`（string，可为空）、`zone_id`（string，可为空）、`message`（string）。事件覆盖任务创建、开始、逐项完成、失效条目移除与失败、自动重试等待、写库 warning、取消与终态汇总。
 
 快照不变量：
 
 - `total == len(items)`，`items[].index` 为 `0..total-1` 连续递增且不随完成顺序变化。
-- `finished == done + failed + cancelled`。
+- `finished == done + removed + failed + cancelled`。
+- `removed` 等于 `status=removed` 的条目数；`done` 等于 `status=done` 的条目数；`failed` 等于 `status=error` 的条目数；`cancelled` 等于 `status=cancelled` 的条目数。
 - `in_flight` 等于 `status=refreshing` 的条目按 `items` 顺序组成的 `account/zone_id` 列表。
 - `retryable_failed` 等于 `status=error` 且 `retryable=true` 的条目数。
 - `len(in_flight) + 状态为 pending 的条目数 + finished == total`，且活动时 `len(in_flight) <= params.workers`。
 - `can_cancel == (status in {pending, running})`；`can_retry == (status in {done, partial, failed, cancelled} and retryable_failed > 0)`。
-- 终态判定：取消收敛为 `cancelled`（保留取消前已成功与已失败条目）；未取消时全部成功为 `done`，部分成功为 `partial`，全部失败或任务级错误为 `failed`。
+- 终态判定：取消收敛为 `cancelled`（保留取消前已成功、已移除与已失败条目）；未取消且无失败/取消项、全部条目为 `done` 或 `removed` 为 `done`；存在失败项且 `done + removed > 0` 为 `partial`；全部失败或任务级错误为 `failed`。
 
 `POST /api/v1/zones/directory/refresh-tasks`
 
@@ -1219,9 +1221,10 @@ flowchart LR
 执行语义：
 
 - 目标账号复用同一引擎客户端与账号级限速器/重试参数（`interval=0.5`、`max_retries=5`）；跨账号总并发上限 `4`，每账号内最多 `4` 个并行请求，不按域名重复构造限速器。
-- 只读取单个 zone 详情（解包 Cloudflare `result` 并规范化为 `id`、`name`、`status`、`name_servers` 与目录详细扩展字段）；成功时仅更新目标账号已成功同步快照（存在 `synced_at` 且配置指纹匹配）中 `id == zone_id` 的条目，保留账号 `synced_at`、`last_attempt_at`、`last_error` 与 `zone_count`，递增目录 `revision` 并写穿 SQLite；写库失败只记录 `warning` 事件，不推翻内存与条目成功状态。
-- 目标账号无快照、条目已不在快照中或返回的 zone 不可规范化记为不可重试失败并保留旧行；Cloudflare `404`/不存在记为 `manual` 不可重试失败并提示重新同步；限流、服务端临时错误、网络错误按错误分类记为可重试；不自动删除目录条目。
-- 取消：置位停止事件，尚未开始项与在途项在可中断点返回后转为 `cancelled`，未提交的条目不再写快照；取消前已成功的条目保留并已写入快照与 SQLite。取消后再次取消返回 `409`。
+- 只读取单个 zone 详情（解包 Cloudflare `result` 并规范化为 `id`、`name`、`status`、`name_servers` 与目录详细扩展字段）；成功时仅更新目标账号已成功同步快照（存在 `synced_at` 且配置指纹匹配）中 `id == zone_id` 的条目，保留账号 `synced_at`、`last_attempt_at`、`last_error`，写 `zone_count` 并递增目录 `revision` 与写穿 SQLite；写库失败只记录 `warning` 事件，不推翻内存与条目成功状态。
+- 失效条目移除：Cloudflare 明确返回该账号已无此域名（HTTP `404` 或错误码 `1001`/`7003`、`Invalid zone identifier` 等标识符无效载荷）时，从目标账号已成功同步快照按 `zone_id` 精确移除该项并写穿 SQLite（`zone_count` 更新为剩余条目数，保留账号 `synced_at`、`last_attempt_at`、`last_error`，递增 `revision`），单项状态记为 `removed`（不可重试、不计失败）；写库失败记录 `warning` 事件，不推翻内存移除。
+- 目标账号无快照、条目已不在快照中、返回的 zone 不可规范化或移除时快照已不存在记为不可重试失败并保留旧行；权限/鉴权/请求参数类 4xx（不属于上述失效标识符）、限流、服务端临时错误、网络错误按错误分类记为可重试或 `manual` 失败并保留旧行；不删除 Cloudflare zone，不自动触发整账号同步。
+- 取消：置位停止事件，尚未开始项与在途项在可中断点返回后转为 `cancelled`，未提交的条目不再写快照；取消前已成功或已移除的条目保留并已写入快照与 SQLite。取消后再次取消返回 `409`。
 
 错误：
 
@@ -1247,7 +1250,7 @@ flowchart LR
 
 `POST /api/v1/zones/directory/refresh-tasks/{task_id}/retry`
 
-重试终态任务中 `status=error` 且 `retryable=true` 的条目：仅把这些条目重置为 `pending` 并清空错误/重试字段，已成功、已取消与不可重试失败项保持不变；`run_seq` 递增 `1`，沿用同一 `task_id` 重新提交执行，返回新的 `ZoneRefreshSnapshot`。任务不存在返回 `404`；非终态或没有可重试失败项返回 `409`；已有其他活动刷新任务返回 `409`。重试使用当前账号配置与代理池，新一轮开始时间与耗时重新计算。
+重试终态任务中 `status=error` 且 `retryable=true` 的条目：仅把这些条目重置为 `pending` 并清空错误/重试字段，已成功、已移除、已取消与不可重试失败项保持不变；`run_seq` 递增 `1`，沿用同一 `task_id` 重新提交执行，返回新的 `ZoneRefreshSnapshot`。任务不存在返回 `404`；非终态或没有可重试失败项返回 `409`；已有其他活动刷新任务返回 `409`。重试使用当前账号配置与代理池，新一轮开始时间与耗时重新计算。
 
 #### 同步快照与字段
 
@@ -1916,6 +1919,6 @@ flowchart LR
 - 前端 API 路径检查覆盖新增接口；浏览器验收用路由拦截覆盖执行中、限流退避、失败重试、取消继续与结果态，不访问真实 Cloudflare。
 - 域名删除接口覆盖：空账号/空域名返回 `400`、zone 不存在返回 `404`、删除成功调用引擎并写审计且只从目录快照移除已删除项、并发删除共享一次账号 zone 列表读取、上游异常返回 `502`、请求携带 `zone_id` 与解析结果不一致返回 `409`；前端覆盖二次确认弹窗、最多 4 并发请求与并发槽位/进行中/等待/已移除/失败展示（不显示百分比数值）、部分失败重试、成功行移除与一项完成后并发槽位减少。
 - 待迁移域名移除任务覆盖：无账号返回 `400`、账号配置读取失败返回 `502`、`scope=account` 只扫描指定账号及空账号/未知账号/非法范围校验、扫描只收集 `moved` 且绕过目录快照缓存、扫描中 `items` 实时追加与 `account_scans` 账号状态/`zones_total`/`moved_total` 实时更新、账号间扫描并发上限与并行完成顺序、扫描中事件日志包含开始/发现/完成/失败、账号扫描失败不阻塞其他账号、全部账号失败为 `failed`；确认目标空/非法/重复/状态冲突校验；删除前复核状态变化与 zone 不存在记 `skipped`、账号最新列表读取失败不删除；失败分类、可重试失败仅重试一次并再次复核、不可重试失败不被重试；扫描/等待确认/删除中取消与重复取消；缓存失效与 `batch_delete` 审计；任务保留淘汰与重启 `404`；快照不变量；前端路径检查与浏览器验收拦截接口覆盖范围选择（当前账号/全部账号）、扫描中并行槽位/账号扫描明细表/进度日志与实时发现列表、按账号勾选确认、删除进行中、跳过/部分失败重试、刷新恢复、更换范围与 390 无横滚。
-- 跨账号域名目录覆盖：无快照与 `needs_sync`、新鲜/过期判定、账号与条目排序、计数与 `revision`、配置对账与指纹变化丢弃快照、SQLite 持久化与重启恢复、写库失败不推翻内存成功；同步触发 `stale_only` 跳过新鲜账号且无候选不创建运行、手动强制刷新、未知账号与空账号 `400`、配置失败 `502`、活动运行幂等单飞、`idle` 快照形状；设置驱动的账号并发（默认 8）与账号内请求间隔（默认 0.5 秒）、新建运行冻结与 `idle` 生效参数、稳定排队顺序、单账号分页最多 4 并发且共用限速器/按页序/取消停止/失败传播、引擎重试日志映射、取消与重复取消、终态 `done`/`partial`/`failed`/`cancelled` 与全部快照不变量；失败保留旧快照、写入 `last_error`/`last_attempt_at`、按失败账号列表重试；单账号读取与目录同步共享单飞锁、删除精确移除、批量建域/待迁移移除/任务收敛失效、记录写入不影响目录；目录 CSV 列与 BOM、过滤、覆盖/缺失/过期响应头、无快照 `409`、文件名时间戳与单账号 CSV `zone_id` 列正确；目录自动拉取设置默认值/持久化/范围校验/动态 TTL/重启恢复、关闭自动拉取时严格手动（`stale_only=true` 不创建运行、缓存过期仍可读、无快照与指纹不匹配 `409`）；所选域名刷新任务请求校验、单活动任务与保留 20 终态、只更新目标条目并保留账号字段、`revision` 递增与 SQLite 写穿、写库失败 warning、404/快照缺失不可重试保留旧行、限流/服务端错误可重试且重试仅重置可重试失败项、取消保留已完成项、共享账号客户端与 4 并发上限、重启 `404`；前端路径检查与浏览器拦截验收覆盖设置工作台加载失败重试/分类树选中与计数/搜索匹配与无结果清除回焦/仅已修改筛选空态与清除/开关失败回滚与重试/失败项重试不覆盖另一项已保存值/数字校验与即时保存/恢复默认/离开重进无草稿/390 分类选择器且无页面横滚或拉长、严格手动不自动同步与选择器空态提示、所选刷新弹窗进度/取消/重试/刷新恢复/404 失效与 390 容器横滚、同步面板、缓存展示、增量刷新、分页选择、CSV 导出、跨账号选择器与跨账号删除并发槽位与失败重试。
+- 跨账号域名目录覆盖：无快照与 `needs_sync`、新鲜/过期判定、账号与条目排序、计数与 `revision`、配置对账与指纹变化丢弃快照、SQLite 持久化与重启恢复、写库失败不推翻内存成功；同步触发 `stale_only` 跳过新鲜账号且无候选不创建运行、手动强制刷新、未知账号与空账号 `400`、配置失败 `502`、活动运行幂等单飞、`idle` 快照形状；设置驱动的账号并发（默认 8）与账号内请求间隔（默认 0.5 秒）、新建运行冻结与 `idle` 生效参数、稳定排队顺序、单账号分页最多 4 并发且共用限速器/按页序/取消停止/失败传播、引擎重试日志映射、取消与重复取消、终态 `done`/`partial`/`failed`/`cancelled` 与全部快照不变量；失败保留旧快照、写入 `last_error`/`last_attempt_at`、按失败账号列表重试；单账号读取与目录同步共享单飞锁、删除精确移除、批量建域/待迁移移除/任务收敛失效、记录写入不影响目录；目录 CSV 列与 BOM、过滤、覆盖/缺失/过期响应头、无快照 `409`、文件名时间戳与单账号 CSV `zone_id` 列正确；目录自动拉取设置默认值/持久化/范围校验/动态 TTL/重启恢复、关闭自动拉取时严格手动（`stale_only=true` 不创建运行、缓存过期仍可读、无快照与指纹不匹配 `409`）；所选域名刷新任务请求校验、单活动任务与保留 20 终态、只更新目标条目并保留账号字段、`revision` 递增与 SQLite 写穿、写库失败 warning、`404`/`1001`/`7003` 失效条目精确移除并记 `removed`（跨账号迁移后仅剩新账号条目，保留账号级 `synced_at`/`last_attempt_at`/`last_error` 并更新 `zone_count`）、权限 `400`/限流等失败保留旧行、`removed` 快照字段与终态/计数不变量、限流/服务端错误可重试且重试仅重置可重试失败项、取消保留已完成项、共享账号客户端与 4 并发上限、重启 `404`；前端路径检查与浏览器拦截验收覆盖设置工作台加载失败重试/分类树选中与计数/搜索匹配与无结果清除回焦/仅已修改筛选空态与清除/开关失败回滚与重试/失败项重试不覆盖另一项已保存值/数字校验与即时保存/恢复默认/离开重进无草稿/390 分类选择器且无页面横滚或拉长、严格手动不自动同步与选择器空态提示、所选刷新弹窗进度/已移除状态与目录行消失/取消/重试/刷新恢复/404 失效与 390 容器横滚、同步面板、缓存展示、增量刷新、分页选择、CSV 导出、跨账号选择器与跨账号删除并发槽位与失败重试。
 - 网站拨测覆盖：主机名/URL 规范化与拒绝非法输入、文本与 CSV 批量解析及 2000 条/2MB 上限、来源与单站覆盖、单站健康检查路径覆盖校验/清空/冻结与重试沿用、批量导入返回 `added_hosts`/`existing_hosts`、DoH 主备切换与 RCODE/A/AAAA/CNAME 解析、完整判定矩阵（NXDOMAIN/无记录/解析错误、快速探测路径任一 HTTP 响应可达与 HTTPS→HTTP 回退、首页超时与 5xx 不判失败、停放域名/关键词仅标疑似且不存正文）、三种探测方式（默认 `minimal` 快速方式仅 DNS 与探测路径头探测并写 `home_skipped`、不请求首页且不读取正文；`head` 显式启用首页参考并使用 HEAD/回退 GET 不读正文且 405/501 仍可达；`standard` 显式启用并读取正文前 64KB；HEAD 连接/TLS 错误同协议回退 GET、HEAD 超时不立即回退；`probe_mode`/`probe_path`/`method` 贯穿结果与历史）、明确反爬/JavaScript 挑战响应（如 `cf-mitigated: challenge` 或正文挑战标记）按可达处理并写原因提示、不执行脚本、不自动重试、不引入浏览器自动化、并发设置 `probe_concurrency` 默认 32 范围 1–200 校验/持久化/创建轮次冻结/重试沿用与旧轮次按 4 兼容、全局并发上限与取消、全局旧默认 `head` 一次性迁移为 `minimal` 且单站覆盖保留、出口优先级（单次显式选择 > 单站覆盖 > 全局默认）与代理校验（独立代理表保存与重启恢复、默认/单站覆盖/单次选择需要代理但无启用代理时拒绝保存与发起、当前 `proxy` 模式拒绝清空全部启用项、代理错误归探测失败、冻结代理快照、响应/历史/审计不泄露代理地址与凭据、代理测试接口逐条成功/失败/超时/无效条目处理、本机代理发现默认按可用返回候选（`verified=false`、`skipped=0`）与开启 `verify_connectivity=true` 时全部并发经 DoH 筛选（`verified=true`）且不泄露控制口 secret/凭据/路径）、出口配置直连折叠摘要/展开收起/代理模式或单站覆盖自动展开与发现验证开关、单活动轮次互斥与 `all`/`selected`（含暂停站点）/`hosts` 范围、轮次创建即持久化与逐项落库、终态写入站点结果与 30 天清理、写库失败转 failed 不伪造历史、取消保留已完成结果与未完成原因、重试仅 `probe_error`/未完成项并记录 `retry_of`/沿用冻结参数/已删除站点可重试、轮次列表筛选搜索分页与持久化详情、删除站点保留轮次/运行项快照、服务启动将运行中/取消中轮次标 `interrupted` 并标记未完成项、连续非 ok 计数与首次异常时间、定时调度（默认关闭、间隔 5–1440、无历史立即到期、活动轮次跳过顺延、无启用站点不创建空轮次、代理不可用时跳过而非直连）、探测请求使用常见桌面 Chrome 浏览器 UA 与浏览器风格 Accept/Accept-Language 头、设置/代理/历史持久化与旧库迁移、前端路径检查与浏览器拦截验收（`probe` 组：三页签/空态/添加与批量导入/筛选排序/列宽与表格卡片切换/站点详情覆盖与健康路径校验及打开网站外链/出口配置发现测试校验保存/默认快速设置与并发校验/运行中取消与刷新恢复/轮次记录筛选搜索详情导出与重试/已中断轮次/CSV 公式防护/响应式；`link` 组：域名页“发送到拨测”三种动作、预览、单次出口与来源标签）。
 - 跨账号批量查找覆盖：清单解析（纯文本、URL、通配符、注释、CSV `domain`/`zone` 表头、重复与无效行原因、2MB 与 200 个有效域名上限、空清单）；预览与创建路由错误码（无有效域名、未知速度、字符串 `422`、无可用账号、404/409）；任务状态机与不变量（按域名汇总命中/未找到/失败/未检查、全部失败判定、命中即停、取消保留已完成域名、继续仅补查未检查账号、账号会话/限速器复用与全局并发上限、事件截断、最近 20 个任务淘汰）；前端路径检查与浏览器拦截验收（域名管理页入口与旧 `/advanced/find` 重定向、清单解析/预览/无效行、运行中并发槽位与汇总表、命中明细、命中关闭查找弹窗并导航到统一域名详情页、终态清理与活跃保留会话标识、继续查询、取消与进行中禁止关闭、刷新恢复、404 失效与离线提示、390 弹窗与容器内横滚且页面不横滚）。

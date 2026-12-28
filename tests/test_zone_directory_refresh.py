@@ -104,10 +104,17 @@ def assert_refresh_invariants(
     )
     test.assertEqual(
         snap["finished"],
-        snap["done"] + snap["failed"] + snap["cancelled"],
+        snap["done"]
+        + snap["removed"]
+        + snap["failed"]
+        + snap["cancelled"],
     )
     test.assertEqual(
         snap["done"], sum(1 for i in items if i["status"] == "done")
+    )
+    test.assertEqual(
+        snap["removed"],
+        sum(1 for i in items if i["status"] == "removed"),
     )
     test.assertEqual(
         snap["failed"], sum(1 for i in items if i["status"] == "error")
@@ -1034,14 +1041,149 @@ class ZoneDirectoryRefreshTest(unittest.TestCase):
         # 快照缺失或条目不在快照中时不访问 Cloudflare。
         self.assertEqual(state.calls, [])
 
-    def test_refresh_404_keeps_old_row_and_is_not_retryable(self) -> None:
+    def test_refresh_1001_migration_removes_stale_entry_across_accounts(
+        self,
+    ) -> None:
+        old_synced_t1 = now_iso(-7200)
+        old_attempt_t1 = now_iso(-7000)
+        self.seed_snapshot(
+            "t1",
+            [
+                zone(
+                    "z-old",
+                    "goodec.top",
+                    "active",
+                    ["old-ns.example.com"],
+                ),
+                zone(
+                    "z-keep",
+                    "keep.example.com",
+                    "active",
+                    ["keep-ns.example.com"],
+                ),
+            ],
+            synced_at=old_synced_t1,
+            last_attempt_at=old_attempt_t1,
+            last_error="旧错误",
+        )
+        self.seed_snapshot(
+            "t2",
+            [
+                zone(
+                    "z-new",
+                    "goodec.top",
+                    "active",
+                    ["old-ns.example.com"],
+                )
+            ],
+        )
+
+        def invalid_zone(
+            _client: FakeRefreshClient, _zone_id: str, _attempt: int
+        ) -> dict[str, Any]:
+            raise RuntimeError(
+                "HTTP 400, API 请求失败: "
+                "[{'code': 1001, 'message': 'Invalid zone identifier'}]"
+            )
+
+        state = FakeRefreshState()
+        state.hooks[("t1", "z-old")] = invalid_zone
+        state.zones[("t2", "z-new")] = zone(
+            "z-new", "goodec.top", "active", ["new-ns.example.com"]
+        )
+        before = self.client.get("/api/v1/zones/directory").json()
+        with mock.patch(
+            "webui.backend.zone_directory.refresh_runner.gateway."
+            "create_directory_client",
+            side_effect=fake_refresh_factory(state),
+        ):
+            created = self.client.post(
+                "/api/v1/zones/directory/refresh-tasks",
+                json={
+                    "items": [
+                        {"account": "t1", "zone_id": "z-old"},
+                        {"account": "t2", "zone_id": "z-new"},
+                    ]
+                },
+            )
+            self.assertEqual(created.status_code, 200, created.text)
+            done = wait_refresh(self.client, created.json()["task_id"])
+        assert_refresh_invariants(self, done)
+        self.assertEqual(done["status"], "done")
+        self.assertEqual(done["done"], 1)
+        self.assertEqual(done["removed"], 1)
+        self.assertEqual(done["failed"], 0)
+        self.assertEqual(done["retryable_failed"], 0)
+        self.assertFalse(done["can_retry"])
+        self.assertEqual(done["revision"], before["revision"] + 2)
+        by_key = {
+            (item["account"], item["zone_id"]): item
+            for item in done["items"]
+        }
+        removed_item = by_key[("t1", "z-old")]
+        self.assertEqual(removed_item["status"], "removed")
+        self.assertEqual(removed_item["error_kind"], "")
+        self.assertFalse(removed_item["retryable"])
+        self.assertIn("已从目录移除", removed_item["message"])
+        self.assertEqual(by_key[("t2", "z-new")]["status"], "done")
+        self.assertTrue(
+            any(
+                event["zone_id"] == "z-old"
+                and "已移除失效条目" in event["message"]
+                for event in done["events"]
+            )
+        )
+        directory = self.client.get("/api/v1/zones/directory").json()
+        goodec_rows = [
+            item for item in directory["items"] if item["name"] == "goodec.top"
+        ]
+        self.assertEqual(len(goodec_rows), 1)
+        self.assertEqual(goodec_rows[0]["account"], "t2")
+        self.assertEqual(
+            goodec_rows[0]["name_servers"], ["new-ns.example.com"]
+        )
+        self.assertFalse(
+            any(
+                item["account"] == "t1" and item["id"] == "z-old"
+                for item in directory["items"]
+            )
+        )
+        t1 = next(
+            row for row in directory["accounts"] if row["account"] == "t1"
+        )
+        t2 = next(
+            row for row in directory["accounts"] if row["account"] == "t2"
+        )
+        self.assertEqual(t1["zone_count"], 1)
+        self.assertEqual(t1["synced_at"], old_synced_t1)
+        self.assertEqual(t1["last_attempt_at"], old_attempt_t1)
+        self.assertEqual(t1["last_error"], "旧错误")
+        self.assertEqual(t2["zone_count"], 1)
+        rows = {row["account"]: row for row in db.load_zone_directory_rows()}
+        self.assertEqual(rows["t1"]["zone_count"], 1)
+        self.assertEqual(rows["t1"]["synced_at"], old_synced_t1)
+        self.assertEqual(rows["t1"]["last_attempt_at"], old_attempt_t1)
+        self.assertEqual(rows["t1"]["last_error"], "旧错误")
+        stored_t1 = json.loads(rows["t1"]["zones_json"])
+        self.assertEqual([item["id"] for item in stored_t1], ["z-keep"])
+        self.assertEqual(rows["t2"]["zone_count"], 1)
+        stored_t2 = json.loads(rows["t2"]["zones_json"])
+        self.assertEqual(
+            stored_t2[0]["name_servers"], ["new-ns.example.com"]
+        )
+
+    def test_refresh_404_removes_stale_row_and_is_not_retryable(self) -> None:
+        old_synced = now_iso(-3600)
         self.seed_snapshot(
             "t1",
             [
                 zone("z1", "one.example.com", "active", ["old-ns.example.com"]),
                 zone("z2", "two.example.com", "pending", ["keep.example.com"]),
             ],
+            synced_at=old_synced,
+            last_attempt_at=old_synced,
         )
+        before = self.client.get("/api/v1/zones/directory").json()
         state = FakeRefreshState()
 
         def not_found(
@@ -1071,22 +1213,107 @@ class ZoneDirectoryRefreshTest(unittest.TestCase):
             )
             done = wait_refresh(self.client, created.json()["task_id"])
         assert_refresh_invariants(self, done)
-        self.assertEqual(done["status"], "partial")
+        self.assertEqual(done["status"], "done")
         self.assertEqual(done["done"], 1)
-        self.assertEqual(done["failed"], 1)
+        self.assertEqual(done["removed"], 1)
+        self.assertEqual(done["failed"], 0)
         self.assertEqual(done["retryable_failed"], 0)
         self.assertFalse(done["can_retry"])
-        failed = next(i for i in done["items"] if i["zone_id"] == "z1")
-        self.assertEqual(failed["status"], "error")
-        self.assertEqual(failed["error_kind"], "manual")
-        self.assertFalse(failed["retryable"])
-        self.assertIn("404", failed["message"])
-        self.assertEqual(failed["zone"], "one.example.com")
+        self.assertEqual(done["revision"], before["revision"] + 2)
+        by_zone = {item["zone_id"]: item for item in done["items"]}
+        self.assertEqual(by_zone["z1"]["status"], "removed")
+        self.assertEqual(by_zone["z1"]["error_kind"], "")
+        self.assertFalse(by_zone["z1"]["retryable"])
+        self.assertIn("已从目录移除", by_zone["z1"]["message"])
+        self.assertEqual(by_zone["z2"]["status"], "done")
         directory = self.client.get("/api/v1/zones/directory").json()
         items = {item["id"]: item for item in directory["items"]}
-        self.assertEqual(items["z1"]["name"], "one.example.com")
-        self.assertEqual(items["z1"]["name_servers"], ["old-ns.example.com"])
+        self.assertNotIn("z1", items)
         self.assertEqual(items["z2"]["name_servers"], ["new2.example.com"])
+        account = directory["accounts"][0]
+        self.assertEqual(account["zone_count"], 1)
+        self.assertEqual(account["synced_at"], old_synced)
+        rows = {row["account"]: row for row in db.load_zone_directory_rows()}
+        self.assertEqual(rows["t1"]["zone_count"], 1)
+        stored = json.loads(rows["t1"]["zones_json"])
+        self.assertEqual([item["id"] for item in stored], ["z2"])
+
+    def test_refresh_remove_sqlite_write_failure_warns_without_reverting(
+        self,
+    ) -> None:
+        self.seed_snapshot("t1", [zone("z1", "one.example.com")])
+        state = FakeRefreshState()
+
+        def invalid_zone(
+            _client: FakeRefreshClient, _zone_id: str, _attempt: int
+        ) -> dict[str, Any]:
+            raise RuntimeError(
+                "HTTP 400, API 请求失败: "
+                "[{'code': 1001, 'message': 'Invalid zone identifier'}]"
+            )
+
+        state.hooks[("t1", "z1")] = invalid_zone
+        with (
+            mock.patch(
+                "webui.backend.zone_directory.refresh_runner.gateway."
+                "create_directory_client",
+                side_effect=fake_refresh_factory(state),
+            ),
+            mock.patch(
+                "webui.backend.zone_directory.store.db."
+                "upsert_zone_directory_snapshot",
+                side_effect=RuntimeError("disk full"),
+            ),
+        ):
+            created = self.client.post(
+                "/api/v1/zones/directory/refresh-tasks",
+                json={"items": [{"account": "t1", "zone_id": "z1"}]},
+            )
+            done = wait_refresh(self.client, created.json()["task_id"])
+        assert_refresh_invariants(self, done)
+        self.assertEqual(done["status"], "done")
+        self.assertEqual(done["removed"], 1)
+        self.assertTrue(
+            any(
+                event["level"] == "warning"
+                and "快照未写入本地数据库" in event["message"]
+                for event in done["events"]
+            )
+        )
+        directory = self.client.get("/api/v1/zones/directory").json()
+        self.assertEqual(directory["items"], [])
+        # 重启后由于写库失败，SQLite 仍是旧快照。
+        deps.reset_zone_directory_manager()
+        restored = self.client.get("/api/v1/zones/directory").json()
+        self.assertEqual(restored["items"][0]["name"], "one.example.com")
+
+    def test_zone_missing_error_classification(self) -> None:
+        from webui.backend.zone_directory import gateway
+
+        missing = [
+            "HTTP 404, API 请求失败: zone z1 not found",
+            "读取域名信息失败: HTTP 404: not found",
+            "HTTP 400, API 请求失败: "
+            "[{'code': 1001, 'message': 'Invalid zone identifier'}]",
+            "读取域名信息失败: HTTP 400, API 请求失败: "
+            "[{'code': 7003, 'message': 'Could not route to /zones/x'}]",
+            "API 请求失败: invalid zone identifier",
+        ]
+        for message in missing:
+            self.assertTrue(gateway.is_zone_missing_error(message), message)
+        kept = [
+            "",
+            "HTTP 400, API 请求失败: permission denied",
+            "HTTP 400, API 请求失败: "
+            "[{'code': 10000, 'message': 'Authentication error'}]",
+            "HTTP 403, API 请求失败: forbidden",
+            "HTTP 429: rate limit exceeded",
+            "HTTP 500: internal error",
+            "网络请求失败: timeout",
+            "读取域名信息失败: 返回结果为空",
+        ]
+        for message in kept:
+            self.assertFalse(gateway.is_zone_missing_error(message), message)
 
     def test_refresh_partial_retry_only_retryable_failed_items(self) -> None:
         self.seed_snapshot(

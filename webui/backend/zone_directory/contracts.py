@@ -276,6 +276,7 @@ RefreshItemStatus = Literal[
     "pending",
     "refreshing",
     "done",
+    "removed",
     "error",
     "cancelled",
 ]
@@ -342,6 +343,7 @@ class ZoneRefreshSnapshot(BaseModel):
     total: int = 0
     finished: int = 0
     done: int = 0
+    removed: int = 0
     failed: int = 0
     retryable_failed: int = 0
     cancelled: int = 0

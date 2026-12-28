@@ -396,6 +396,37 @@ class ZoneRefreshTask:
                 zone_id=str(item["zone_id"]),
             )
 
+    def mark_removed(self, index: int) -> None:
+        """刷新确认该账号已无此域名并从目录移除；属于收敛终态，不计失败。"""
+        with self._lock:
+            item = self.items[index]
+            if item["status"] != "refreshing":
+                return
+            elapsed = self._elapsed_since_started_unlocked(item)
+            attempts = int(item["attempts"])
+            base_message = "该账号已无此域名（可能已迁移或删除），已从目录移除"
+            item["message"] = (
+                f"{base_message}（重试 {attempts} 次后确认）"
+                if attempts > 0
+                else base_message
+            )
+            item["status"] = "removed"
+            item["retryable"] = False
+            item["error_kind"] = ""
+            item["retry_delay"] = 0.0
+            item["retry_until"] = ""
+            item["retry_kind"] = ""
+            item["finished_at"] = utc_now()
+            item["elapsed_ms"] = elapsed
+            item["_started_mono"] = 0.0
+            self._append_event_unlocked(
+                "warning",
+                f"已移除失效条目：{item['zone'] or item['zone_id']}"
+                "（该账号已无此域名）",
+                account=str(item["account"]),
+                zone_id=str(item["zone_id"]),
+            )
+
     def mark_error(
         self,
         index: int,
@@ -541,17 +572,25 @@ class ZoneRefreshTask:
             counts = self._counts_unlocked()
             total = len(self.items)
             done = counts["done"]
+            removed = counts["removed"]
+            succeeded = done + removed
             failed = counts["failed"]
             cancelled_count = counts["cancelled"]
             if stopping:
                 self.status = "cancelled"
                 self.error = ""
                 self.finished_at = now_iso
-                self._append_event_unlocked(
-                    "warning",
-                    f"刷新已取消：已完成 {done}/{total} 个域名，"
-                    f"失败 {failed} 个，已取消 {cancelled_count} 个",
+                summary = (
+                    f"刷新已取消：已完成 {succeeded}/{total} 个域名，"
+                    f"失败 {failed} 个，已取消 {cancelled_count} 个"
                 )
+                if removed > 0:
+                    summary = (
+                        f"刷新已取消：已完成 {succeeded}/{total} 个域名"
+                        f"（更新 {done}，移除 {removed}），失败 {failed} 个，"
+                        f"已取消 {cancelled_count} 个"
+                    )
+                self._append_event_unlocked("warning", summary)
                 return
             if fatal_error:
                 raw = str(fatal_error).strip() or "刷新任务异常终止"
@@ -562,22 +601,31 @@ class ZoneRefreshTask:
                     "error", f"刷新失败：{self.error}"
                 )
                 return
-            if done == total and failed == 0 and cancelled_count == 0:
+            if succeeded == total and failed == 0 and cancelled_count == 0:
                 self.status = "done"
                 self.error = ""
                 self.finished_at = now_iso
-                self._append_event_unlocked(
-                    "success", f"刷新完成：已更新 {done} 个域名"
+                message = (
+                    f"刷新完成：已更新 {done} 个域名，移除 {removed} 个失效条目"
+                    if removed > 0
+                    else f"刷新完成：已更新 {done} 个域名"
                 )
-            elif done > 0:
+                self._append_event_unlocked("success", message)
+            elif succeeded > 0:
                 self.status = "partial"
                 self.error = ""
                 self.finished_at = now_iso
-                self._append_event_unlocked(
-                    "warning",
-                    f"刷新部分完成：成功 {done}，失败 {failed}，"
-                    f"已取消 {cancelled_count}",
-                )
+                if removed > 0:
+                    message = (
+                        f"刷新部分完成：成功 {done}，移除 {removed}，"
+                        f"失败 {failed}，已取消 {cancelled_count}"
+                    )
+                else:
+                    message = (
+                        f"刷新部分完成：成功 {done}，失败 {failed}，"
+                        f"已取消 {cancelled_count}"
+                    )
+                self._append_event_unlocked("warning", message)
             else:
                 self.status = "failed"
                 self.error = f"全部 {total} 个域名刷新失败"
@@ -589,12 +637,14 @@ class ZoneRefreshTask:
     # ---- 计数与快照 ----
 
     def _counts_unlocked(self) -> dict[str, Any]:
-        done = failed = retryable_failed = cancelled = 0
+        done = failed = retryable_failed = cancelled = removed = 0
         in_flight: list[str] = []
         for item in self.items:
             status = item["status"]
             if status == "done":
                 done += 1
+            elif status == "removed":
+                removed += 1
             elif status == "error":
                 failed += 1
                 if item["retryable"]:
@@ -605,6 +655,7 @@ class ZoneRefreshTask:
                 in_flight.append(f"{item['account']}/{item['zone_id']}")
         return {
             "done": done,
+            "removed": removed,
             "failed": failed,
             "retryable_failed": retryable_failed,
             "cancelled": cancelled,
@@ -635,6 +686,7 @@ class ZoneRefreshTask:
             terminal = self.status in TERMINAL_STATUSES
             total = len(self.items)
             done = counts["done"]
+            removed = counts["removed"]
             failed = counts["failed"]
             cancelled = counts["cancelled"]
             return {
@@ -643,8 +695,9 @@ class ZoneRefreshTask:
                 "run_seq": int(self.run_seq),
                 "params": self.params,
                 "total": total,
-                "finished": done + failed + cancelled,
+                "finished": done + removed + failed + cancelled,
                 "done": done,
+                "removed": removed,
                 "failed": failed,
                 "retryable_failed": counts["retryable_failed"],
                 "cancelled": cancelled,

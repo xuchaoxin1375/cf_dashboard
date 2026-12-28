@@ -18,6 +18,26 @@ _RETRY_RE = re.compile(
     r"(?P<label>.+?)(?:\s+(?P<status>\d{3}))?，\s*"
     r"(?P<delay>\d+(?:\.\d+)?)s\s*后重试\s*\((?P<attempt>\d+)/(?P<total>\d+)\)"
 )
+_ZONE_MISSING_CODE_RE = re.compile(
+    r"""['"]?code['"]?\s*[:=]\s*['"]?(?:1001|7003)\b""",
+    re.IGNORECASE,
+)
+
+
+def is_zone_missing_error(message: str) -> bool:
+    """判断单 zone 读取错误是否表示该账号已无此 zone。
+
+    仅识别 HTTP 404 与 Cloudflare 明确的无效 zone 标识符错误码/文案；
+    权限、限流、服务端与网络错误继续走既有错误分类。
+    """
+    text = str(message or "").strip().lower()
+    if not text:
+        return False
+    if re.search(r"\bhttp\s*404\b", text):
+        return True
+    if "invalid zone identifier" in text:
+        return True
+    return bool(_ZONE_MISSING_CODE_RE.search(text))
 
 
 def account_name(account: dict[str, Any]) -> str:

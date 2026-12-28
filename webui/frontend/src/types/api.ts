@@ -216,6 +216,7 @@ export type ApiZoneRefreshItemStatus =
   | "pending"
   | "refreshing"
   | "done"
+  | "removed"
   | "error"
   | "cancelled";
 
@@ -259,6 +260,7 @@ export type ApiZoneRefreshSnapshot = {
   total: number;
   finished: number;
   done: number;
+  removed: number;
   failed: number;
   retryable_failed: number;
   cancelled: number;

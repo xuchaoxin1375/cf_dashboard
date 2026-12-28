@@ -51,7 +51,35 @@ def _refresh_item(
         if blocker:
             task.mark_error(index, blocker, "manual", False)
             return
-        raw_zone = client.get_zone(zone_id)
+        try:
+            raw_zone = client.get_zone(zone_id)
+        except Exception as exc:  # noqa: BLE001 - 失效条目按状态变化收敛
+            if task.stop_requested():
+                task.mark_cancelled(index)
+                return
+            raw = str(exc).strip() or "刷新域名信息失败"
+            if not gateway.is_zone_missing_error(raw):
+                raise
+            result = store.remove_zone_from_refresh_snapshot(
+                account, zone_id
+            )
+            if not result.get("ok"):
+                task.mark_error(
+                    index,
+                    str(result.get("message") or "移除失效目录条目失败"),
+                    "manual",
+                    False,
+                )
+                return
+            if result.get("db_error"):
+                task.append_event(
+                    "warning",
+                    "快照未写入本地数据库，服务重启后会丢失",
+                    account=account_name,
+                    zone_id=zone_id,
+                )
+            task.mark_removed(index)
+            return
         if task.stop_requested():
             task.mark_cancelled(index)
             return

@@ -1067,6 +1067,7 @@ def run(ctx) -> None:
                 if item["status"] == "refreshing"
             ]
             done = sum(1 for item in items if item["status"] == "done")
+            removed = sum(1 for item in items if item["status"] == "removed")
             failed = sum(1 for item in items if item["status"] == "error")
             cancelled = sum(
                 1 for item in items if item["status"] == "cancelled"
@@ -1092,8 +1093,9 @@ def run(ctx) -> None:
                     "max_retries": 5,
                 },
                 "total": len(items),
-                "finished": done + failed + cancelled,
+                "finished": done + removed + failed + cancelled,
                 "done": done,
+                "removed": removed,
                 "failed": failed,
                 "retryable_failed": retryable_failed,
                 "cancelled": cancelled,
@@ -1114,6 +1116,15 @@ def run(ctx) -> None:
                 if str(item.get("id")) == zone_id:
                     item.update(patch)
                     break
+            directory_state["revision"] += 1
+
+        def refresh_remove_zone(zone_id: str) -> None:
+            ZONES["items"] = [
+                item
+                for item in ZONES["items"]
+                if str(item.get("id")) != zone_id
+            ]
+            ZONES["total"] = len(ZONES["items"])
             directory_state["revision"] += 1
 
         def refresh_create_task(payload: dict) -> dict:
@@ -1262,7 +1273,7 @@ def run(ctx) -> None:
                             elif item["zone_id"] == "zg1":
                                 item.update(
                                     status="error",
-                                    message="HTTP 404, API 请求失败: not found",
+                                    message="HTTP 400, API 请求失败: permission denied",
                                     retryable=False,
                                     error_kind="manual",
                                     finished_at="2026-12-25T10:00:02.000+00:00",
@@ -1289,7 +1300,7 @@ def run(ctx) -> None:
                         refresh_event(
                             task,
                             "error",
-                            "刷新失败（需人工处理）：HTTP 404, API 请求失败: not found",
+                            "刷新失败（需人工处理）：HTTP 400, API 请求失败: permission denied",
                             "zg1",
                         )
                         refresh_event(
@@ -1333,6 +1344,74 @@ def run(ctx) -> None:
                             "warning",
                             "刷新部分完成：成功 2，失败 1，已取消 0",
                         )
+                elif (
+                    scenario == "removed"
+                    and stage == "running"
+                    and not refresh_state["hold"]
+                ):
+                    refresh_remove_zone("zb1")
+                    refresh_zone_update(
+                        "za1",
+                        status="active",
+                        name_servers=[
+                            "ns1.removed-scenario-alpha.example.com"
+                        ],
+                    )
+                    for item in task["items"]:
+                        if item["zone_id"] == "zb1":
+                            item.update(
+                                status="removed",
+                                message="该账号已无此域名（可能已迁移或删除），已从目录移除",
+                                retryable=False,
+                                error_kind="",
+                                attempts=0,
+                                retry_delay=0.0,
+                                retry_until="",
+                                retry_kind="",
+                                finished_at="2026-12-25T10:00:06.000+00:00",
+                                elapsed_ms=400,
+                            )
+                        else:
+                            item.update(
+                                status="done",
+                                message="已更新域名信息",
+                                retryable=False,
+                                error_kind="",
+                                retry_delay=0.0,
+                                retry_until="",
+                                retry_kind="",
+                                finished_at="2026-12-25T10:00:06.000+00:00",
+                                elapsed_ms=500,
+                            )
+                    task.update(
+                        status="done",
+                        stage="removed_done",
+                        finished_at="2026-12-25T10:00:06.000+00:00",
+                        elapsed_ms=900,
+                    )
+                    refresh_event(
+                        task,
+                        "success",
+                        "刷新完成：alpha.example.com（状态 active）",
+                        "za1",
+                    )
+                    refresh_event(
+                        task,
+                        "warning",
+                        "已移除失效条目：beta.example.com（该账号已无此域名）",
+                        "zb1",
+                    )
+                    refresh_event(
+                        task,
+                        "success",
+                        "刷新完成：gamma.example.com（状态 active）",
+                        "zg1",
+                    )
+                    refresh_event(
+                        task,
+                        "success",
+                        "刷新完成：已更新 2 个域名，移除 1 个失效条目",
+                    )
                 elif scenario == "cancel" and task["status"] == "cancelling":
                     refresh_zone_update(
                         "za1",
@@ -1594,7 +1673,7 @@ def run(ctx) -> None:
                 "已刷新 1 个，失败 2 个" not in partial_text
                 or "可重试" not in partial_text
                 or "HTTP 429" not in partial_text
-                or "HTTP 404" not in partial_text
+                or "permission denied" not in partial_text
             ):
                 raise AssertionError(f"刷新部分失败内容异常: {partial_text[:400]}")
             refresh_page.wait_for_function(
@@ -1822,6 +1901,65 @@ def run(ctx) -> None:
             )
             refresh_page.set_viewport_size({"width": 1440, "height": 1000})
             refresh_page.emulate_media(reduced_motion="no-preference")
+
+            # 确认已不存在的失效条目：标记已移除并从目录消失，不计失败。
+            refresh_state["scenario"] = "removed"
+            refresh_state["hold"] = True
+            for zone_name in (
+                "alpha.example.com",
+                "beta.example.com",
+                "gamma.example.com",
+            ):
+                checkbox = refresh_page.locator(
+                    f'[data-zone-row="{zone_name}"] .check-cell input'
+                )
+                if not checkbox.is_checked():
+                    checkbox.check()
+            refresh_page.wait_for_selector(".zones-bulk-bar", timeout=5_000)
+            refresh_page.locator("[data-zone-refresh-selected]").click()
+            refresh_page.wait_for_selector(
+                "[data-zone-refresh-dialog]", timeout=10_000
+            )
+            removed_modal = refresh_page.locator("[data-zone-refresh-dialog]")
+            if (
+                removed_modal.get_attribute("data-zone-refresh-status")
+                != "running"
+            ):
+                raise AssertionError("失效条目移除场景未进入运行态")
+            refresh_state["hold"] = False
+            refresh_page.wait_for_selector(
+                '[data-zone-refresh-outcome="done"]', timeout=10_000
+            )
+            removed_text = removed_modal.inner_text()
+            if (
+                "已刷新 2 个，移除 1 个失效条目" not in removed_text
+                or "移除 1" not in removed_text
+                or removed_modal.locator(
+                    '[data-zone-refresh-item="t1/zb1"][data-zone-refresh-state="removed"]'
+                ).count()
+                != 1
+                or "已从目录移除" not in removed_text
+            ):
+                raise AssertionError(
+                    f"失效条目移除结果异常: {removed_text[:500]}"
+                )
+            refresh_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 2 && !document.querySelector('[data-zone-row=\"beta.example.com\"]')",
+                timeout=10_000,
+            )
+            if (
+                refresh_page.locator('[data-zone-row="beta.example.com"]').count()
+                != 0
+            ):
+                raise AssertionError("已移除的失效条目未从目录表格消失")
+            if refresh_page.locator("[data-zone-refresh-retry]").count() != 0:
+                raise AssertionError("全部成功含移除时不应提供重试")
+            removed_modal.locator("[data-zone-refresh-close]").click()
+            refresh_page.wait_for_selector(
+                "[data-zone-refresh-dialog]",
+                state="detached",
+                timeout=5_000,
+            )
         finally:
             refresh_page.close()
     finally:
