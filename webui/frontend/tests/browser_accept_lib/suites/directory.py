@@ -361,12 +361,7 @@ def run(ctx) -> None:
     try:
         batch_retry.goto(base, wait_until="domcontentloaded")
         pick_account(batch_retry)
-        if not batch_retry.locator("[data-domain-add]").is_visible():
-            batch_retry.locator("[data-domain-menu]").click()
-        batch_retry.wait_for_selector(
-            "[data-domain-add]", state="visible", timeout=5_000
-        )
-        batch_retry.locator("[data-domain-add]").click()
+        batch_retry.locator("[data-add-zone]").click()
         batch_retry.wait_for_selector(".zone-add-modal", timeout=10_000)
         batch_retry.locator(".zone-add-modal textarea").fill(
             "rate.example.org\nperm.example.org"
@@ -466,12 +461,7 @@ def run(ctx) -> None:
     try:
         batch_restore.goto(base, wait_until="domcontentloaded")
         pick_account(batch_restore)
-        if not batch_restore.locator("[data-domain-add]").is_visible():
-            batch_restore.locator("[data-domain-menu]").click()
-        batch_restore.wait_for_selector(
-            "[data-domain-add]", state="visible", timeout=5_000
-        )
-        batch_restore.locator("[data-domain-add]").click()
+        batch_restore.locator("[data-add-zone]").click()
         batch_restore.wait_for_selector(".zone-add-modal", timeout=10_000)
         batch_restore.locator(".zone-add-modal textarea").fill(
             "resume.example.org\nresume2.example.org"
@@ -2676,7 +2666,7 @@ def run(ctx) -> None:
         bulk_page.wait_for_selector("text=已附加 2 个域名", timeout=10_000)
     finally:
         os.unlink(whitelist_file)
-    bulk_page.get_by_role("link", name="域名管理", exact=True).click()
+    bulk_page.locator(".sidebar [data-domain-nav]").click()
     bulk_page.wait_for_selector("[data-zones-page]", timeout=10_000)
     bulk_page.wait_for_function(
         "document.querySelectorAll('[data-zone-row]').length === 50",

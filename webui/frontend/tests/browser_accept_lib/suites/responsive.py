@@ -30,7 +30,7 @@ def run(ctx) -> None:
 
     timer.mark("响应式、顶栏导航与 390 布局。")
     if "core" in selected:
-        page.get_by_role("link", name="域名管理", exact=True).click()
+        page.locator(".sidebar [data-domain-nav]").click()
         page.wait_for_function(
             "window.location.pathname === '/zones'", timeout=10_000
         )
@@ -343,10 +343,22 @@ def run(ctx) -> None:
     )
     if mobile.locator(".app.nav-open").count() != 1:
         raise AssertionError("390 侧栏未打开")
-    if not mobile.get_by_role(
-        "link", name="域名管理", exact=True
-    ).is_visible():
-        raise AssertionError("390 侧栏展开后导航链接不可见")
+    if not mobile.locator(".sidebar [data-domain-nav]").is_visible():
+        raise AssertionError("390 侧栏展开后域名顶层入口不可见")
+    if (
+        mobile.locator(".sidebar [data-domain-nav]").get_attribute(
+            "aria-current"
+        )
+        != "page"
+    ):
+        raise AssertionError("390 域名管理页侧栏域名入口未激活")
+    if (
+        mobile.locator(
+            ".sidebar .nav-submenu, .sidebar .nav-sublink, .sidebar [data-domain-menu], .sidebar [data-domain-add]"
+        ).count()
+        != 0
+    ):
+        raise AssertionError("390 侧栏不应保留域名二级菜单或独立添加入口")
     mobile.screenshot(path=os.path.join(shots, "nav_390.png"))
     mobile.get_by_role("button", name="关闭导航", exact=True).click()
     mobile.wait_for_function(

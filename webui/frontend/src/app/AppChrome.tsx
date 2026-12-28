@@ -120,7 +120,6 @@ export default function AppChrome({
             ? zones.filter((item) => item.status === "pending").length
             : undefined
         }
-        onAddZone={openAddZones}
         configPath={metaQuery.data?.config_path}
         proxyCount={metaQuery.data?.proxy.count}
         proxyTotal={metaQuery.data?.proxy.total}

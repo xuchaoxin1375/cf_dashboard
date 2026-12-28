@@ -73,13 +73,25 @@ def run(ctx) -> None:
         raise AssertionError("顶栏品牌链接应返回域名管理")
     if page.locator(".brand").get_attribute("aria-label") != "Cloudflare DNS 控制台，返回域名管理":
         raise AssertionError("顶栏品牌可访问名称未改为返回域名管理")
-    if not page.locator("[data-domain-manage]").is_visible():
-        raise AssertionError("域名管理页应展开侧栏域名二级菜单")
+    domain_nav = page.locator(".sidebar [data-domain-nav]")
+    if domain_nav.count() != 1 or not domain_nav.is_visible():
+        raise AssertionError("侧栏应只有一个可见的域名顶层入口")
+    if domain_nav.get_attribute("aria-current") != "page":
+        raise AssertionError("域名管理页侧栏域名入口未激活")
+    if (
+        page.locator(
+            ".sidebar [data-domain-menu], .sidebar [data-domain-add], .sidebar .nav-submenu, .sidebar .nav-sub, .sidebar .nav-sublink"
+        ).count()
+        != 0
+    ):
+        raise AssertionError("侧栏不应保留域名二级菜单或独立添加入口")
+    if page.locator(".sidebar").get_by_text("添加域名", exact=True).count() != 0:
+        raise AssertionError("侧栏不应保留添加域名入口")
     page.screenshot(path=os.path.join(shots, "zones_landing_1440.png"))
-    page.locator("[data-domain-add]").click()
+    page.locator("[data-add-zone]").click()
     page.wait_for_selector(".zone-add-modal", timeout=10_000)
     if any(path.endswith("/api/v1/zones") for _m, path in data_requests):
-        raise AssertionError("从侧栏添加域名不应读取已有域名列表")
+        raise AssertionError("从域名管理页添加域名不应读取已有域名列表")
     page.locator(".zone-add-modal .icon-button").click()
     page.wait_for_selector(
         ".zone-add-modal", state="detached", timeout=5_000
@@ -104,7 +116,7 @@ def run(ctx) -> None:
     sidebar_gaps = page.evaluate(
         """() => {
           const groups = [...document.querySelectorAll('.sidebar .nav-group')];
-          const link = groups[0]?.querySelector('.nav-sublink.active') || groups[0]?.querySelector('.nav-link.active');
+          const link = groups[0]?.querySelector('.nav-link.active');
           const title = groups[1]?.querySelector('.nav-group-title');
           const first = groups[1]?.querySelector('.nav-link');
           if (!link || !title || !first) return null;
@@ -994,7 +1006,7 @@ def run(ctx) -> None:
         """() => {
           const groups = Array.from(document.querySelectorAll('.sidebar .nav-group'));
           if (groups.length < 2) return null;
-          const leftLinks = groups[0].querySelectorAll('.nav-link, .nav-sublink');
+          const leftLinks = groups[0].querySelectorAll('.nav-link');
           const rightLink = groups[1].querySelector('.nav-link');
           if (!leftLinks.length || !rightLink) return null;
           const a = leftLinks[leftLinks.length - 1].getBoundingClientRect();
@@ -1056,8 +1068,12 @@ def run(ctx) -> None:
     page.wait_for_selector("text=速度档位", timeout=10_000)
     if page.locator(".sidebar").get_attribute("data-state") != "peek":
         raise AssertionError("点击导航后不应立即收起，应在鼠标离开后再收起")
-    page.get_by_role("link", name="域名管理", exact=True).click()
+    page.locator(".sidebar [data-domain-nav]").click()
     page.wait_for_selector("[data-zones-page]", timeout=10_000)
+    if page.locator(".sidebar [data-domain-nav]").get_attribute(
+        "aria-current"
+    ) != "page":
+        raise AssertionError("点击侧栏域名入口后未激活")
     page.locator("#main").focus()
 
     page.mouse.move(900, 700)
@@ -1081,7 +1097,7 @@ def run(ctx) -> None:
     page.wait_for_selector("text=速度档位", timeout=10_000)
     if page.locator(".sidebar").get_attribute("data-state") != "pinned":
         raise AssertionError("固定展开时点击导航不应收起侧栏")
-    page.get_by_role("link", name="域名管理", exact=True).click()
+    page.locator(".sidebar [data-domain-nav]").click()
     page.wait_for_selector("[data-zones-page]", timeout=10_000)
     if page.locator(".sidebar").get_attribute("data-state") != "pinned":
         raise AssertionError("固定展开时点击导航不应收起侧栏")
@@ -1123,6 +1139,10 @@ def run(ctx) -> None:
 
     page.locator('[data-open-zone-detail="example.com"]:visible').first.click()
     page.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
+    if page.locator(".sidebar [data-domain-nav]").get_attribute(
+        "aria-current"
+    ) != "page":
+        raise AssertionError("域名详情页侧栏域名入口未保持激活")
     page.wait_for_function(
         "document.querySelectorAll('.zone-detail-page .records-table tbody tr').length === 3",
         timeout=10_000,
@@ -2130,9 +2150,7 @@ def run(ctx) -> None:
     page.wait_for_selector("[data-zone-detail-page]", state="detached", timeout=10_000)
     page.wait_for_selector("[data-zones-page]", timeout=10_000)
 
-    if not page.locator("[data-domain-manage]").is_visible():
-        page.locator("[data-domain-menu]").click()
-    page.locator("[data-domain-manage]").click()
+    page.locator(".sidebar [data-domain-nav]").click()
     page.wait_for_function(
         "window.location.pathname === '/zones'", timeout=10_000
     )

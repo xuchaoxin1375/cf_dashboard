@@ -527,11 +527,7 @@ def run(ctx) -> None:
                 zone_directory_settings["auto_sync_interval_minutes"] != 45
             ):
                 raise AssertionError("开关恢复默认不应改变已保存间隔")
-            if not settings_page.locator("[data-domain-manage]").is_visible():
-                settings_page.locator("[data-domain-menu]").click()
-            settings_page.locator(".sidebar").get_by_role(
-                "link", name="域名管理"
-            ).click()
+            settings_page.locator(".sidebar [data-domain-nav]").click()
             settings_page.wait_for_function(
                 "window.location.pathname === '/zones'", timeout=10_000
             )
