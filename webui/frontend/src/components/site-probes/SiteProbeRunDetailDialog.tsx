@@ -37,26 +37,33 @@ import {
 } from "../../shared/siteProbes";
 import { useDialogFocus } from "../../shared/useDialogFocus";
 import type { ApiSiteProbeRun, ApiSiteProbeRunItem } from "../../types";
+import { SiteProbeStatusBadge } from "./SiteProbeStatusBadge";
 
 function runItemStatusLabel(item: ApiSiteProbeRunItem): string {
   if (item.status === "done") return siteProbeVerdictLabel(item.verdict);
   if (item.status === "cancelled") return "未完成";
-  if (item.status === "running") return "处理中";
-  return "待处理";
+  if (item.status === "running") return "正在拨测";
+  return "等待拨测中";
 }
 
 function runItemDetail(item: ApiSiteProbeRunItem): string {
   if (item.status === "done") return siteProbeResultReason(item.result);
-  if (item.incomplete_reason) return item.incomplete_reason;
-  if (item.status === "cancelled") return "未完成";
-  if (item.status === "running") return "正在拨测";
-  return "等待调度";
+  if (item.status === "cancelled") return item.incomplete_reason || "未完成";
+  if (item.status === "running") return "正在拨测，结果尚未返回";
+  return "本轮已排队，等待调度拨测";
+}
+
+function runItemReason(item: ApiSiteProbeRunItem): string {
+  if (item.status === "done") return siteProbeResultReason(item.result);
+  if (item.status === "cancelled") return item.incomplete_reason || "未完成";
+  return "—";
 }
 
 function runItemTone(item: ApiSiteProbeRunItem): string {
   if (item.status === "done") return siteProbeVerdictTone(item.verdict);
-  if (item.status === "cancelled") return "untested";
-  return "untested";
+  if (item.status === "cancelled") return "cancelled";
+  if (item.status === "running") return "running";
+  return "pending";
 }
 
 function matchesRunItemFilter(
@@ -542,7 +549,7 @@ export function SiteProbeRunDetailDialog({
                     </thead>
                     <tbody>
                       {items.map(({ item, index }) => {
-                        const detail = runItemDetail(item);
+                        const detail = runItemReason(item);
                         return (
                           <tr
                             key={`${index}-${item.host}`}
@@ -574,13 +581,13 @@ export function SiteProbeRunDetailDialog({
                               </div>
                             </td>
                             <td>
-                              <span
-                                className={`site-probe-verdict ${runItemTone(
-                                  item,
-                                )}`}
-                              >
-                                {runItemStatusLabel(item)}
-                              </span>
+                              <SiteProbeStatusBadge
+                                tone={runItemTone(item)}
+                                label={runItemStatusLabel(item)}
+                                title={
+                                  runItemDetail(item) || runItemStatusLabel(item)
+                                }
+                              />
                             </td>
                             <td>
                               <div className="site-probe-run-item-detail">

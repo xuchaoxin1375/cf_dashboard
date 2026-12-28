@@ -201,7 +201,7 @@ def run(ctx) -> None:
     stored_widths = probe_page.evaluate(
         "JSON.parse(localStorage.getItem('cf-site-probes-cols') || '{}')"
     )
-    if (stored_widths.get("widths") or {}).get("host", 0) < 198:
+    if (stored_widths.get("widths") or {}).get("host", 0) < 186:
         raise AssertionError(f"列宽未写入 localStorage: {stored_widths}")
     probe_page.locator('.col-resizer[data-column="host"]').focus()
     probe_page.keyboard.press("Enter")
@@ -218,7 +218,7 @@ def run(ctx) -> None:
           });
           document.querySelectorAll('.site-probe-table tbody td').forEach((td, index) => {
             const box = td.getBoundingClientRect();
-            const children = td.querySelectorAll('.site-probe-host-cell, .site-probe-verdict-cell, .site-probe-failure-cell, .site-probe-value, .site-probe-actions');
+            const children = td.querySelectorAll('.site-probe-host-cell, .site-probe-verdict-cell, .site-probe-failure-cell, .site-probe-value, .site-probe-state-tag, .site-probe-actions');
             children.forEach((child) => {
               const r = child.getBoundingClientRect();
               if (r.right > box.right + 1) bad.push(`cell:${index}`);
@@ -274,11 +274,60 @@ def run(ctx) -> None:
     probe_panel.get_by_role("button", name="完成", exact=True).click()
     probe_panel.wait_for(state="detached", timeout=5_000)
 
+    # 旧列偏好迁移：新增的独立列插入到语义锚点之后，已有列顺序与宽度保留
+    probe_page.evaluate(
+        """() => localStorage.setItem('cf-site-probes-cols', JSON.stringify({
+          columns: { dns: true },
+          columnOrder: ['host', 'verdict', 'dns', 'robots', 'home', 'elapsed', 'egress', 'failures'],
+          widths: { host: 204 },
+        }))"""
+    )
+    probe_page.reload(wait_until="domcontentloaded")
+    probe_page.wait_for_selector('[data-site-row="example.com"]', timeout=10_000)
+    migrated_order = probe_page.locator(
+        ".site-probe-table thead th[data-column-key]"
+    ).evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
+    expected_migrated_order = [
+        "host",
+        "verdict",
+        "reason",
+        "last_checked",
+        "dns",
+        "robots",
+        "home",
+        "elapsed",
+        "egress",
+        "mode",
+        "failures",
+        "enabled",
+        "source",
+        "note",
+    ]
+    if migrated_order != expected_migrated_order:
+        raise AssertionError(f"旧列偏好迁移顺序异常: {migrated_order}")
+    migrated_widths = probe_page.evaluate(
+        "JSON.parse(localStorage.getItem('cf-site-probes-cols') || '{}').widths"
+    )
+    if migrated_widths.get("host") != 204:
+        raise AssertionError(f"旧列偏好宽度未保留: {migrated_widths}")
+    probe_page.evaluate("localStorage.removeItem('cf-site-probes-cols')")
+    probe_page.reload(wait_until="domcontentloaded")
+    probe_page.wait_for_selector('[data-site-row="example.com"]', timeout=10_000)
+
     # 表格 / 卡片手动切换（持久化）
     probe_page.get_by_role("button", name="卡片视图", exact=True).click()
     probe_page.wait_for_selector(".site-probe-cards .zone-card", timeout=5_000)
     if probe_page.locator(".site-probe-table-wrap").count() != 0:
         raise AssertionError("卡片视图不应挂载表格 DOM")
+    first_card_text = probe_page.locator(".site-probe-cards .zone-card").first.inner_text()
+    if (
+        "未拨测" not in first_card_text
+        or "原因" not in first_card_text
+        or "最近拨测" not in first_card_text
+        or "来源" not in first_card_text
+        or "备注" not in first_card_text
+    ):
+        raise AssertionError(f"卡片视图字段拆分或状态异常: {first_card_text[:300]}")
     probe_page.get_by_role("button", name="表格视图", exact=True).click()
     probe_page.wait_for_selector(".site-probe-table-wrap", timeout=5_000)
 
@@ -784,6 +833,67 @@ def run(ctx) -> None:
         )
         if attr != verdict:
             raise AssertionError(f"{host} 结论异常: {attr} != {verdict}")
+    expected_headers = [
+        "站点",
+        "拨测状态",
+        "原因",
+        "最近拨测",
+        "耗时",
+        "DNS 解析",
+        "探测路径",
+        "首页（可选）",
+        "生效出口",
+        "探测方式",
+        "连续异常",
+        "自动拨测",
+        "来源",
+        "备注",
+    ]
+    probe_headers = [
+        text.strip()
+        for text in probe_page.locator(
+            ".site-probe-table thead th .th-label"
+        ).all_inner_texts()
+    ]
+    if probe_headers[: len(expected_headers)] != expected_headers:
+        raise AssertionError(f"站点表列定义或顺序异常: {probe_headers}")
+    example_row = probe_page.locator('[data-site-row="example.com"]')
+    if example_row.get_attribute("data-site-status") != "ok":
+        raise AssertionError("正常站点行缺少 data-site-status=ok")
+    if example_row.locator(".site-probe-host-cell").inner_text().strip() != "example.com":
+        raise AssertionError(
+            f"站点列不应混入备注/来源等字段: {example_row.locator('.site-probe-host-cell').inner_text()!r}"
+        )
+    example_cells = probe_page.evaluate(
+        """(host) => {
+          const row = document.querySelector(`[data-site-row="${host}"]`);
+          const headers = [...document.querySelectorAll('.site-probe-table thead th')]
+            .map((th) => th.querySelector('.th-label')?.textContent?.trim() || '');
+          const cells = [...row.querySelectorAll('td')].map((td) => td.innerText.trim());
+          const out = {};
+          headers.forEach((label, index) => {
+            if (label) out[label] = cells[index];
+          });
+          return out;
+        }""",
+        "example.com",
+    )
+    if (
+        example_cells.get("拨测状态") != "正常"
+        or "探测路径可达" not in example_cells.get("原因", "")
+        or example_cells.get("备注") != "=1+1 主站"
+        or example_cells.get("来源") != "手动"
+        or example_cells.get("自动拨测") != "启用"
+        or example_cells.get("最近拨测") not in {"刚刚", "1 分钟前"}
+    ):
+        raise AssertionError(f"站点行独立字段展示异常: {example_cells}")
+    last_checked_title = probe_page.evaluate(
+        """() => [...document.querySelectorAll('.site-probe-table thead th')]
+          .findIndex((th) => th.querySelector('.th-label')?.textContent?.trim() === '最近拨测')"""
+    )
+    example_last_cell = example_row.locator("td").nth(last_checked_title)
+    if "·" not in (example_last_cell.get_attribute("title") or ""):
+        raise AssertionError("最近拨测缺少绝对时间与方式提示")
     if probe_page.locator(".site-probe-metric.is-ok strong").inner_text() != "1":
         raise AssertionError("正常计数应为 1")
     if probe_page.locator(".site-probe-metric.is-suspected strong").inner_text() != "1":
@@ -890,6 +1000,24 @@ def run(ctx) -> None:
         raise AssertionError(f"最新导出缺少耗时字段: {exported_example}")
     if "耗时" not in probe_page.locator(".site-probe-table thead").inner_text():
         raise AssertionError("站点清单表头缺少耗时列")
+
+    # 最近拨测显示相对时间：超过 1 分钟显示“N 分钟前”，悬停保留绝对时间
+    example_state = next(
+        item for item in site_probe_state["items"] if item["host"] == "example.com"
+    )
+    example_state["latest_result"]["checked_at"] = (
+        datetime.now(timezone.utc) - timedelta(minutes=6)
+    ).isoformat(timespec="milliseconds")
+    probe_page.locator('button[aria-label="刷新站点列表"]').click()
+    probe_page.wait_for_function(
+        "() => /\\d+ 分钟前/.test(document.querySelector('[data-site-row=\"example.com\"]')?.innerText || '')",
+        timeout=5_000,
+    )
+    example_last_cell = probe_page.locator('[data-site-row="example.com"] td').nth(
+        last_checked_title
+    )
+    if "分钟前" not in example_last_cell.inner_text():
+        raise AssertionError("最近拨测未显示分钟级相对时间")
 
     # 站点详情：最近历史、测量条件；暂停站点仍可手动单站拨测
     probe_page.locator('[data-open-site="shop.example.net"]').click()
@@ -1064,10 +1192,45 @@ def run(ctx) -> None:
     if old_run_after["status"] != "done" or old_run_after["total"] != 5:
         raise AssertionError("重试后旧轮次快照被修改")
 
-    # 取消进行中的轮次 -> 保留已完成结果 -> 查看记录 -> 重试未完成项
-    timer.mark("取消轮次与重试未完成项。")
+    # 活动轮次等待态：等待拨测中带点状动画；取消后回到最近结论
+    timer.mark("实时拨测状态：等待拨测动画、正在拨测与逐项完成回写。")
     probe_page.locator("[data-site-probe-run] .site-probe-run-actions button", has_text="关闭").last.click()
     probe_page.wait_for_selector("[data-site-probe-run]", state="detached", timeout=5_000)
+    site_probe_state["run_scenario"] = "waiting"
+    probe_page.locator('[data-run-site="shop.example.net"]').click()
+    probe_page.wait_for_selector(
+        '[data-site-probe-run][data-run-status="running"]', timeout=10_000
+    )
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-row=\"shop.example.net\"]')?.getAttribute('data-site-status') === 'pending'",
+        timeout=8_000,
+    )
+    waiting_row = probe_page.locator('[data-site-row="shop.example.net"]')
+    if "等待拨测中" not in waiting_row.inner_text():
+        raise AssertionError("等待拨测状态文案缺失")
+    if waiting_row.locator(".site-probe-status-dots").count() != 1:
+        raise AssertionError("等待拨测状态缺少点状动画容器")
+    dot_animation = probe_page.evaluate(
+        """() => {
+          const dot = document.querySelector('[data-site-row="shop.example.net"] .site-probe-status-dots i');
+          return dot ? getComputedStyle(dot).animationName : '';
+        }"""
+    )
+    if dot_animation in {"", "none"}:
+        raise AssertionError(f"等待拨测状态未应用动画: {dot_animation!r}")
+    probe_page.get_by_role("button", name="取消本轮", exact=True).click()
+    probe_page.wait_for_selector(
+        '[data-site-probe-run][data-run-status="cancelled"]', timeout=10_000
+    )
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-row=\"shop.example.net\"]')?.getAttribute('data-site-status') === 'suspected_suspended'",
+        timeout=8_000,
+    )
+    probe_page.locator("[data-site-probe-run] .site-probe-run-actions button", has_text="关闭").last.click()
+    probe_page.wait_for_selector("[data-site-probe-run]", state="detached", timeout=5_000)
+
+    # 取消进行中的轮次 -> 保留已完成结果 -> 查看记录 -> 重试未完成项
+    timer.mark("取消轮次与重试未完成项。")
     site_probe_state["run_scenario"] = "hold"
     probe_page.locator('[data-site-probe-tab="sites"]').click()
     probe_page.locator("[data-site-probe-run-all]").click()
@@ -1078,6 +1241,24 @@ def run(ctx) -> None:
         "document.querySelector('[data-site-probe-run]')?.textContent?.includes('当前处理')",
         timeout=8_000,
     )
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-row=\"shop.example.net\"]')?.getAttribute('data-site-status') === 'running'",
+        timeout=8_000,
+    )
+    running_row = probe_page.locator('[data-site-row="shop.example.net"]')
+    if "正在拨测" not in running_row.inner_text():
+        raise AssertionError("正在拨测状态文案缺失")
+    if running_row.locator(".site-probe-verdict .spin").count() != 1:
+        raise AssertionError("正在拨测状态缺少旋转加载动画")
+    if (
+        probe_page.locator('[data-site-row="example.com"]').get_attribute(
+            "data-site-status"
+        )
+        != "ok"
+    ):
+        raise AssertionError("活动轮次已完成项未实时显示正常状态")
+    if "刚刚" not in probe_page.locator('[data-site-row="example.com"]').inner_text():
+        raise AssertionError("活动轮次已完成项未实时更新最近拨测时间")
     cancel_run_id = site_probe_state["active_run_id"]
     if not cancel_run_id:
         raise AssertionError("运行中轮次未记录 active_run_id")

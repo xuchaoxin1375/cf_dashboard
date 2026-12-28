@@ -415,6 +415,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 4px;
   flex: none;
   min-height: 22px;
   padding: 0 7px;
@@ -426,6 +427,72 @@
   font-weight: 700;
   line-height: 1.2;
   white-space: nowrap;
+}
+
+.site-probe-verdict .spin {
+  flex: none;
+}
+
+.site-probe-verdict.pending {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: var(--surface);
+  color: var(--accent-strong);
+}
+
+.site-probe-verdict.running {
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.site-probe-verdict.cancelled {
+  border-color: color-mix(in srgb, var(--warning) 32%, var(--line));
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.site-probe-status-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.site-probe-status-dots i {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: site-probe-dot 1.2s ease-in-out infinite;
+}
+
+.site-probe-status-dots i:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.site-probe-status-dots i:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+@keyframes site-probe-dot {
+  0%,
+  70%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+
+  35% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .site-probe-status-dots i,
+  .site-probe-verdict .spin {
+    animation: none;
+  }
 }
 
 .site-probe-verdict.ok {
@@ -464,16 +531,6 @@
   color: var(--muted-2);
 }
 
-.site-probe-reason {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .site-probe-value {
   display: block;
   min-width: 0;
@@ -509,9 +566,30 @@
   white-space: nowrap;
 }
 
-.site-probe-failure-cell .site-probe-failure-count.is-bad {
+.site-probe-failure-cell .site-probe-failure-count.is-bad,
+.site-probe-value.site-probe-failure-count.is-bad {
   color: var(--warning);
   font-weight: 600;
+}
+
+.site-probe-state-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.site-probe-state-tag.is-paused {
+  border-color: color-mix(in srgb, var(--warning) 35%, var(--line));
+  background: var(--warning-soft);
+  color: var(--warning);
 }
 
 .site-probe-actions {
@@ -537,22 +615,6 @@
 }
 
 /* 卡片（复用 zone-cards / zone-card 的 1023px 以下协议） */
-.site-probe-card-note {
-  margin: 6px 0 0;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.site-probe-card-reason {
-  margin: 4px 0 0;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
 .site-probe-card-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1384,59 +1446,6 @@
   margin-left: auto;
   margin-right: 4px;
   text-decoration: none;
-}
-
-.site-probe-host-cell .site-probe-host-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 3px 5px;
-  min-width: 0;
-  overflow: visible;
-  color: var(--muted);
-  font-size: 10px;
-  text-overflow: clip;
-  white-space: normal;
-}
-
-.site-probe-host-cell .site-probe-host-note {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.site-probe-host-cell .site-probe-source-tag,
-.site-probe-host-cell .site-probe-paused-tag,
-.site-probe-card-tags .site-probe-source-tag,
-.site-probe-card-tags .site-probe-paused-tag {
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-  min-height: 17px;
-  padding: 0 5px;
-  overflow: visible;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--muted);
-  font-size: 9px;
-  line-height: 1.2;
-  white-space: nowrap;
-}
-
-.site-probe-host-cell .site-probe-paused-tag,
-.site-probe-card-tags .site-probe-paused-tag {
-  border-color: color-mix(in srgb, var(--warning) 35%, var(--line));
-  background: var(--warning-soft);
-  color: var(--warning);
-}
-
-.site-probe-card-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 6px;
 }
 
 /* 卡片视图：条件渲染后覆盖共享的隐藏/断点显示规则 */

@@ -3009,6 +3009,12 @@ def build_fixtures() -> SimpleNamespace:
             return 200, snapshot
         scenario = run["scenario"]
         run["polls"] = int(run.get("polls", 0)) + 1
+        if scenario == "waiting":
+            snapshot["status"] = "running"
+            snapshot["current_hosts"] = []
+            snapshot["elapsed_ms"] = 400
+            site_probe_recount(snapshot)
+            return 200, snapshot
         if scenario == "hold":
             first = snapshot["items"][0] if snapshot["items"] else None
             if first is not None and first["status"] == "pending":

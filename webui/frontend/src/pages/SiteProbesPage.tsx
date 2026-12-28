@@ -28,10 +28,13 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type {
+  ApiSiteProbeResult,
   ApiSiteProbeRun,
+  ApiSiteProbeRunItem,
   ApiSiteProbeRunStatus,
   ApiSiteProbeRunSummary,
   ApiSiteProbeSite,
+  ApiSiteProbeVerdict,
 } from "../types";
 import { ApiError } from "../api/client";
 import {
@@ -65,6 +68,7 @@ import {
 import { SiteProbeRunDetailDialog } from "../components/site-probes/SiteProbeRunDetailDialog";
 import { SiteProbeRunsPanel } from "../components/site-probes/SiteProbeRunsPanel";
 import { SiteProbeEgressPanel } from "../components/site-probes/SiteProbeEgressPanel";
+import { SiteProbeStatusBadge } from "../components/site-probes/SiteProbeStatusBadge";
 import { DataTableHead, type DataTableColumn } from "../components/table/DataTableHead";
 import { ResizableColgroup } from "../components/table/TableParts";
 import { TableDisplayControl } from "../components/table/TableDisplayControl";
@@ -92,6 +96,7 @@ import { formatElapsed, timestamp } from "../shared/format";
 import {
   DEFAULT_SITE_PROBE_PATH,
   SITE_PROBE_VERDICT_RANK,
+  formatSiteProbeRelativeTime,
   formatSiteProbeTime,
   siteProbeDnsDetail,
   siteProbeDnsSummary,
@@ -136,12 +141,18 @@ type SortKey = "host" | "verdict" | "last_checked" | "failures";
 type ProbeColumnId =
   | "host"
   | "verdict"
+  | "reason"
   | "dns"
   | "robots"
   | "home"
   | "elapsed"
   | "egress"
-  | "failures";
+  | "mode"
+  | "failures"
+  | "last_checked"
+  | "enabled"
+  | "source"
+  | "note";
 type ProbeOptionalColumn = Exclude<ProbeColumnId, "host">;
 
 function probeColumn(
@@ -164,37 +175,131 @@ function probeColumn(
 }
 
 const PROBE_COLUMNS: Array<DataTableColumn<ProbeColumnId>> = [
-  probeColumn("host", "站点", 190, 150, 400, { required: true, sortable: true }),
-  probeColumn("verdict", "结论与原因", 185, 150, 360, { sortable: true }),
-  probeColumn("dns", "DNS 解析", 150, 120, 320),
-  probeColumn("robots", "探测路径", 130, 112, 280),
-  probeColumn("home", "首页（可选）", 122, 100, 280),
-  probeColumn("elapsed", "耗时", 96, 84, 180),
-  probeColumn("egress", "生效出口", 138, 112, 260),
-  probeColumn("failures", "异常 / 最近", 118, 102, 220, { sortable: true }),
+  probeColumn("host", "站点", 180, 140, 400, { required: true, sortable: true }),
+  probeColumn("verdict", "拨测状态", 128, 120, 220, { sortable: true }),
+  probeColumn("reason", "原因", 160, 120, 360),
+  probeColumn("last_checked", "最近拨测", 112, 112, 220, { sortable: true }),
+  probeColumn("elapsed", "耗时", 82, 82, 180),
+  probeColumn("dns", "DNS 解析", 132, 120, 320),
+  probeColumn("robots", "探测路径", 112, 108, 280),
+  probeColumn("home", "首页（可选）", 112, 100, 280),
+  probeColumn("egress", "生效出口", 104, 92, 260),
+  probeColumn("mode", "探测方式", 136, 120, 320),
+  probeColumn("failures", "连续异常", 112, 112, 220, { sortable: true }),
+  probeColumn("enabled", "自动拨测", 88, 88, 160),
+  probeColumn("source", "来源", 100, 90, 260),
+  probeColumn("note", "备注", 128, 100, 320),
 ];
 
 const OPTIONAL_PROBE_COLUMNS: ReadonlyArray<ProbeOptionalColumn> = [
   "verdict",
+  "reason",
+  "last_checked",
+  "elapsed",
   "dns",
   "robots",
   "home",
-  "elapsed",
   "egress",
+  "mode",
   "failures",
+  "enabled",
+  "source",
+  "note",
 ];
+
+/** 旧列偏好（结论与原因 / 异常 / 最近 合并列）升级后，新列插入到对应语义列之后。 */
+const PROBE_COLUMN_INSERT_AFTER = {
+  reason: "verdict",
+  last_checked: "reason",
+  mode: "egress",
+  enabled: "failures",
+  source: "enabled",
+  note: "source",
+} as const;
 
 const SORT_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "", label: "默认顺序" },
   { value: "host", label: "站点 A → Z" },
   { value: "-host", label: "站点 Z → A" },
-  { value: "verdict", label: "结论优先异常" },
-  { value: "-verdict", label: "结论优先正常" },
+  { value: "verdict", label: "状态优先异常" },
+  { value: "-verdict", label: "状态优先正常" },
   { value: "last_checked", label: "最近拨测最早" },
   { value: "-last_checked", label: "最近拨测最新" },
   { value: "failures", label: "连续异常少 → 多" },
   { value: "-failures", label: "连续异常多 → 少" },
 ];
+
+type SiteRowStatusKey =
+  | "pending"
+  | "running"
+  | "cancelled"
+  | "untested"
+  | ApiSiteProbeVerdict;
+
+type SiteRowStatus = {
+  key: SiteRowStatusKey;
+  label: string;
+  tone: string;
+  title: string;
+  result: ApiSiteProbeResult | null;
+};
+
+/**
+ * 站点行实时状态：活动轮次运行项优先（等待/正在/完成项即时结论），
+ * 否则回退到最近一次持久化结果；运行结束后自然回到最近结论。
+ */
+function resolveSiteRowStatus(
+  liveItem: ApiSiteProbeRunItem | undefined,
+  latest: ApiSiteProbeResult | null,
+): SiteRowStatus {
+  if (liveItem) {
+    if (liveItem.status === "pending") {
+      return {
+        key: "pending",
+        label: "等待拨测中",
+        tone: "pending",
+        title: "本轮已排队，等待调度拨测",
+        result: null,
+      };
+    }
+    if (liveItem.status === "running") {
+      return {
+        key: "running",
+        label: "正在拨测",
+        tone: "running",
+        title: "正在拨测，结果尚未返回",
+        result: null,
+      };
+    }
+    if (liveItem.status === "cancelled") {
+      return {
+        key: "cancelled",
+        label: "未完成",
+        tone: "cancelled",
+        title: liveItem.incomplete_reason || "本轮未完成",
+        result: null,
+      };
+    }
+    const doneResult = liveItem.result;
+    const verdict = doneResult?.verdict || liveItem.verdict || "";
+    if (verdict) {
+      return {
+        key: verdict as ApiSiteProbeVerdict,
+        label: siteProbeVerdictLabel(verdict),
+        tone: siteProbeVerdictTone(verdict),
+        title: siteProbeResultReason(doneResult),
+        result: doneResult,
+      };
+    }
+  }
+  return {
+    key: (latest?.verdict ?? "untested") as SiteRowStatusKey,
+    label: siteProbeVerdictLabel(latest?.verdict),
+    tone: siteProbeVerdictTone(latest?.verdict),
+    title: siteProbeResultReason(latest),
+    result: latest,
+  };
+}
 
 const EMPTY_SITES: ApiSiteProbeSite[] = [];
 
@@ -543,6 +648,7 @@ export default function SiteProbesPage({
     "(max-width: 1023px)",
   );
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [addOpen, setAddOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [detailSiteId, setDetailSiteId] = useState<number | null>(null);
@@ -564,10 +670,16 @@ export default function SiteProbesPage({
     runQuery.error && !runNotFound ? apiErrorText(runQuery.error) : "";
   const activeOverview = overview?.active_run ?? null;
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const prefs = useTablePreferences({
     storageKey: PROBE_COLS_STORAGE_KEY,
     columns: PROBE_COLUMNS,
     optionalColumns: OPTIONAL_PROBE_COLUMNS,
+    insertMissingAfter: PROBE_COLUMN_INSERT_AFTER,
   });
   const columns = prefs.visibleColumns;
   const visibleColumnKeys = new Set(columns.map((column) => column.key));
@@ -712,6 +824,16 @@ export default function SiteProbesPage({
     Boolean(observedRun && isSiteProbeRunActive(observedRun.status)) ||
     Boolean(activeOverview && isSiteProbeRunActive(activeOverview.status)) ||
     Boolean(runQuery.data && isSiteProbeRunActive(runQuery.data.status));
+  const liveRun =
+    displayRun && isSiteProbeRunActive(displayRun.status) ? displayRun : null;
+  const liveItemsBySiteId = useMemo(() => {
+    const items = new Map<number, ApiSiteProbeRunItem>();
+    if (!liveRun) return items;
+    for (const item of liveRun.items) {
+      if (item.site_id !== null) items.set(item.site_id, item);
+    }
+    return items;
+  }, [liveRun]);
   const batchBusy = bulkStatus.isPending || bulkDelete.isPending;
   const enabledTotal = overview?.counts.enabled ?? 0;
   const detailSite =
@@ -1110,6 +1232,74 @@ export default function SiteProbesPage({
         </button>
       </div>
     );
+  }
+
+  function siteRowView(site: ApiSiteProbeSite) {
+    const latest = site.latest_result;
+    const liveItem = liveItemsBySiteId.get(site.id);
+    const status = resolveSiteRowStatus(liveItem, latest);
+    const result = status.result;
+    const effectiveEgress = settings
+      ? siteProbeEffectiveEgress(site, settings.egress_mode)
+      : "direct";
+    const effectiveProbeMode = settings
+      ? siteProbeEffectiveProbeMode(site, settings.probe_mode)
+      : "minimal";
+    const effectivePath = siteProbeEffectivePath(site);
+    const checkedAt = result?.checked_at || latest?.checked_at || "";
+    const checkedMode = result?.probe_mode || latest?.probe_mode;
+    const lastCheckedLabel = checkedAt
+      ? formatSiteProbeRelativeTime(checkedAt, nowMs)
+      : "尚未拨测";
+    const lastCheckedTitle = checkedAt
+      ? `${formatSiteProbeTime(checkedAt)}${
+          checkedMode ? ` · ${siteProbeModeLabel(checkedMode)}` : ""
+        }`
+      : "尚未拨测";
+    const pendingTitle =
+      liveItem?.status === "running"
+        ? "正在拨测，本轮结果尚未返回"
+        : liveItem?.status === "pending"
+          ? "等待拨测，本轮结果尚未返回"
+          : liveItem?.status === "cancelled"
+            ? liveItem.incomplete_reason || "本轮未完成"
+            : "尚未拨测";
+    const reasonText = result ? siteProbeResultReason(result) : "—";
+    const reasonTitle = result ? siteProbeResultReason(result) : pendingTitle;
+    const egressTitle = `生效出口：${siteProbeEgressLabel(
+      effectiveEgress,
+    )}（${siteProbeEgressOverrideFieldLabel(
+      site.egress_override,
+    )}）；生效探测方式：${siteProbeModeLabel(
+      effectiveProbeMode,
+    )}（${siteProbeModeOverrideLabel(
+      site.probe_mode_override,
+    )}）；生效探测路径：${effectivePath}`;
+    const modeTitle = `生效探测方式：${siteProbeModeLabel(
+      effectiveProbeMode,
+    )}（${siteProbeModeOverrideLabel(
+      site.probe_mode_override,
+    )}）；生效探测路径：${effectivePath}`;
+    const sourceLabel = siteProbeSourceLabel(site);
+    const resultVerdict = result?.verdict ?? latest?.verdict ?? "untested";
+    return {
+      latest,
+      liveItem,
+      status,
+      result,
+      effectiveEgress,
+      effectiveProbeMode,
+      effectivePath,
+      lastCheckedLabel,
+      lastCheckedTitle,
+      pendingTitle,
+      reasonText,
+      reasonTitle,
+      egressTitle,
+      modeTitle,
+      sourceLabel,
+      resultVerdict,
+    };
   }
 
   const sortValue = sortKey ? `${sortDesc ? "-" : ""}${sortKey}` : "";
@@ -1651,15 +1841,14 @@ export default function SiteProbesPage({
                     />
                     <DataTableHead
                       columns={columns}
-                      sortKey={
-                        sortKey && sortKey !== "last_checked" ? sortKey : null
-                      }
+                      sortKey={sortKey}
                       sortDesc={sortDesc}
                       onSort={(key) => {
                         if (
                           key === "host" ||
                           key === "verdict" ||
-                          key === "failures"
+                          key === "failures" ||
+                          key === "last_checked"
                         ) {
                           changeSort(key);
                         }
@@ -1676,28 +1865,16 @@ export default function SiteProbesPage({
                     />
                     <tbody>
                       {pagedSites.map((site) => {
-                        const latest = site.latest_result;
                         const selectedRow = selected.has(site.id);
-                        const tone = siteProbeVerdictTone(latest?.verdict);
-                        const effectiveEgress = settings
-                          ? siteProbeEffectiveEgress(
-                              site,
-                              settings.egress_mode,
-                            )
-                          : "direct";
-                        const effectiveProbeMode = settings
-                          ? siteProbeEffectiveProbeMode(
-                              site,
-                              settings.probe_mode,
-                            )
-                          : "minimal";
+                        const row = siteRowView(site);
                         return (
                           <tr
                             key={site.id}
                             className={selectedRow ? "selected" : undefined}
                             data-site-row={site.host}
                             data-site-id={site.id}
-                            data-site-verdict={latest?.verdict ?? "untested"}
+                            data-site-verdict={row.resultVerdict}
+                            data-site-status={row.status.key}
                           >
                             <td className="check-cell">
                               <label className="checkbox-hit">
@@ -1742,24 +1919,6 @@ export default function SiteProbesPage({
                                             />
                                           </a>
                                         </span>
-                                        <span className="site-probe-host-meta">
-                                          {site.note && (
-                                            <span
-                                              className="site-probe-host-note"
-                                              title={site.note}
-                                            >
-                                              {site.note}
-                                            </span>
-                                          )}
-                                          <span className="site-probe-source-tag">
-                                            {siteProbeSourceLabel(site)}
-                                          </span>
-                                          {!site.enabled && (
-                                            <span className="site-probe-paused-tag">
-                                              已暂停
-                                            </span>
-                                          )}
-                                        </span>
                                       </div>
                                     </td>
                                   );
@@ -1767,35 +1926,46 @@ export default function SiteProbesPage({
                                   return (
                                     <td key={column.key}>
                                       <div className="site-probe-verdict-cell">
-                                        <span
-                                          className={`site-probe-verdict ${tone}`}
-                                          title={siteProbeResultReason(latest)}
-                                        >
-                                          {siteProbeVerdictLabel(latest?.verdict)}
-                                        </span>
-                                        <span
-                                          className="site-probe-reason"
-                                          title={siteProbeResultReason(latest)}
-                                        >
-                                          {siteProbeResultReason(latest)}
-                                        </span>
+                                        <SiteProbeStatusBadge
+                                          tone={row.status.tone}
+                                          label={row.status.label}
+                                          title={row.status.title}
+                                        />
                                       </div>
+                                    </td>
+                                  );
+                                case "reason":
+                                  return (
+                                    <td key={column.key} title={row.reasonTitle}>
+                                      <span
+                                        className={`site-probe-value ${
+                                          row.result ? "" : "is-muted"
+                                        }`}
+                                      >
+                                        {row.reasonText}
+                                      </span>
                                     </td>
                                   );
                                 case "dns":
                                   return (
                                     <td
                                       key={column.key}
-                                      title={siteProbeDnsDetail(latest?.dns)}
+                                      title={
+                                        row.result
+                                          ? siteProbeDnsDetail(row.result.dns)
+                                          : row.pendingTitle
+                                      }
                                     >
                                       <span
                                         className={
-                                          latest?.dns.status === "ok"
+                                          row.result?.dns.status === "ok"
                                             ? "site-probe-value"
                                             : "site-probe-value is-muted"
                                         }
                                       >
-                                        {siteProbeDnsSummary(latest?.dns)}
+                                        {row.result
+                                          ? siteProbeDnsSummary(row.result.dns)
+                                          : "—"}
                                       </span>
                                     </td>
                                   );
@@ -1803,22 +1973,41 @@ export default function SiteProbesPage({
                                   return (
                                     <td
                                       key={column.key}
-                                      title={`当前生效探测路径：${siteProbeEffectivePath(site)}${site.latest_result?.probe_path ? `；最近探测路径：${site.latest_result.probe_path}` : ""}\n${siteProbeHttpDetail(latest?.robots)}`}
+                                      title={
+                                        row.result
+                                          ? `当前生效探测路径：${row.effectivePath}${
+                                              row.result.probe_path &&
+                                              row.result.probe_path !==
+                                                row.effectivePath
+                                                ? `；最近探测路径：${row.result.probe_path}`
+                                                : ""
+                                            }\n${siteProbeHttpDetail(
+                                              row.result.robots,
+                                            )}`
+                                          : row.pendingTitle
+                                      }
                                     >
                                       <span
                                         className={`site-probe-value ${
-                                          latest?.robots.reachable
-                                            ? latest.robots.status_code !==
-                                                null &&
-                                              latest.robots.status_code >= 500
-                                              ? "is-warn"
-                                              : ""
-                                            : latest?.robots.skipped
-                                              ? "is-muted"
-                                              : "is-warn"
+                                          row.result
+                                            ? row.result.robots.reachable
+                                              ? row.result.robots
+                                                  .status_code !== null &&
+                                                row.result.robots
+                                                  .status_code >= 500
+                                                ? "is-warn"
+                                                : ""
+                                              : row.result.robots.skipped
+                                                ? "is-muted"
+                                                : "is-warn"
+                                            : "is-muted"
                                         }`}
                                       >
-                                        {siteProbeHttpSummary(latest?.robots)}
+                                        {row.result
+                                          ? siteProbeHttpSummary(
+                                              row.result.robots,
+                                            )
+                                          : "—"}
                                       </span>
                                     </td>
                                   );
@@ -1826,15 +2015,23 @@ export default function SiteProbesPage({
                                   return (
                                     <td
                                       key={column.key}
-                                      className={`site-probe-home-cell ${siteProbeHomeTone(
-                                        latest?.home,
-                                      )}`}
-                                      title={siteProbeHttpDetail(
-                                        latest?.home,
-                                      )}
+                                      className={`site-probe-home-cell ${
+                                        row.result
+                                          ? siteProbeHomeTone(row.result.home)
+                                          : "muted"
+                                      }`}
+                                      title={
+                                        row.result
+                                          ? siteProbeHttpDetail(row.result.home)
+                                          : row.pendingTitle
+                                      }
                                     >
                                       <span className="site-probe-value">
-                                        {siteProbeHttpSummary(latest?.home)}
+                                        {row.result
+                                          ? siteProbeHttpSummary(
+                                              row.result.home,
+                                            )
+                                          : "—"}
                                       </span>
                                     </td>
                                   );
@@ -1843,14 +2040,22 @@ export default function SiteProbesPage({
                                     <td
                                       key={column.key}
                                       title={
-                                        latest
-                                          ? siteProbeTimingBreakdown(latest)
-                                          : "尚未拨测"
+                                        row.result
+                                          ? siteProbeTimingBreakdown(
+                                              row.result,
+                                            )
+                                          : row.pendingTitle
                                       }
                                     >
-                                      <span className="site-probe-value">
-                                        {latest
-                                          ? siteProbeTotalElapsedLabel(latest)
+                                      <span
+                                        className={`site-probe-value ${
+                                          row.result ? "" : "is-muted"
+                                        }`}
+                                      >
+                                        {row.result
+                                          ? siteProbeTotalElapsedLabel(
+                                              row.result,
+                                            )
                                           : "—"}
                                       </span>
                                     </td>
@@ -1859,69 +2064,96 @@ export default function SiteProbesPage({
                                   return (
                                     <td
                                       key={column.key}
-                                      title={`生效出口：${siteProbeEgressLabel(
-                                        effectiveEgress,
-                                      )}（${siteProbeEgressOverrideFieldLabel(
-                                        site.egress_override,
-                                      )}）；生效探测方式：${siteProbeModeLabel(
-                                        effectiveProbeMode,
-                                      )}（${siteProbeModeOverrideLabel(
-                                        site.probe_mode_override,
-                                      )}）；生效探测路径：${siteProbeEffectivePath(
-                                        site,
-                                      )}`}
+                                      title={row.egressTitle}
                                     >
-                                      <div className="site-probe-failure-cell">
-                                        <span className="site-probe-value">
-                                          {siteProbeEgressLabel(
-                                            effectiveEgress,
-                                          )}
-                                        </span>
-                                        <span>
-                                          {site.egress_override === "inherit"
-                                            ? "跟随默认"
-                                            : "单站覆盖"}
-                                          {site.probe_mode_override !==
-                                          "inherit"
-                                            ? ` · ${siteProbeModeLabel(
-                                                effectiveProbeMode,
-                                              )}`
-                                            : ""}
-                                        </span>
-                                      </div>
+                                      <span className="site-probe-value">
+                                        {siteProbeEgressLabel(
+                                          row.effectiveEgress,
+                                        )}
+                                      </span>
+                                    </td>
+                                  );
+                                case "mode":
+                                  return (
+                                    <td key={column.key} title={row.modeTitle}>
+                                      <span className="site-probe-value">
+                                        {siteProbeModeLabel(
+                                          row.effectiveProbeMode,
+                                        )}
+                                      </span>
                                     </td>
                                   );
                                 case "failures":
                                   return (
                                     <td key={column.key}>
-                                      <div className="site-probe-failure-cell">
-                                        <span
-                                          className={
-                                            site.consecutive_failures > 0
-                                              ? "site-probe-failure-count is-bad"
-                                              : "site-probe-failure-count"
-                                          }
-                                        >
-                                          {site.consecutive_failures > 0
-                                            ? `连续异常 ${site.consecutive_failures} 次`
-                                            : "无连续异常"}
+                                      <span
+                                        className={`site-probe-value ${
+                                          site.consecutive_failures > 0
+                                            ? "site-probe-failure-count is-bad"
+                                            : "site-probe-failure-count"
+                                        }`}
+                                      >
+                                        {site.consecutive_failures > 0
+                                          ? `连续异常 ${site.consecutive_failures} 次`
+                                          : "无连续异常"}
+                                      </span>
+                                    </td>
+                                  );
+                                case "last_checked":
+                                  return (
+                                    <td
+                                      key={column.key}
+                                      title={row.lastCheckedTitle}
+                                    >
+                                      <span
+                                        className={`site-probe-value ${
+                                          row.lastCheckedLabel === "尚未拨测"
+                                            ? "is-muted"
+                                            : ""
+                                        }`}
+                                      >
+                                        {row.lastCheckedLabel}
+                                      </span>
+                                    </td>
+                                  );
+                                case "enabled":
+                                  return (
+                                    <td key={column.key}>
+                                      {site.enabled ? (
+                                        <span className="site-probe-value">
+                                          启用
                                         </span>
-                                        <span
-                                          title={
-                                            latest
-                                              ? `${latest.checked_at} · ${siteProbeModeLabel(
-                                                  latest.probe_mode,
-                                                )}`
-                                              : ""
-                                          }
-                                        >
-                                          {latest
-                                            ? formatSiteProbeTime(
-                                                latest.checked_at,
-                                              )
-                                            : "尚未拨测"}
+                                      ) : (
+                                        <span className="site-probe-state-tag is-paused">
+                                          已暂停
                                         </span>
-                                      </div>
+                                      )}
+                                    </td>
+                                  );
+                                case "source":
+                                  return (
+                                    <td
+                                      key={column.key}
+                                      title={row.sourceLabel}
+                                    >
+                                      <span className="site-probe-value">
+                                        {row.sourceLabel}
+                                      </span>
+                                    </td>
+                                  );
+                                case "note":
+                                  return (
+                                    <td
+                                      key={column.key}
+                                      title={site.note || "无备注"}
+                                    >
+                                      <span
+                                        className={`site-probe-value ${
+                                          site.note ? "" : "is-muted"
+                                        }`}
+                                      >
+                                        {site.note || "—"}
+                                      </span>
                                     </td>
                                   );
                                 default:
@@ -1942,21 +2174,15 @@ export default function SiteProbesPage({
             ) : (
               <div className="zone-cards site-probe-cards">
                 {pagedSites.map((site) => {
-                  const latest = site.latest_result;
                   const selectedRow = selected.has(site.id);
-                  const tone = siteProbeVerdictTone(latest?.verdict);
-                  const effectiveEgress = settings
-                    ? siteProbeEffectiveEgress(site, settings.egress_mode)
-                    : "direct";
-                  const effectiveProbeMode = settings
-                    ? siteProbeEffectiveProbeMode(site, settings.probe_mode)
-                    : "minimal";
+                  const row = siteRowView(site);
                   return (
                     <article
                       key={site.id}
                       className={`zone-card ${selectedRow ? "selected" : ""}`}
                       data-site-card={site.host}
-                      data-site-verdict={latest?.verdict ?? "untested"}
+                      data-site-verdict={row.resultVerdict}
+                      data-site-status={row.status.key}
                     >
                       <div className="zone-card-head">
                         <label className="checkbox-hit">
@@ -1987,47 +2213,39 @@ export default function SiteProbesPage({
                           <ExternalLink size={13} aria-hidden="true" />
                         </a>
                         {visibleColumnKeys.has("verdict") && (
-                          <span
-                            className={`site-probe-verdict ${tone}`}
-                            title={siteProbeResultReason(latest)}
-                          >
-                            {siteProbeVerdictLabel(latest?.verdict)}
-                          </span>
+                          <SiteProbeStatusBadge
+                            tone={row.status.tone}
+                            label={row.status.label}
+                            title={row.status.title}
+                          />
                         )}
                       </div>
-                      <div className="site-probe-card-tags">
-                        <span className="site-probe-source-tag">
-                          {siteProbeSourceLabel(site)}
-                        </span>
-                        {!site.enabled && (
-                          <span className="site-probe-paused-tag">已暂停</span>
-                        )}
-                        <span className="site-probe-source-tag">
-                          {siteProbeEgressLabel(effectiveEgress)} ·{" "}
-                          {siteProbeModeLabel(effectiveProbeMode)} ·{" "}
-                          {siteProbeEffectivePath(site)}
-                        </span>
-                      </div>
-                      {site.note && (
-                        <p className="site-probe-card-note">{site.note}</p>
-                      )}
-                      {visibleColumnKeys.has("verdict") && (
-                        <p
-                          className="site-probe-card-reason"
-                          title={siteProbeResultReason(latest)}
-                        >
-                          {siteProbeResultReason(latest)}
-                        </p>
-                      )}
                       <div className="site-probe-card-grid">
+                        {visibleColumnKeys.has("reason") && (
+                          <div>
+                            <span className="zone-card-label">原因</span>
+                            <span
+                              className="site-probe-value"
+                              title={row.reasonTitle}
+                            >
+                              {row.reasonText}
+                            </span>
+                          </div>
+                        )}
                         {visibleColumnKeys.has("dns") && (
                           <div>
                             <span className="zone-card-label">DNS 解析</span>
                             <span
                               className="site-probe-value"
-                              title={siteProbeDnsDetail(latest?.dns)}
+                              title={
+                                row.result
+                                  ? siteProbeDnsDetail(row.result.dns)
+                                  : row.pendingTitle
+                              }
                             >
-                              {siteProbeDnsSummary(latest?.dns)}
+                              {row.result
+                                ? siteProbeDnsSummary(row.result.dns)
+                                : "—"}
                             </span>
                           </div>
                         )}
@@ -2036,9 +2254,15 @@ export default function SiteProbesPage({
                             <span className="zone-card-label">探测路径</span>
                             <span
                               className="site-probe-value"
-                              title={siteProbeHttpDetail(latest?.robots)}
+                              title={
+                                row.result
+                                  ? siteProbeHttpDetail(row.result.robots)
+                                  : row.pendingTitle
+                              }
                             >
-                              {siteProbeHttpSummary(latest?.robots)}
+                              {row.result
+                                ? siteProbeHttpSummary(row.result.robots)
+                                : "—"}
                             </span>
                           </div>
                         )}
@@ -2046,12 +2270,20 @@ export default function SiteProbesPage({
                           <div>
                             <span className="zone-card-label">首页（可选）</span>
                             <span
-                              className={`site-probe-value ${siteProbeHomeTone(
-                                latest?.home,
-                              )}`}
-                              title={siteProbeHttpDetail(latest?.home)}
+                              className={`site-probe-value ${
+                                row.result
+                                  ? siteProbeHomeTone(row.result.home)
+                                  : "is-muted"
+                              }`}
+                              title={
+                                row.result
+                                  ? siteProbeHttpDetail(row.result.home)
+                                  : row.pendingTitle
+                              }
                             >
-                              {siteProbeHttpSummary(latest?.home)}
+                              {row.result
+                                ? siteProbeHttpSummary(row.result.home)
+                                : "—"}
                             </span>
                           </div>
                         )}
@@ -2061,13 +2293,13 @@ export default function SiteProbesPage({
                             <span
                               className="site-probe-value"
                               title={
-                                latest
-                                  ? siteProbeTimingBreakdown(latest)
-                                  : "尚未拨测"
+                                row.result
+                                  ? siteProbeTimingBreakdown(row.result)
+                                  : row.pendingTitle
                               }
                             >
-                              {latest
-                                ? siteProbeTotalElapsedLabel(latest)
+                              {row.result
+                                ? siteProbeTotalElapsedLabel(row.result)
                                 : "—"}
                             </span>
                           </div>
@@ -2076,24 +2308,66 @@ export default function SiteProbesPage({
                           <div>
                             <span className="zone-card-label">生效出口</span>
                             <span className="site-probe-value">
-                              {siteProbeEgressLabel(effectiveEgress)}（
-                              {site.egress_override === "inherit"
-                                ? "跟随默认"
-                                : "单站覆盖"}
-                              ）
+                              {siteProbeEgressLabel(row.effectiveEgress)}
+                            </span>
+                          </div>
+                        )}
+                        {visibleColumnKeys.has("mode") && (
+                          <div>
+                            <span className="zone-card-label">探测方式</span>
+                            <span className="site-probe-value">
+                              {siteProbeModeLabel(row.effectiveProbeMode)}
                             </span>
                           </div>
                         )}
                         {visibleColumnKeys.has("failures") && (
                           <div>
-                            <span className="zone-card-label">异常 / 最近</span>
+                            <span className="zone-card-label">连续异常</span>
                             <span className="site-probe-value">
                               {site.consecutive_failures > 0
                                 ? `连续异常 ${site.consecutive_failures} 次`
                                 : "无连续异常"}
-                              {latest
-                                ? ` · ${formatSiteProbeTime(latest.checked_at)}`
-                                : " · 尚未拨测"}
+                            </span>
+                          </div>
+                        )}
+                        {visibleColumnKeys.has("last_checked") && (
+                          <div>
+                            <span className="zone-card-label">最近拨测</span>
+                            <span
+                              className="site-probe-value"
+                              title={row.lastCheckedTitle}
+                            >
+                              {row.lastCheckedLabel}
+                            </span>
+                          </div>
+                        )}
+                        {visibleColumnKeys.has("enabled") && (
+                          <div>
+                            <span className="zone-card-label">自动拨测</span>
+                            <span className="site-probe-value">
+                              {site.enabled ? "启用" : "已暂停"}
+                            </span>
+                          </div>
+                        )}
+                        {visibleColumnKeys.has("source") && (
+                          <div>
+                            <span className="zone-card-label">来源</span>
+                            <span
+                              className="site-probe-value"
+                              title={row.sourceLabel}
+                            >
+                              {row.sourceLabel}
+                            </span>
+                          </div>
+                        )}
+                        {visibleColumnKeys.has("note") && (
+                          <div>
+                            <span className="zone-card-label">备注</span>
+                            <span
+                              className="site-probe-value"
+                              title={site.note || "无备注"}
+                            >
+                              {site.note || "—"}
                             </span>
                           </div>
                         )}

@@ -42,6 +42,8 @@ export interface TablePrefsOptions<
   migrateLegacyOptionalOrder?: boolean;
   /** 兼容旧版只保存 { 列 id: 宽度 } 的平铺结构。 */
   migrateFlatWidths?: boolean;
+  /** 旧偏好缺少新增列时，优先插入到指定锚点列之后（未命中则追加到末尾）。 */
+  insertMissingAfter?: Partial<Record<string, string>>;
 }
 
 function isRequired<C extends BaseColumnConfig<string>, O extends string>(
@@ -88,7 +90,15 @@ function loadColumnOrder<C extends BaseColumnConfig<string>, O extends string>(
         (key): key is C["key"] => typeof key === "string" && validKeys.has(key as C["key"]),
       ),
     );
-    return [...stored, ...defaults.filter((key) => !stored.includes(key))];
+    const result = [...stored];
+    for (const key of defaults) {
+      if (result.includes(key)) continue;
+      const anchor = options.insertMissingAfter?.[key];
+      const anchorIndex = anchor ? result.indexOf(anchor as C["key"]) : -1;
+      if (anchorIndex >= 0) result.splice(anchorIndex + 1, 0, key);
+      else result.push(key);
+    }
+    return result;
   }
   if (options.migrateLegacyOptionalOrder !== false && Array.isArray(parsed.optionalOrder)) {
     const required = options.columns
