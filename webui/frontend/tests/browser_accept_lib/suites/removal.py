@@ -14,6 +14,7 @@ def run(ctx) -> None:
     errors = ctx.errors
     list_state = ctx.list_state
     moved_state = ctx.moved_state
+    open_zones_tool = ctx.open_zones_tool
     pick_account = ctx.pick_account
     shots = ctx.shots
     timer = ctx.timer
@@ -31,7 +32,7 @@ def run(ctx) -> None:
     list_page.route("**/api/v1/**", api)
     list_page.goto(f"{base}/zones", wait_until="domcontentloaded")
     list_page.wait_for_selector("[data-zones-page]", timeout=10_000)
-    list_page.locator("[data-list-removal-trigger]").click()
+    open_zones_tool(list_page, "[data-list-removal-trigger]")
     list_modal = list_page.locator(".list-removal-modal")
     list_modal.wait_for(timeout=10_000)
     list_page.wait_for_selector(".list-removal-setup", timeout=10_000)
@@ -500,7 +501,7 @@ def run(ctx) -> None:
         "document.querySelector('[data-account-scope]')?.getAttribute('data-account-scope-value') === 't1'",
         timeout=5_000,
     )
-    list_scope_page.locator("[data-list-removal-trigger]").click()
+    open_zones_tool(list_scope_page, "[data-list-removal-trigger]")
     list_scope_page.wait_for_selector(".list-removal-modal", timeout=10_000)
     list_scope_page.wait_for_selector(".list-removal-setup", timeout=10_000)
     scope_modal = list_scope_page.locator(".list-removal-modal")
@@ -567,7 +568,7 @@ def run(ctx) -> None:
     moved_page.route("**/api/v1/**", api)
     moved_page.goto(f"{base}/zones", wait_until="domcontentloaded")
     moved_page.wait_for_selector("[data-zones-page]", timeout=10_000)
-    moved_page.locator("[data-moved-removal-trigger]").click()
+    open_zones_tool(moved_page, "[data-moved-removal-trigger]")
     moved_modal = moved_page.locator(".moved-removal-modal")
     moved_modal.wait_for(timeout=10_000)
     moved_page.wait_for_selector(".moved-removal-scope", timeout=10_000)
@@ -1028,7 +1029,7 @@ def run(ctx) -> None:
     timer.mark('代表性规模：30 个域名紧凑明细表在弹窗内限高滚动并显示 1–30 序号，390 表格容器内横滚且页面不横滚；关闭等待确')
     # 代表性规模：30 个域名紧凑明细表在弹窗内限高滚动并显示 1–30 序号，390 表格容器内横滚且页面不横滚；关闭等待确认的弹窗会取消任务。
     moved_state["scenario"] = "stress"
-    moved_page.locator("[data-moved-removal-trigger]").click()
+    open_zones_tool(moved_page, "[data-moved-removal-trigger]")
     moved_page.wait_for_selector(".moved-removal-modal", timeout=10_000)
     moved_page.wait_for_selector(".moved-removal-scope", timeout=10_000)
     moved_modal = moved_page.locator(".moved-removal-modal")
@@ -1166,7 +1167,7 @@ def run(ctx) -> None:
         "document.querySelector('[data-account-scope]')?.getAttribute('data-account-scope-value') === 't1'",
         timeout=5_000,
     )
-    scope_page.locator("[data-moved-removal-trigger]").click()
+    open_zones_tool(scope_page, "[data-moved-removal-trigger]")
     scope_page.wait_for_selector(".moved-removal-modal", timeout=10_000)
     scope_page.wait_for_selector(".moved-removal-scope", timeout=10_000)
     scope_modal = scope_page.locator(".moved-removal-modal")

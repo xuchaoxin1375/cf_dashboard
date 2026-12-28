@@ -1,6 +1,8 @@
 import {
+  ArrowRightLeft,
   ArrowUpRight,
   ChevronRight,
+  Clock,
   Columns3,
   Copy,
   Download,
@@ -73,6 +75,7 @@ import ZoneNoticesBell, {
   type ZoneNotice,
 } from "../components/ZoneNoticesBell";
 import BulkToolsMenu from "../components/zone-detail/BulkToolsMenu";
+import ZonesToolsMenu from "../components/zone-detail/ZonesToolsMenu";
 import ZoneListMatchDialog from "../components/ZoneListMatchDialog";
 import ZoneRefreshDialog from "../components/ZoneRefreshDialog";
 import ZoneSummarySections from "../components/ZoneSummarySections";
@@ -866,6 +869,10 @@ export default function ZonesPage({
     : "";
   const pending = zoneItems.filter((zone) => zone.status === "pending").length;
   const moved = zoneItems.filter((zone) => zone.status === "moved").length;
+  const activeCount = zoneItems.filter(
+    (zone) => zone.status === "active",
+  ).length;
+  const actionableCount = pending + moved;
   const cachedCount = scopeAccountRows.filter((row) =>
     Boolean(row.synced_at),
   ).length;
@@ -875,14 +882,39 @@ export default function ZonesPage({
   const staleCount = scopeAccountRows.filter(
     (row) => Boolean(row.synced_at) && row.stale,
   ).length;
+  const freshCount = scopeAccountRows.filter(
+    (row) => Boolean(row.synced_at) && !row.stale,
+  ).length;
+  const totalAccounts = scopeAccountRows.length;
+  const cacheState = scopeSyncing
+    ? "syncing"
+    : totalAccounts === 0
+      ? "empty"
+      : missingCount > 0
+        ? "missing"
+        : staleCount > 0
+          ? "stale"
+          : "fresh";
+  const cacheFoot =
+    cacheState === "syncing"
+      ? { text: "正在同步…", tone: "is-accent" }
+      : cacheState === "empty"
+        ? { text: "暂无账号缓存", tone: "" }
+        : cacheState === "missing"
+          ? { text: `${missingCount} 个账号未同步`, tone: "is-warning" }
+          : cacheState === "stale"
+            ? { text: `${staleCount} 个账号待更新`, tone: "is-warning" }
+            : { text: "全部账号缓存最新", tone: "is-ok" };
+  const zoneShare = (count: number) =>
+    zoneItems.length > 0 ? `${(count / zoneItems.length) * 100}%` : "0%";
+  const accountShare = (count: number) =>
+    totalAccounts > 0 ? `${(count / totalAccounts) * 100}%` : "0%";
   const lastSyncAt = scopeAccountRows
     .map((row) => row.synced_at)
     .filter(Boolean)
     .sort()
     .at(-1);
-  const scopeLabel = allScope
-    ? `全部账号（${accounts.length} 个）`
-    : scope;
+  const scopeLabel = allScope ? "全部账号" : scope;
   const hasScopeReady = allScope ? accounts.length > 0 : Boolean(scope);
 
   useEffect(() => {
@@ -2166,12 +2198,23 @@ export default function ZonesPage({
       });
     }
   }
+  const canSyncManually =
+    hasScopeReady && !scopeSyncing && !startSync.isPending;
+  const manualSyncLabel = allScope ? "同步全部" : "同步当前账号";
   if (missingCount > 0) {
     zoneNotices.push({
       id: "accounts-missing",
       tone: "warning",
       title: `${missingCount} 个账号尚未同步`,
       description: "这些账号还没有域名缓存，同步后可查看完整域名列表。",
+      ...(canSyncManually
+        ? {
+            action: {
+              label: manualSyncLabel,
+              onClick: () => void refreshScope(),
+            },
+          }
+        : {}),
     });
   }
   if (staleCount > 0) {
@@ -2179,11 +2222,19 @@ export default function ZonesPage({
       id: "accounts-stale",
       tone: "warning",
       title: `${staleCount} 个账号缓存待更新`,
-      description: `缓存于 ${formatCacheTime(lastSyncAt ?? "")}；${
+      description: `上次更新 ${formatCacheTime(lastSyncAt ?? "")}；${
         manualMode
           ? "自动拉取已关闭，请手动同步更新。"
           : "自动拉取已开启，过期账号会在访问时后台同步。"
       }`,
+      ...(manualMode && canSyncManually
+        ? {
+            action: {
+              label: manualSyncLabel,
+              onClick: () => void refreshScope(),
+            },
+          }
+        : {}),
     });
   }
   if (pending > 0) {
@@ -2191,11 +2242,7 @@ export default function ZonesPage({
       id: "zones-pending",
       tone: "info",
       title: `${pending} 个域名待激活`,
-      description: "等待 NS 生效，可筛选后执行催激活检查。",
-      action: {
-        label: "筛选待激活",
-        onClick: () => handleStatusChange("pending"),
-      },
+      description: "等待 NS 生效；点击上方“待激活”卡片可筛选后执行催激活检查。",
     });
   }
   if (moved > 0) {
@@ -2203,11 +2250,8 @@ export default function ZonesPage({
       id: "zones-moved",
       tone: "info",
       title: `${moved} 个域名待迁移`,
-      description: "可筛选后处理，或使用页头“移除待迁移”扫描。",
-      action: {
-        label: "筛选待迁移",
-        onClick: () => handleStatusChange("moved"),
-      },
+      description:
+        "点击上方“待迁移”卡片可筛选，或从页头“工具”菜单扫描移除。",
     });
   }
   if (manualMode) {
@@ -2247,36 +2291,11 @@ export default function ZonesPage({
             </p>
           </div>
           <div className="page-actions">
-            <button
-              type="button"
-              className="button"
-              onClick={() => setFindDialogOpen(true)}
-              data-find-trigger
-              title="按域名清单扫描全部账号并汇总命中"
-            >
-              <Search size={15} aria-hidden="true" />
-              跨账号查找
-            </button>
-            <button
-              type="button"
-              className="button"
-              onClick={() => setMovedDialogOpen(true)}
-              data-moved-removal-trigger
-              title="扫描全部账号中待迁移的域名并确认移除"
-            >
-              <Trash2 size={15} aria-hidden="true" />
-              移除待迁移
-            </button>
-            <button
-              type="button"
-              className="button"
-              onClick={() => setListDialogOpen(true)}
-              data-list-removal-trigger
-              title="按域名清单匹配所选账号中的域名并确认移除"
-            >
-              <FileText size={15} aria-hidden="true" />
-              按清单移除
-            </button>
+            <ZonesToolsMenu
+              onFind={() => setFindDialogOpen(true)}
+              onListRemoval={() => setListDialogOpen(true)}
+              onMovedRemoval={() => setMovedDialogOpen(true)}
+            />
             <BulkToolsMenu
               selectedCount={selectedZones.length}
               contextText={zoneBulkMenuContext}
@@ -2332,19 +2351,6 @@ export default function ZonesPage({
             />
             <button
               type="button"
-              className="button"
-              onClick={() => void refreshScope()}
-              disabled={!hasScopeReady || refreshing}
-            >
-              <RefreshCw
-                size={15}
-                aria-hidden="true"
-                className={refreshing ? "spin" : undefined}
-              />
-              {refreshing ? "刷新中…" : "刷新"}
-            </button>
-            <button
-              type="button"
               className="button primary"
               onClick={onAddZone}
               data-add-zone
@@ -2354,71 +2360,278 @@ export default function ZonesPage({
             </button>
           </div>
         </div>
-        <div className="zones-context" data-zones-status-row>
-          <strong className="context-zone">{scopeLabel}</strong>
-          {manualMode && (
-            <span
-              className="zone-directory-sync-tag is-manual"
-              data-zones-auto-sync="off"
-              data-directory-manual-mode
-              title="当前不会自动访问 Cloudflare；点击右侧铃铛查看说明"
-            >
-              自动拉取已关闭 · 手动同步
-            </span>
-          )}
-          {zonesInitialLoading ? (
-            <span className="context-meta">
-              {contextLoadingText || "正在读取账号域名…"}
-            </span>
-          ) : (
-            <>
-              <span className="context-meta">{zoneItems.length} 个域名</span>
-              {pending > 0 && (
-                <span className="status-badge pending">
-                  {pending} 待激活
-                </span>
-              )}
-              {moved > 0 && (
-                <span className="status-badge moved">{moved} 待迁移</span>
-              )}
-              {allScope && scopeAccountRows.length > 0 && (
-                <span className="context-meta">
-                  {cachedCount}/{scopeAccountRows.length} 个账号已缓存
-                </span>
-              )}
-              {missingCount > 0 ? (
-                <span className="context-meta">
-                  {missingCount} 个账号未同步
-                </span>
-              ) : staleCount > 0 ? (
-                <span className="context-meta">
-                  缓存于 {formatCacheTime(lastSyncAt ?? "")}，
-                  {staleCount} 个账号待更新
-                </span>
-              ) : lastSyncAt ? (
-                <span className="context-meta">
-                  缓存于 {formatCacheTime(lastSyncAt)}
-                </span>
-              ) : null}
-            </>
-          )}
-          <span className="zones-count">
-            {!hasScopeReady
-              ? "未选择账号"
-              : zonesInitialLoading
-                ? "读取中…"
-                : `显示 ${filtered.length}/${zoneItems.length}`}
-          </span>
-          {refreshingWithData && (
-            <span className="refresh-note inline-loading" role="status">
-              <Loader2 size={12} className="spin" aria-hidden="true" />{" "}
-              刷新中…
-            </span>
-          )}
-          <span className="strip-spacer" />
-          <ZoneNoticesBell notices={zoneNotices} />
-        </div>
       </header>
+
+      <section
+        className="zones-overview"
+        data-zones-overview
+        data-zones-auto-sync={
+          manualMode ? "off" : autoSyncEnabled ? "on" : undefined
+        }
+        data-directory-manual-mode={manualMode ? "" : undefined}
+        aria-label="域名目录概览"
+        aria-busy={zonesInitialLoading || undefined}
+      >
+        <div className="zones-overview-head">
+          <div className="zones-overview-scope">
+            <strong className="context-zone">{scopeLabel}</strong>
+            {allScope && accounts.length > 0 && (
+              <span className="context-meta">{accounts.length} 个账号</span>
+            )}
+            {zonesInitialLoading ? (
+              <span className="context-meta">
+                {contextLoadingText || "正在读取账号域名…"}
+              </span>
+            ) : zonesError ? (
+              <span className="context-meta">目录读取失败</span>
+            ) : null}
+            {!hasScopeReady ? (
+              <span className="zones-count">未选择账号</span>
+            ) : zonesInitialLoading ? (
+              <span className="zones-count">读取中…</span>
+            ) : !zonesError && filtered.length !== zoneItems.length ? (
+              <span className="zones-count">
+                筛选 {filtered.length}/{zoneItems.length}
+              </span>
+            ) : null}
+          </div>
+          <div className="zones-overview-actions">
+            {refreshingWithData && (
+              <span className="refresh-note inline-loading" role="status">
+                <Loader2 size={12} className="spin" aria-hidden="true" />{" "}
+                刷新中…
+              </span>
+            )}
+            <ZoneNoticesBell notices={zoneNotices} />
+          </div>
+        </div>
+
+        {zonesInitialLoading ? (
+          <div className="zones-kpi-grid" aria-hidden="true">
+            {Array.from({ length: 4 }).map((_, index) => (
+              <div className="zones-kpi-card is-skeleton" key={index}>
+                <div className="zones-kpi-card-head">
+                  <span className="skeleton-line skeleton-w-45" />
+                  <span className="skeleton-line zones-kpi-skeleton-icon" />
+                </div>
+                <span className="skeleton-line zones-kpi-skeleton-value" />
+                <span className="skeleton-line skeleton-w-65" />
+                <span className="skeleton-line zones-kpi-skeleton-foot" />
+              </div>
+            ))}
+          </div>
+        ) : zonesError || !hasScopeReady ? null : (
+          <div
+            className="zones-kpi-grid"
+            role="group"
+            aria-label="域名概览指标"
+          >
+            <button
+              type="button"
+              className={`zones-kpi-card is-filter${
+                status === "all" ? " is-active" : ""
+              }`}
+              data-zones-kpi-card="all"
+              aria-pressed={status === "all"}
+              title="筛选全部状态的域名"
+              onClick={() => handleStatusChange("all")}
+            >
+              <span className="zones-kpi-card-head">
+                <span className="zones-kpi-card-label">全部域名</span>
+                <span className="zones-kpi-card-icon">
+                  <Globe2 size={15} aria-hidden="true" />
+                </span>
+              </span>
+              <span className="zones-kpi-card-value">
+                <strong data-zones-kpi-value="all">
+                  {zoneItems.length}
+                </strong>
+                <small>个域名</small>
+              </span>
+              <span className="zones-kpi-card-sub">
+                {actionableCount > 0
+                  ? `已激活 ${activeCount} · 待处理 ${actionableCount}`
+                  : `已激活 ${activeCount}`}
+              </span>
+              <span className="zones-kpi-card-foot">
+                <span
+                  className="zones-kpi-meter"
+                  aria-hidden="true"
+                  title={`已激活 ${activeCount}，待激活 ${pending}，待迁移 ${moved}`}
+                >
+                  {zoneItems.length > 0 ? (
+                    <>
+                      {activeCount > 0 && (
+                        <span
+                          className="is-ok"
+                          style={{ width: zoneShare(activeCount) }}
+                        />
+                      )}
+                      {pending > 0 && (
+                        <span
+                          className="is-warning"
+                          style={{ width: zoneShare(pending) }}
+                        />
+                      )}
+                      {moved > 0 && (
+                        <span
+                          className="is-warning"
+                          style={{ width: zoneShare(moved) }}
+                        />
+                      )}
+                    </>
+                  ) : null}
+                </span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className={`zones-kpi-card is-filter${
+                pending > 0 ? " is-warning" : ""
+              }${status === "pending" ? " is-active" : ""}`}
+              data-zones-kpi-card="pending"
+              aria-pressed={status === "pending"}
+              title="筛选待激活域名"
+              onClick={() => handleStatusChange("pending")}
+            >
+              <span className="zones-kpi-card-head">
+                <span className="zones-kpi-card-label">待激活</span>
+                <span className="zones-kpi-card-icon">
+                  <Clock size={15} aria-hidden="true" />
+                </span>
+              </span>
+              <span className="zones-kpi-card-value">
+                <strong data-zones-kpi-value="pending">{pending}</strong>
+              </span>
+              <span className="zones-kpi-card-sub">
+                {pending > 0 ? "等待 NS 生效" : "当前无待激活域名"}
+              </span>
+              <span
+                className={`zones-kpi-card-foot${
+                  pending > 0 ? " is-warning" : ""
+                }`}
+              >
+                <span
+                  className={`zones-kpi-dot${
+                    pending > 0 ? " is-warning" : ""
+                  }`}
+                  aria-hidden="true"
+                />
+                {pending > 0 ? "可筛选后催激活" : "暂无待处理"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className={`zones-kpi-card is-filter${
+                moved > 0 ? " is-warning" : ""
+              }${status === "moved" ? " is-active" : ""}`}
+              data-zones-kpi-card="moved"
+              aria-pressed={status === "moved"}
+              title="筛选待迁移域名"
+              onClick={() => handleStatusChange("moved")}
+            >
+              <span className="zones-kpi-card-head">
+                <span className="zones-kpi-card-label">待迁移</span>
+                <span className="zones-kpi-card-icon">
+                  <ArrowRightLeft size={15} aria-hidden="true" />
+                </span>
+              </span>
+              <span className="zones-kpi-card-value">
+                <strong data-zones-kpi-value="moved">{moved}</strong>
+              </span>
+              <span className="zones-kpi-card-sub">
+                {moved > 0 ? "已迁移，等待处理" : "当前无待迁移域名"}
+              </span>
+              <span
+                className={`zones-kpi-card-foot${
+                  moved > 0 ? " is-warning" : ""
+                }`}
+              >
+                <span
+                  className={`zones-kpi-dot${
+                    moved > 0 ? " is-warning" : ""
+                  }`}
+                  aria-hidden="true"
+                />
+                {moved > 0 ? "可筛选或扫描移除" : "暂无待处理"}
+              </span>
+            </button>
+
+            <div
+              className="zones-kpi-card is-sync"
+              data-zones-kpi-card="cache"
+              data-zones-cache-state={cacheState}
+            >
+              <span className="zones-kpi-card-head">
+                <span className="zones-kpi-card-label">缓存与同步</span>
+                <span
+                  className={`zones-kpi-card-icon is-accent${
+                    scopeSyncing ? " is-spinning" : ""
+                  }`}
+                >
+                  <RefreshCw
+                    size={15}
+                    className={scopeSyncing ? "spin" : undefined}
+                    aria-hidden="true"
+                  />
+                </span>
+              </span>
+              <span className="zones-kpi-card-value">
+                <strong data-zones-kpi-value="cache">
+                  {totalAccounts > 0
+                    ? `${cachedCount}/${totalAccounts}`
+                    : "—"}
+                </strong>
+                {totalAccounts > 0 && <small>个账号</small>}
+              </span>
+              <span className="zones-kpi-card-sub">
+                {lastSyncAt ? `更新于 ${formatCacheTime(lastSyncAt)}` : "尚未同步"}
+              </span>
+              <span className="zones-kpi-foot-stack">
+                <span
+                  className="zones-kpi-meter"
+                  aria-hidden="true"
+                  title={`新鲜 ${freshCount}，待更新 ${staleCount}，未同步 ${missingCount}`}
+                >
+                  {freshCount > 0 && (
+                    <span
+                      className="is-ok"
+                      style={{ width: accountShare(freshCount) }}
+                    />
+                  )}
+                  {staleCount > 0 && (
+                    <span
+                      className="is-warning"
+                      style={{ width: accountShare(staleCount) }}
+                    />
+                  )}
+                </span>
+                <span
+                  className={`zones-kpi-card-foot ${cacheFoot.tone}`.trim()}
+                >
+                  {scopeSyncing ? (
+                    <Loader2 size={11} className="spin" aria-hidden="true" />
+                  ) : (
+                    <span
+                      className={`zones-kpi-dot${
+                        cacheState === "fresh"
+                          ? " is-ok"
+                          : cacheState === "stale" || cacheState === "missing"
+                            ? " is-warning"
+                            : ""
+                      }`}
+                      aria-hidden="true"
+                    />
+                  )}
+                  {cacheFoot.text}
+                </span>
+              </span>
+            </div>
+          </div>
+        )}
+      </section>
 
       <ZoneDirectorySyncPanel
         scope={allScope ? ALL_ACCOUNTS : scope}

@@ -31,7 +31,7 @@ function NoticeIcon({ tone }: { tone: ZoneNoticeTone }) {
   return <Info size={14} aria-hidden="true" />;
 }
 
-/** 域名管理页眉的页面级“重要提示”铃铛：默认收起，点开查看提示与手动模式说明。 */
+/** 域名管理页眉的页面级“通知”铃铛：默认收起，点开查看需关注事项与同步策略说明。 */
 export default function ZoneNoticesBell({
   notices,
 }: {
@@ -94,8 +94,8 @@ export default function ZoneNoticesBell({
   }
 
   const ariaLabel = attentionCount
-    ? `重要提示，${attentionCount} 条需关注`
-    : "重要提示";
+    ? `通知，${attentionCount} 项需关注`
+    : "通知";
 
   return (
     <span className="zones-notice">
@@ -110,7 +110,7 @@ export default function ZoneNoticesBell({
         aria-expanded={open}
         aria-controls={open ? popoverId : undefined}
         data-zones-notice-trigger
-        title="查看重要提示"
+        title="查看通知"
         onClick={() => setOpen((value) => !value)}
       >
         <Bell size={15} aria-hidden="true" />
@@ -124,7 +124,7 @@ export default function ZoneNoticesBell({
         <AnchoredPopover
           id={popoverId}
           className="zones-notice-popover"
-          label="重要提示"
+          label="通知"
           anchorRef={triggerRef}
           maxWidth={380}
           onDismiss={handleDismiss}
@@ -135,12 +135,12 @@ export default function ZoneNoticesBell({
             onKeyDown={handlePanelKeyDown}
           >
             <div className="zones-notice-head">
-              <strong>重要提示</strong>
+              <strong>通知</strong>
               <button
                 ref={closeButtonRef}
                 type="button"
                 className="icon-button zones-notice-close"
-                aria-label="关闭重要提示"
+                aria-label="关闭通知"
                 onClick={() => close(true)}
               >
                 <X size={14} aria-hidden="true" />
@@ -150,7 +150,7 @@ export default function ZoneNoticesBell({
               <ul
                 className="zones-notice-list"
                 data-zone-notices
-                aria-label="重要提示列表"
+                aria-label="通知列表"
               >
                 {notices.map((notice) => {
                   const action = notice.action;
@@ -193,7 +193,7 @@ export default function ZoneNoticesBell({
                 })}
               </ul>
             ) : (
-              <p className="zones-notice-empty">暂无重要提示</p>
+              <p className="zones-notice-empty">暂无通知</p>
             )}
           </div>
         </AnchoredPopover>

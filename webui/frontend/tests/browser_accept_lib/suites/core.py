@@ -28,6 +28,7 @@ def run(ctx) -> None:
     data_requests = ctx.data_requests
     errors = ctx.errors
     expected_resource_errors = ctx.expected_resource_errors
+    open_zones_tool = ctx.open_zones_tool
     find_batch_cancel_posts = ctx.find_batch_cancel_posts
     find_batch_continue_posts = ctx.find_batch_continue_posts
     find_batch_posts = ctx.find_batch_posts
@@ -1662,7 +1663,7 @@ def run(ctx) -> None:
     page.wait_for_selector("[data-zones-page]", timeout=10_000)
     if page.get_by_role("link", name="跨账号查找", exact=True).count() != 0:
         raise AssertionError("高级工具仍保留旧跨账号查找入口")
-    page.locator("[data-find-trigger]").click()
+    open_zones_tool(page, "[data-find-trigger]")
     page.wait_for_selector("[data-find-dialog]", timeout=10_000)
     find_input = page.locator("[data-find-input]")
     find_input.wait_for(timeout=10_000)
@@ -1792,7 +1793,7 @@ def run(ctx) -> None:
 
     timer.mark('重新打开查找弹窗（终态标识已清理，回到设置表单）测试取消。')
     # 重新打开查找弹窗（终态标识已清理，回到设置表单）测试取消。
-    page.locator("[data-find-trigger]").click()
+    open_zones_tool(page, "[data-find-trigger]")
     page.wait_for_selector("[data-find-dialog]", timeout=10_000)
     if page.locator("[data-find-setup]").count() == 0:
         page.locator("[data-find-reset]").click()

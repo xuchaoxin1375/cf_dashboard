@@ -257,13 +257,12 @@ export default function ZoneDirectorySyncPanel({
       : 0;
   const autoSyncEnabled = settingsQuery.data?.auto_sync_enabled === true;
   const manualMode = !autoSyncEnabled && !settingsQuery.isPending;
-  const statusText = manualMode && displayStatus === "idle"
-    ? hasCache
-      ? "已加载缓存 · 手动模式"
-      : "等待手动同步"
-    : sync
-      ? syncStatusLabel(displayStatus, hasCache)
-      : "读取同步状态…";
+  const statusText =
+    manualMode && displayStatus === "idle" && !hasCache
+      ? "等待手动同步"
+      : sync
+        ? syncStatusLabel(displayStatus, hasCache)
+        : "读取同步状态…";
   const tone = scopeActive
     ? "running"
     : displayStatus === "done"

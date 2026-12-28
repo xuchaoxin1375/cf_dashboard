@@ -156,7 +156,7 @@ flowchart LR
 - 动作：活动时显示“取消刷新”；终态存在可重试失败项显示“重试失败项”；终态可“关闭”；创建/取消/重试请求期间禁用并显示忙态；活动期间不允许关闭弹窗（遮罩/Esc/关闭按钮禁用并提示）。终态后关闭清理 `sessionStorage` 标识，任务快照仍由后端保留。
 - 任务标识写入 `sessionStorage`（`cf-zone-refresh-task`），刷新页面后自动恢复弹窗与轮询；服务重启后 `404` 时保留最后可见快照并提示任务已失效、已更新条目仍保留，清理标识，不重复提交。
 - 轮询响应 `revision` 变化或任务终态时失效目录查询与受影响账号的 `["zones"]` 缓存，目录表格中的对应行即时反映新状态与 nameservers；单项成功不重拉整表。弹窗明细逐项更新，失败项保留说明可重试。
-- 设置页、同步面板与选择器增加“自动拉取已关闭/手动同步”状态提示；同步面板的“自动同步”标签仍只用于 `stale_only=true` 运行，手动同步标签保持手动。选择器无缓存且自动关闭时提供跳转域名管理页的入口，不显示误导的“所有账号暂无域名”。
+- 设置页继续说明“自动拉取已关闭/手动同步”；页眉、同步面板摘要与已缓存选择器底部不常驻该说明，手动/自动模式说明收进页眉“通知”铃铛与无缓存空态。同步面板的“自动同步”标签仍只用于 `stale_only=true` 运行，手动同步标签保持手动；空闲有缓存时摘要显示“已加载缓存”，缓存覆盖率、日期感知更新时间与新鲜度由概览区“缓存与同步”卡片展示。选择器无缓存且自动关闭时提供跳转域名管理页的入口，不显示误导的“所有账号暂无域名”。
 
 ### 模块与文档落点
 
@@ -172,7 +172,7 @@ flowchart LR
 | `webui/backend/services/zones.py` | 严格手动读取冲突映射与失效逻辑复用 |
 | `webui/frontend/src/pages/SettingsPage.tsx`、`src/components/settings/`、路由与侧栏 | 独立设置页、可复用设置工作台/分类树/设置项行组件与“设置”入口，懒加载并控制入口包体 |
 | `webui/frontend/src/api/hooks/settings.ts`、`zoneDirectory.ts` | 设置查询/保存、刷新任务查询/创建/取消/重试与缓存失效 |
-| `webui/frontend/src/pages/ZonesPage.tsx`、`ResourceSwitcher.tsx`、`ZoneDirectorySyncPanel.tsx` | 自动同步按设置门控；手动模式状态提示；选择器无缓存提示 |
+| `webui/frontend/src/pages/ZonesPage.tsx`、`ResourceSwitcher.tsx`、`ZoneDirectorySyncPanel.tsx`、`ZoneNoticesBell.tsx` | 自动同步按设置门控；页眉 KPI 与通知模式说明/同步动作；同步面板与选择器去除常驻手动提示；选择器无缓存提示 |
 | `webui/frontend/src/components/ZoneRefreshDialog.tsx` | 所选刷新进度弹窗与 `sessionStorage` 恢复 |
 | `webui/API_CONTRACT.md`、`CROSS_ACCOUNT_DESIGN.md`、`DECISIONS.md`、`FEATURES.md`、`USAGE.md`、`README.md`、`frontend/README.md` | 同步接口、设计、操作与验证说明 |
 

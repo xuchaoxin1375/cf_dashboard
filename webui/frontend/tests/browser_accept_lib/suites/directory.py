@@ -28,6 +28,7 @@ def run(ctx) -> None:
     directory_state = ctx.directory_state
     directory_sync_snapshot = ctx.directory_sync_snapshot
     errors = ctx.errors
+    open_zones_tool = ctx.open_zones_tool
     expected_resource_errors = ctx.expected_resource_errors
     find_batch_state = ctx.find_batch_state
     held_routes = ctx.held_routes
@@ -104,15 +105,19 @@ def run(ctx) -> None:
         loading.wait_for_selector(".zones-loading", timeout=10_000)
         if loading.locator(".zone-skeleton-row").count() != 5:
             raise AssertionError("域名管理页加载态缺少表格骨架")
-        if loading.locator(".zones-head .zones-context").count() != 1:
-            raise AssertionError("页眉状态行未位于域名管理页头")
+        if loading.locator(".zones-head .zones-context").count() != 0:
+            raise AssertionError("页眉不应再使用旧状态行布局")
+        if loading.locator(".zones-overview").count() != 1:
+            raise AssertionError("域名管理页缺少 KPI 概览区")
         if loading.locator("[data-zones-notice-trigger]").count() != 1:
-            raise AssertionError("域名管理页头缺少重要提示铃铛")
-        context_text = loading.locator(".zones-context").inner_text()
+            raise AssertionError("域名管理页概览区缺少通知铃铛")
+        context_text = loading.locator(".zones-overview").inner_text()
         if "正在读取账号域名" not in context_text or "0 个域名" in context_text:
             raise AssertionError(f"域名管理页加载态计数文案异常: {context_text}")
-        if loading.locator(".zones-count").inner_text().strip() != "读取中…":
+        if loading.locator(".zones-overview .zones-count").inner_text().strip() != "读取中…":
             raise AssertionError("域名管理页加载态数量不应显示 0")
+        if loading.locator(".zones-kpi-card.is-skeleton").count() != 4:
+            raise AssertionError("域名管理页加载态应显示 4 张 KPI 骨架卡")
         if not loading.locator(".zones-search input").is_disabled():
             raise AssertionError("域名加载中搜索框应禁用")
         loading.screenshot(
@@ -137,24 +142,37 @@ def run(ctx) -> None:
             raise AssertionError(f"目录加载后账号范围计数异常: {loading_scope_options}")
         if loading.locator(".zones-loading").count() != 0:
             raise AssertionError("域名返回后表格骨架未移除")
-        if f"显示 {zone_count}/{zone_count}" not in loading.locator(
-            ".zones-count"
-        ).inner_text():
-            raise AssertionError("域名管理页加载完成后计数未恢复")
+        domains_kpi = loading.locator(
+            '[data-zones-kpi-card="all"] [data-zones-kpi-value="all"]'
+        ).inner_text().strip()
+        if domains_kpi != str(zone_count):
+            raise AssertionError(
+                f"域名管理页加载完成后 KPI 域名计数未恢复: {domains_kpi}"
+            )
+        cache_kpi = loading.locator(
+            '[data-zones-kpi-card="cache"] [data-zones-kpi-value="cache"]'
+        ).inner_text().strip()
+        if cache_kpi != "1/1":
+            raise AssertionError(f"域名管理页加载完成后缓存 KPI 异常: {cache_kpi}")
+        if loading.locator(".zones-overview .zones-count").count() != 0:
+            raise AssertionError("未筛选时页眉概览不应常驻显示筛选计数")
 
-        # 刷新保留旧数据并显示刷新中。
+        # 同步面板发起同步时保留旧数据并显示提交忙态；页头不再放重复的刷新按钮。
+        if loading.get_by_role("button", name="刷新", exact=True).count() != 0:
+            raise AssertionError("页头不应保留与同步面板重复的刷新按钮")
         hold_paths.add("/api/v1/zones/directory/sync")
-        loading.get_by_role("button", name="刷新", exact=True).click()
-        loading.wait_for_selector("text=刷新中…", timeout=10_000)
+        sync_start = loading.locator("[data-directory-sync-start]")
+        sync_start.click()
+        loading.wait_for_selector("text=提交中…", timeout=10_000)
         if loading.locator("[data-zone-row]").count() != zone_count:
-            raise AssertionError("域名列表刷新中不应清空旧数据")
-        if loading.locator(".zones-panel").get_attribute("aria-busy") != "true":
-            raise AssertionError("域名列表刷新中未标记 aria-busy")
+            raise AssertionError("域名列表同步中不应清空旧数据")
         release_held("/api/v1/zones/directory/sync", directory_sync_snapshot())
         loading.wait_for_function(
-            "document.querySelector('.zones-panel')?.getAttribute('aria-busy') !== 'true'",
+            "!document.querySelector('[data-directory-sync-start]')?.textContent.includes('提交中')",
             timeout=10_000,
         )
+        if loading.locator("[data-zone-row]").count() != zone_count:
+            raise AssertionError("同步返回后不应清空旧数据")
 
         # 批量建域执行中：真实进度、并发参数、当前项与限流退避；取消后继续完成。
         pick_account(loading, "t1")
@@ -526,7 +544,7 @@ def run(ctx) -> None:
     try:
         detail_page.goto(base + "/zones", wait_until="domcontentloaded")
         detail_page.wait_for_selector("[data-zones-page]", timeout=10_000)
-        detail_page.locator("[data-find-trigger]").click()
+        open_zones_tool(detail_page, "[data-find-trigger]")
         detail_page.wait_for_selector("[data-find-dialog]", timeout=10_000)
         detail_page.locator("[data-find-input]").fill("example.com")
         find_batch_state["next_scenario"] = "normal"
@@ -577,7 +595,7 @@ def run(ctx) -> None:
     try:
         error_page.goto(base + "/zones", wait_until="domcontentloaded")
         error_page.wait_for_selector("[data-zones-page]", timeout=10_000)
-        error_page.locator("[data-find-trigger]").click()
+        open_zones_tool(error_page, "[data-find-trigger]")
         error_page.wait_for_selector("[data-find-dialog]", timeout=10_000)
         error_page.locator("[data-find-input]").fill("example.com")
         find_batch_state["next_scenario"] = "normal"
@@ -1801,8 +1819,8 @@ def run(ctx) -> None:
     ):
         raise AssertionError(f"部分失败账号明细异常: {sync_panel.inner_text()[:500]}")
     notice_trigger = cross_page.locator("[data-zones-notice-trigger]")
-    if notice_trigger.get_attribute("aria-expanded") != "false":
-        raise AssertionError("重要提示铃铛应默认收起")
+    if cross_page.locator("[data-zones-notice-trigger]").get_attribute("aria-expanded") != "false":
+        raise AssertionError("通知铃铛应默认收起")
     if cross_page.locator(".zones-notice-badge").count() != 1:
         raise AssertionError("部分账号失败时铃铛应显示需关注数量角标")
     notice_trigger.click()
@@ -1811,18 +1829,18 @@ def run(ctx) -> None:
     partial_notice = notice_popover.locator('[data-zone-notice="sync-partial"]')
     if partial_notice.count() != 1 or "模拟读取失败" not in partial_notice.inner_text():
         raise AssertionError(
-            f"重要提示浮层缺少部分失败说明: {notice_popover.inner_text()[:400]}"
+            f"通知浮层缺少部分失败说明: {notice_popover.inner_text()[:400]}"
         )
     if not cross_page.evaluate(
-        "document.activeElement?.getAttribute('aria-label') === '关闭重要提示'"
+        "document.activeElement?.getAttribute('aria-label') === '关闭通知'"
     ):
-        raise AssertionError("打开重要提示后焦点未进入浮层关闭按钮")
+        raise AssertionError("打开通知后焦点未进入浮层关闭按钮")
     cross_page.keyboard.press("Escape")
     notice_popover.wait_for(state="detached", timeout=5_000)
     if not cross_page.evaluate(
         "document.activeElement?.hasAttribute('data-zones-notice-trigger')"
     ):
-        raise AssertionError("Esc 关闭重要提示后未回焦铃铛")
+        raise AssertionError("Esc 关闭通知后未回焦铃铛")
     retry_button = sync_panel.get_by_role(
         "button", name="重试失败账号（1）", exact=True
     )

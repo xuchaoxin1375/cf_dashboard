@@ -11,6 +11,8 @@ def run(ctx) -> None:
     base = ctx.base
     browser = ctx.browser
     data_requests = ctx.data_requests
+    directory_requests = ctx.directory_requests
+    directory_state = ctx.directory_state
     errors = ctx.errors
     shots = ctx.shots
     timer = ctx.timer
@@ -245,28 +247,110 @@ def run(ctx) -> None:
         if not page.get_by_label("过滤域名", exact=True).is_visible():
             raise AssertionError("1440 缺少内联域名搜索框")
 
-        # 页眉状态行与重要提示铃铛：默认收起、手动说明移入浮层、筛选快捷动作与焦点。
-        if page.locator(".zones-head .zones-context").count() != 1:
-            raise AssertionError("1440 页眉缺少状态行")
-        status_text = page.locator(".zones-context").inner_text()
+        # 概览 KPI 卡片与通知铃铛：卡片展示实时指标并可筛选状态，默认配置说明收进通知。
+        overview = page.locator(".zones-overview")
+        if overview.count() != 1:
+            raise AssertionError("1440 页眉下方缺少 KPI 概览区")
+        overview_text = overview.inner_text()
         if (
-            "全部账号" not in status_text
-            or "3 个域名" not in status_text
-            or "1 待激活" not in status_text
-            or "显示 3/3" not in status_text
-            or "自动拉取已关闭 · 手动同步" not in status_text
+            "全部账号" not in overview_text
+            or "1 个账号" not in overview_text
+            or "自动拉取已关闭" in overview_text
+            or "手动模式" in overview_text
         ):
-            raise AssertionError(f"1440 页眉状态行内容异常: {status_text}")
-        if "进入页面或切换范围不会访问" in page.locator(".zones-head").inner_text():
-            raise AssertionError("严格手动说明不应在页眉常驻展开")
+            raise AssertionError(f"1440 概览区内容异常: {overview_text}")
+        if (
+            overview.get_attribute("data-zones-auto-sync") != "off"
+            or overview.get_attribute("data-directory-manual-mode") is None
+        ):
+            raise AssertionError("概览区缺少自动拉取状态属性")
+        card_values = {
+            "all": page.locator(
+                '[data-zones-kpi-card="all"] [data-zones-kpi-value="all"]'
+            ).inner_text().strip(),
+            "pending": page.locator(
+                '[data-zones-kpi-card="pending"] [data-zones-kpi-value="pending"]'
+            ).inner_text().strip(),
+            "moved": page.locator(
+                '[data-zones-kpi-card="moved"] [data-zones-kpi-value="moved"]'
+            ).inner_text().strip(),
+            "cache": page.locator(
+                '[data-zones-kpi-card="cache"] [data-zones-kpi-value="cache"]'
+            ).inner_text().strip(),
+        }
+        if card_values != {
+            "all": "3",
+            "pending": "1",
+            "moved": "0",
+            "cache": "1/1",
+        }:
+            raise AssertionError(f"1440 KPI 卡片数值异常: {card_values}")
+        if (
+            page.locator('[data-zones-kpi-card="all"]').get_attribute(
+                "aria-pressed"
+            )
+            != "true"
+            or page.locator('[data-zones-kpi-card="pending"]').get_attribute(
+                "aria-pressed"
+            )
+            != "false"
+            or page.locator('[data-zones-kpi-card="moved"]').get_attribute(
+                "aria-pressed"
+            )
+            != "false"
+        ):
+            raise AssertionError("默认应选中“全部域名”筛选卡片")
+        if (
+            page.locator('[data-zones-kpi-card="cache"]').get_attribute(
+                "data-zones-cache-state"
+            )
+            != "fresh"
+        ):
+            raise AssertionError("默认缓存卡片状态应为 fresh")
+        if page.locator(".zones-overview .zones-count").count() != 0:
+            raise AssertionError("未筛选时概览不应常驻显示筛选计数")
+        if "自动拉取已关闭" in page.locator(".zones-head").inner_text():
+            raise AssertionError("默认配置说明不应常驻页头")
+        if page.get_by_role("button", name="刷新", exact=True).count() != 0:
+            raise AssertionError("页头不应保留与同步面板重复的刷新按钮")
+        tools_trigger = page.locator("[data-zones-tools-trigger]")
+        if not tools_trigger.is_visible():
+            raise AssertionError("页头缺少“工具”菜单入口")
+        if (
+            page.locator("[data-find-trigger]").count() != 0
+            or page.locator("[data-list-removal-trigger]").count() != 0
+            or page.locator("[data-moved-removal-trigger]").count() != 0
+        ):
+            raise AssertionError("低频查找/清理入口应收进工具菜单")
+        tools_trigger.focus()
+        page.keyboard.press("ArrowDown")
+        tools_menu = page.locator('.bulk-tools-menu[aria-label="工具"]')
+        tools_menu.wait_for(state="visible", timeout=5_000)
+        page.wait_for_function(
+            "document.activeElement?.hasAttribute('data-find-trigger')",
+            timeout=2_000,
+        )
+        tool_titles = tools_menu.locator(
+            ".bulk-tools-item-copy strong"
+        ).all_inner_texts()
+        if tool_titles != ["跨账号查找", "按清单移除", "移除待迁移"]:
+            raise AssertionError(f"工具菜单动作异常: {tool_titles}")
+        page.keyboard.press("Escape")
+        tools_menu.wait_for(state="detached", timeout=5_000)
+        if not page.evaluate(
+            "document.activeElement?.hasAttribute('data-zones-tools-trigger')"
+        ):
+            raise AssertionError("Esc 关闭工具菜单后未回焦触发按钮")
         bell = page.locator("[data-zones-notice-trigger]")
         if not bell.is_visible():
-            raise AssertionError("1440 页眉缺少重要提示铃铛")
+            raise AssertionError("1440 页眉缺少通知铃铛")
+        if not (bell.get_attribute("aria-label") or "").startswith("通知"):
+            raise AssertionError("1440 页眉通知铃铛可访问名称异常")
         if (
             bell.get_attribute("aria-haspopup") != "dialog"
             or bell.get_attribute("aria-expanded") != "false"
         ):
-            raise AssertionError("重要提示铃铛可访问属性异常")
+            raise AssertionError("通知铃铛可访问属性异常")
         if page.locator(".zones-notice-badge").count() != 0:
             raise AssertionError("没有需关注提示时铃铛不应显示角标")
         bell.click()
@@ -274,20 +358,22 @@ def run(ctx) -> None:
         notice_popover.wait_for(state="visible", timeout=5_000)
         notice_text = notice_popover.inner_text()
         if "自动拉取已关闭（严格手动）" not in notice_text:
-            raise AssertionError(f"重要提示浮层缺少严格手动说明: {notice_text[:300]}")
+            raise AssertionError(f"通知浮层缺少严格手动说明: {notice_text[:300]}")
         if notice_popover.locator('[data-zone-notice="zones-pending"]').count() != 1:
-            raise AssertionError("重要提示浮层缺少待激活域名提示")
+            raise AssertionError("通知浮层缺少待激活域名提示")
         if notice_popover.locator('a[href="/settings"]').count() != 1:
-            raise AssertionError("重要提示浮层缺少前往设置入口")
-        if page.locator(".zones-head .zones-context").inner_text().find("严格手动") >= 0:
-            raise AssertionError("严格手动长说明不应回到页眉常驻")
+            raise AssertionError("通知浮层缺少前往设置入口")
+        if page.locator(".zones-overview").inner_text().find("严格手动") >= 0:
+            raise AssertionError("严格手动长说明不应回到概览常驻")
+        if notice_popover.locator('[data-zone-notice="zones-pending"] a').count() != 0:
+            raise AssertionError("待激活通知不应重复提供卡片已有的筛选动作")
         search_input = page.get_by_label("过滤域名", exact=True)
         search_input.click()
         notice_popover.wait_for(state="detached", timeout=5_000)
         if not page.evaluate(
             "document.activeElement?.getAttribute('aria-label') === '过滤域名'"
         ):
-            raise AssertionError("点击外部关闭重要提示不应抢走焦点")
+            raise AssertionError("点击外部关闭通知不应抢走焦点")
         bell.click()
         notice_popover.wait_for(state="visible", timeout=5_000)
         page.keyboard.press("Escape")
@@ -295,11 +381,11 @@ def run(ctx) -> None:
         if not page.evaluate(
             "document.activeElement?.hasAttribute('data-zones-notice-trigger')"
         ):
-            raise AssertionError("Esc 关闭重要提示后未回焦铃铛")
+            raise AssertionError("Esc 关闭通知后未回焦铃铛")
         bell.click()
         notice_popover.wait_for(state="visible", timeout=5_000)
         page.wait_for_function(
-            "document.activeElement?.getAttribute('aria-label') === '关闭重要提示'",
+            "document.activeElement?.getAttribute('aria-label') === '关闭通知'",
             timeout=2_000,
         )
         page.keyboard.press("Shift+Tab")
@@ -307,21 +393,25 @@ def run(ctx) -> None:
         if not page.evaluate(
             "document.activeElement?.hasAttribute('data-zones-notice-trigger')"
         ):
-            raise AssertionError("Tab 离开重要提示后未回焦铃铛")
-        bell.click()
-        notice_popover.wait_for(state="visible", timeout=5_000)
-        notice_popover.get_by_role(
-            "button", name="筛选待激活", exact=True
-        ).click()
-        notice_popover.wait_for(state="detached", timeout=5_000)
+            raise AssertionError("Tab 离开通知后未回焦铃铛")
+
+        # KPI 卡片可直接筛选状态，不发起额外 API 请求。
+        page.locator('[data-zones-kpi-card="pending"]').click()
         page.wait_for_function(
             "document.querySelectorAll('[data-zone-row]').length === 1 && document.querySelector('[data-zone-row]')?.getAttribute('data-zone-row') === 'pending.example.org'",
             timeout=5_000,
         )
-        if not page.evaluate(
-            "document.activeElement?.hasAttribute('data-zones-notice-trigger')"
+        if (
+            page.locator('[data-zones-kpi-card="pending"]').get_attribute(
+                "aria-pressed"
+            )
+            != "true"
+            or page.locator('[data-zones-kpi-card="all"]').get_attribute(
+                "aria-pressed"
+            )
+            != "false"
         ):
-            raise AssertionError("执行提示筛选动作后未回焦铃铛")
+            raise AssertionError("KPI 卡片筛选状态未同步")
         sheet = open_more(page)
         sheet.locator('select[aria-label="状态筛选"]').select_option("all")
         sheet.wait_for(state="detached", timeout=5_000)
@@ -329,6 +419,43 @@ def run(ctx) -> None:
             "document.querySelectorAll('[data-zone-row]').length === 3",
             timeout=5_000,
         )
+        if (
+            page.locator('[data-zones-kpi-card="all"]').get_attribute(
+                "aria-pressed"
+            )
+            != "true"
+        ):
+            raise AssertionError("更多操作切回全部状态后 KPI 卡片选中态未同步")
+
+        requests_before_cards = len(data_requests)
+        page.locator('[data-zones-kpi-card="moved"]').click()
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 0 && document.body.innerText.includes('没有匹配域名')",
+            timeout=5_000,
+        )
+        if (
+            page.locator('[data-zones-kpi-card="moved"]').get_attribute(
+                "aria-pressed"
+            )
+            != "true"
+            or page.locator(".zones-overview .zones-count").inner_text().strip()
+            != "筛选 0/3"
+        ):
+            raise AssertionError("待迁移卡片筛选状态或筛选计数异常")
+        page.locator('[data-zones-kpi-card="pending"]').click()
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 1 && document.querySelector('[data-zone-row]')?.getAttribute('data-zone-row') === 'pending.example.org'",
+            timeout=5_000,
+        )
+        page.locator('[data-zones-kpi-card="all"]').click()
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 3",
+            timeout=5_000,
+        )
+        if page.locator(".zones-overview .zones-count").count() != 0:
+            raise AssertionError("恢复全部状态后应隐藏筛选计数")
+        if len(data_requests) != requests_before_cards:
+            raise AssertionError("KPI 卡片筛选不应发起额外 API 请求")
 
         # 切换视图保留搜索、页码等状态，不发起额外请求，不渲染旧卡片容器。
         page.get_by_label("过滤域名", exact=True).fill("shop")
@@ -336,6 +463,11 @@ def run(ctx) -> None:
             "document.querySelectorAll('[data-zone-row]').length === 1",
             timeout=5_000,
         )
+        filter_count = page.locator(".zones-overview .zones-count")
+        if filter_count.count() != 1 or filter_count.inner_text().strip() != "筛选 1/3":
+            raise AssertionError(
+                f"筛选生效时概览应显示筛选计数: {filter_count.all_inner_texts()}"
+            )
         if account_scope_options(page) != scope_options:
             raise AssertionError("账号范围缓存计数不应随当前搜索变化")
         if account_scope_display(page)["count"] != "3":
@@ -942,6 +1074,83 @@ def run(ctx) -> None:
             raise AssertionError("刷新后未恢复卡片详细模式")
         page.close()
 
+        # 手动模式缓存过期：KPI 显示待更新，通知提供手动同步动作且不常驻模式说明。
+        directory_state["account_state"] = {
+            "t1": {"stale": True, "needs_sync": True}
+        }
+        directory_state["sync"] = None
+        directory_requests.clear()
+        stale_page = new_page(1440)
+        try:
+            stale_page.goto(base + "/zones", wait_until="domcontentloaded")
+            stale_page.wait_for_selector("[data-zones-page]", timeout=10_000)
+            stale_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 3",
+                timeout=10_000,
+            )
+            wait_for_layout(stale_page)
+            stale_overview = stale_page.locator(".zones-overview")
+            stale_text = stale_overview.inner_text()
+            if (
+                "待更新" not in stale_text
+                or "1 个账号待更新" not in stale_text
+                or "更新于" not in stale_text
+                or "自动拉取已关闭" in stale_text
+            ):
+                raise AssertionError(f"过期缓存概览 KPI 异常: {stale_text}")
+            cache_card = stale_page.locator('[data-zones-kpi-card="cache"]')
+            if cache_card.get_attribute("data-zones-cache-state") != "stale":
+                raise AssertionError("缓存过期时缓存卡片状态应为 stale")
+            if stale_page.locator(".zones-notice-badge").count() != 1:
+                raise AssertionError("缓存过期时通知铃铛应显示需关注角标")
+            stale_page.locator("[data-zones-notice-trigger]").click()
+            stale_popover = stale_page.locator(".zones-notice-popover")
+            stale_popover.wait_for(state="visible", timeout=5_000)
+            stale_notice = stale_popover.locator(
+                '[data-zone-notice="accounts-stale"]'
+            )
+            if (
+                stale_notice.count() != 1
+                or "自动拉取已关闭" not in stale_notice.inner_text()
+            ):
+                raise AssertionError(
+                    f"过期通知缺少手动模式原因: {stale_popover.inner_text()[:300]}"
+                )
+            sync_before = [
+                payload
+                for method, path, payload in directory_requests
+                if method == "POST" and path.endswith("/zones/directory/sync")
+            ]
+            if sync_before:
+                raise AssertionError(f"打开通知不应自动同步: {sync_before}")
+            stale_notice.get_by_role(
+                "button", name="同步全部", exact=True
+            ).click()
+            stale_popover.wait_for(state="detached", timeout=5_000)
+            if not stale_page.evaluate(
+                "document.activeElement?.hasAttribute('data-zones-notice-trigger')"
+            ):
+                raise AssertionError("执行通知同步动作后未回焦铃铛")
+            stale_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 3 && document.querySelector('[data-zones-kpi-card=\"cache\"]')?.getAttribute('data-zones-cache-state') === 'fresh'",
+                timeout=10_000,
+            )
+            if "全部账号缓存最新" not in cache_card.inner_text():
+                raise AssertionError("同步完成后缓存卡片文案未恢复")
+            sync_after = [
+                payload
+                for method, path, payload in directory_requests
+                if method == "POST" and path.endswith("/zones/directory/sync")
+            ]
+            if sync_after != [{"accounts": [], "stale_only": False}]:
+                raise AssertionError(f"通知同步动作请求异常: {sync_after}")
+            if stale_page.locator(".zones-notice-badge").count() != 0:
+                raise AssertionError("同步完成后通知角标应清除")
+        finally:
+            directory_state["account_state"] = {}
+            directory_state["sync"] = None
+            stale_page.close()
+
         # ---------------- 2. 390 窄屏：搜索弹窗、卡片单列、模态抽屉与显式视图 ----------------
         mobile = new_page(390, 900)
         mobile.goto(base + "/zones", wait_until="domcontentloaded")
@@ -951,6 +1160,17 @@ def run(ctx) -> None:
             raise AssertionError("390 默认卡片视图应展示全部 3 个域名")
         if mobile.locator(".zones-table").count() != 0:
             raise AssertionError("390 默认卡片视图不应挂载表格")
+        card_lefts = mobile.locator("[data-zones-kpi-card]").evaluate_all(
+            "(els) => [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().left)))]"
+        )
+        if mobile.locator("[data-zones-kpi-card]").count() != 4 or len(card_lefts) != 2:
+            raise AssertionError(
+                f"390 KPI 卡片应为 4 张两列布局: {card_lefts}"
+            )
+        if mobile.evaluate(
+            "document.documentElement.scrollWidth - window.innerWidth"
+        ) > 1:
+            raise AssertionError("390 KPI 卡片导致页面横向溢出")
         if assert_toolbar_single_row(mobile, 390) != "compact":
             raise AssertionError("390 工具栏应为紧凑档")
         if mobile.locator(".toolbar-inline-view-switch").count() != 0:
@@ -966,7 +1186,7 @@ def run(ctx) -> None:
         if len(card_x) != 1:
             raise AssertionError(f"390 卡片应为单列: {card_x}")
 
-        # 390 重要提示浮层不越出视口且正文可滚动。
+        # 390 通知浮层不越出视口且正文可滚动。
         mobile.locator("[data-zones-notice-trigger]").click()
         mobile_popover = mobile.locator(".zones-notice-popover")
         mobile_popover.wait_for(state="visible", timeout=5_000)
@@ -994,7 +1214,7 @@ def run(ctx) -> None:
             or popover_metrics["pageOverflow"] > 1
             or popover_metrics["listOverflowY"] not in {"auto", "scroll"}
         ):
-            raise AssertionError(f"390 重要提示浮层布局异常: {popover_metrics}")
+            raise AssertionError(f"390 通知浮层布局异常: {popover_metrics}")
         mobile.keyboard.press("Escape")
         mobile_popover.wait_for(state="detached", timeout=5_000)
 

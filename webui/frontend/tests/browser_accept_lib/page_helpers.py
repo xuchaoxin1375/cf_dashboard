@@ -39,6 +39,17 @@ def pick_zone(
 ACCOUNT_SCOPE_MENU_SELECTOR = '[role="listbox"][aria-label="账号范围"]'
 
 
+def open_zones_tool(target, item_selector: str) -> None:
+    """打开域名管理页页头“工具”菜单并点击指定工具项。"""
+    trigger = target.locator("[data-zones-tools-trigger]")
+    trigger.wait_for(state="visible", timeout=10_000)
+    if trigger.get_attribute("aria-expanded") != "true":
+        trigger.click()
+    item = target.locator(item_selector)
+    item.wait_for(state="visible", timeout=5_000)
+    item.click()
+
+
 def account_scope_options(target) -> list[dict]:
     """读取域名管理页账号范围下拉的选项（自动打开并在读取后收起菜单）。"""
     trigger = target.locator("[data-account-scope-trigger]")

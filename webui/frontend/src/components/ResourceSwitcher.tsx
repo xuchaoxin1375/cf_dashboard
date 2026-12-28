@@ -841,14 +841,12 @@ export default function ResourceSwitcher({
                 )}
             </div>
             <p
-              className={`resource-hint${manualMode ? " is-manual" : ""}`}
+              className="resource-hint"
               data-resource-sync-mode={
                 manualMode ? "manual" : autoSyncEnabled ? "auto" : "unknown"
               }
             >
-              {manualMode
-                ? "自动拉取已关闭（手动同步）：仅显示已缓存域名，不会自动访问 Cloudflare；首次同步或更新请到域名管理页手动同步。"
-                : "选择域名会同时切换账号；完整同步进度与错误详情在域名管理页查看。"}
+              选择域名会同时切换账号；完整同步进度与错误详情在域名管理页查看。
             </p>
           </div>
         )}

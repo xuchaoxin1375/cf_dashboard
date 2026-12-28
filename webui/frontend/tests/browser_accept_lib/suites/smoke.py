@@ -11,6 +11,7 @@ def run(ctx) -> None:
     errors = ctx.errors
     pick_account = ctx.pick_account
     pick_zone = ctx.pick_zone
+    open_zones_tool = ctx.open_zones_tool
     timer = ctx.timer
 
     timer.mark("smoke")
@@ -50,7 +51,7 @@ def run(ctx) -> None:
             "[data-zone-detail-page]", state="detached", timeout=10_000
         )
         smoke_page.wait_for_selector("[data-zones-page]", timeout=10_000)
-        smoke_page.locator("[data-find-trigger]").click()
+        open_zones_tool(smoke_page, "[data-find-trigger]")
         smoke_page.wait_for_selector("[data-find-dialog]", timeout=10_000)
     finally:
         smoke_page.close()

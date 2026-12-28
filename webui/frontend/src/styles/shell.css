@@ -419,10 +419,6 @@
   color: var(--warning);
 }
 
-.resource-hint.is-manual {
-  color: var(--warning);
-}
-
 .resource-error {
   justify-content: space-between;
   color: var(--danger);

@@ -17,6 +17,7 @@ def run(ctx) -> None:
     data_requests = ctx.data_requests
     errors = ctx.errors
     find_batch_state = ctx.find_batch_state
+    open_zones_tool = ctx.open_zones_tool
     page = ctx.page
     pick_account = ctx.pick_account
     pick_zone = ctx.pick_zone
@@ -471,7 +472,7 @@ def run(ctx) -> None:
     # 390 域名管理页跨账号查找弹窗与命中详情：宽度贴合视口，表格只在自身容器内横滚。
     mobile.goto(f"{base}/zones", wait_until="domcontentloaded")
     mobile.wait_for_selector("[data-zones-page]", timeout=10_000)
-    mobile.locator("[data-find-trigger]").click()
+    open_zones_tool(mobile, "[data-find-trigger]")
     mobile.wait_for_selector("[data-find-dialog]", timeout=10_000)
     find_modal_box = mobile.locator(".find-modal").bounding_box()
     if (

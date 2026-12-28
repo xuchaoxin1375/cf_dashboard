@@ -35,15 +35,32 @@ export function directoryAccountCountText(
   return String(row.zone_count);
 }
 
-export function formatCacheTime(value: string): string {
+function padTwo(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+export function formatCacheTime(value: string, now = new Date()): string {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+  const time = `${padTwo(date.getHours())}:${padTwo(date.getMinutes())}`;
+  const todayStart = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+  ).getTime();
+  const dateStart = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+  ).getTime();
+  const dayDiff = Math.round((todayStart - dateStart) / 86_400_000);
+  if (dayDiff === 0) return time;
+  if (dayDiff === 1) return `昨天 ${time}`;
+  const monthDay = `${padTwo(date.getMonth() + 1)}-${padTwo(date.getDate())}`;
+  return date.getFullYear() === now.getFullYear()
+    ? `${monthDay} ${time}`
+    : `${date.getFullYear()}-${monthDay} ${time}`;
 }
 
 export function formatEventTime(value: string): string {
