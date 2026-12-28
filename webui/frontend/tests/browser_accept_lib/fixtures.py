@@ -2183,7 +2183,9 @@ def build_fixtures() -> SimpleNamespace:
     def directory_synced_at() -> str:
         return "2026-11-15T17:00:00+08:00"
 
-    def directory_zone_rows(account: str) -> list[dict]:
+    def directory_zone_rows(
+        account: str, fallback_synced_at: str = ""
+    ) -> list[dict]:
         if account == "t1":
             zones = ZONES["items"]
         else:
@@ -2205,6 +2207,9 @@ def build_fixtures() -> SimpleNamespace:
                 "activated_on": "2024-01-02T00:00:00Z",
                 "modified_on": "2024-01-03T00:00:00Z",
                 "original_name_servers": ["orig.example.com"],
+                "synced_at": str(
+                    zone.get("synced_at") or fallback_synced_at or ""
+                ),
             }
             for zone in sorted(
                 zones,
@@ -2219,13 +2224,13 @@ def build_fixtures() -> SimpleNamespace:
         accounts: list[dict] = []
         items: list[dict] = []
         for account in directory_account_names():
-            rows = directory_zone_rows(account)
             override = directory_state["account_state"].get(account, {})
             synced_at = override.get("synced_at", directory_synced_at())
             last_attempt_at = override.get("last_attempt_at", synced_at)
             last_error = override.get("last_error", "")
             stale = override.get("stale", False)
             needs_sync = override.get("needs_sync", False)
+            rows = directory_zone_rows(account, synced_at)
             if not synced_at and account in directory_state["account_state"]:
                 rows = []
             accounts.append(
@@ -2440,7 +2445,8 @@ def build_fixtures() -> SimpleNamespace:
             rows.append(
                 detail_offline_item_row(
                     item,
-                    synced_at=synced.get(item["account"], ""),
+                    synced_at=str(item.get("synced_at") or "")
+                    or synced.get(item["account"], ""),
                 )
             )
         filename = (
@@ -2480,7 +2486,9 @@ def build_fixtures() -> SimpleNamespace:
             if item is not None:
                 rows.append(
                     detail_offline_item_row(
-                        item, synced_at=synced.get(account, "")
+                        item,
+                        synced_at=str(item.get("synced_at") or "")
+                        or synced.get(account, ""),
                     )
                 )
                 continue

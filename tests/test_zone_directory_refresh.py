@@ -758,11 +758,16 @@ class ZoneDirectoryRefreshTest(unittest.TestCase):
         self.seed_snapshot(
             "t2",
             [zone("z3", "three.example.net", "active", ["ns3.example.net"])],
+            synced_at=old_synced,
+            last_attempt_at=old_synced,
         )
         before = self.client.get("/api/v1/zones/directory").json()
         t1_before = next(
             row for row in before["accounts"] if row["account"] == "t1"
         )
+        before_items = {
+            (item["account"], item["id"]): item for item in before["items"]
+        }
         state = FakeRefreshState()
         state.zones = {
             ("t1", "z1"): zone(
@@ -865,6 +870,20 @@ class ZoneDirectoryRefreshTest(unittest.TestCase):
         self.assertEqual(
             items[("t2", "z3")]["name_servers"], ["new3.example.net"]
         )
+        self.assertNotEqual(items[("t1", "z1")]["synced_at"], old_synced)
+        self.assertEqual(items[("t1", "z2")]["synced_at"], old_synced)
+        self.assertNotEqual(
+            items[("t2", "z3")]["synced_at"],
+            before_items[("t2", "z3")]["synced_at"],
+        )
+        before_accounts = {
+            row["account"]: row for row in before["accounts"]
+        }
+        for account_row in directory["accounts"]:
+            self.assertEqual(
+                account_row["synced_at"],
+                before_accounts[account_row["account"]]["synced_at"],
+            )
         # SQLite 写穿对应条目且保留账号级字段。
         rows = {row["account"]: row for row in db.load_zone_directory_rows()}
         self.assertEqual(rows["t1"]["synced_at"], old_synced)
@@ -873,6 +892,10 @@ class ZoneDirectoryRefreshTest(unittest.TestCase):
         stored = json.loads(rows["t1"]["zones_json"])
         self.assertEqual(stored[0]["name"], "one-renamed.example.com")
         self.assertEqual(stored[1]["name"], "two.example.com")
+        self.assertEqual(
+            stored[0]["synced_at"], items[("t1", "z1")]["synced_at"]
+        )
+        self.assertEqual(stored[1]["synced_at"], old_synced)
         self.assertEqual(
             rows["t1"]["zone_count"], t1_before["zone_count"]
         )
@@ -1597,6 +1620,11 @@ class ZoneDirectoryRefreshTest(unittest.TestCase):
             task_id = created.json()["task_id"]
             done = wait_refresh(self.client, task_id)
         self.assertEqual(done["status"], "done")
+        before_restart = self.client.get("/api/v1/zones/directory").json()
+        refreshed_synced_at = before_restart["items"][0]["synced_at"]
+        self.assertNotEqual(
+            refreshed_synced_at, before_restart["accounts"][0]["synced_at"]
+        )
         deps.reset_zone_directory_manager()
         missing = self.client.get(
             f"/api/v1/zones/directory/refresh-tasks/{task_id}"
@@ -1609,6 +1637,13 @@ class ZoneDirectoryRefreshTest(unittest.TestCase):
         directory = self.client.get("/api/v1/zones/directory").json()
         self.assertEqual(
             directory["items"][0]["name"], "one-persisted.example.com"
+        )
+        self.assertEqual(
+            directory["items"][0]["synced_at"], refreshed_synced_at
+        )
+        self.assertEqual(
+            directory["accounts"][0]["synced_at"],
+            before_restart["accounts"][0]["synced_at"],
         )
 
     def test_refresh_manager_retains_recent_twenty_terminal_tasks(self) -> None:

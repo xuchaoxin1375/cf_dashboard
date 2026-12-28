@@ -525,6 +525,11 @@ dialog.table-sheet[data-state="closing"]::backdrop {
   overflow-wrap: anywhere;
 }
 
+.side-summary-fields .zone-sync-time {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .side-summary-fields .zone-ns-list {
   display: grid;
   gap: 1px;

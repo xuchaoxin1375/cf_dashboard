@@ -2441,6 +2441,35 @@ def run(ctx) -> None:
         raise AssertionError(
             f"旧版列宽迁移后缺少完整偏好结构: {migrated_zone_store}"
         )
+    if migrated_zone_store.get("columnOrder") != [
+        "name",
+        "status",
+        "syncedAt",
+        "id",
+        "nameservers",
+    ] or migrated_zone_store.get("columns", {}).get("syncedAt") is not True:
+        raise AssertionError(
+            f"旧偏好缺少新增同步时间列时未插入到状态后: {migrated_zone_store}"
+        )
+    page.evaluate(
+        """(width) => localStorage.setItem('cf-zones-cols', JSON.stringify({
+          columns: { status: true, id: true, nameservers: true },
+          columnOrder: ['name', 'status', 'id', 'nameservers'],
+          widths: { name: width, status: 96, id: 200, nameservers: 220 },
+        }))""",
+        resized_width,
+    )
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("[data-zones-page]", timeout=10_000)
+    select_account_scope(page, "t1")
+    page.wait_for_selector("[data-zone-row]", timeout=10_000)
+    inserted_order = page.locator(
+        ".zones-table thead th[data-column-key]"
+    ).evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
+    if inserted_order != ["name", "status", "syncedAt", "id", "nameservers"]:
+        raise AssertionError(
+            f"已有列顺序缺少同步时间列时未插入到状态后: {inserted_order}"
+        )
     page.locator('.zones-table .col-resizer[data-column="name"]').focus()
     page.keyboard.press("Enter")
     wait_for_layout(page)
@@ -2465,7 +2494,7 @@ def run(ctx) -> None:
               }
               for (const td of table.querySelectorAll('tbody td')) {
                 const box = td.getBoundingClientRect();
-                for (const el of td.querySelectorAll('button, input, code')) {
+                for (const el of td.querySelectorAll('button, input, code, time')) {
                   const r = el.getBoundingClientRect();
                   if (r.left < box.left - 0.5 || r.right > box.right + 0.5) {
                     issues.push('单元格内容越界:' + el.tagName + ':' + (el.textContent || '').trim().slice(0, 24));
@@ -2479,7 +2508,7 @@ def run(ctx) -> None:
     default_issues = zone_table_layout_issues()
     if default_issues:
         raise AssertionError(f"域名表默认列宽布局异常: {default_issues}")
-    for column_id in ["name", "status", "id", "nameservers"]:
+    for column_id in ["name", "status", "syncedAt", "id", "nameservers"]:
         column_handle = page.locator(
             f'.zones-table .col-resizer[data-column="{column_id}"]'
         )

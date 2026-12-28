@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import os
+import re
+from datetime import datetime, timedelta, timezone
 
 from .zones_quick import run_quick_actions_checks
 
@@ -43,6 +45,16 @@ def run(ctx) -> None:
         }
     ]
     ZONES["total"] = len(ZONES["items"])
+    example_sync_at = "2026-11-15T16:00:00+08:00"
+    account_sync_at = "2026-11-15T17:00:00+08:00"
+    shop_sync_at = (
+        datetime.now(timezone.utc) - timedelta(hours=3, minutes=30)
+    ).isoformat(timespec="milliseconds")
+    for item in ZONES["items"]:
+        if item["name"] == "example.com":
+            item["synced_at"] = example_sync_at
+        elif item["name"] == "shop.example.net":
+            item["synced_at"] = shop_sync_at
 
     zone_errors: list[str] = []
 
@@ -152,6 +164,112 @@ def run(ctx) -> None:
             raise AssertionError("1440 默认应仅挂载表格视图")
         if page.evaluate("localStorage.getItem('cf-zones-view-mode')") is not None:
             raise AssertionError("默认视图不应写入显式偏好")
+
+        # 逐条同步时间列：列位置、相对时间、精确时间、旧快照回退与按时间排序。
+        zone_column_keys = page.locator(
+            ".zones-table thead th[data-column-key]"
+        ).evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
+        if zone_column_keys != [
+            "name",
+            "account",
+            "status",
+            "syncedAt",
+            "id",
+            "nameservers",
+        ]:
+            raise AssertionError(f"域名表同步时间列位置异常: {zone_column_keys}")
+        sync_headers = page.locator(
+            ".zones-table thead th[data-column-key='syncedAt'] .th-label"
+        ).all_inner_texts()
+        if [text.strip() for text in sync_headers] != ["同步时间"]:
+            raise AssertionError(f"同步时间表头异常: {sync_headers}")
+        sync_cells = page.evaluate(
+            """() => Object.fromEntries(
+              [...document.querySelectorAll('[data-zone-row]')].map((row) => {
+                const el = row.querySelector('time.zone-sync-time');
+                return [
+                  row.dataset.zoneRow,
+                  el
+                    ? {
+                        text: (el.textContent || '').trim(),
+                        dateTime: el.getAttribute('datetime'),
+                        title: el.getAttribute('title') || '',
+                        aria: el.getAttribute('aria-label') || '',
+                      }
+                    : null,
+                ];
+              })
+            )"""
+        )
+        if set(sync_cells) != {
+            "example.com",
+            "shop.example.net",
+            "pending.example.org",
+        } or any(value is None for value in sync_cells.values()):
+            raise AssertionError(f"域名行缺少同步时间: {sync_cells}")
+        if sync_cells["example.com"]["dateTime"] != example_sync_at:
+            raise AssertionError(
+                f"example.com 应展示条目同步时间: {sync_cells['example.com']}"
+            )
+        if sync_cells["pending.example.org"]["dateTime"] != account_sync_at:
+            raise AssertionError(
+                f"旧条目缺失同步时间应回退账号时间: {sync_cells['pending.example.org']}"
+            )
+        if sync_cells["shop.example.net"]["dateTime"] != shop_sync_at:
+            raise AssertionError(
+                f"shop.example.net 应展示条目同步时间: {sync_cells['shop.example.net']}"
+            )
+        if sync_cells["shop.example.net"]["text"] != "3 小时前":
+            raise AssertionError(
+                f"同步时间相对时间异常: {sync_cells['shop.example.net']}"
+            )
+        if (
+            not re.fullmatch(r"\d+ 天前", sync_cells["example.com"]["text"])
+            or "同步时间：" not in sync_cells["example.com"]["title"]
+            or sync_cells["example.com"]["aria"].find("天前") < 0
+        ):
+            raise AssertionError(
+                f"同步时间精确提示或相对时间异常: {sync_cells['example.com']}"
+            )
+        sync_sort_button = page.locator(
+            ".zones-table thead th[data-column-key='syncedAt'] .th-sort"
+        )
+        sync_sort_button.click()
+        page.wait_for_function(
+            "document.querySelector('.zones-table thead th[data-column-key=\"syncedAt\"]')?.getAttribute('aria-sort') === 'ascending'",
+            timeout=5_000,
+        )
+        asc_order = page.locator("[data-zone-row]").evaluate_all(
+            "(els) => els.map((el) => el.getAttribute('data-zone-row'))"
+        )
+        if asc_order != [
+            "example.com",
+            "pending.example.org",
+            "shop.example.net",
+        ]:
+            raise AssertionError(f"按同步时间升序异常: {asc_order}")
+        sync_sort_button.click()
+        page.wait_for_function(
+            "document.querySelector('.zones-table thead th[data-column-key=\"syncedAt\"]')?.getAttribute('aria-sort') === 'descending'",
+            timeout=5_000,
+        )
+        desc_order = page.locator("[data-zone-row]").evaluate_all(
+            "(els) => els.map((el) => el.getAttribute('data-zone-row'))"
+        )
+        if desc_order != [
+            "shop.example.net",
+            "pending.example.org",
+            "example.com",
+        ]:
+            raise AssertionError(f"按同步时间降序异常: {desc_order}")
+        sheet = open_more(page)
+        sheet.get_by_role("button", name="重置排序", exact=True).click()
+        sheet.wait_for(state="detached", timeout=5_000)
+        page.wait_for_function(
+            "document.querySelector('.zones-table thead th[data-column-key=\"syncedAt\"]')?.getAttribute('aria-sort') === 'none'",
+            timeout=5_000,
+        )
+        page.screenshot(path=os.path.join(shots, "zones_sync_time_1440.png"))
         scope_options = account_scope_options(page)
         if scope_options != [
             {"value": "__all__", "label": "全部账号", "count": "3"},
@@ -627,12 +745,23 @@ def run(ctx) -> None:
         if card_labels(page, "shop.example.net") != [
             "账号",
             "状态",
+            "同步时间",
             "Zone ID",
             "Nameservers",
         ]:
             raise AssertionError(
                 f"简洁卡片摘要字段/键名异常: {card_labels(page, 'shop.example.net')}"
             )
+        card_sync_cell = page.locator(
+            '[data-zone-card="shop.example.net"] [data-card-field="syncedAt"] time.zone-sync-time'
+        )
+        if (
+            card_sync_cell.count() != 1
+            or card_sync_cell.inner_text().strip() != "3 小时前"
+            or card_sync_cell.get_attribute("datetime") != shop_sync_at
+            or "同步时间：" not in (card_sync_cell.get_attribute("title") or "")
+        ):
+            raise AssertionError("简洁卡片缺少条目同步时间或精确提示")
         if page.locator('[data-zone-card="shop.example.net"] [data-card-field="rawStatus"]').count() != 0:
             raise AssertionError("简洁卡片不应展示原始状态")
         if not page.locator('[data-zone-card="shop.example.net"] .zone-card-expand').is_visible():
@@ -677,6 +806,7 @@ def run(ctx) -> None:
         if card_labels(page, "shop.example.net") != [
             "账号",
             "状态",
+            "同步时间",
             "Zone ID",
             "Nameservers",
             "原始状态",
@@ -703,7 +833,11 @@ def run(ctx) -> None:
         display_panel.get_by_role("button", name="完成", exact=True).click()
         display_panel.wait_for(state="detached", timeout=5_000)
         wait_for_layout(page)
-        if card_labels(page, "shop.example.net") != ["账号", "状态"]:
+        if card_labels(page, "shop.example.net") != [
+            "账号",
+            "状态",
+            "同步时间",
+        ]:
             raise AssertionError(
                 f"简洁卡片未遵循显示选项列显隐: {card_labels(page, 'shop.example.net')}"
             )
@@ -715,6 +849,7 @@ def run(ctx) -> None:
         if card_labels(page, "shop.example.net") != [
             "账号",
             "状态",
+            "同步时间",
             "Zone ID",
             "Nameservers",
             "原始状态",
@@ -832,6 +967,7 @@ def run(ctx) -> None:
         drawer_text = drawer.inner_text()
         for expected in (
             "example.com",
+            "同步时间",
             "t1",
             "已激活",
             "active",
@@ -855,9 +991,20 @@ def run(ctx) -> None:
         ):
             if expected not in drawer_text:
                 raise AssertionError(f"摘要抽屉缺少字段 {expected}: {drawer_text[:400]}")
-        for field in ("createdOn", "activatedOn", "modifiedOn", "originalNameServers"):
+        for field in (
+            "syncedAt",
+            "createdOn",
+            "activatedOn",
+            "modifiedOn",
+            "originalNameServers",
+        ):
             if drawer.locator(f'[data-summary-field="{field}"]').count() != 1:
                 raise AssertionError(f"摘要抽屉缺少快照字段: {field}")
+        sync_summary = drawer.locator('[data-summary-value="syncedAt"]').inner_text()
+        if (
+            not re.search(r"\d+ 天前 · \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", sync_summary)
+        ):
+            raise AssertionError(f"摘要同步时间未同时显示相对与精确时间: {sync_summary!r}")
 
         # 只读邮箱转发与 DNS 摘要：缓存缺失时只读加载，展示摘要字段与预览。
         email_section = drawer.locator('[data-summary-section="email"]')
@@ -1563,6 +1710,10 @@ def run(ctx) -> None:
             or modal_metrics["footerActions"] < 4
         ):
             raise AssertionError(f"窄屏摘要弹窗形态异常: {modal_metrics}")
+        if "同步时间" not in modal.inner_text() or modal.locator(
+            '[data-summary-value="syncedAt"] time'
+        ).count() != 1:
+            raise AssertionError("窄屏摘要弹窗缺少条目同步时间")
         for _ in range(6):
             mobile.keyboard.press("Tab")
             if not mobile.evaluate(

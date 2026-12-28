@@ -1395,6 +1395,12 @@ button.zones-kpi-card[aria-pressed="true"] {
   color: var(--muted-2);
 }
 
+.zone-sync-time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .zone-actions {
   display: flex;
   flex-wrap: wrap;

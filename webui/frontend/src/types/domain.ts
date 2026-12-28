@@ -18,6 +18,8 @@ export type Zone = {
 
 export type DirectoryZone = Zone & {
   account: string;
+  /** 该条目最近一次成功同步或所选刷新的时间。 */
+  syncedAt: string;
   /** 以下为目录快照已有的可选字段，供行/卡片摘要抽屉展示。 */
   cfAccountId?: string;
   cfAccountName?: string;

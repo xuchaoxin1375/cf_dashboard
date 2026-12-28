@@ -323,6 +323,7 @@ def match_directory_text(
             "name_servers": [
                 str(ns) for ns in (item.get("name_servers") or [])
             ],
+            "synced_at": str(item.get("synced_at") or ""),
         }
         for item in scope_items
         if _item_key(item) in matched_keys

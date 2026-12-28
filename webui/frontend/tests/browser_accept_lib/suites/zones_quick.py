@@ -775,7 +775,18 @@ def run_quick_actions_checks(ctx, new_page) -> None:
         # 气泡与右键菜单互斥；滚动关闭；视口边缘翻转夹取。
         example_name.hover()
         menu_of(quick).wait_for(state="visible", timeout=5_000)
-        example_row.locator(".filler-cell").click(button="right")
+        quick.evaluate(
+            """() => {
+              const cell = document.querySelector('[data-zone-row="example.com"] td:nth-child(4)');
+              const rect = cell.getBoundingClientRect();
+              cell.dispatchEvent(new MouseEvent('contextmenu', {
+                bubbles: true,
+                cancelable: true,
+                clientX: rect.left + rect.width / 2,
+                clientY: rect.top + rect.height / 2,
+              }));
+            }"""
+        )
         context = menu_of(quick)
         context.wait_for(state="visible", timeout=5_000)
         check(

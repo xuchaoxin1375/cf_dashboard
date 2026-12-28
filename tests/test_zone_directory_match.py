@@ -296,6 +296,10 @@ class ZoneDirectoryMatchApiTest(unittest.TestCase):
         )
         self.assertEqual(body["items"][2]["name_servers"], [])
         self.assertEqual(
+            [item["synced_at"] for item in body["items"]],
+            ["2026-12-25T08:00:00+00:00"] * 3,
+        )
+        self.assertEqual(
             body["missing"],
             [
                 {

@@ -178,6 +178,7 @@ def copy_zone_fields(zone: dict[str, Any]) -> dict[str, Any]:
         "name": str(zone.get("name") or ""),
         "status": str(zone.get("status") or ""),
         "name_servers": _string_list(zone.get("name_servers")),
+        "synced_at": str(zone.get("synced_at") or ""),
     }
     for key, default in ZONE_DETAIL_DEFAULTS.items():
         raw = zone.get(key, default)

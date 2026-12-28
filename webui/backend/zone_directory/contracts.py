@@ -96,6 +96,7 @@ class DirectoryZoneItem(BaseModel):
     activated_on: str = ""
     modified_on: str = ""
     original_name_servers: list[str] = Field(default_factory=list)
+    synced_at: str = ""
 
 
 class DirectoryAccountSummary(BaseModel):

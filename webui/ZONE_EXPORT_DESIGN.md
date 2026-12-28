@@ -34,7 +34,7 @@
 | 在线执行形态 | 后台任务：最多 4 并发、逐项状态、可取消、终态可重试可重试失败项；不写目录缓存 |
 | 离线导出 | 只读目录快照与 SQLite 缓存，不访问 Cloudflare；离线全部支持当前筛选与账号范围，离线所选按勾选行读取缓存 |
 | 离线详细字段 | 目录同步额外规范化并保存 zone 详细字段；旧快照重新同步后新字段才有值 |
-| 时间字段 | 每行包含 `synced_at`（在线为逐行读取完成时间，离线为账号快照同步时间）与 `exported_at`（文件生成时间），并带 `source` 标识数据来源 |
+| 时间字段 | 每行包含 `synced_at`（在线为逐行读取完成时间；离线为条目自身同步时间，旧快照条目缺失时回退账号快照同步时间）与 `exported_at`（文件生成时间），并带 `source` 标识数据来源 |
 | 部分失败 | 在线任务部分失败时任务进入 `partial`；CSV 包含失败账号/域名的显式错误行与 `error` 列，不静默漏项 |
 
 ## 总体架构与数据流
@@ -50,7 +50,7 @@ flowchart LR
     MGR --> TASK["ZoneExportTask<br>逐项状态 / 事件 / 行数据"]
     TASK --> DL["GET .../export-tasks/{id}/download<br>生成详细 CSV"]
     OFFLINE --> STORE["ZoneSnapshotStore<br>内存快照 + SQLite"]
-    STORE --> CSV["离线详细 CSV<br>synced_at = 账号快照时间"]
+    STORE --> CSV["离线详细 CSV<br>synced_at = 条目同步时间（旧快照回退账号）"]
     DL --> CSV
     SYNC["目录同步 / 所选刷新"] -->|"规范化时保存扩展字段"| STORE
 ```
@@ -88,7 +88,7 @@ flowchart LR
 | `catch_all_forward_to` | catch-all 转发目标邮箱列表 | 实时读取规则 | 空 |
 | `email_routing_error` | 邮箱转发读取失败原因；离线固定说明未包含 | 失败时填写 | 固定提示“离线导出不包含邮箱转发信息” |
 | `source` | 数据来源 | `online_live` | `offline_cache` |
-| `synced_at` | 本行数据时间：在线为读取完成时间；离线为账号快照 `synced_at` | 逐行读取完成时间 | 账号快照同步时间 |
+| `synced_at` | 本行数据时间：在线为读取完成时间；离线为条目自身 `synced_at`（旧快照缺失时回退账号快照时间） | 逐行读取完成时间 | 条目同步时间（旧快照回退账号快照时间） |
 | `exported_at` | 文件生成时间 | 任务终态生成时间 | 本次下载生成时间 |
 | `error` | 核心读取失败原因；离线所选缓存缺失时填写 | 账号/zone 读取失败 | 所选行缓存缺失 |
 
@@ -110,8 +110,8 @@ flowchart LR
 
 - 仍写入既有 `zones_json`，不新增 SQLite 表或迁移脚本；`_copy_zones` 与读取路径为缺失字段补默认空值/空列表，`paused` 缺失保持 `null`。
 - `DirectoryZoneItem` 与目录匹配接口返回新增可选字段；旧快照读取时字段为空，重新同步或所选刷新成功后按最新 Cloudflare 结果补齐。
-- 目录视图仍按域名排序；离线详细导出从同一视图生成，`synced_at` 取该账号快照的 `synced_at`。
-- 所选域名刷新更新条目时一并规范化扩展字段；不改变账号级 `synced_at`。
+- 目录视图仍按域名排序；离线详细导出从同一视图生成，`synced_at` 取该条目自身 `synced_at`，旧快照条目缺失时回退所属账号快照的 `synced_at`；缓存缺失的所选错误行继续使用可用时的账号 `synced_at`。
+- 整号同步把条目 `synced_at` 写为账号同步时间；所选域名刷新更新条目时一并规范化扩展字段并把目标条目 `synced_at` 更新为刷新完成时间，不改变其他条目与账号级 `synced_at`。
 
 ## 在线详细导出任务
 
@@ -182,7 +182,7 @@ flowchart LR
 
 | 接口 | 用途 | 说明 |
 | --- | --- | --- |
-| `GET /api/v1/zones/directory/export-offline.csv` | 离线导出全部或当前范围缓存 | 查询参数 `account`（空为全部账号）、`filter`、`status`（语义同目录查询）；读取目录快照，不访问 Cloudflare；返回统一详细列，`source=offline_cache`，`synced_at` 为账号快照时间，`email_routing_error` 填写离线未包含邮箱转发的说明；文件名 `zones_detail_offline_all_<timestamp>.csv` 或 `zones_detail_offline_<account>_<timestamp>.csv` |
+| `GET /api/v1/zones/directory/export-offline.csv` | 离线导出全部或当前范围缓存 | 查询参数 `account`（空为全部账号）、`filter`、`status`（语义同目录查询）；读取目录快照，不访问 Cloudflare；返回统一详细列，`source=offline_cache`，`synced_at` 取条目自身同步时间（旧快照缺失回退账号快照时间），`email_routing_error` 填写离线未包含邮箱转发的说明；文件名 `zones_detail_offline_all_<timestamp>.csv` 或 `zones_detail_offline_<account>_<timestamp>.csv` |
 | `POST /api/v1/zones/directory/export-offline-selected.csv` | 离线导出所选域名缓存 | 请求 `{items: [{account, zone_id}]}`；非空、去重、不超过 `5000` 项；按快照查找对应项并输出统一详细列；缓存中缺失的所选行输出仅含账号、`zone_id`、`source`、`synced_at`、`exported_at` 与错误说明的行；文件名 `zones_detail_offline_selected_<timestamp>.csv` |
 
 - 离线全部响应保留 `X-Zone-Directory-Revision`、`X-Zone-Directory-Covered-Count`、`X-Zone-Directory-Missing-Count`、`X-Zone-Directory-Stale-Count`；指定 `account` 时覆盖计数按该账号计算；无任何可导出快照返回 `409` `暂无可离线导出的域名快照，请先同步账号`。
@@ -221,7 +221,7 @@ flowchart LR
 | `webui/backend/engine_adapter.py` | 只读 Email Routing 设置与 catch-all 严格读取辅助；不直接暴露引擎对象 |
 | `webui/backend/zone_directory/export_task.py`、`export_runner.py`、`export_manager.py` | 导出任务状态机、发现与处理执行器、取消/重试与最近终态保留 |
 | `webui/backend/zone_directory/csv_export.py` | 统一详细 CSV 列定义、在线行与离线行生成、文件名与时间字段 |
-| `webui/backend/zone_directory/store.py` | 快照扩展字段复制、目录视图输出扩展字段、离线导出所需的账号快照时间与覆盖信息 |
+| `webui/backend/zone_directory/store.py` | 快照扩展字段与条目 `synced_at` 复制、整号同步/所选刷新时间写入、旧快照回退、目录视图输出与覆盖信息 |
 | `webui/backend/deps.py` | 导出任务管理器单例、随配置切换关闭与重置 |
 | `webui/backend/routers/zone_directory.py` | 在线导出任务五个接口、离线全部/所选两个接口、错误映射与响应头 |
 | `webui/frontend/src/components/SplitButton.tsx`、`ZoneExportDialog.tsx` | 可复用 split button 与导出进度弹窗 |

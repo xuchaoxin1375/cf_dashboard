@@ -164,6 +164,7 @@ import {
   directoryAccountCountText,
   directorySelectionKey,
   formatCacheTime,
+  formatSyncRelativeTime,
   isAllAccounts,
   zoneSelectionKey,
 } from "../shared/zoneDirectory";
@@ -212,6 +213,7 @@ interface QuickMenuState {
 }
 const ZONES_COLS_STORAGE_KEY = "cf-zones-cols";
 const ZONES_DIRECTORY_COLS_STORAGE_KEY = "cf-zones-directory-cols";
+const ZONE_COLUMN_INSERT_AFTER = { syncedAt: "status" } as const;
 const ACTIVATION_CONCURRENCY = 4;
 const MAX_ONLINE_EXPORT_SELECTED = 1000;
 
@@ -229,7 +231,13 @@ function isConditionState(value: unknown): value is ZoneConditionState {
   );
 }
 
-type SortKey = "name" | "account" | "status" | "id" | "nameservers";
+type SortKey =
+  | "name"
+  | "account"
+  | "status"
+  | "syncedAt"
+  | "id"
+  | "nameservers";
 type ZoneColumnId = SortKey;
 
 function zoneColumn(
@@ -254,6 +262,7 @@ function zoneColumn(
 const BASE_ZONE_COLUMNS: Array<DataTableColumn<ZoneColumnId>> = [
   zoneColumn("name", "域名", 210, 140, 420, true),
   zoneColumn("status", "状态", 96, 84, 160),
+  zoneColumn("syncedAt", "同步时间", 120, 96, 220),
   zoneColumn("id", "Zone ID", 200, 150, 400),
   zoneColumn("nameservers", "Nameservers", 220, 160, 480),
 ];
@@ -262,6 +271,7 @@ const ALL_ZONE_COLUMNS: Array<DataTableColumn<ZoneColumnId>> = [
   zoneColumn("name", "域名", 210, 140, 420, true),
   zoneColumn("account", "账号", 120, 84, 260),
   zoneColumn("status", "状态", 96, 84, 160),
+  zoneColumn("syncedAt", "同步时间", 120, 96, 220),
   zoneColumn("id", "Zone ID", 200, 150, 400),
   zoneColumn("nameservers", "Nameservers", 220, 160, 480),
 ];
@@ -290,14 +300,22 @@ function compareZones(a: DirectoryZone, b: DirectoryZone, key: SortKey): number 
     const rankB = STATUS_SORT_RANK[b.status] ?? 9;
     if (rankA !== rankB) return rankA - rankB;
   }
-  const value = (zone: DirectoryZone): string => {
-    if (key === "name") return zone.name.toLowerCase();
-    if (key === "status") return zone.status;
-    if (key === "id") return (zone.id || "").toLowerCase();
-    return (zone.nameservers ?? []).join(" ").toLowerCase();
-  };
-  const result = value(a).localeCompare(value(b));
-  if (result !== 0) return result;
+  if (key === "syncedAt") {
+    const timeA = Date.parse(a.syncedAt || "");
+    const timeB = Date.parse(b.syncedAt || "");
+    const valueA = Number.isNaN(timeA) ? Number.NEGATIVE_INFINITY : timeA;
+    const valueB = Number.isNaN(timeB) ? Number.NEGATIVE_INFINITY : timeB;
+    if (valueA !== valueB) return valueA - valueB;
+  } else {
+    const value = (zone: DirectoryZone): string => {
+      if (key === "name") return zone.name.toLowerCase();
+      if (key === "status") return zone.status;
+      if (key === "id") return (zone.id || "").toLowerCase();
+      return (zone.nameservers ?? []).join(" ").toLowerCase();
+    };
+    const result = value(a).localeCompare(value(b));
+    if (result !== 0) return result;
+  }
   const accountResult = a.account
     .toLowerCase()
     .localeCompare(b.account.toLowerCase());
@@ -590,6 +608,7 @@ export default function ZonesPage({
   const searchTriggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [displayOpen, setDisplayOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [summaryKey, setSummaryKey] = useState<string | null>(null);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [summaryZone, setSummaryZone] = useState<DirectoryZone | null>(null);
@@ -740,6 +759,7 @@ export default function ZonesPage({
     storageKey: allScope ? ZONES_DIRECTORY_COLS_STORAGE_KEY : ZONES_COLS_STORAGE_KEY,
     columns: columnSpecs,
     optionalColumns,
+    insertMissingAfter: ZONE_COLUMN_INSERT_AFTER,
   });
   const columns = prefs.visibleColumns;
   const visibleColumnKeys = new Set(columns.map((column) => column.key));
@@ -894,6 +914,10 @@ export default function ZonesPage({
         id: item.id,
         name: item.name,
         status: item.status,
+        syncedAt:
+          item.synced_at?.trim() ||
+          directoryAccountRows.get(item.account)?.synced_at?.trim() ||
+          "",
         nameservers: item.name_servers ?? [],
         cfAccountId: item.cf_account_id?.trim() || undefined,
         cfAccountName: item.cf_account_name?.trim() || undefined,
@@ -908,7 +932,7 @@ export default function ZonesPage({
           ? item.original_name_servers.filter(Boolean)
           : undefined,
       }));
-  }, [directory, allScope, scope]);
+  }, [directory, allScope, scope, directoryAccountRows]);
 
   const scopeAccountRows = useMemo(
     () =>
@@ -1080,6 +1104,11 @@ export default function ZonesPage({
     ],
     [columnSpecs],
   );
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const effectiveSelectedOnly = selectedOnly && selected.size > 0;
   const hasActiveFilters =
@@ -2402,6 +2431,23 @@ export default function ZonesPage({
     );
   }
 
+  function zoneSyncTimeContent(zone: DirectoryZone): ReactNode {
+    const value = (zone.syncedAt ?? "").trim();
+    if (!value) return <span className="zone-muted">—</span>;
+    const relative = formatSyncRelativeTime(value, nowMs);
+    const exact = formatSummaryDateTime(value) || value;
+    return (
+      <time
+        className="zone-sync-time"
+        dateTime={value}
+        title={`同步时间：${exact}`}
+        aria-label={`同步时间：${relative}（${exact}）`}
+      >
+        {relative}
+      </time>
+    );
+  }
+
   function zoneColumnContent(zone: DirectoryZone, key: SortKey): ReactNode {
     switch (key) {
       case "name":
@@ -2418,6 +2464,8 @@ export default function ZonesPage({
             {zoneListStatusLabel(zone.status)}
           </span>
         );
+      case "syncedAt":
+        return zoneSyncTimeContent(zone);
       case "id":
         return (
           <code className="zone-id" title={zone.id || undefined}>
@@ -2440,6 +2488,23 @@ export default function ZonesPage({
           <span className={`status-badge ${zone.status}`} title={zone.status}>
             {zoneListStatusLabel(zone.status)}
           </span>
+        ),
+      },
+      {
+        key: "syncedAt",
+        label: "同步时间",
+        content: zone.syncedAt ? (
+          <span className="zone-sync-time">
+            <time dateTime={zone.syncedAt}>
+              {formatSyncRelativeTime(zone.syncedAt, nowMs)}
+            </time>
+            <span className="zone-muted">
+              {" "}
+              · {formatSummaryDateTime(zone.syncedAt) || zone.syncedAt}
+            </span>
+          </span>
+        ) : (
+          <span className="zone-muted">—</span>
         ),
       },
       {
@@ -3669,6 +3734,12 @@ export default function ZonesPage({
                                   </span>
                                 </td>
                               );
+                            case "syncedAt":
+                              return (
+                                <td key={column.key}>
+                                  {zoneSyncTimeContent(zone)}
+                                </td>
+                              );
                             case "id":
                               return (
                                 <td key={column.key}>
@@ -3729,6 +3800,11 @@ export default function ZonesPage({
                       key: "status",
                       label: "状态",
                       content: zoneColumnContent(zone, "status"),
+                    },
+                    {
+                      key: "syncedAt",
+                      label: "同步时间",
+                      content: zoneColumnContent(zone, "syncedAt"),
                     },
                     {
                       key: "id",

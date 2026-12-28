@@ -55,6 +55,18 @@ def _copy_zones(zones: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [gateway.copy_zone_fields(zone) for zone in zones]
 
 
+def _stamp_zones(
+    zones: list[dict[str, Any]], synced_at: str
+) -> list[dict[str, Any]]:
+    """复制规范化条目并写入统一的整号同步时间。"""
+    stamped: list[dict[str, Any]] = []
+    for zone in zones:
+        item = gateway.copy_zone_fields(zone)
+        item["synced_at"] = synced_at
+        stamped.append(item)
+    return stamped
+
+
 def _zone_matches(item: dict[str, Any], zone_id: str, zone_name: str) -> bool:
     item_id = str(item.get("id") or "")
     if zone_id and item_id:
@@ -297,6 +309,9 @@ class ZoneSnapshotStore:
                         parsed = []
                         synced_at = ""
                     zones = gateway.normalize_zones(parsed)
+                    for zone in zones:
+                        if not str(zone.get("synced_at") or ""):
+                            zone["synced_at"] = synced_at
                 self._snapshots[name] = {
                     "account": name,
                     "config_fingerprint": str(row.get("config_fingerprint") or ""),
@@ -388,10 +403,11 @@ class ZoneSnapshotStore:
         last_attempt_at: str,
         last_error: str = "",
     ) -> tuple[int, str]:
+        copied = _copy_zones(zones)
         self._snapshots[name] = {
             "account": name,
             "config_fingerprint": fingerprint,
-            "zones": _copy_zones(zones),
+            "zones": copied,
             "synced_at": synced_at,
             "last_attempt_at": last_attempt_at,
             "last_error": last_error,
@@ -405,8 +421,8 @@ class ZoneSnapshotStore:
                 {
                     "account": name,
                     "config_fingerprint": fingerprint,
-                    "zones_json": json.dumps(zones, ensure_ascii=False),
-                    "zone_count": len(zones),
+                    "zones_json": json.dumps(copied, ensure_ascii=False),
+                    "zone_count": len(copied),
                     "synced_at": synced_at,
                     "last_attempt_at": last_attempt_at,
                     "last_error": last_error,
@@ -433,11 +449,12 @@ class ZoneSnapshotStore:
         now = _utc_now()
         synced = synced_at or now
         attempted = last_attempt_at or synced
+        stamped = _stamp_zones(normalized, synced)
         with self._lock:
             revision, db_error = self._commit_snapshot_unlocked(
                 name,
                 fingerprint,
-                normalized,
+                stamped,
                 synced_at=synced,
                 last_attempt_at=attempted,
                 last_error=last_error,
@@ -446,7 +463,7 @@ class ZoneSnapshotStore:
             "revision": revision,
             "db_error": db_error,
             "synced_at": synced,
-            "zones": _copy_zones(normalized),
+            "zones": _copy_zones(stamped),
         }
 
     def record_failure(
@@ -623,18 +640,19 @@ class ZoneSnapshotStore:
                 raise FetchCancelled()
             normalized = gateway.normalize_zones(raw_zones)
             now_iso = _utc_now()
+            stamped = _stamp_zones(normalized, now_iso)
             with self._lock:
                 revision, db_error = self._commit_snapshot_unlocked(
                     name,
                     fingerprint,
-                    normalized,
+                    stamped,
                     synced_at=now_iso,
                     last_attempt_at=now_iso,
                     last_error="",
                 )
             return {
                 "adopted": False,
-                "zones": _copy_zones(normalized),
+                "zones": _copy_zones(stamped),
                 "synced_at": now_iso,
                 "db_error": db_error,
                 "revision": revision,
@@ -735,8 +753,9 @@ class ZoneSnapshotStore:
     ) -> dict[str, Any]:
         """用单个 zone 详情精确替换目标账号快照条目并写穿 SQLite。
 
-        仅更新已有成功快照中的匹配条目，保留账号级 synced_at、
-        last_attempt_at、last_error 与 zone_count；写库失败不推翻内存更新。
+        目标条目 synced_at 更新为本次刷新时间；仅更新已有成功快照中的
+        匹配条目，保留其他条目与账号级 synced_at、last_attempt_at、
+        last_error 与 zone_count；写库失败不推翻内存更新。
         """
         self.ensure_loaded()
         name = gateway.account_name(account)
@@ -782,6 +801,8 @@ class ZoneSnapshotStore:
                     "db_error": "",
                     "revision": self._revision,
                 }
+            refreshed_at = _utc_now()
+            normalized["synced_at"] = refreshed_at
             zones[index] = normalized
             snapshot["zones"] = zones
             self._commit_versions[name] = (
@@ -812,6 +833,7 @@ class ZoneSnapshotStore:
                 "message": "",
                 "db_error": db_error,
                 "revision": revision,
+                "synced_at": refreshed_at,
             }
 
     def remove_zone_from_refresh_snapshot(
@@ -952,6 +974,11 @@ class ZoneSnapshotStore:
                 moved_count = sum(
                     1 for zone in zones if str(zone.get("status") or "") == "moved"
                 )
+                account_synced_at = (
+                    str(snapshot.get("synced_at") or "")
+                    if snapshot is not None
+                    else ""
+                )
                 account_rows.append(
                     {
                         "account": name,
@@ -959,9 +986,7 @@ class ZoneSnapshotStore:
                         "active_count": active_count,
                         "pending_count": pending_count,
                         "moved_count": moved_count,
-                        "synced_at": str(snapshot.get("synced_at") or "")
-                        if snapshot is not None
-                        else "",
+                        "synced_at": account_synced_at,
                         "last_attempt_at": str(
                             snapshot.get("last_attempt_at") or ""
                         )
@@ -1006,6 +1031,8 @@ class ZoneSnapshotStore:
                             "activated_on": detail["activated_on"],
                             "modified_on": detail["modified_on"],
                             "original_name_servers": detail["original_name_servers"],
+                            "synced_at": str(detail.get("synced_at") or "")
+                            or account_synced_at,
                         }
                     )
             snapshot_payload = {

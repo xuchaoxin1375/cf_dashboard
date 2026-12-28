@@ -26,6 +26,7 @@ from webui.backend.zone_directory.contracts import (  # noqa: E402
     DirectorySyncSnapshot,
     ZoneDirectorySnapshot,
 )
+from webui.backend.zone_directory.store import account_fingerprint  # noqa: E402
 
 CONFIG_JSON = json.dumps(
     {
@@ -394,6 +395,10 @@ class ZoneDirectoryApiTest(unittest.TestCase):
         self.assertEqual(t2["zone_count"], 1)
         self.assertEqual(t2["moved_count"], 1)
         self.assertGreater(directory["revision"], 0)
+        self.assertEqual(
+            [item["synced_at"] for item in directory["items"]],
+            [t1["synced_at"], t1["synced_at"], t2["synced_at"]],
+        )
 
         rows = db.load_zone_directory_rows()
         self.assertEqual({row["account"] for row in rows}, {"t1", "t2"})
@@ -410,9 +415,51 @@ class ZoneDirectoryApiTest(unittest.TestCase):
             [item["name"] for item in restored["items"]],
             ["A.example.com", "b.example.com", "c.example.com"],
         )
+        restored_accounts = {
+            row["account"]: row for row in restored["accounts"]
+        }
+        self.assertEqual(
+            [item["synced_at"] for item in restored["items"]],
+            [
+                restored_accounts["t1"]["synced_at"],
+                restored_accounts["t1"]["synced_at"],
+                restored_accounts["t2"]["synced_at"],
+            ],
+        )
         idle = self.client.get("/api/v1/zones/directory/sync").json()
         self.assertEqual(idle["status"], "idle")
         self.assertEqual(idle["revision"], restored["revision"])
+
+    def test_legacy_snapshot_item_synced_at_falls_back_to_account_time(self) -> None:
+        old = (
+            datetime.now(timezone.utc) - timedelta(hours=2)
+        ).isoformat(timespec="milliseconds")
+        db.upsert_zone_directory_snapshot(
+            {
+                "account": "t1",
+                "config_fingerprint": account_fingerprint(config_account("t1")),
+                "zones_json": json.dumps(
+                    [
+                        {
+                            "id": "z1",
+                            "name": "legacy.example.com",
+                            "status": "active",
+                            "name_servers": ["ns1.example.com"],
+                        }
+                    ],
+                    ensure_ascii=False,
+                ),
+                "zone_count": 1,
+                "synced_at": old,
+                "last_attempt_at": old,
+                "last_error": "",
+            }
+        )
+        deps.reset_zone_directory_manager()
+        directory = self.client.get("/api/v1/zones/directory").json()
+        item = next(row for row in directory["items"] if row["id"] == "z1")
+        self.assertEqual(item["synced_at"], old)
+        self.assertEqual(item["name"], "legacy.example.com")
 
     def test_stale_only_skips_fresh_and_manual_force_refreshes(self) -> None:
         state = FakeDirectoryState()

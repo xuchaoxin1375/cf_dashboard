@@ -1060,7 +1060,9 @@ class ZoneExportTest(unittest.TestCase):
             items[("t1", "z1")]["original_name_servers"],
             ["orig1.example.com"],
         )
+        self.assertEqual(items[("t1", "z1")]["synced_at"], t1_synced)
         old = items[("t2", "z2")]
+        self.assertEqual(old["synced_at"], old_synced)
         self.assertEqual(old["cf_account_id"], "")
         self.assertEqual(old["cf_account_name"], "")
         self.assertEqual(old["plan_name"], "")
@@ -1242,9 +1244,29 @@ class ZoneExportTest(unittest.TestCase):
             self.assertEqual(updated_item["status"], "moved")
             self.assertEqual(updated_item["plan_name"], "Pro")
             self.assertEqual(updated_item["paused"], False)
+            self.assertEqual(updated_item["synced_at"], refreshed["synced_at"])
+            self.assertNotEqual(updated_item["synced_at"], t1_synced)
+            updated_account = next(
+                row for row in updated["accounts"] if row["account"] == "t1"
+            )
+            self.assertEqual(updated_account["synced_at"], t1_synced)
             rows_db = {row["account"]: row for row in db.load_zone_directory_rows()}
             stored = json.loads(rows_db["t1"]["zones_json"])
             self.assertEqual(stored[0]["plan_name"], "Pro")
+            self.assertEqual(stored[0]["synced_at"], refreshed["synced_at"])
+            after_refresh_export = self.client.get(
+                "/api/v1/zones/directory/export-offline.csv"
+            )
+            self.assertEqual(after_refresh_export.status_code, 200)
+            _, after_refresh_rows = parse_csv(after_refresh_export)
+            refreshed_export_row = next(
+                row
+                for row in after_refresh_rows
+                if row["name"] == "one-renamed.example.com"
+            )
+            self.assertEqual(
+                refreshed_export_row["synced_at"], refreshed["synced_at"]
+            )
 
             zones_service.invalidate()
             empty = self.client.get("/api/v1/zones/directory/export-offline.csv")

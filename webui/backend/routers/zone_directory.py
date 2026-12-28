@@ -378,9 +378,10 @@ def export_offline_csv(
             "name": item_account,
             "email": "",
         }
-        synced_at = str(
+        account_synced_at = str(
             (account_rows.get(item_account) or {}).get("synced_at") or ""
         )
+        synced_at = str(item.get("synced_at") or "") or account_synced_at
         rows.append(
             csv_export.offline_row(
                 meta,
@@ -437,7 +438,7 @@ def export_offline_selected_csv(payload: ZoneExportTargetsRequest) -> Response:
     rows: list[dict[str, Any]] = []
     for account, zone_id in targets:
         meta = account_meta.get(account) or {"name": account, "email": ""}
-        synced_at = str(
+        account_synced_at = str(
             (account_rows.get(account) or {}).get("synced_at") or ""
         )
         item = items_by_key.get((account, zone_id))
@@ -447,7 +448,7 @@ def export_offline_selected_csv(payload: ZoneExportTargetsRequest) -> Response:
                     meta,
                     zone_id=zone_id,
                     error=csv_export.MISSING_OFFLINE_ROW_ERROR,
-                    synced_at=synced_at,
+                    synced_at=account_synced_at,
                     exported_at=exported_at,
                 )
             )
@@ -456,7 +457,8 @@ def export_offline_selected_csv(payload: ZoneExportTargetsRequest) -> Response:
             csv_export.offline_row(
                 meta,
                 item,
-                synced_at=synced_at,
+                synced_at=str(item.get("synced_at") or "")
+                or account_synced_at,
                 exported_at=exported_at,
             )
         )

@@ -29,6 +29,7 @@ export type ApiZoneDirectoryItem = {
   activated_on?: string;
   modified_on?: string;
   original_name_servers?: string[];
+  synced_at: string;
 };
 
 export type ApiZoneDirectoryAccount = {
