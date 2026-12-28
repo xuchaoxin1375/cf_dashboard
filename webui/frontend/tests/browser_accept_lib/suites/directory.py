@@ -279,7 +279,7 @@ def run(ctx) -> None:
         loading.goto(base, wait_until="domcontentloaded")
         pick_account(loading)
         pick_zone(loading)
-        loading.locator('[data-open-zone-detail="example.com"]:visible').first.click()
+        ctx.click_zone_row_action(loading, "example.com", "detail")
         loading.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
         loading.wait_for_selector(
             ".zone-detail-page .records-table tbody tr:not(.skeleton-row)", timeout=10_000
@@ -688,9 +688,7 @@ def run(ctx) -> None:
         mixed_page.goto(base, wait_until="domcontentloaded")
         pick_account(mixed_page)
         pick_zone(mixed_page)
-        mixed_page.locator(
-            '[data-open-zone-detail="example.com"]:visible'
-        ).first.click()
+        ctx.click_zone_row_action(mixed_page, "example.com", "detail")
         mixed_page.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
         mixed_page.wait_for_selector(
             ".zone-detail-page .records-table tbody tr:not(.skeleton-row)",

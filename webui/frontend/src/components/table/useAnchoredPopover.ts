@@ -1,15 +1,10 @@
 import { type RefObject, useLayoutEffect } from "react";
-import { computeAnchoredPopoverHorizontal } from "./popover-position";
+import {
+  computeAnchoredPopoverHorizontal,
+  findPopoverRightBoundary,
+} from "./popover-position";
 
 type AnchoredTarget = { readonly current: HTMLElement | null };
-
-function findRightBoundary(viewportWidth: number): number {
-  const drawer = document.querySelector<HTMLElement>('[data-popover-drawer="push"]');
-  if (!drawer) return viewportWidth;
-  const rect = drawer.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return viewportWidth;
-  return Math.min(viewportWidth, viewportWidth - rect.width);
-}
 
 /** 非模态锚定气泡定位：锚定触发按钮，写入位置、最大高度与箭头位置。 */
 export function useAnchoredPopover({
@@ -60,7 +55,9 @@ export function useAnchoredPopover({
         container && containerRect
           ? containerRect.top + container.clientTop + container.clientHeight
           : viewportHeight;
-      const rightBoundary = isNarrow ? viewportWidth : findRightBoundary(viewportWidth);
+      const rightBoundary = isNarrow
+        ? viewportWidth
+        : findPopoverRightBoundary(viewportWidth);
 
       const { left, width } = computeAnchoredPopoverHorizontal({
         anchorLeft: anchorRect ? anchorRect.left : null,

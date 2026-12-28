@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import os
 
+from .zones_quick import run_quick_actions_checks
+
 
 def run(ctx) -> None:
     api = ctx.api
@@ -1939,6 +1941,9 @@ def run(ctx) -> None:
             ]
             ZONES["total"] = len(ZONES["items"])
             ext_page.close()
+
+        timer.mark("域名列表行快捷操作气泡与右键菜单。")
+        run_quick_actions_checks(ctx, new_page)
 
         page.close()
     finally:

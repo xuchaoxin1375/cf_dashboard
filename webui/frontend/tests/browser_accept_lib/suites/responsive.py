@@ -44,7 +44,7 @@ def run(ctx) -> None:
     tablet.goto(base, wait_until="domcontentloaded")
     pick_account(tablet)
     pick_zone(tablet)
-    tablet.locator('[data-open-zone-detail="example.com"]:visible').first.click()
+    ctx.click_zone_row_action(tablet, "example.com", "detail")
     tablet.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
     tablet.wait_for_selector(".record-card", state="visible", timeout=10_000)
     tablet_overflow = tablet.evaluate(
@@ -74,7 +74,7 @@ def run(ctx) -> None:
     compact.goto(base, wait_until="domcontentloaded")
     pick_account(compact)
     pick_zone(compact)
-    compact.locator('[data-open-zone-detail="example.com"]:visible').first.click()
+    ctx.click_zone_row_action(compact, "example.com", "detail")
     compact.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
     compact.wait_for_selector(".zone-detail-page .records-table tbody tr", timeout=10_000)
     if not compact.locator(".zone-detail-page .table-wrap").is_visible():
@@ -93,7 +93,7 @@ def run(ctx) -> None:
     desktop.goto(base, wait_until="domcontentloaded")
     pick_account(desktop)
     pick_zone(desktop)
-    desktop.locator('[data-open-zone-detail="example.com"]:visible').first.click()
+    ctx.click_zone_row_action(desktop, "example.com", "detail")
     desktop.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
     desktop.wait_for_selector(".zone-detail-page .records-table tbody tr", timeout=10_000)
     desktop_overflow = desktop.evaluate(
@@ -122,7 +122,7 @@ def run(ctx) -> None:
     mobile.goto(base, wait_until="domcontentloaded")
     pick_account(mobile)
     pick_zone(mobile)
-    mobile.locator('[data-open-zone-detail="example.com"]:visible').first.click()
+    ctx.click_zone_row_action(mobile, "example.com", "detail")
     mobile.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
     mobile.wait_for_selector(".record-card", state="visible", timeout=10_000)
     overflow = mobile.evaluate(
@@ -410,7 +410,7 @@ def run(ctx) -> None:
 
     timer.mark('390 域名详情页：卡片视图、批量工具菜单与动作面板覆盖。')
     # 390 域名详情页：卡片视图、批量工具菜单与动作面板覆盖。
-    mobile.locator('[data-open-zone-detail="example.com"]:visible').first.click()
+    ctx.click_zone_row_action(mobile, "example.com", "detail")
     mobile.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
     mobile.wait_for_selector(".record-card", state="visible", timeout=10_000)
     mobile.locator(".record-card input[type=checkbox]").first.check()
@@ -678,7 +678,7 @@ def run(ctx) -> None:
     large.goto(base, wait_until="domcontentloaded")
     pick_account(large)
     pick_zone(large)
-    large.locator('[data-open-zone-detail="example.com"]:visible').first.click()
+    ctx.click_zone_row_action(large, "example.com", "detail")
     large.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
     large.wait_for_function(
         "document.querySelectorAll('.zone-detail-page .records-table tbody tr:not(.skeleton-row)').length === 50",

@@ -139,9 +139,10 @@ def run(ctx) -> None:
         page.wait_for_selector("[data-zones-page]", timeout=10_000)
         pick_account(page)
         pick_zone(page)
-        page.locator('[data-open-zone-email="example.com"]:visible').first.wait_for(
-            timeout=10_000
-        )
+        page.locator(
+            '[data-zone-row="example.com"] .row-quick-trigger, '
+            '[data-zone-card="example.com"] .row-quick-trigger'
+        ).first.wait_for(timeout=10_000)
         filter_input = page.get_by_label("过滤域名", exact=True)
         filter_input.fill("example.com")
         wait_for_layout(page)
@@ -149,7 +150,7 @@ def run(ctx) -> None:
             filter_input.input_value() == "example.com",
             "域名管理页过滤未生效",
         )
-        page.locator('[data-open-zone-email="example.com"]:visible').first.click()
+        ctx.click_zone_row_action(page, "example.com", "email")
         page.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
         check(
             page.evaluate("window.location.pathname") == "/zones/t1/example.com",
@@ -243,7 +244,7 @@ def run(ctx) -> None:
             restored_filter.input_value() == "example.com",
             "从邮箱入口进入详情后返回未恢复列表筛选",
         )
-        page.locator('[data-open-zone-email="example.com"]:visible').first.click()
+        ctx.click_zone_row_action(page, "example.com", "email")
         page.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
         wait_panel_open()
 

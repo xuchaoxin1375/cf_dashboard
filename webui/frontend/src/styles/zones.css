@@ -1894,9 +1894,6 @@ button.zones-kpi-card[aria-pressed="true"] {
     border-top: 1px solid var(--line);
   }
 
-  .zone-card .zone-actions {
-    margin-top: 8px;
-  }
 }
 
 @media (max-width: 720px) {

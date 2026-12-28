@@ -480,7 +480,7 @@ def run(ctx) -> None:
     page.wait_for_function(
         "document.querySelectorAll('[data-zone-row]').length === 1", timeout=5_000
     )
-    page.locator('[data-open-zone-detail="example.com"]:visible').first.click()
+    ctx.click_zone_row_action(page, "example.com", "detail")
     page.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
     if page.evaluate("window.location.pathname") != "/zones/t1/example.com":
         raise AssertionError(
@@ -1137,7 +1137,7 @@ def run(ctx) -> None:
     if page.locator(".app.rail").count() != 0:
         raise AssertionError("恢复展开侧栏失败")
 
-    page.locator('[data-open-zone-detail="example.com"]:visible').first.click()
+    ctx.click_zone_row_action(page, "example.com", "detail")
     page.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
     if page.locator(".sidebar [data-domain-nav]").get_attribute(
         "aria-current"
@@ -1570,7 +1570,7 @@ def run(ctx) -> None:
     page.wait_for_selector("[data-zones-page]", timeout=10_000)
     if page.evaluate("window.location.pathname") != "/zones":
         raise AssertionError("面包屑返回域名管理路由异常")
-    page.locator('[data-open-zone-detail="example.com"]:visible').first.click()
+    ctx.click_zone_row_action(page, "example.com", "detail")
     page.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
     page.wait_for_selector(
         ".zone-detail-page .records-table tbody tr:not(.skeleton-row)",

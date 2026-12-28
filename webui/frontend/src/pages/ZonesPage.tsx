@@ -13,6 +13,7 @@ import {
   ListFilter,
   Loader2,
   Mail,
+  MoreHorizontal,
   Plus,
   Radar,
   RefreshCw,
@@ -25,7 +26,10 @@ import {
 import {
   Fragment,
   type CSSProperties,
+  type FocusEvent as ReactFocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -86,10 +90,16 @@ import { BottomSheetDialog } from "../components/table/BottomSheetDialog";
 import { CardListOptions } from "../components/table/CardListOptions";
 import {
   SideSummaryDrawer,
-  type SideDrawerAction,
   type SideDrawerField,
   type SideSummaryCloseReason,
 } from "../components/table/SideSummaryDrawer";
+import {
+  RowActionMenu,
+  focusRowActionEdge,
+  type RowActionCloseReason,
+  type RowActionItem,
+  type RowActionOpenFocus,
+} from "../components/table/RowActionMenu";
 import {
   ToolbarInlineAction,
   ToolbarMoreSheet,
@@ -170,8 +180,36 @@ const ZONES_VIEW_MODE_STORAGE_KEY = "cf-zones-view-mode";
 const ZONES_CARD_DISPLAY_MODE_STORAGE_KEY = "cf-zones-card-display-mode";
 const ZONES_SEARCH_SHEET_ID = "zones-search-sheet";
 const CHECK_W = 44;
-const ACTION_W = 248;
+const ACTION_W = 76;
 const FILLER_MIN = 40;
+const QUICK_MENU_ID = "zone-row-quick-menu";
+const QUICK_OPEN_DELAY = 150;
+const QUICK_CLOSE_GRACE = 180;
+const QUICK_CONTEXT_EXCLUDE =
+  "input, textarea, select, option, a[href], button, label, [contenteditable='true'], [role='button'], [role='menuitem']";
+
+type QuickMenuVariant = "bubble" | "context";
+type QuickMenuSource =
+  | "hover"
+  | "focus"
+  | "button"
+  | "context-pointer"
+  | "context-keyboard";
+type QuickMenuTriggerKind = "name" | "button" | "item";
+
+interface QuickMenuState {
+  openId: number;
+  zoneKey: string;
+  zone: DirectoryZone;
+  variant: QuickMenuVariant;
+  source: QuickMenuSource;
+  triggerKind: QuickMenuTriggerKind;
+  triggerEl: HTMLElement;
+  anchorEl: HTMLElement | null;
+  returnEl: HTMLElement | null;
+  point: { x: number; y: number } | null;
+  focusMode: RowActionOpenFocus;
+}
 const ZONES_COLS_STORAGE_KEY = "cf-zones-cols";
 const ZONES_DIRECTORY_COLS_STORAGE_KEY = "cf-zones-directory-cols";
 const ACTIVATION_CONCURRENCY = 4;
@@ -557,6 +595,15 @@ export default function ZonesPage({
   const [summaryZone, setSummaryZone] = useState<DirectoryZone | null>(null);
   const summaryReturnRef = useRef<HTMLElement | null>(null);
   const summaryRestoreFocusRef = useRef(true);
+  const [quickMenu, setQuickMenu] = useState<QuickMenuState | null>(null);
+  const quickMenuRef = useRef<QuickMenuState | null>(null);
+  quickMenuRef.current = quickMenu;
+  const quickMenuOpenIdRef = useRef(0);
+  const quickOpenTimerRef = useRef<number | null>(null);
+  const quickCloseTimerRef = useRef<number | null>(null);
+  const quickPendingElRef = useRef<HTMLElement | null>(null);
+  const quickPendingKeyRef = useRef<string | null>(null);
+  const suppressFocusOpenRef = useRef<HTMLElement | null>(null);
   const [activating, setActivating] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() =>
     isAllAccounts(initialScope)
@@ -822,6 +869,10 @@ export default function ZonesPage({
       window.clearTimeout(timer);
     }
     removalTimersRef.current.clear();
+    clearQuickTimers();
+    quickMenuRef.current = null;
+    setQuickMenu(null);
+    suppressFocusOpenRef.current = null;
     setExiting((current) => (current.size ? new Set() : current));
     const restored = isAllAccounts(scope)
       ? readDirectorySelection()
@@ -1046,6 +1097,20 @@ export default function ZonesPage({
     if (!summaryOpen || !summaryKey) return;
     if (!liveSummaryZone) setSummaryOpen(false);
   }, [summaryOpen, summaryKey, liveSummaryZone]);
+
+  const quickMenuZone = useMemo<DirectoryZone | null>(() => {
+    if (!quickMenu) return null;
+    return (
+      zoneItems.find(
+        (zone) => selectionKeyFor(zone, allScope) === quickMenu.zoneKey,
+      ) ?? null
+    );
+  }, [quickMenu, zoneItems, allScope]);
+
+  useEffect(() => {
+    if (!quickMenu || quickMenuZone) return;
+    closeQuickMenu("replace", false);
+  }, [quickMenu, quickMenuZone]);
 
   useEffect(() => {
     if (!isNarrow) setSearchPanelOpen(false);
@@ -1279,7 +1344,368 @@ export default function ZonesPage({
     setSort(next);
   }
 
+  function hasModalDialogOpen(): boolean {
+    return Boolean(document.querySelector("dialog[open]"));
+  }
+
+  function clearQuickOpenTimer() {
+    if (quickOpenTimerRef.current !== null) {
+      window.clearTimeout(quickOpenTimerRef.current);
+      quickOpenTimerRef.current = null;
+    }
+    quickPendingElRef.current = null;
+    quickPendingKeyRef.current = null;
+  }
+
+  function clearQuickCloseTimer() {
+    if (quickCloseTimerRef.current !== null) {
+      window.clearTimeout(quickCloseTimerRef.current);
+      quickCloseTimerRef.current = null;
+    }
+  }
+
+  function clearQuickTimers() {
+    clearQuickOpenTimer();
+    clearQuickCloseTimer();
+  }
+
+  function showQuickMenu(next: Omit<QuickMenuState, "openId">) {
+    clearQuickTimers();
+    quickMenuOpenIdRef.current += 1;
+    const state: QuickMenuState = {
+      ...next,
+      openId: quickMenuOpenIdRef.current,
+    };
+    quickMenuRef.current = state;
+    setQuickMenu(state);
+  }
+
+  function closeQuickMenu(
+    _reason: RowActionCloseReason | "replace",
+    restoreFocus: boolean,
+  ) {
+    const current = quickMenuRef.current;
+    clearQuickTimers();
+    if (!current) return;
+    quickMenuRef.current = null;
+    setQuickMenu(null);
+    if (!restoreFocus) return;
+    const target = current.triggerEl ?? current.returnEl;
+    if (!target || !target.isConnected || target.getClientRects().length === 0) {
+      return;
+    }
+    suppressFocusOpenRef.current = target;
+    target.focus({ preventScroll: true });
+  }
+
+  function openBubbleNow(
+    zone: DirectoryZone,
+    el: HTMLElement,
+    triggerKind: "name" | "button",
+    source: QuickMenuSource,
+    focusMode: RowActionOpenFocus,
+  ) {
+    if (hasModalDialogOpen()) return;
+    const key = selectionKeyFor(zone, allScope);
+    const items = buildZoneActions(zone);
+    if (!items.some((item) => !item.disabled)) return;
+    showQuickMenu({
+      zoneKey: key,
+      zone,
+      variant: "bubble",
+      source,
+      triggerKind,
+      triggerEl: el,
+      anchorEl: el,
+      returnEl: el,
+      point: null,
+      focusMode,
+    });
+  }
+
+  function scheduleQuickOpen(
+    zone: DirectoryZone,
+    el: HTMLElement,
+    triggerKind: "name" | "button",
+    source: "hover" | "focus",
+  ) {
+    if (hasModalDialogOpen()) return;
+    const key = selectionKeyFor(zone, allScope);
+    const existing = quickMenuRef.current;
+    if (existing?.variant === "context") return;
+    if (
+      existing?.variant === "bubble" &&
+      existing.zoneKey === key &&
+      existing.triggerEl === el
+    ) {
+      return;
+    }
+    clearQuickOpenTimer();
+    clearQuickCloseTimer();
+    quickPendingElRef.current = el;
+    quickPendingKeyRef.current = key;
+    quickOpenTimerRef.current = window.setTimeout(() => {
+      quickOpenTimerRef.current = null;
+      quickPendingElRef.current = null;
+      quickPendingKeyRef.current = null;
+      if (!el.isConnected) return;
+      if (hasModalDialogOpen()) return;
+      const current = quickMenuRef.current;
+      if (current?.variant === "context") return;
+      if (
+        current?.variant === "bubble" &&
+        current.zoneKey === key &&
+        current.triggerEl === el
+      ) {
+        return;
+      }
+      openBubbleNow(zone, el, triggerKind, source, "none");
+    }, QUICK_OPEN_DELAY);
+  }
+
+  function scheduleQuickHoverClose() {
+    clearQuickCloseTimer();
+    quickCloseTimerRef.current = window.setTimeout(() => {
+      quickCloseTimerRef.current = null;
+      const current = quickMenuRef.current;
+      if (!current || current.variant !== "bubble" || current.source !== "hover") {
+        return;
+      }
+      const menuEl = document.getElementById(QUICK_MENU_ID);
+      const active = document.activeElement;
+      if (
+        active instanceof Node &&
+        (menuEl?.contains(active) || current.triggerEl.contains(active))
+      ) {
+        return;
+      }
+      closeQuickMenu("hover-leave", false);
+    }, QUICK_CLOSE_GRACE);
+  }
+
+  function handleNamePointerEnter(
+    zone: DirectoryZone,
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ) {
+    if (event.pointerType === "touch") return;
+    clearQuickCloseTimer();
+    const el = event.currentTarget;
+    const source = document.activeElement === el ? "focus" : "hover";
+    scheduleQuickOpen(zone, el, "name", source);
+  }
+
+  function handleNamePointerLeave(event: ReactPointerEvent<HTMLButtonElement>) {
+    const el = event.currentTarget;
+    if (quickPendingElRef.current === el) clearQuickOpenTimer();
+    const current = quickMenuRef.current;
+    if (
+      current?.variant === "bubble" &&
+      current.source === "hover" &&
+      current.triggerEl === el
+    ) {
+      scheduleQuickHoverClose();
+    }
+  }
+
+  function handleNameFocus(
+    zone: DirectoryZone,
+    event: ReactFocusEvent<HTMLButtonElement>,
+  ) {
+    const el = event.currentTarget;
+    if (suppressFocusOpenRef.current === el) return;
+    if (!el.matches(":focus-visible")) return;
+    scheduleQuickOpen(zone, el, "name", "focus");
+  }
+
+  function handleNameBlur(event: ReactFocusEvent<HTMLButtonElement>) {
+    const el = event.currentTarget;
+    if (quickPendingElRef.current === el) clearQuickOpenTimer();
+    if (suppressFocusOpenRef.current === el) {
+      suppressFocusOpenRef.current = null;
+    }
+  }
+
+  function handleNameKeyDown(
+    zone: DirectoryZone,
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+  ) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    event.stopPropagation();
+    suppressFocusOpenRef.current = null;
+    const el = event.currentTarget;
+    const key = selectionKeyFor(zone, allScope);
+    const edge = event.key === "ArrowDown" ? "first" : "last";
+    const current = quickMenuRef.current;
+    if (
+      current?.variant === "bubble" &&
+      current.zoneKey === key &&
+      current.triggerEl === el
+    ) {
+      if (!focusRowActionEdge(QUICK_MENU_ID, edge)) {
+        openBubbleNow(zone, el, "name", "focus", edge);
+      }
+      return;
+    }
+    openBubbleNow(zone, el, "name", "focus", edge);
+  }
+
+  function handleQuickTriggerClick(
+    zone: DirectoryZone,
+    event: ReactMouseEvent<HTMLButtonElement>,
+  ) {
+    event.stopPropagation();
+    const el = event.currentTarget;
+    clearQuickOpenTimer();
+    const current = quickMenuRef.current;
+    if (current?.variant === "bubble" && current.triggerEl === el) {
+      closeQuickMenu("toggle", false);
+      return;
+    }
+    suppressFocusOpenRef.current = null;
+    openBubbleNow(zone, el, "button", "button", "none");
+  }
+
+  function handleQuickTriggerKeyDown(
+    zone: DirectoryZone,
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+  ) {
+    const isOpenKey = event.key === "Enter" || event.key === " ";
+    const isArrow = event.key === "ArrowDown" || event.key === "ArrowUp";
+    if (!isOpenKey && !isArrow) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const el = event.currentTarget;
+    suppressFocusOpenRef.current = null;
+    const current = quickMenuRef.current;
+    const same =
+      current?.variant === "bubble" && current.triggerEl === el;
+    if (isOpenKey) {
+      if (same) closeQuickMenu("toggle", false);
+      else openBubbleNow(zone, el, "button", "button", "first");
+      return;
+    }
+    const edge = event.key === "ArrowDown" ? "first" : "last";
+    if (same) {
+      if (!focusRowActionEdge(QUICK_MENU_ID, edge)) {
+        openBubbleNow(zone, el, "button", "button", edge);
+      }
+      return;
+    }
+    openBubbleNow(zone, el, "button", "button", edge);
+  }
+
+  function handleQuickMenuClose(
+    reason: RowActionCloseReason,
+    restoreFocus: boolean,
+  ) {
+    closeQuickMenu(reason, restoreFocus);
+  }
+
+  function handleQuickMenuSelect(item: RowActionItem) {
+    closeQuickMenu("select", true);
+    item.onClick?.();
+  }
+
+  function handleQuickMenuPointerEnter() {
+    clearQuickCloseTimer();
+    clearQuickOpenTimer();
+  }
+
+  function handleQuickMenuPointerLeave() {
+    const current = quickMenuRef.current;
+    if (current?.variant === "bubble" && current.source === "hover") {
+      scheduleQuickHoverClose();
+    }
+  }
+
+  function handleZoneContextMenu(
+    event: ReactMouseEvent<HTMLElement>,
+    zone: DirectoryZone,
+  ) {
+    if (event.defaultPrevented) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest(QUICK_CONTEXT_EXCLUDE)) {
+      return;
+    }
+    if (hasTextSelection()) return;
+    if (hasModalDialogOpen()) return;
+    const items = buildZoneActions(zone);
+    if (!items.some((item) => !item.disabled)) return;
+    event.preventDefault();
+    const rowEl = event.currentTarget;
+    const active = document.activeElement;
+    const returnEl =
+      active instanceof HTMLElement && rowEl.contains(active) ? active : rowEl;
+    suppressFocusOpenRef.current = null;
+    clearQuickOpenTimer();
+    showQuickMenu({
+      zoneKey: selectionKeyFor(zone, allScope),
+      zone,
+      variant: "context",
+      source: "context-pointer",
+      triggerKind: "item",
+      triggerEl: rowEl,
+      anchorEl: null,
+      returnEl,
+      point: { x: event.clientX, y: event.clientY },
+      focusMode: "container",
+    });
+  }
+
+  function handleZoneItemKeyDown(
+    event: ReactKeyboardEvent<HTMLElement>,
+    zone: DirectoryZone,
+  ) {
+    if (
+      event.key !== "ContextMenu" &&
+      !(event.shiftKey && event.key === "F10")
+    ) {
+      return;
+    }
+    const target = event.target;
+    if (target instanceof Element && target.closest("textarea, [contenteditable='true']")) {
+      return;
+    }
+    if (
+      target instanceof HTMLInputElement &&
+      target.type !== "checkbox" &&
+      target.type !== "radio"
+    ) {
+      return;
+    }
+    if (hasModalDialogOpen()) return;
+    const items = buildZoneActions(zone);
+    if (!items.some((item) => !item.disabled)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rowEl = event.currentTarget;
+    const focused =
+      target instanceof HTMLElement && rowEl.contains(target) ? target : rowEl;
+    const rect = focused.getBoundingClientRect();
+    const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    suppressFocusOpenRef.current = null;
+    clearQuickOpenTimer();
+    showQuickMenu({
+      zoneKey: selectionKeyFor(zone, allScope),
+      zone,
+      variant: "context",
+      source: "context-keyboard",
+      triggerKind: "item",
+      triggerEl: focused,
+      anchorEl: null,
+      returnEl: focused,
+      point: {
+        x: Math.max(10, Math.min(rect.left + 20, viewportWidth - 258)),
+        y: Math.max(10, Math.min(rect.bottom + 4, viewportHeight - 10)),
+      },
+      focusMode: "first",
+    });
+  }
+
   function handleViewModeChange(mode: ListViewMode) {
+    closeQuickMenu("replace", false);
     setViewMode(mode);
     setMoreOpen(false);
     setSearchPanelOpen(false);
@@ -1302,6 +1728,7 @@ export default function ZonesPage({
   }
 
   function openZoneSummary(zone: DirectoryZone, trigger: HTMLElement | null) {
+    closeQuickMenu("replace", false);
     const key = selectionKeyFor(zone, allScope);
     summaryReturnRef.current =
       trigger ?? findCurrentZoneNameButton(key) ?? null;
@@ -1357,6 +1784,7 @@ export default function ZonesPage({
         target.isConnected &&
         target.getClientRects().length > 0
       ) {
+        suppressFocusOpenRef.current = target;
         target.focus({ preventScroll: true });
       }
     });
@@ -1614,6 +2042,11 @@ export default function ZonesPage({
     onNotify(
       ok ? `已复制 ${zone.name} 的 Zone ID` : "复制失败，请手动选择",
     );
+  }
+
+  async function copyDomainName(zone: DirectoryZone) {
+    const ok = await copyText(zone.name);
+    onNotify(ok ? `已复制域名 ${zone.name}` : "复制失败，请手动选择");
   }
 
   async function triggerActivation(zone: DirectoryZone) {
@@ -1914,70 +2347,58 @@ export default function ZonesPage({
     );
   }
 
-  function actions(zone: DirectoryZone) {
-    const key = selectionKeyFor(zone, allScope);
+  function zoneNameButton(
+    zone: DirectoryZone,
+    key: string,
+    inspected: boolean,
+  ) {
+    const bubbleOpen =
+      quickMenu?.variant === "bubble" &&
+      quickMenu.zoneKey === key &&
+      quickMenu.triggerKind === "name";
     return (
-      <div className="zone-actions">
-        <Link
-          className="table-action"
-          to={zoneDetailPath(zone.account, zone.name)}
-          state={{
-            zoneMeta: {
-              status: zone.status,
-              zoneId: zone.id,
-              nameservers: zone.nameservers,
-            },
-            zonesView: viewSnapshot,
-          }}
-          data-open-zone-detail={zone.name}
-          aria-label={`详情：${zone.account} / ${zone.name}`}
-        >
-          <ArrowUpRight size={13} aria-hidden="true" />
-          详情
-        </Link>
-        <Link
-          className="table-action"
-          to={zoneDetailPath(zone.account, zone.name)}
-          state={{
-            zoneMeta: {
-              status: zone.status,
-              zoneId: zone.id,
-              nameservers: zone.nameservers,
-            },
-            zonesView: viewSnapshot,
-            openEmail: true,
-          } satisfies ZoneDetailRouteState}
-          data-open-zone-email={zone.name}
-          aria-label={`邮箱：${zone.account} / ${zone.name}`}
-        >
-          <Mail size={13} aria-hidden="true" />
-          邮箱
-        </Link>
-        <button
-          type="button"
-          className="table-action"
-          onClick={() => void copyNameservers(zone)}
-          disabled={!zone.nameservers?.length}
-        >
-          <Copy size={13} aria-hidden="true" />
-          复制 NS
-        </button>
-        {(zone.status === "pending" || zone.status === "moved") && (
-          <button
-            type="button"
-            className="table-action"
-            onClick={() => void triggerActivation(zone)}
-            disabled={activating === key || batchBusy}
-          >
-            {activating === key ? (
-              <Loader2 size={13} className="spin" aria-hidden="true" />
-            ) : (
-              <ShieldCheck size={13} aria-hidden="true" />
-            )}
-            催激活
-          </button>
-        )}
-      </div>
+      <button
+        type="button"
+        className="zone-name-button zone-domain-name"
+        title={zone.name}
+        aria-haspopup="dialog"
+        aria-expanded={inspected || undefined}
+        aria-controls={bubbleOpen ? QUICK_MENU_ID : undefined}
+        onPointerEnter={(event) => handleNamePointerEnter(zone, event)}
+        onPointerLeave={handleNamePointerLeave}
+        onFocus={(event) => handleNameFocus(zone, event)}
+        onBlur={handleNameBlur}
+        onKeyDown={(event) => handleNameKeyDown(zone, event)}
+        onClick={(event) => {
+          event.stopPropagation();
+          openZoneSummary(zone, event.currentTarget);
+        }}
+      >
+        {zone.name}
+      </button>
+    );
+  }
+
+  function quickTrigger(zone: DirectoryZone, key: string) {
+    const expanded =
+      quickMenu?.variant === "bubble" &&
+      quickMenu.zoneKey === key &&
+      quickMenu.triggerKind === "button";
+    return (
+      <button
+        type="button"
+        className="row-quick-trigger"
+        aria-label={`操作 ${zone.name}`}
+        title="操作"
+        aria-haspopup="menu"
+        aria-expanded={expanded}
+        aria-controls={expanded ? QUICK_MENU_ID : undefined}
+        data-zone-quick-trigger={zone.name}
+        onClick={(event) => handleQuickTriggerClick(zone, event)}
+        onKeyDown={(event) => handleQuickTriggerKeyDown(zone, event)}
+      >
+        <MoreHorizontal size={16} aria-hidden="true" />
+      </button>
     );
   }
 
@@ -2098,7 +2519,7 @@ export default function ZonesPage({
     return fields;
   }
 
-  function buildSummaryActions(zone: DirectoryZone): SideDrawerAction[] {
+  function buildZoneActions(zone: DirectoryZone): RowActionItem[] {
     const key = selectionKeyFor(zone, allScope);
     const activationBusy = activating === key;
     const zoneMeta = {
@@ -2106,7 +2527,7 @@ export default function ZonesPage({
       zoneId: zone.id,
       nameservers: zone.nameservers,
     };
-    const actions: SideDrawerAction[] = [
+    const actions: RowActionItem[] = [
       {
         key: "detail",
         label: "详情",
@@ -2118,6 +2539,8 @@ export default function ZonesPage({
         } satisfies ZoneDetailRouteState,
         primary: true,
         ariaLabel: `详情：${zone.account} / ${zone.name}`,
+        title: "打开域名详情",
+        data: { "data-open-zone-detail": zone.name },
       },
       {
         key: "email",
@@ -2130,6 +2553,16 @@ export default function ZonesPage({
           openEmail: true,
         } satisfies ZoneDetailRouteState,
         ariaLabel: `邮箱：${zone.account} / ${zone.name}`,
+        title: "打开邮箱设置",
+        data: { "data-open-zone-email": zone.name },
+      },
+      {
+        key: "copy-domain",
+        label: "复制域名",
+        icon: <Copy size={14} aria-hidden="true" />,
+        onClick: () => void copyDomainName(zone),
+        title: "复制该域名",
+        data: { "data-copy-domain": zone.name },
       },
       {
         key: "copy-ns",
@@ -2137,6 +2570,7 @@ export default function ZonesPage({
         icon: <Copy size={14} aria-hidden="true" />,
         onClick: () => void copyNameservers(zone),
         disabled: !zone.nameservers?.length,
+        disabledReason: "无 NS 信息",
         title: zone.nameservers?.length
           ? "复制该域名的全部 nameserver"
           : "该域名还没有 nameserver 信息",
@@ -2147,6 +2581,7 @@ export default function ZonesPage({
         icon: <Copy size={14} aria-hidden="true" />,
         onClick: () => void copyZoneId(zone),
         disabled: !zone.id,
+        disabledReason: "缺少 Zone ID",
         title: zone.id ? "复制 Zone ID" : "该域名缺少 Zone ID",
       },
     ];
@@ -2162,7 +2597,13 @@ export default function ZonesPage({
         onClick: () => void triggerActivation(zone),
         disabled: activationBusy || batchBusy,
         busy: activationBusy,
-        title: activationBusy ? "正在请求催激活" : "向 Cloudflare 请求催激活该域名",
+        disabledReason:
+          !activationBusy && batchBusy ? "批量操作中" : undefined,
+        title: activationBusy
+          ? "正在请求催激活"
+          : batchBusy
+            ? "批量操作进行中"
+            : "向 Cloudflare 请求催激活该域名",
       });
     }
     return actions;
@@ -3161,6 +3602,7 @@ export default function ZonesPage({
                     const key = selectionKeyFor(zone, allScope);
                     const selectedRow = selected.has(key);
                     const inspected = summaryKey === key;
+                    const quickOpen = quickMenu?.zoneKey === key;
                     return (
                       <tr
                         key={`${zone.account}:${zone.id || zone.name}`}
@@ -3168,14 +3610,23 @@ export default function ZonesPage({
                           selectedRow ? "selected" : "",
                           exiting.has(key) ? "zone-row-exit" : "",
                           inspected ? "zone-row-active" : "",
+                          quickOpen ? "zone-quick-open" : "",
                         ]
                           .filter(Boolean)
                           .join(" ")}
+                        tabIndex={-1}
                         data-zone-row={zone.name}
                         data-zone-account={zone.account}
                         data-zone-id={zone.id}
                         data-active={inspected ? "true" : undefined}
+                        data-quick-open={quickOpen ? "true" : undefined}
                         onClick={(event) => handleZoneItemClick(event, zone)}
+                        onContextMenu={(event) =>
+                          handleZoneContextMenu(event, zone)
+                        }
+                        onKeyDown={(event) =>
+                          handleZoneItemKeyDown(event, zone)
+                        }
                       >
                         <td className="check-cell">
                           <label className="checkbox-hit">
@@ -3193,22 +3644,7 @@ export default function ZonesPage({
                             case "name":
                               return (
                                 <td key={column.key}>
-                                  <button
-                                    type="button"
-                                    className="zone-name-button zone-domain-name"
-                                    title={zone.name}
-                                    aria-haspopup="dialog"
-                                    aria-expanded={inspected || undefined}
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      openZoneSummary(
-                                        zone,
-                                        event.currentTarget,
-                                      );
-                                    }}
-                                  >
-                                    {zone.name}
-                                  </button>
+                                  {zoneNameButton(zone, key, inspected)}
                                 </td>
                               );
                             case "account":
@@ -3255,7 +3691,9 @@ export default function ZonesPage({
                           }
                         })}
                         <td className="filler-cell" aria-hidden="true" />
-                        <td className="sticky-action">{actions(zone)}</td>
+                        <td className="sticky-action zone-action-cell">
+                          {quickTrigger(zone, key)}
+                        </td>
                       </tr>
                     );
                   })}
@@ -3272,6 +3710,7 @@ export default function ZonesPage({
                   const key = selectionKeyFor(zone, allScope);
                   const selectedRow = selected.has(key);
                   const inspected = summaryKey === key;
+                  const quickOpen = quickMenu?.zoneKey === key;
                   const detailed = cardDisplayMode === "detailed";
                   const compactFields = columns
                     .filter((column) => column.key !== "name")
@@ -3321,17 +3760,26 @@ export default function ZonesPage({
                         selectedRow ? "selected" : "",
                         exiting.has(key) ? "zone-card-exit" : "",
                         inspected ? "zone-card-active" : "",
+                        quickOpen ? "zone-quick-open" : "",
                       ]
                         .filter(Boolean)
                         .join(" ")}
                       key={`${zone.account}:${zone.id || zone.name}`}
+                      tabIndex={-1}
                       data-zone-card={zone.name}
                       data-zone-account={zone.account}
                       data-zone-id={zone.id}
                       data-active={inspected ? "true" : undefined}
+                      data-quick-open={quickOpen ? "true" : undefined}
                       data-display-mode={cardDisplayMode}
                       onClick={(event) =>
                         handleZoneItemClick(event, zone)
+                      }
+                      onContextMenu={(event) =>
+                        handleZoneContextMenu(event, zone)
+                      }
+                      onKeyDown={(event) =>
+                        handleZoneItemKeyDown(event, zone)
                       }
                     >
                       <div className="zone-card-head">
@@ -3344,19 +3792,8 @@ export default function ZonesPage({
                             aria-label={`选择 ${zone.account} / ${zone.name}`}
                           />
                         </label>
-                        <button
-                          type="button"
-                          className="zone-name-button zone-domain-name"
-                          title={zone.name}
-                          aria-haspopup="dialog"
-                          aria-expanded={inspected || undefined}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            openZoneSummary(zone, event.currentTarget);
-                          }}
-                        >
-                          {zone.name}
-                        </button>
+                        {zoneNameButton(zone, key, inspected)}
+                        {quickTrigger(zone, key)}
                       </div>
                       {cardFields.length > 0 ? (
                         <dl className="zones-card-fields">
@@ -3387,7 +3824,6 @@ export default function ZonesPage({
                           <ChevronRight size={14} aria-hidden="true" />
                         </button>
                       ) : null}
-                      {actions(zone)}
                     </article>
                   );
                 })}
@@ -3439,10 +3875,40 @@ export default function ZonesPage({
               enabled={summaryOpen}
             />
           }
-          actions={buildSummaryActions(liveSummaryZone ?? summaryZone)}
+          actions={buildZoneActions(liveSummaryZone ?? summaryZone)}
           dataZone={(liveSummaryZone ?? summaryZone).name}
           onClose={closeZoneSummary}
           onExited={handleSummaryExited}
+        />
+      )}
+
+      {quickMenu && quickMenuZone && (
+        <RowActionMenu
+          key={quickMenu.openId}
+          id={QUICK_MENU_ID}
+          variant={quickMenu.variant}
+          anchorEl={quickMenu.anchorEl}
+          point={quickMenu.point}
+          focusMode={quickMenu.focusMode}
+          trackFocus={
+            quickMenu.focusMode !== "none" ||
+            quickMenu.source === "focus" ||
+            document.activeElement === quickMenu.triggerEl
+          }
+          ariaLabel={
+            quickMenu.variant === "bubble"
+              ? `快捷操作 ${quickMenuZone.name}`
+              : `操作 ${quickMenuZone.name}`
+          }
+          hint={quickMenu.variant === "bubble" ? "点击域名打开摘要" : undefined}
+          targetLabel={
+            quickMenu.variant === "context" ? quickMenuZone.name : undefined
+          }
+          items={buildZoneActions(quickMenuZone)}
+          onClose={handleQuickMenuClose}
+          onSelect={handleQuickMenuSelect}
+          onPointerEnter={handleQuickMenuPointerEnter}
+          onPointerLeave={handleQuickMenuPointerLeave}
         />
       )}
 

@@ -12,6 +12,7 @@ def run(ctx) -> None:
     pick_account = ctx.pick_account
     pick_zone = ctx.pick_zone
     open_zones_tool = ctx.open_zones_tool
+    click_zone_row_action = ctx.click_zone_row_action
     timer = ctx.timer
 
     timer.mark("smoke")
@@ -37,9 +38,7 @@ def run(ctx) -> None:
             raise AssertionError("冒烟：默认落地页应重定向到 /zones")
         pick_account(smoke_page)
         pick_zone(smoke_page)
-        smoke_page.locator(
-            '[data-open-zone-detail="example.com"]:visible'
-        ).first.click()
+        click_zone_row_action(smoke_page, "example.com", "detail")
         smoke_page.wait_for_selector(
             "[data-zone-detail-page]", timeout=10_000
         )
