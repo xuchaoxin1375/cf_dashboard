@@ -34,9 +34,21 @@
   background: var(--surface);
 }
 
+.filter-bar-label,
 .filter-match-label {
   color: var(--muted);
   font-size: 11px;
+  white-space: nowrap;
+}
+
+.filter-bar-spacer {
+  flex: 1 1 auto;
+}
+
+.filter-bar-summary {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -53,20 +65,28 @@
   color: var(--ink);
 }
 
-.filter-condition-chip .chip-edit {
+.filter-condition-chip .chip-edit,
+.filter-condition-chip .filter-chip-label {
   display: inline-flex;
   align-items: center;
   max-width: 300px;
   height: 22px;
   padding: 0 4px;
   overflow: hidden;
-  border: 0;
   border-radius: 4px;
-  background: transparent;
   color: var(--ink);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.filter-condition-chip .chip-edit {
+  border: 0;
+  background: transparent;
+}
+
+.filter-condition-chip .filter-chip-label {
+  padding-left: 2px;
 }
 
 .filter-condition-chip .chip-edit:hover {

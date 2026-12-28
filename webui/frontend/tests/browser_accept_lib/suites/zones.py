@@ -395,7 +395,7 @@ def run(ctx) -> None:
         ):
             raise AssertionError("Tab 离开通知后未回焦铃铛")
 
-        # KPI 卡片可直接筛选状态，不发起额外 API 请求。
+        # KPI 卡片可直接筛选状态，不发额外 API 请求；表格内同步出现生效筛选条与真实/全部计数。
         page.locator('[data-zones-kpi-card="pending"]').click()
         page.wait_for_function(
             "document.querySelectorAll('[data-zone-row]').length === 1 && document.querySelector('[data-zone-row]')?.getAttribute('data-zone-row') === 'pending.example.org'",
@@ -412,6 +412,17 @@ def run(ctx) -> None:
             != "false"
         ):
             raise AssertionError("KPI 卡片筛选状态未同步")
+        active_bar = page.locator(".zones-panel [data-active-filter-bar]")
+        if (
+            active_bar.count() != 1
+            or "状态 等于 待激活" not in active_bar.inner_text()
+            or "筛选后 1 / 全部 3 个域名" not in active_bar.inner_text()
+            or page.locator(".zones-pagination").inner_text().find("第 1–1 条，共 1 条（筛选前 3 条）")
+            < 0
+        ):
+            raise AssertionError(
+                f"待激活卡片筛选未在表格内联动回显: {active_bar.all_inner_texts()}"
+            )
         sheet = open_more(page)
         sheet.locator('select[aria-label="状态筛选"]').select_option("all")
         sheet.wait_for(state="detached", timeout=5_000)
@@ -424,8 +435,10 @@ def run(ctx) -> None:
                 "aria-pressed"
             )
             != "true"
+            or active_bar.count() != 0
+            or "筛选前 3 条" in page.locator(".zones-pagination").inner_text()
         ):
-            raise AssertionError("更多操作切回全部状态后 KPI 卡片选中态未同步")
+            raise AssertionError("更多操作切回全部状态后 KPI 卡片/筛选条/表尾未同步")
 
         requests_before_cards = len(data_requests)
         page.locator('[data-zones-kpi-card="moved"]').click()
@@ -440,8 +453,25 @@ def run(ctx) -> None:
             != "true"
             or page.locator(".zones-overview .zones-count").inner_text().strip()
             != "筛选 0/3"
+            or "筛选后 0 / 全部 3 个域名" not in active_bar.inner_text()
+            or page.locator("[data-zones-clear-filters]").count() != 1
         ):
-            raise AssertionError("待迁移卡片筛选状态或筛选计数异常")
+            raise AssertionError("待迁移卡片筛选状态、空态清除入口或筛选计数异常")
+        active_bar.get_by_role(
+            "button", name="清除全部筛选", exact=True
+        ).click()
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 3",
+            timeout=5_000,
+        )
+        if (
+            active_bar.count() != 0
+            or page.locator('[data-zones-kpi-card="all"]').get_attribute(
+                "aria-pressed"
+            )
+            != "true"
+        ):
+            raise AssertionError("清除全部筛选后未恢复全部行或卡片状态")
         page.locator('[data-zones-kpi-card="pending"]').click()
         page.wait_for_function(
             "document.querySelectorAll('[data-zone-row]').length === 1 && document.querySelector('[data-zone-row]')?.getAttribute('data-zone-row') === 'pending.example.org'",
@@ -456,6 +486,113 @@ def run(ctx) -> None:
             raise AssertionError("恢复全部状态后应隐藏筛选计数")
         if len(data_requests) != requests_before_cards:
             raise AssertionError("KPI 卡片筛选不应发起额外 API 请求")
+
+        # 筛选结果等于全量时仍保持筛选回显；搜索/状态/条件组合进入统一筛选条并可单层或全部清除。
+        search_input = page.get_by_label("过滤域名", exact=True)
+        search_input.fill("example")
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 3",
+            timeout=5_000,
+        )
+        if (
+            page.locator(".zones-overview .zones-count").inner_text().strip()
+            != "筛选 3/3"
+            or active_bar.count() != 1
+            or "搜索：example" not in active_bar.inner_text()
+            or "筛选后 3 / 全部 3 个域名" not in active_bar.inner_text()
+            or "筛选前 3 条" not in page.locator(".zones-pagination").inner_text()
+        ):
+            raise AssertionError("筛选结果等于全量或筛选条计数回显异常")
+        search_input.fill("shop")
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 1",
+            timeout=5_000,
+        )
+        search_input.fill("pending")
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 1 && !!document.querySelector('[data-zone-row=\"pending.example.org\"]')",
+            timeout=5_000,
+        )
+        page.locator(".zones-toolbar .filter-trigger").click()
+        filter_panel = page.locator(".popover-panel.filter-conditions-panel")
+        filter_panel.wait_for(state="visible", timeout=5_000)
+        if (
+            filter_panel.locator(
+                ".filter-condition-pinned, [data-zones-condition-status]"
+            ).count()
+            != 0
+        ):
+            raise AssertionError("条件筛选面板不应插入独立状态槽")
+        filter_field_options = filter_panel.locator(
+            ".filter-condition-field option"
+        ).all_inner_texts()
+        if filter_field_options != [
+            "域名",
+            "账号",
+            "状态",
+            "Zone ID",
+            "Nameservers",
+        ]:
+            raise AssertionError(
+                f"条件行字段应包含原生状态字段: {filter_field_options}"
+            )
+        filter_panel.get_by_label("第 1 条筛选值").fill("pending")
+        filter_panel.get_by_role(
+            "button", name="应用筛选", exact=True
+        ).click()
+        filter_panel.wait_for(state="detached", timeout=5_000)
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 1 && !!document.querySelector('[data-zone-row=\"pending.example.org\"]')",
+            timeout=5_000,
+        )
+        condition_trigger = page.locator(".zones-toolbar .filter-trigger")
+        if condition_trigger.locator(".filter-trigger-count").inner_text().strip() != "1":
+            raise AssertionError("应用域名条件后条件筛选计数异常")
+        page.locator('[data-zones-kpi-card="pending"]').click()
+        page.wait_for_timeout(150)
+        active_bar = page.locator(".zones-panel [data-active-filter-bar]")
+        bar_text = active_bar.inner_text()
+        if (
+            "状态 等于 待激活" not in bar_text
+            or "搜索：pending" not in bar_text
+            or "域名 包含 pending" not in bar_text
+            or "全部满足 (AND)" not in bar_text
+            or "筛选后 1 / 全部 3 个域名" not in bar_text
+            or page.locator(".zones-pagination").inner_text().find("（筛选前 3 条）") < 0
+        ):
+            raise AssertionError(f"组合筛选条内容异常: {bar_text}")
+        if condition_trigger.locator(".filter-trigger-count").inner_text().strip() != "2":
+            raise AssertionError("卡片状态与条件行应计入同一条件面板计数")
+        active_bar.get_by_role(
+            "button", name="移除筛选：搜索 pending", exact=True
+        ).click()
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 1 && document.querySelector('[aria-label=\"过滤域名\"]')?.value === ''",
+            timeout=5_000,
+        )
+        if (
+            "搜索：pending" in active_bar.inner_text()
+            or "状态 等于 待激活" not in active_bar.inner_text()
+            or "域名 包含 pending" not in active_bar.inner_text()
+        ):
+            raise AssertionError("移除搜索 chip 未只清除搜索层")
+        if condition_trigger.locator(".filter-trigger-count").inner_text().strip() != "2":
+            raise AssertionError("移除搜索 chip 不应清除状态或域名条件")
+        active_bar.get_by_role(
+            "button", name="清除全部筛选", exact=True
+        ).click()
+        page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 3",
+            timeout=5_000,
+        )
+        if (
+            active_bar.count() != 0
+            or page.get_by_label("过滤域名", exact=True).input_value() != ""
+            or page.locator('[data-zones-kpi-card="all"]').get_attribute("aria-pressed") != "true"
+            or condition_trigger.locator(".filter-trigger-count").count() != 0
+        ):
+            raise AssertionError("统一清除全部筛选后仍有筛选层残留")
+        requests_before_switch_search = len(data_requests)
 
         # 切换视图保留搜索、页码等状态，不发起额外请求，不渲染旧卡片容器。
         page.get_by_label("过滤域名", exact=True).fill("shop")
@@ -473,6 +610,8 @@ def run(ctx) -> None:
         if account_scope_display(page)["count"] != "3":
             raise AssertionError("账号范围触发按钮计数不应随当前搜索变化")
         requests_before_switch = len(data_requests)
+        if requests_before_switch != requests_before_switch_search:
+            raise AssertionError("组合筛选与清除不应发起额外 API 请求")
         page.locator(".toolbar-inline-view-switch").get_by_role(
             "button", name="卡片视图", exact=True
         ).click()
@@ -1006,6 +1145,11 @@ def run(ctx) -> None:
             "aria-label"
         ) != "更多操作，1 项筛选已生效":
             raise AssertionError("状态筛选生效后更多入口缺少计数提示")
+        if (
+            "状态 等于 待激活"
+            not in page.locator(".zones-panel [data-active-filter-bar]").inner_text()
+        ):
+            raise AssertionError("更多状态筛选未在表格内回显")
         sheet = open_more(page)
         sheet.locator('select[aria-label="状态筛选"]').select_option("all")
         sheet.wait_for(state="detached", timeout=5_000)
@@ -1013,6 +1157,8 @@ def run(ctx) -> None:
             "document.querySelectorAll('[data-zone-row]').length === 3",
             timeout=5_000,
         )
+        if page.locator(".zones-panel [data-active-filter-bar]").count() != 0:
+            raise AssertionError("更多状态切回全部后生效筛选条未隐藏")
 
         # 内联条件筛选与显示选项仍可用。
         page.locator(".zones-toolbar .filter-trigger").click()
@@ -1239,6 +1385,8 @@ def run(ctx) -> None:
             "document.querySelectorAll('[data-zone-card]').length === 3",
             timeout=5_000,
         )
+        if mobile.locator(".zones-panel [data-active-filter-bar]").count() != 0:
+            raise AssertionError("390 清除搜索生效筛选条未隐藏")
         if mobile.evaluate("document.activeElement?.getAttribute('aria-label')") != "过滤域名":
             raise AssertionError("清除搜索后未回焦搜索输入框")
         search_sheet.get_by_label("过滤域名", exact=True).fill("pending")
@@ -1248,6 +1396,30 @@ def run(ctx) -> None:
         )
         search_sheet.get_by_label("过滤域名", exact=True).press("Enter")
         search_sheet.wait_for(state="detached", timeout=5_000)
+        mobile_bar = mobile.locator(".zones-panel [data-active-filter-bar]")
+        if (
+            mobile_bar.count() != 1
+            or "搜索：pending" not in mobile_bar.inner_text()
+            or "筛选后 1 / 全部 3 个域名" not in mobile_bar.inner_text()
+        ):
+            raise AssertionError("390 搜索筛选生效后缺少表内生效筛选条")
+        mobile_bar_metrics = mobile_bar.evaluate(
+            """(el) => {
+              const box = el.getBoundingClientRect();
+              return {
+                left: box.left,
+                right: box.right,
+                width: window.innerWidth,
+                pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+              };
+            }"""
+        )
+        if (
+            mobile_bar_metrics["left"] < -1
+            or mobile_bar_metrics["right"] > mobile_bar_metrics["width"] + 1
+            or mobile_bar_metrics["pageOverflow"] > 1
+        ):
+            raise AssertionError(f"390 生效筛选条布局异常: {mobile_bar_metrics}")
         if mobile.evaluate("document.activeElement?.hasAttribute('data-zones-search-trigger')") is False:
             raise AssertionError("搜索弹窗 Enter 关闭后未回焦搜索按钮")
         if search_trigger.get_attribute("aria-label") != "搜索域名，已有搜索条件":
@@ -1561,6 +1733,223 @@ def run(ctx) -> None:
                     raise AssertionError("801 中档更多弹窗缺少列表视图切换")
                 close_sheet(probe, sheet)
             probe.close()
+
+        # 扩展状态：条件面板原生“状态”行与卡片/更多下拉共用单一状态源，状态文案本地化。
+        extended_item = {
+            "name": "paused.example.org",
+            "status": "deactivated",
+            "id": "z4",
+            "name_servers": [
+                "ns1.paused.example.org",
+                "ns2.paused.example.org",
+            ],
+        }
+        ZONES["items"].append(extended_item)
+        ZONES["total"] = len(ZONES["items"])
+        ext_page = new_page(1440)
+        try:
+            ext_page.goto(base + "/zones", wait_until="domcontentloaded")
+            ext_page.wait_for_selector("[data-zones-page]", timeout=10_000)
+            ext_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 4",
+                timeout=10_000,
+            )
+            ext_page.locator(".zones-toolbar .filter-trigger").click()
+            ext_panel = ext_page.locator(
+                ".popover-panel.filter-conditions-panel"
+            )
+            ext_panel.wait_for(state="visible", timeout=5_000)
+            if (
+                ext_panel.locator(
+                    ".filter-condition-pinned, [data-zones-condition-status]"
+                ).count()
+                != 0
+            ):
+                raise AssertionError("条件面板不应包含独立状态下拉槽")
+            status_row = ext_panel.locator(".filter-condition-row").first
+            status_row.locator(".filter-condition-field").select_option("status")
+            status_operator = status_row.locator(".filter-condition-operator")
+            if (
+                status_operator.input_value() != "equals"
+                or not status_operator.is_disabled()
+            ):
+                raise AssertionError("状态条件行操作符应为禁用的“等于”")
+            status_select = status_row.locator(".filter-condition-value")
+            status_options = status_select.locator("option").evaluate_all(
+                "(els) => els.map((el) => [el.value, (el.textContent || '').trim()])"
+            )
+            if status_options != [
+                ["", "选择状态"],
+                ["active", "已激活"],
+                ["pending", "待激活"],
+                ["moved", "待迁移"],
+                ["initializing", "初始化中"],
+                ["deactivated", "已停用"],
+                ["deleted", "已删除"],
+            ]:
+                raise AssertionError(f"状态条件行选项异常: {status_options}")
+            status_select.select_option("deactivated")
+            ext_panel.get_by_role("button", name="应用筛选", exact=True).click()
+            ext_panel.wait_for(state="detached", timeout=5_000)
+            ext_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 1 && !!document.querySelector('[data-zone-row=\"paused.example.org\"]')",
+                timeout=5_000,
+            )
+            ext_bar = ext_page.locator(".zones-panel [data-active-filter-bar]")
+            if (
+                "状态 等于 已停用" not in ext_bar.inner_text()
+                or "筛选后 1 / 全部 4 个域名" not in ext_bar.inner_text()
+                or ext_page.locator(".zones-table .status-badge").inner_text().strip()
+                != "已停用"
+                or ext_page.locator(".zones-toolbar .filter-trigger .filter-trigger-count").inner_text().strip()
+                != "1"
+                or any(
+                    card.get_attribute("aria-pressed") == "true"
+                    for card in ext_page.locator(
+                        '[data-zones-kpi-card="all"], [data-zones-kpi-card="pending"], [data-zones-kpi-card="moved"]'
+                    ).all()
+                )
+            ):
+                raise AssertionError("扩展状态筛选回显或本地化异常")
+            ext_sheet = open_more(ext_page)
+            if (
+                ext_sheet.locator('select[aria-label="状态筛选"]').input_value()
+                != "deactivated"
+            ):
+                raise AssertionError("更多状态下拉未与条件面板状态行同步")
+            ext_sheet.locator('select[aria-label="状态筛选"]').select_option("active")
+            ext_sheet.wait_for(state="detached", timeout=5_000)
+            ext_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 2",
+                timeout=5_000,
+            )
+            if "状态 等于 已激活" not in ext_bar.inner_text():
+                raise AssertionError("表格状态 chip 未与更多下拉同步")
+            ext_page.locator(".zones-toolbar .filter-trigger").click()
+            ext_panel = ext_page.locator(
+                ".popover-panel.filter-conditions-panel"
+            )
+            ext_panel.wait_for(state="visible", timeout=5_000)
+            if (
+                ext_panel.locator(".filter-condition-field").input_value()
+                != "status"
+                or ext_panel.locator(".filter-condition-value").input_value()
+                != "active"
+            ):
+                raise AssertionError("条件面板状态行未与卡片/更多状态同步")
+            ext_panel.locator(".filter-condition-value").select_option("pending")
+            ext_panel.get_by_role("button", name="应用筛选", exact=True).click()
+            ext_panel.wait_for(state="detached", timeout=5_000)
+            ext_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 1 && !!document.querySelector('[data-zone-row=\"pending.example.org\"]')",
+                timeout=5_000,
+            )
+            if (
+                ext_page.locator('[data-zones-kpi-card="pending"]').get_attribute(
+                    "aria-pressed"
+                )
+                != "true"
+                or ext_page.locator('[data-zones-kpi-card="all"]').get_attribute(
+                    "aria-pressed"
+                )
+                != "false"
+            ):
+                raise AssertionError("条件面板设置状态后卡片选中态未同步")
+            ext_bar.get_by_role(
+                "button", name="移除筛选：状态 等于 待激活", exact=True
+            ).click()
+            ext_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 4",
+                timeout=5_000,
+            )
+            if (
+                ext_bar.count() != 0
+                or ext_page.locator('[data-zones-kpi-card="all"]').get_attribute(
+                    "aria-pressed"
+                )
+                != "true"
+            ):
+                raise AssertionError("移除状态 chip 后未恢复全部状态")
+
+            # 状态条件行与其他条件共用 AND/OR 匹配与唯一字段约束。
+            ext_page.locator(".zones-toolbar .filter-trigger").click()
+            ext_panel = ext_page.locator(
+                ".popover-panel.filter-conditions-panel"
+            )
+            ext_panel.wait_for(state="visible", timeout=5_000)
+            first_row = ext_panel.locator(".filter-condition-row").first
+            first_row.locator(".filter-condition-field").select_option("status")
+            first_row.locator(".filter-condition-value").select_option("pending")
+            ext_panel.get_by_role("button", name="添加条件", exact=True).click()
+            second_row = ext_panel.locator(".filter-condition-row").nth(1)
+            status_option_disabled = second_row.locator(
+                '.filter-condition-field option[value="status"]'
+            ).evaluate("(el) => el.disabled")
+            if not status_option_disabled:
+                raise AssertionError("条件面板应限制只保留一条状态条件行")
+            second_row.locator(".filter-condition-value").fill("shop")
+            ext_panel.locator(".filter-condition-match").click()
+            ext_panel.get_by_role("button", name="应用筛选", exact=True).click()
+            ext_panel.wait_for(state="detached", timeout=5_000)
+            ext_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 2",
+                timeout=5_000,
+            )
+            if (
+                "任一满足 (OR)" not in ext_bar.inner_text()
+                or "状态 等于 待激活" not in ext_bar.inner_text()
+                or "域名 包含 shop" not in ext_bar.inner_text()
+                or ext_page.locator('[data-zones-kpi-card="pending"]').get_attribute(
+                    "aria-pressed"
+                )
+                != "true"
+            ):
+                raise AssertionError("状态行与其他条件未共用 OR 匹配或回显异常")
+            ext_bar.get_by_role(
+                "button", name="移除筛选：域名 包含 shop", exact=True
+            ).click()
+            ext_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 1",
+                timeout=5_000,
+            )
+            if (
+                "任一满足 (OR)" in ext_bar.inner_text()
+                or "状态 等于 待激活" not in ext_bar.inner_text()
+            ):
+                raise AssertionError("移除其他条件后单状态行匹配方式或回显异常")
+
+            # 条件面板“清除全部”同时清空状态条件并保持面板打开。
+            ext_page.locator(".zones-toolbar .filter-trigger").click()
+            ext_panel = ext_page.locator(
+                ".popover-panel.filter-conditions-panel"
+            )
+            ext_panel.wait_for(state="visible", timeout=5_000)
+            ext_panel.get_by_role(
+                "button", name="清除全部", exact=True
+            ).click()
+            ext_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 4",
+                timeout=5_000,
+            )
+            if (
+                ext_bar.count() != 0
+                or not ext_panel.is_visible()
+                or ext_page.locator('[data-zones-kpi-card="all"]').get_attribute(
+                    "aria-pressed"
+                )
+                != "true"
+            ):
+                raise AssertionError("条件面板清除全部未清空状态条件或未保持面板打开")
+            ext_page.keyboard.press("Escape")
+            ext_panel.wait_for(state="detached", timeout=5_000)
+        finally:
+            ZONES["items"] = [
+                item
+                for item in ZONES["items"]
+                if item.get("name") != "paused.example.org"
+            ]
+            ZONES["total"] = len(ZONES["items"])
+            ext_page.close()
 
         page.close()
     finally:

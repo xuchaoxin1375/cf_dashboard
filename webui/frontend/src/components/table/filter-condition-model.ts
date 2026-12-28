@@ -33,6 +33,8 @@ export interface FilterConditionFieldConfig<Field extends string = string> {
   field: Field;
   label: string;
   kind: "text" | "enum";
+  /** 同一条件状态内只保留首条；用于与条件行外的单一入口共享同一字段状态。 */
+  unique?: boolean;
   operators: readonly FilterConditionOperator[];
   defaultOperator: FilterConditionOperator;
   placeholder: string;
@@ -83,10 +85,12 @@ export function normalizeFilterConditionState<Field extends string>(
   spec: FilterConditionSpec<Field>,
 ): FilterConditionState<Field> {
   const seen = new Set<string>();
+  const seenUniqueFields = new Set<Field>();
   const conditions: FilterCondition<Field>[] = [];
   for (const row of state.conditions) {
     const config = spec.fieldMap[row.field];
     if (!config) continue;
+    if (config.unique && seenUniqueFields.has(row.field)) continue;
     const operator = config.operators.includes(row.operator)
       ? row.operator
       : config.defaultOperator;
@@ -101,6 +105,7 @@ export function normalizeFilterConditionState<Field extends string>(
     const key = `${row.field}:${operator}:${value}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    if (config.unique) seenUniqueFields.add(row.field);
     conditions.push({ field: row.field, operator, value });
     if (conditions.length >= spec.maxConditions) break;
   }

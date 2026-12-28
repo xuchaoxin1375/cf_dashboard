@@ -20,6 +20,28 @@ const ZONE_LIST_STATUS_LABEL: Record<string, string> = {
   moved: "待迁移",
 };
 
+export const ZONE_STATUS_FILTER_OPTIONS = [
+  { value: "active", label: "已激活" },
+  { value: "pending", label: "待激活" },
+  { value: "moved", label: "待迁移" },
+  { value: "initializing", label: "初始化中" },
+  { value: "deactivated", label: "已停用" },
+  { value: "deleted", label: "已删除" },
+] as const;
+
+export type ZoneStatusFilterValue =
+  | "all"
+  | (typeof ZONE_STATUS_FILTER_OPTIONS)[number]["value"];
+
+export function isZoneStatusFilterValue(
+  value: unknown,
+): value is (typeof ZONE_STATUS_FILTER_OPTIONS)[number]["value"] {
+  return (
+    typeof value === "string" &&
+    ZONE_STATUS_FILTER_OPTIONS.some((option) => option.value === value)
+  );
+}
+
 export function zoneListStatusLabel(status: string): string {
-  return ZONE_LIST_STATUS_LABEL[status] ?? (status || "未知");
+  return ZONE_LIST_STATUS_LABEL[status] ?? zoneStatusInfo(status).label;
 }

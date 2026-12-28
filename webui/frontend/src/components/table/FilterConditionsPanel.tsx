@@ -85,6 +85,7 @@ export function FilterConditionsPanel<Field extends string>({
   const canApply = normalized.conditions.length > 0;
   const atLimit = draft.conditions.length >= maxConditions;
   const onlyOne = draft.conditions.length <= 1;
+  const usedFields = new Set(draft.conditions.map((row) => row.field));
   const canClear =
     appliedCount > 0 ||
     draft.conditions.some((row) => row.value.trim() !== "");
@@ -151,8 +152,13 @@ export function FilterConditionsPanel<Field extends string>({
 
   function addCondition() {
     if (atLimit) return;
+    const nextField =
+      spec.fields.find(
+        (fieldConfig) =>
+          !(fieldConfig.unique && usedFields.has(fieldConfig.field)),
+      )?.field ?? fallbackField;
     const row = blankFilterConditionRow(
-      fallbackField,
+      nextField,
       spec.fieldMap,
       fallbackField,
     );
@@ -282,6 +288,11 @@ export function FilterConditionsPanel<Field extends string>({
                       <option
                         key={fieldConfig.field}
                         value={fieldConfig.field}
+                        disabled={
+                          fieldConfig.unique === true &&
+                          fieldConfig.field !== row.field &&
+                          usedFields.has(fieldConfig.field)
+                        }
                       >
                         {fieldConfig.label}
                       </option>

@@ -104,6 +104,10 @@ import type { ListViewMode } from "../components/table/view-mode";
 import { TableFooter } from "../components/table/TableFooter";
 import { TablePagination } from "../components/table/TablePagination";
 import { TABLE_PAGE_SIZES } from "../components/table/pagination";
+import {
+  ActiveFilterBar,
+  type ActiveFilterChipItem,
+} from "../components/table/ActiveFilterBar";
 import { FilterConditionChips } from "../components/table/FilterConditionChips";
 import { FilterConditionsPanel } from "../components/table/FilterConditionsPanel";
 import { FilterConditionsTrigger } from "../components/table/FilterConditionsTrigger";
@@ -124,12 +128,19 @@ import { copyText } from "../shared/clipboard";
 import { readStoredFindBatchId } from "../shared/findScan";
 import { readStoredListRemovalId } from "../shared/listRemoval";
 import { readStoredMovedRemovalId } from "../shared/movedRemoval";
-import { zoneListStatusLabel } from "../shared/zoneStatus";
+import {
+  ZONE_STATUS_FILTER_OPTIONS,
+  isZoneStatusFilterValue,
+  zoneListStatusLabel,
+  type ZoneStatusFilterValue,
+} from "../shared/zoneStatus";
 import {
   EMPTY_ZONE_CONDITION_STATE,
   type ZoneConditionState,
   buildZoneConditionSpec,
   matchesZoneConditions,
+  withZoneStatusCondition,
+  zoneStatusOfConditions,
 } from "../shared/zoneFilterSpec";
 import {
   readStoredZoneExportId,
@@ -509,14 +520,18 @@ export default function ZonesPage({
   const [filter, setFilter] = useState(() =>
     typeof restoredView?.filter === "string" ? restoredView.filter : "",
   );
-  const [status, setStatus] = useState(() =>
-    typeof restoredView?.status === "string" ? restoredView.status : "all",
-  );
-  const [conditions, setConditions] = useState<ZoneConditionState>(() =>
-    isConditionState(restoredView?.conditions)
+  const [conditions, setConditions] = useState<ZoneConditionState>(() => {
+    const base = isConditionState(restoredView?.conditions)
       ? restoredView.conditions
-      : EMPTY_ZONE_CONDITION_STATE,
-  );
+      : EMPTY_ZONE_CONDITION_STATE;
+    if (base.conditions.some((condition) => condition.field === "status")) {
+      return base;
+    }
+    const legacyStatus = restoredView?.status;
+    return isZoneStatusFilterValue(legacyStatus)
+      ? withZoneStatusCondition(base, legacyStatus)
+      : base;
+  });
   const [sort, setSort] = useState(() =>
     typeof restoredView?.sort === "string" ? restoredView.sort : "",
   );
@@ -604,20 +619,6 @@ export default function ZonesPage({
   const topbarAccountRef = useRef(account);
   const pageResetReadyRef = useRef(false);
   const lastViewStateRef = useRef("");
-
-  const viewSnapshot = useMemo<ZonesViewState>(
-    () => ({
-      scope,
-      filter,
-      status,
-      conditions,
-      sort,
-      page,
-      perPage,
-      selectedOnly,
-    }),
-    [scope, filter, status, conditions, sort, page, perPage, selectedOnly],
-  );
 
   const accounts = accountsQuery.data ?? [];
   const directory = directoryQuery.data;
@@ -728,6 +729,29 @@ export default function ZonesPage({
     [conditions, conditionSpec],
   );
   const conditionCount = normalizedConditions.conditions.length;
+  const status = zoneStatusOfConditions(normalizedConditions);
+  const viewSnapshot = useMemo<ZonesViewState>(
+    () => ({
+      scope,
+      filter,
+      status,
+      conditions: normalizedConditions,
+      sort,
+      page,
+      perPage,
+      selectedOnly,
+    }),
+    [
+      scope,
+      filter,
+      status,
+      normalizedConditions,
+      sort,
+      page,
+      perPage,
+      selectedOnly,
+    ],
+  );
   const conditionFilter = useFilterConditions({
     spec: conditionSpec,
     applied: conditions,
@@ -736,13 +760,10 @@ export default function ZonesPage({
       resetSelectionForFilterChange();
     },
   });
-  const conditionOverlapNotice =
-    status !== "all" &&
-    normalizedConditions.conditions.some(
-      (condition) => condition.field === "status",
-    )
-      ? "快捷筛选中已有状态条件，结果需同时满足快捷筛选与条件筛选。"
-      : undefined;
+
+  function openConditionPanel(focusIndex?: number) {
+    conditionFilter.openPanel(focusIndex);
+  }
 
   function commitSelection(updater: (current: Set<string>) => Set<string>) {
     const next = updater(selectedRef.current);
@@ -1011,6 +1032,8 @@ export default function ZonesPage({
   );
 
   const effectiveSelectedOnly = selectedOnly && selected.size > 0;
+  const hasActiveFilters =
+    filter.trim() !== "" || conditionCount > 0 || effectiveSelectedOnly;
   const liveSummaryZone = useMemo<DirectoryZone | null>(() => {
     if (!summaryKey) return null;
     return (
@@ -1038,7 +1061,6 @@ export default function ZonesPage({
       ) {
         return false;
       }
-      if (status !== "all" && zone.status !== status) return false;
       if (!matchesZoneConditions(zone, conditions, conditionSpec)) return false;
       return !keyword || zone.name.toLowerCase().includes(keyword);
     });
@@ -1050,7 +1072,6 @@ export default function ZonesPage({
   }, [
     zoneItems,
     filter,
-    status,
     conditions,
     conditionSpec,
     sortKey,
@@ -1172,7 +1193,7 @@ export default function ZonesPage({
           allScope ? " · 全部账号" : ""
         }${selected.size > 0 ? ` · 已选 ${selected.size}` : ""}`;
   const activeMoreFilterCount =
-    conditionCount + (status !== "all" ? 1 : 0);
+    conditionCount + (effectiveSelectedOnly ? 1 : 0);
   const moreLabel =
     activeMoreFilterCount > 0
       ? `更多操作，${activeMoreFilterCount} 项筛选已生效`
@@ -1193,7 +1214,7 @@ export default function ZonesPage({
       onSelect: () => {
         setDisplayOpen(false);
         conditionFilter.triggerRef.current = moreTriggerRef.current;
-        conditionFilter.openPanel();
+        openConditionPanel();
       },
     });
     moreItems.push({
@@ -1284,7 +1305,7 @@ export default function ZonesPage({
       return;
     }
     setDisplayOpen(false);
-    conditionFilter.openPanel();
+    openConditionPanel();
   }
 
   function openZoneSummary(zone: DirectoryZone, trigger: HTMLElement | null) {
@@ -1399,8 +1420,23 @@ export default function ZonesPage({
   }
 
   function handleStatusChange(value: string) {
-    setStatus(value);
+    const nextStatus: ZoneStatusFilterValue =
+      value === "all" || isZoneStatusFilterValue(value) ? value : "all";
+    if (nextStatus === status) return;
+    setConditions(withZoneStatusCondition(normalizedConditions, nextStatus));
     resetSelectionForFilterChange();
+  }
+
+  function clearAllFilters() {
+    const clearsAppliedFilter = filter.trim() !== "" || conditionCount > 0;
+    setFilter("");
+    setConditions(EMPTY_ZONE_CONDITION_STATE);
+    setSelectedOnly(false);
+    if (clearsAppliedFilter) {
+      resetSelectionForFilterChange();
+    } else {
+      setPage(1);
+    }
   }
 
   function applyListMatch(
@@ -1435,7 +1471,6 @@ export default function ZonesPage({
       return next;
     });
     setFilter("");
-    setStatus("all");
     setConditions(EMPTY_ZONE_CONDITION_STATE);
     setPage(1);
     setBatchFailed([]);
@@ -1695,7 +1730,6 @@ export default function ZonesPage({
       const meta = await downloadOfflineDirectoryCsv({
         account: allScope ? undefined : scope,
         filter,
-        status,
         conditions: normalizedConditions.conditions.map(
           serializeFilterCondition,
         ),
@@ -2274,6 +2308,36 @@ export default function ZonesPage({
     });
   }
 
+  const activeFilterChips: ActiveFilterChipItem[] = [
+    ...(filter.trim()
+      ? [
+          {
+            key: "search",
+            layer: "search" as const,
+            summary: `搜索 ${filter.trim()}`,
+            display: `搜索：${filter.trim()}`,
+            onRemove: () => handleFilterChange(""),
+          },
+        ]
+      : []),
+    ...(effectiveSelectedOnly
+      ? [
+          {
+            key: "selected",
+            layer: "selection" as const,
+            summary: `仅看已选（${selected.size}）`,
+            onRemove: () => setSelectedOnly(false),
+          },
+        ]
+      : []),
+  ];
+  const showActiveFilterBar =
+    hasActiveFilters &&
+    hasScopeReady &&
+    !zonesInitialLoading &&
+    !zonesError &&
+    zoneItems.length > 0;
+
   return (
     <div
       className="zones-page"
@@ -2389,7 +2453,7 @@ export default function ZonesPage({
               <span className="zones-count">未选择账号</span>
             ) : zonesInitialLoading ? (
               <span className="zones-count">读取中…</span>
-            ) : !zonesError && filtered.length !== zoneItems.length ? (
+            ) : !zonesError && hasActiveFilters ? (
               <span className="zones-count">
                 筛选 {filtered.length}/{zoneItems.length}
               </span>
@@ -2791,9 +2855,11 @@ export default function ZonesPage({
                 }}
               >
                 <option value="all">全部状态</option>
-                <option value="active">已激活</option>
-                <option value="pending">待激活</option>
-                <option value="moved">待迁移</option>
+                {ZONE_STATUS_FILTER_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
               </select>
             </div>
             {cardView ? (
@@ -2913,22 +2979,29 @@ export default function ZonesPage({
           {drag.liveMessage}
         </span>
 
-        {conditionCount > 0 && (
-          <div className="table-chips-row" aria-label="生效筛选">
-            <FilterConditionChips
-              state={conditions}
-              spec={conditionSpec}
-              onEdit={(index) => {
-                if (!showInlineToolbarActions) {
-                  conditionFilter.triggerRef.current =
-                    moreTriggerRef.current;
-                }
-                conditionFilter.openPanel(index);
-              }}
-              onRemove={conditionFilter.removeAt}
-              onClearAll={conditionFilter.clearAll}
-            />
-          </div>
+        {showActiveFilterBar && (
+          <ActiveFilterBar
+            chips={activeFilterChips}
+            summary={`筛选后 ${filtered.length} / 全部 ${zoneItems.length} 个域名`}
+            onClearAll={clearAllFilters}
+          >
+            {conditionCount > 0 && (
+              <FilterConditionChips
+                state={conditions}
+                spec={conditionSpec}
+                onEdit={(index) => {
+                  if (!showInlineToolbarActions) {
+                    conditionFilter.triggerRef.current =
+                      moreTriggerRef.current;
+                  }
+                  openConditionPanel(index);
+                }}
+                onRemove={conditionFilter.removeAt}
+                onClearAll={conditionFilter.clearAll}
+                showClearAll={false}
+              />
+            )}
+          </ActiveFilterBar>
         )}
 
         {conditionFilter.open && (
@@ -2938,7 +3011,6 @@ export default function ZonesPage({
             draft={conditionFilter.draft}
             appliedCount={conditionCount}
             focusConditionId={conditionFilter.focusConditionId}
-            notice={conditionOverlapNotice}
             onChange={conditionFilter.setDraft}
             onApply={conditionFilter.apply}
             onClearAll={conditionFilter.clearAll}
@@ -3046,6 +3118,16 @@ export default function ZonesPage({
                 ? "清除搜索、快捷筛选或条件筛选，或退出仅看已选查看全部域名。"
                 : "调整搜索关键字、快捷筛选或条件筛选。"}
             </p>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                className="button ghost"
+                onClick={clearAllFilters}
+                data-zones-clear-filters
+              >
+                <X size={15} aria-hidden="true" /> 清除全部筛选
+              </button>
+            )}
             {directoryQuery.isError && (
               <button
                 type="button"
@@ -3355,6 +3437,9 @@ export default function ZonesPage({
                   {filtered.length === 0
                     ? "共 0 条"
                     : `第 ${pageStart}–${pageEnd} 条，共 ${filtered.length} 条`}
+                  {hasActiveFilters
+                    ? `（筛选前 ${zoneItems.length} 条）`
+                    : ""}
                   {allScope ? " · 全部账号" : ""}
                 </>
               }

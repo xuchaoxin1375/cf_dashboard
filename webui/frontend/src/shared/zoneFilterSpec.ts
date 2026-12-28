@@ -8,7 +8,11 @@ import {
   TEXT_FILTER_OPERATORS,
   matchesFilterConditions,
 } from "../components/table/filter-condition-model";
-import { zoneStatusInfo } from "./zoneStatus";
+import {
+  ZONE_STATUS_FILTER_OPTIONS,
+  isZoneStatusFilterValue,
+  type ZoneStatusFilterValue,
+} from "./zoneStatus";
 
 export type ZoneConditionField =
   | "name"
@@ -59,17 +63,14 @@ export function buildZoneConditionSpec(
       field: "status",
       label: "状态",
       kind: "enum",
+      unique: true,
       operators: ENUM_FILTER_OPERATORS,
       defaultOperator: "equals",
       placeholder: "选择状态",
-      options: [
-        "active",
-        "pending",
-        "moved",
-        "initializing",
-        "deactivated",
-        "deleted",
-      ].map((value) => ({ value, label: zoneStatusInfo(value).label })),
+      options: ZONE_STATUS_FILTER_OPTIONS.map((option) => ({
+        value: option.value,
+        label: option.label,
+      })),
     },
     {
       field: "id",
@@ -120,4 +121,50 @@ export function matchesZoneConditions(
   spec: FilterConditionSpec<ZoneConditionField>,
 ): boolean {
   return matchesFilterConditions(zoneConditionValues(zone), state, spec);
+}
+
+/** 卡片、更多下拉与状态 chip 读取的唯一状态值；状态保存在条件行的 status 条件中。 */
+export function zoneStatusOfConditions(
+  state: ZoneConditionState,
+): ZoneStatusFilterValue {
+  const condition = state.conditions.find(
+    (item) => item.field === "status" && item.operator === "equals",
+  );
+  return condition && isZoneStatusFilterValue(condition.value)
+    ? condition.value
+    : "all";
+}
+
+/** 快捷状态入口写入条件行的 status 条件：替换已有状态行或追加，全部状态则移除该行。 */
+export function withZoneStatusCondition(
+  state: ZoneConditionState,
+  value: ZoneStatusFilterValue,
+): ZoneConditionState {
+  const nextConditions: ZoneConditionState["conditions"] = [];
+  let replaced = false;
+  for (const condition of state.conditions) {
+    if (condition.field !== "status") {
+      nextConditions.push(condition);
+      continue;
+    }
+    if (!replaced && value !== "all") {
+      nextConditions.push({
+        field: "status",
+        operator: "equals",
+        value,
+      });
+      replaced = true;
+    }
+  }
+  if (value !== "all" && !replaced) {
+    nextConditions.push({
+      field: "status",
+      operator: "equals",
+      value,
+    });
+  }
+  return {
+    match: nextConditions.length >= 2 ? state.match : "all",
+    conditions: nextConditions,
+  };
 }

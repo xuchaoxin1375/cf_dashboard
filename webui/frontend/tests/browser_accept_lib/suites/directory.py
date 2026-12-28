@@ -3083,6 +3083,17 @@ def run(ctx) -> None:
             ".zones-bulk-bar"
         ).inner_text():
             raise AssertionError("按清单勾选后批量条计数异常")
+        match_bar = match_page.locator(".zones-panel [data-active-filter-bar]")
+        if (
+            match_bar.count() != 1
+            or "仅看已选（3）" not in match_bar.inner_text()
+            or "筛选后 3 / 全部 4 个域名" not in match_bar.inner_text()
+            or "第 1–3 条，共 3 条（筛选前 4 条）"
+            not in match_page.locator(".zones-pagination").inner_text()
+        ):
+            raise AssertionError(
+                f"进入仅看已选后表格内筛选条或表尾未同步: {match_bar.all_inner_texts()}"
+            )
         match_more = open_zones_more(match_page)
         if match_more.locator('select[aria-label="状态筛选"]').input_value() != "all":
             raise AssertionError("应用按清单勾选后未恢复全部状态")
@@ -3103,6 +3114,8 @@ def run(ctx) -> None:
             "document.querySelectorAll('[data-zone-row]').length === 4",
             timeout=5_000,
         )
+        if match_bar.count() != 0:
+            raise AssertionError("退出仅看已选后生效筛选条未隐藏")
         match_more = open_zones_more(match_page)
         selected_only = match_more.locator("[data-zones-selected-only]")
         if (
@@ -3117,6 +3130,28 @@ def run(ctx) -> None:
             "document.querySelectorAll('[data-zone-row]').length === 3",
             timeout=5_000,
         )
+        match_bar.get_by_role(
+            "button", name="移除筛选：仅看已选（3）", exact=True
+        ).click()
+        match_page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 4",
+            timeout=5_000,
+        )
+        if (
+            match_bar.count() != 0
+            or "已选 3 个域名"
+            not in match_page.locator(".zones-bulk-bar").inner_text()
+        ):
+            raise AssertionError("移除仅看已选 chip 后未保留已勾选集合")
+        match_more = open_zones_more(match_page)
+        match_more.locator("[data-zones-selected-only]").click()
+        match_more.wait_for(state="detached", timeout=5_000)
+        match_page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 3",
+            timeout=5_000,
+        )
+        if "仅看已选（3）" not in match_bar.inner_text():
+            raise AssertionError("重新进入仅看已选后筛选条未恢复")
         match_page.screenshot(
             path=os.path.join(shots, "zones_list_match_1440.png"),
             full_page=True,
