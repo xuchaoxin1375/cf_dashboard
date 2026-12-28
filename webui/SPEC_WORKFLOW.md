@@ -10,7 +10,7 @@
 | 接口契约与 Oracle | [API_CONTRACT.md](API_CONTRACT.md) | 字段、状态机、错误码与不变量的正本；接口行为变化先改本文件与契约测试 |
 | 交互/架构设计 | `webui/*_DESIGN.md`（如 [TABLE_DESIGN.md](TABLE_DESIGN.md)、[TASK_PROGRESS_DESIGN.md](TASK_PROGRESS_DESIGN.md)、[ZONE_DETAIL_DESIGN.md](ZONE_DETAIL_DESIGN.md)、[SITE_PROBE_DESIGN.md](SITE_PROBE_DESIGN.md)） | 已有设计说明与验收依据；变更记录引用，不复制正文 |
 | 架构与产品取舍 | [DECISIONS.md](DECISIONS.md) | 关键决策与替代方案；新增不可逆取舍先记录 |
-| 验证入口 | [tools/verify.ps1](../tools/verify.ps1) | 后端单测自动发现（默认按测试文件并行）、编译、Ruff、Pyright、前端构建、API 冒烟、常驻实例门禁与浏览器验收；按依赖并行执行步骤（`-Jobs` 可调） |
+| 验证入口 | [tools/verify.ps1](../tools/verify.ps1) | 后端单测自动发现（默认按测试文件并行）、编译、Ruff、Pyright、前端构建、API 冒烟、常驻实例门禁与浏览器验收；按依赖并行执行步骤（`-Jobs` 可调），默认输出步骤开始行、分段/用例耗时与 10 秒无输出心跳 |
 | 后端契约/回归测试 | [tests/](../tests/) | 契约不变量与领域回归；[test_webui_api_paths.py](../tests/test_webui_api_paths.py)、[test_jobs_runner.py](../tests/test_jobs_runner.py) 等边界守卫同样纳入追踪 |
 | 浏览器验收 | [browser_accept.py](frontend/tests/browser_accept.py) | 拦截 `/api/v1` 的真实构建界面验收；不访问真实 Cloudflare 账号 |
 | 变更规格记录 | [specs/TEMPLATE.md](specs/TEMPLATE.md) | 每个变更复制为 `webui/specs/<change-id>.md`；可合并规格、任务与 RTM |

@@ -23,7 +23,7 @@ def run(ctx) -> None:
     wait_for_shot = ctx.wait_for_shot
     zone_directory_settings = ctx.zone_directory_settings
 
-    timer.mark('独立设置页、严格手动模式与所选域名刷新任务。')
+    timer.mark('独立设置页：分类导航、搜索/筛选、即时保存与恢复默认。')
     # 独立设置页、严格手动模式与所选域名刷新任务。
     refresh_section_errors: list[str] = []
     saved_zone_items = [dict(item) for item in ZONES["items"]]
@@ -568,6 +568,7 @@ def run(ctx) -> None:
                 raise AssertionError(f"设置工作台出现页面级滚动: {page_overflow}")
 
             # 同步速度设置：校验、即时保存、仅已修改与恢复默认。
+            timer.mark('同步速度设置、搜索命中与设置页窄屏。')
             workers_input = settings_page.locator(
                 "[data-sync-account-workers]"
             )
@@ -816,6 +817,7 @@ def run(ctx) -> None:
             mobile_settings_page.close()
 
         # 严格手动：默认关闭时不自动 POST stale_only，空缓存提示手动同步，手动同步可用。
+        timer.mark('严格手动模式：不自动同步、空缓存提示与手动同步。')
         zone_directory_settings.update(
             {
                 "auto_sync_enabled": False,
@@ -1002,6 +1004,7 @@ def run(ctx) -> None:
             manual_page.close()
 
         # 所选域名刷新任务：创建设置、进度、失败重试、取消、恢复与 404 失效。
+        timer.mark('所选域名刷新：创建校验、进度槽位、部分失败重试与终态。')
         refresh_state = {
             "seq": 0,
             "tasks": {},
@@ -1726,6 +1729,7 @@ def run(ctx) -> None:
                 raise AssertionError("终态关闭后未清理刷新任务标识")
 
             # 取消：保留已完成项，在途与未开始项转已取消。
+            timer.mark('所选域名刷新：取消保留已完成项。')
             refresh_state["scenario"] = "cancel"
             refresh_state["hold"] = True
             refresh_page.locator("[data-zone-refresh-selected]").click()
@@ -1777,6 +1781,7 @@ def run(ctx) -> None:
             )
 
             # 刷新恢复与 404 失效：保留最后可见快照并清理标识，不重复提交。
+            timer.mark('所选域名刷新：刷新恢复与 404 失效。')
             refresh_state["scenario"] = "restore"
             refresh_state["hold"] = True
             posts_before_restore = len(refresh_state["posts"])
@@ -1833,6 +1838,7 @@ def run(ctx) -> None:
             )
 
             # 390 弹窗/表格容器内横滚且页面不横滚，减少动效关闭脉冲。
+            timer.mark('所选域名刷新：390 窄屏与减少动效。')
             refresh_state["scenario"] = "cancel"
             refresh_state["hold"] = True
             for zone_name in (
@@ -1903,6 +1909,7 @@ def run(ctx) -> None:
             refresh_page.emulate_media(reduced_motion="no-preference")
 
             # 确认已不存在的失效条目：标记已移除并从目录消失，不计失败。
+            timer.mark('所选域名刷新：失效条目移除与目录更新。')
             refresh_state["scenario"] = "removed"
             refresh_state["hold"] = True
             for zone_name in (

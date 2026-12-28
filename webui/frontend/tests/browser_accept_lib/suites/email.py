@@ -27,7 +27,7 @@ def run(ctx) -> None:
     wait_for_shot = ctx.wait_for_shot
     wait_for_theme = ctx.wait_for_theme
 
-    timer.mark("邮箱设置与转发：入口、右侧面板、设置、catch-all、规则、账号邮箱与响应式。")
+    timer.mark("邮箱入口、列表视图返回与设置面板开关。")
 
     saved_addresses = copy.deepcopy(email_addresses)
     saved_status = copy.deepcopy(email_status)
@@ -284,6 +284,7 @@ def run(ctx) -> None:
         open_panel_via_trigger()
 
         # ---- 启用域名 Email Routing 并设置 catch-all ----
+        timer.mark("启用/停用 Email Routing 与子地址开关回滚重试。")
         records_before_enable = records_request_count()
         enable_button = panel().locator("[data-email-enable]")
         enable_button.wait_for(state="visible", timeout=10_000)
@@ -376,6 +377,7 @@ def run(ctx) -> None:
         )
 
         # ---- catch-all：停用保留动作、切换目标确认覆盖、启用 ----
+        timer.mark("catch-all：停用保留、切换目标确认覆盖与启用。")
         panel().get_by_text("catch-all → owner@example.com", exact=True).wait_for(
             state="visible", timeout=5_000
         )
@@ -436,6 +438,7 @@ def run(ctx) -> None:
         )
 
         # ---- 按前缀规则：创建、重复拒绝、编辑、启停、删除 ----
+        timer.mark("按前缀规则：创建、重复拒绝、编辑、启停与删除。")
         panel().locator("[data-rule-add]").click()
         form = panel().locator('[data-rule-form="create"]')
         form.wait_for(state="visible", timeout=5_000)
@@ -544,6 +547,7 @@ def run(ctx) -> None:
         )
 
         # ---- 停用 Email Routing：失败保留启用、取消回焦、成功刷新记录 ----
+        timer.mark("停用 Email Routing 失败/取消回滚与重新启用。")
         records_before_disable = records_request_count()
         email_control["fail_disable_remaining"] = 1
         panel().locator("[data-email-disable]").click()
@@ -603,6 +607,7 @@ def run(ctx) -> None:
         )
 
         # ---- 账号注册邮箱：页面加载不自动创建；显式写入自动添加并回读 ----
+        timer.mark("账号注册邮箱：自动添加回读与待验证阻断。")
         email_control["account_email"] = "auto@example.com"
         email_control["auto_verify_account_email"] = True
         requests_before_load = len(email_control["requests"])
@@ -738,6 +743,7 @@ def run(ctx) -> None:
         wait_radio_checked("owner@example.com")
 
         # ---- 响应式、覆盖/推挤、遮罩、焦点循环与主题 ----
+        timer.mark("响应式推挤/覆盖、焦点循环与主题。")
         for width, expect_width, overlay in (
             (1280, 400, False),
             (1024, 360, True),
@@ -878,6 +884,7 @@ def run(ctx) -> None:
         wait_for_shot(ctx, page, 120)
 
         # ---- 高级页邮箱转发：同一组区块、默认目标与注意事项同步 ----
+        timer.mark("高级页邮箱转发区块与注意事项同步。")
         page.get_by_role("link", name="邮箱转发", exact=True).click()
         page.wait_for_function(
             "window.location.pathname === '/advanced/email-routing'", timeout=10_000
@@ -930,6 +937,7 @@ def run(ctx) -> None:
         )
 
         # ---- 配置向导：默认账号注册邮箱、未验证阻断与添加快捷入口 ----
+        timer.mark("配置向导：账号邮箱默认值、验证阻断与添加快捷入口。")
         page.get_by_role("link", name="配置向导", exact=True).click()
         page.wait_for_function(
             "window.location.pathname === '/advanced/provision'", timeout=10_000

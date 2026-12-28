@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 
@@ -60,16 +61,20 @@ def run_parallel(args, selected: set[str], jobs: int) -> None:
     """每个 suite 独立进程运行（独立服务、浏览器与夹具），按耗时从长到短调度。"""
     ordered = [name for name in SUITE_COST_ORDER if name in selected]
     ordered += [name for name in SUITES if name in selected and name not in ordered]
-    print(
-        "[suite] " + ",".join(name for name in SUITES if name in selected),
-        flush=True,
-    )
+    print_lock = threading.Lock()
+
+    def emit(message: str) -> None:
+        with print_lock:
+            print(message, flush=True)
+
+    emit("[suite] " + ",".join(name for name in SUITES if name in selected))
     shots_root = None if args.no_shots else tempfile.mkdtemp(prefix="cf_ui_accept_")
     started = time.perf_counter()
     results: list[tuple[str, int, float]] = []
 
     def run_one(suite: str) -> tuple[str, int, float]:
         suite_started = time.perf_counter()
+        emit(f"[start] suite {suite}")
         env = os.environ.copy()
         env[WORKER_ENV] = "1"
         if shots_root:
@@ -104,7 +109,7 @@ def run_parallel(args, selected: set[str], jobs: int) -> None:
         for line in proc.stdout:
             text = line.rstrip("\r\n")
             if text:
-                print(f"[{suite}] {text}", flush=True)
+                emit(f"[{suite}] {text}")
         code = proc.wait()
         return suite, code, time.perf_counter() - suite_started
 
@@ -115,10 +120,7 @@ def run_parallel(args, selected: set[str], jobs: int) -> None:
             for future in concurrent.futures.as_completed(futures):
                 suite, code, elapsed = future.result()
                 results.append((suite, code, elapsed))
-                print(
-                    f"[timing] suite {suite}: {elapsed:.2f}s exit={code}",
-                    flush=True,
-                )
+                emit(f"[timing] suite {suite}: {elapsed:.2f}s exit={code}")
         failed = [item for item in results if item[1] != 0]
         success = not failed
         total = time.perf_counter() - started
@@ -126,17 +128,17 @@ def run_parallel(args, selected: set[str], jobs: int) -> None:
         summary = ", ".join(
             f"{name}={elapsed:.2f}s" for name, _code, elapsed in slowest
         )
-        print(f"[timing] total={total:.2f}s slowest: {summary}", flush=True)
+        emit(f"[timing] total={total:.2f}s slowest: {summary}")
         if failed:
             names = ", ".join(name for name, _code, _elapsed in failed)
             print(f"BROWSER FAIL suites={names}", file=sys.stderr, flush=True)
             raise SystemExit(1)
         if args.no_shots:
-            print("BROWSER PASS shots=disabled", flush=True)
+            emit("BROWSER PASS shots=disabled")
         elif args.cleanup_shots:
-            print("BROWSER PASS shots=cleaned", flush=True)
+            emit("BROWSER PASS shots=cleaned")
         else:
-            print(f"BROWSER PASS shots={shots_root}", flush=True)
+            emit(f"BROWSER PASS shots={shots_root}")
     finally:
         if shots_root:
             if args.no_shots or (success and args.cleanup_shots):
@@ -237,6 +239,8 @@ def run_serial(
             )
             for suite_name in SUITES:
                 if suite_name in selected:
+                    if not worker:
+                        print(f"[start] suite {suite_name}", flush=True)
                     SUITE_RUNNERS[suite_name](ctx)
             browser.close()
         if errors:
@@ -246,6 +250,7 @@ def run_serial(
         ):
             raise AssertionError("没有请求记录接口")
         success = True
+        timer.finish()
         if not worker:
             if args.no_shots:
                 print("BROWSER PASS shots=disabled")
@@ -282,7 +287,7 @@ def main() -> None:
     if not worker and jobs > 1 and len(selected) > 1:
         run_parallel(args, selected, jobs)
         return
-    timer = SectionTimer(enabled=args.timing)
+    timer = SectionTimer(verbose=args.timing)
     if not worker:
         print(
             "[suite] " + ",".join(name for name in SUITES if name in selected),

@@ -26,7 +26,7 @@ def run(ctx) -> None:
     timer = ctx.timer
     wait_for_layout = ctx.wait_for_layout
 
-    timer.mark('域名详细导出：split button、离线导出、在线任务进度/重试/下载/取消/恢复与 404。')
+    timer.mark('导出夹具初始化、split button 与离线导出。')
     # 域名详细导出：split button、离线导出、在线任务进度/重试/下载/取消/恢复与 404。
     export_section_errors: list[str] = []
     zx_saved_zone_items = [dict(item) for item in ZONES["items"]]
@@ -721,6 +721,7 @@ def run(ctx) -> None:
         )
 
         # 在线导出全部：discovering 账号表 -> running 槽位 -> partial 重试/下载。
+        timer.mark('在线导出全部：账号发现、进度槽位、部分失败重试与下载。')
         zx_state["scenario"] = "partial"
         zx_state["hold"] = True
         zx_state["posts"].clear()
@@ -871,6 +872,7 @@ def run(ctx) -> None:
             raise AssertionError("终态关闭后未清理导出任务标识")
 
         # 取消导出：不可下载，保留已完成条目在最后快照中。
+        timer.mark('取消导出：不可下载并保留已完成快照。')
         zx_state["scenario"] = "cancel"
         zx_state["hold"] = True
         header_split.locator(".split-button-main").click()
@@ -906,6 +908,7 @@ def run(ctx) -> None:
         )
 
         # 刷新恢复与 404 失效：保留最后快照并清理标识，不重复提交。
+        timer.mark('导出任务刷新恢复与 404 失效。')
         zx_state["scenario"] = "restore"
         zx_state["hold"] = True
         posts_before_restore = len(zx_state["posts"])
@@ -961,6 +964,7 @@ def run(ctx) -> None:
         )
 
         # 所选域名在线导出：请求条目来自勾选行。
+        timer.mark('所选域名在线导出。')
         zx_state["scenario"] = "selected_ok"
         zx_state["hold"] = False
         export_page.locator(
@@ -1016,6 +1020,7 @@ def run(ctx) -> None:
         ).click()
 
         # 1024 视口下 split button 菜单保持在视口内且不撑宽页面。
+        timer.mark('1024 视口下的导出菜单。')
         export_page.set_viewport_size({"width": 1024, "height": 900})
         wait_for_layout(export_page)
         header_toggle.click()

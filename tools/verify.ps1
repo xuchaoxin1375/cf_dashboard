@@ -5,8 +5,9 @@
 
 .DESCRIPTION
   按依赖并行执行验证步骤（默认最多 4 个步骤同时运行，-Jobs 可调整），
-  实时输出带步骤前缀的子进程日志，结束后输出 PASS/FAIL/SKIP、每步耗时与汇总 JSON
-  （含 elapsed_s），任一步 FAIL 即返回非零退出码。
+  实时输出带步骤前缀的子进程日志、步骤开始行 [RUN]；无输出超过 10 秒时输出
+  [alive] 心跳与进行中步骤耗时。结束时输出 PASS/FAIL/SKIP、每步耗时、可读的
+  最慢步骤摘要 [summary] 与汇总 JSON（含 elapsed_s），任一步 FAIL 即返回非零退出码。
   默认执行 L2 全量；-SkipVisual 跳过 Playwright 浏览器验收。
   frontend-build 完成后才运行 api-smoke、live-service 与 visual-accept。
   后端单测自动发现 tests/test_*.py；live-service 步骤只读检查本机常驻 WebUI：
@@ -103,9 +104,15 @@ function New-StepResult {
   }
 }
 
+function Write-VerifyLine {
+  param([string]$Text)
+  Write-Output $Text
+  $script:VerifyLastOutputAt = $totalWatch.Elapsed.TotalSeconds
+}
+
 function Write-StepResult {
   param($Result)
-  Write-Output ("[{0}] {1} {2} ({3:N2}s)" -f $Result.status, $Result.name, $Result.detail, $Result.elapsed_s)
+  Write-VerifyLine ("[{0}] {1} {2} ({3:N2}s)" -f $Result.status, $Result.name, $Result.detail, $Result.elapsed_s)
 }
 
 function New-StepWrapper {
@@ -180,6 +187,7 @@ function Read-StepOutput {
     $line = [string]$item
     $Step.lines.Add($line)
     Write-Host ("[{0}] {1}" -f $Step.name, $line)
+    $script:VerifyLastOutputAt = $totalWatch.Elapsed.TotalSeconds
   }
 }
 
@@ -357,6 +365,8 @@ $runspaceVariables = @{
 $results = @{}
 $pending = @($stepDefinitions)
 $active = New-Object System.Collections.ArrayList
+$heartbeatSeconds = 10.0
+$script:VerifyLastOutputAt = $totalWatch.Elapsed.TotalSeconds
 
 Push-Location $root
 try {
@@ -397,7 +407,9 @@ try {
         if ($ready.Count -gt 0) {
           $def = $ready[0]
           $pending = @($pending | Where-Object { $_.name -ne $def.name })
-          [void]$active.Add((Start-VerifyStep $def $runspaceVariables))
+          $step = Start-VerifyStep $def $runspaceVariables
+          Write-VerifyLine ("[RUN] {0}" -f $def.name)
+          [void]$active.Add($step)
           $startedAny = $true
         }
       }
@@ -410,6 +422,12 @@ try {
       [void]$active.Remove($step)
       $results[$result.name] = $result
       Write-StepResult $result
+    }
+    if ($active.Count -gt 0 -and ($totalWatch.Elapsed.TotalSeconds - $script:VerifyLastOutputAt) -ge $heartbeatSeconds) {
+      $activeParts = @($active | ForEach-Object {
+          "{0} {1:N1}s" -f $_.name, $_.started.Elapsed.TotalSeconds
+        })
+      Write-VerifyLine ("[alive] {0:N1}s active: {1}" -f $totalWatch.Elapsed.TotalSeconds, ($activeParts -join ', '))
     }
     if ($active.Count -gt 0) { Start-Sleep -Milliseconds 50 }
   }
@@ -440,5 +458,8 @@ $summary = [pscustomobject]@{
   steps     = $steps
   result    = if ($failed -eq 0) { 'VERIFY PASS' } else { 'VERIFY FAIL' }
 }
+$slowest = @($steps | Where-Object { $_.status -ne 'SKIP' } | Sort-Object -Property elapsed_s -Descending | Select-Object -First 5)
+$slowestText = ($slowest | ForEach-Object { "{0}={1:N2}s" -f $_.name, $_.elapsed_s }) -join ', '
+Write-Output ("[summary] total={0:N2}s result={1} steps={2} failed={3} slowest: {4}" -f $summary.elapsed_s, $summary.result, $summary.total, $summary.failed, $slowestText)
 $summary | ConvertTo-Json -Depth 4
 exit $failed

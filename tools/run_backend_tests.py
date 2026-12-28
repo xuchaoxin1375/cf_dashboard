@@ -3,6 +3,7 @@
 
 供 tools/verify.ps1 的 backend-unittest 步骤调用；自动发现 tests/test_*.py。
 默认按测试文件多进程并行（--jobs 0 自动，按 CPU 上限 4；--jobs 1 串行回退）。
+输出文件启动行，单用例超过 10 秒无结果时输出心跳行。
 退出码：0 全部通过；1 存在失败或错误；2 参数或目录错误。
 """
 
@@ -16,6 +17,7 @@ import multiprocessing
 import os
 import queue
 import sys
+import threading
 import time
 import traceback
 import unittest
@@ -24,8 +26,11 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 MAX_AUTO_JOBS = 4
+HEARTBEAT_SECONDS = 10.0
 DONE_SENTINEL = "__module_done__"
 _WORKER_LINE_QUEUE: Any = None
+_EMIT_LOCK = threading.Lock()
+_LAST_EMIT_AT = time.perf_counter()
 
 
 class TimedResult(unittest.TextTestResult):
@@ -38,9 +43,27 @@ class TimedResult(unittest.TextTestResult):
         self._started: dict[int, float] = {}
         self._outcomes: dict[int, str] = {}
         self.timings: list[tuple[str, float, str]] = []
+        self._current_test: str | None = None
+        self._current_started = 0.0
+        self._seen_modules: set[str] = set()
+        self._heartbeat_stop = threading.Event()
+        self._heartbeat_thread = threading.Thread(
+            target=self._heartbeat_loop,
+            name="backend-test-heartbeat",
+            daemon=True,
+        )
+        self._heartbeat_thread.start()
 
     def startTest(self, test):
-        self._started[id(test)] = time.perf_counter()
+        now = time.perf_counter()
+        self._started[id(test)] = now
+        self._current_test = test.id()
+        self._current_started = now
+        if not self.prefix:
+            module = test.id().rsplit(".", 2)[0]
+            if module not in self._seen_modules:
+                self._seen_modules.add(module)
+                _emit_line(f"[file] RUN {module}")
         super().startTest(test)
 
     def _record(self, test, outcome):
@@ -94,15 +117,39 @@ class TimedResult(unittest.TextTestResult):
     def stopTest(self, test):
         outcome = self._outcomes.pop(id(test), "ok")
         self._record(test, outcome)
+        self._current_test = None
+        self._current_started = 0.0
         super().stopTest(test)
+
+    def stopTestRun(self):
+        self._heartbeat_stop.set()
+        if self._heartbeat_thread is not None:
+            self._heartbeat_thread.join(timeout=1.0)
+        self._current_test = None
+        super().stopTestRun()
+
+    def _heartbeat_loop(self) -> None:
+        poll = max(0.1, min(1.0, HEARTBEAT_SECONDS / 4))
+        while not self._heartbeat_stop.wait(poll):
+            current = self._current_test
+            if current is None:
+                continue
+            now = time.perf_counter()
+            if now - _LAST_EMIT_AT < HEARTBEAT_SECONDS:
+                continue
+            elapsed = now - self._current_started
+            _emit_line(f"{self.prefix}[heartbeat] {elapsed:.1f}s in {current}")
 
 
 def _emit_line(line: str) -> None:
+    global _LAST_EMIT_AT
     line_queue = _WORKER_LINE_QUEUE
-    if line_queue is not None:
-        line_queue.put(line)
-    else:
-        print(line, flush=True)
+    with _EMIT_LOCK:
+        _LAST_EMIT_AT = time.perf_counter()
+        if line_queue is not None:
+            line_queue.put(line)
+        else:
+            print(line, flush=True)
 
 
 def _emit_done(module: str) -> None:
@@ -114,8 +161,8 @@ def _emit_done(module: str) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "运行后端 unittest，实时输出逐用例耗时，并汇总最慢用例与模块；"
-            "默认按测试文件并行。"
+            "运行后端 unittest，实时输出文件启动行、逐用例耗时与长用例心跳，"
+            "并汇总最慢用例与模块；默认按测试文件并行。"
         ),
         epilog=(
             "示例：\n"
@@ -247,6 +294,7 @@ def _run_module_task(
     started = time.perf_counter()
     timings: list[tuple[str, float, str]] = []
     code = 0
+    _emit_line(f"[file] RUN {module}")
     try:
         suite = unittest.TestLoader().loadTestsFromName(module)
         stream = io.StringIO()

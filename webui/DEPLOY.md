@@ -401,9 +401,9 @@ ZIP 包安装的回滚：停止服务，恢复到旧版目录后用同一份 `$c
 | 浏览器验收 | `uv run --locked python -X utf8 webui/frontend/tests/browser_accept.py` | 已构建 `dist`；已安装 Chromium |
 | 全量门禁 | `.\tools\verify.ps1` | 开发依赖、Playwright Chromium、已执行 `npm ci` |
 
-`tools\verify.ps1 -SkipVisual` 可跳过浏览器验收，只跑单测、编译、lint、构建、API 冒烟与常驻实例检查。`tools\verify.ps1` 按依赖并行执行步骤（默认最多 4 个步骤，`-Jobs 0` 自动、`-Jobs 1` 回退串行），`frontend-build` 完成后才运行 `api-smoke`、`live-service` 与 `visual-accept`；实时按步骤前缀输出日志并记录每步耗时，汇总 JSON 含每步与总耗时 `elapsed_s`；`tools\web_smoke.ps1` 轮询任务终态并输出状态变化耗时，不再固定等待。`live-service` 步骤会调用 `serve-webui.ps1 -Status -RequireFresh` 和只读的 `tools/live_route_check.py`（比较运行实例 OpenAPI 路由与当前代码、检查 SPA 首页），发现运行中的旧实例时返回失败；未发现运行实例时标记 `SKIP`。默认检查 8600，可用 `-LivePort` 指定其他端口。运行实例检查只读，不会触发 Cloudflare 写入或重启服务。
+`tools\verify.ps1 -SkipVisual` 可跳过浏览器验收，只跑单测、编译、lint、构建、API 冒烟与常驻实例检查。`tools\verify.ps1` 按依赖并行执行步骤（默认最多 4 个步骤，`-Jobs 0` 自动、`-Jobs 1` 回退串行），`frontend-build` 完成后才运行 `api-smoke`、`live-service` 与 `visual-accept`；实时按步骤前缀输出日志、步骤开始行 `[RUN]` 与无输出超过 10 秒时的 `[alive]` 心跳，记录每步耗时，结束输出 `[summary]` 最慢步骤摘要与含 `elapsed_s` 的汇总 JSON；`tools\web_smoke.ps1` 轮询任务终态并输出启动/就绪/总耗时与状态变化耗时，不再固定等待。`live-service` 步骤会调用 `serve-webui.ps1 -Status -RequireFresh` 和只读的 `tools/live_route_check.py`（比较运行实例 OpenAPI 路由与当前代码、检查 SPA 首页），发现运行中的旧实例时返回失败；未发现运行实例时标记 `SKIP`。默认检查 8600，可用 `-LivePort` 指定其他端口。运行实例检查只读，不会触发 Cloudflare 写入或重启服务。
 
-浏览器验收默认采集截图；快速回归可加 `--no-shots` 跳过截图，`--timing` 输出逐分段耗时，`--cleanup-shots` 在成功后清理截图目录（失败时保留）；默认输出总耗时与最慢 5 段。多 suite 默认按 suite 多进程并行（`--jobs N`，0=自动按 CPU 上限 4，`--jobs 1` 回退串行），每个 worker 使用独立服务、浏览器与夹具。用例按业务域分组，可用 `--only <组>`（如 `--only core,export`）只跑受影响组，`--smoke` 跑约 3 秒核心冒烟；组名为 `core`、`removal`、`responsive`、`directory`、`settings`、`export`、`probe`、`link`、`auth`、`smoke`。`verify.ps1` 的 `-VisualSuites` 对应 `--only`，默认传 `--no-shots`，需要截图时加 `-Shots`。
+浏览器验收默认采集截图；快速回归可加 `--no-shots` 跳过截图，`--cleanup-shots` 在成功后清理截图目录（失败时保留）；默认输出每个 suite 的启动行、每个业务分段完成耗时 `[section]`、分段运行超过 10 秒无新输出时的 `[heartbeat]` 心跳与总耗时/最慢 5 段，`--timing` 额外输出 startup/server-ready/browser-launch 等初始化阶段。多 suite 默认按 suite 多进程并行（`--jobs N`，0=自动按 CPU 上限 4，`--jobs 1` 回退串行），每个 worker 使用独立服务、浏览器与夹具。用例按业务域分组，可用 `--only <组>`（如 `--only core,export`）只跑受影响组，`--smoke` 跑约 3 秒核心冒烟；组名为 `core`、`removal`、`responsive`、`directory`、`settings`、`export`、`probe`、`link`、`auth`、`smoke`。`verify.ps1` 的 `-VisualSuites` 对应 `--only`，默认传 `--no-shots`，需要截图时加 `-Shots`。
 
 安装 Playwright 浏览器：
 

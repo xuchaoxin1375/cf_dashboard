@@ -560,6 +560,7 @@ def run(ctx) -> None:
     )
     list_scope_page.close()
 
+    timer.mark('待迁移移除：范围选择、扫描并发槽位、实时发现与 390 布局。')
     moved_page = browser.new_page(viewport={"width": 1440, "height": 1000})
     moved_page.on(
         "pageerror",
@@ -747,6 +748,7 @@ def run(ctx) -> None:
     )
     moved_page.set_viewport_size({"width": 1440, "height": 1000})
     wait_for_layout(moved_page)
+    timer.mark('待迁移移除：扫描完成预览、分组勾选与 390 布局。')
     moved_state["tasks"]["zr-0001"]["_release_scan"] = True
     moved_page.wait_for_selector(
         '[data-moved-account="t1"]', timeout=10_000
@@ -857,6 +859,7 @@ def run(ctx) -> None:
     )
     moved_page.set_viewport_size({"width": 1440, "height": 1000})
     wait_for_layout(moved_page)
+    timer.mark('待迁移移除：确认删除、进度槽位与部分失败重试。')
     moved_modal.get_by_role(
         "button", name="移除所选 3 个域名", exact=True
     ).click()

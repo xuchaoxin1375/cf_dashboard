@@ -30,7 +30,7 @@ def run(ctx) -> None:
     account_scope_options = ctx.account_scope_options
     select_account_scope = ctx.select_account_scope
 
-    timer.mark("域名卡片视图、单行工具栏与摘要抽屉。")
+    timer.mark("域名表同步时间列、排序与重置。")
     saved_items = [dict(item) for item in ZONES["items"]]
     saved_total = ZONES["total"]
     ZONES["items"] = saved_items + [
@@ -270,6 +270,7 @@ def run(ctx) -> None:
             timeout=5_000,
         )
         page.screenshot(path=os.path.join(shots, "zones_sync_time_1440.png"))
+        timer.mark("账号范围计数、KPI 概览与筛选联动。")
         scope_options = account_scope_options(page)
         if scope_options != [
             {"value": "__all__", "label": "全部账号", "count": "3"},
@@ -711,6 +712,7 @@ def run(ctx) -> None:
         requests_before_switch_search = len(data_requests)
 
         # 切换视图保留搜索、页码等状态，不发起额外请求，不渲染旧卡片容器。
+        timer.mark("卡片视图、显示选项、排序与选择本页。")
         page.get_by_label("过滤域名", exact=True).fill("shop")
         page.wait_for_function(
             "document.querySelectorAll('[data-zone-row]').length === 1",
@@ -897,6 +899,7 @@ def run(ctx) -> None:
         page.wait_for_selector(".zones-bulk-bar", state="detached", timeout=5_000)
 
         # 切回表格视图并验证摘要抽屉（宽屏非模态分层覆盖）。
+        timer.mark("宽屏摘要抽屉、复制/催激活、键盘与点外关闭。")
         page.locator(".toolbar-inline-view-switch").get_by_role(
             "button", name="表格视图", exact=True
         ).click()
@@ -1271,6 +1274,7 @@ def run(ctx) -> None:
         )
 
         # 表格宽档：更多操作不重复筛选与行内项，仅包含动作（按清单勾选、仅看已选、重置排序）。
+        timer.mark("表格宽档更多操作、内联筛选、深色/减少动效与卡片持久化。")
         page.locator(".zones-table thead th").filter(
             has=page.get_by_role("button", name="域名", exact=True)
         ).first.get_by_role("button", name="域名", exact=True).click()
@@ -1355,6 +1359,7 @@ def run(ctx) -> None:
         page.close()
 
         # 手动模式缓存过期：KPI 显示待更新，通知提供手动同步动作且不常驻模式说明。
+        timer.mark("过期缓存 KPI、通知手动同步与概览恢复。")
         directory_state["account_state"] = {
             "t1": {"stale": True, "needs_sync": True}
         }
@@ -1432,6 +1437,7 @@ def run(ctx) -> None:
             stale_page.close()
 
         # ---------------- 2. 390 窄屏：搜索弹窗、卡片单列、模态抽屉与显式视图 ----------------
+        timer.mark("390 窄屏卡片、搜索弹窗、模态摘要与显式视图。")
         mobile = new_page(390, 900)
         mobile.goto(base + "/zones", wait_until="domcontentloaded")
         mobile.wait_for_selector("[data-zones-page]", timeout=10_000)
@@ -1816,6 +1822,7 @@ def run(ctx) -> None:
         mobile.close()
 
         # ---------------- 3. 断点宽度：单行工具栏分档、无横滚、搜索切换 ----------------
+        timer.mark("断点工具栏分档（1594–320）与默认视图。")
         expected_tiers = {
             1594: "wide",
             1440: "wide",
@@ -1878,6 +1885,7 @@ def run(ctx) -> None:
             probe.close()
 
         # 扩展状态：条件面板原生“状态”行与概览卡片共用单一状态源，状态文案本地化。
+        timer.mark("扩展状态筛选与条件面板单一状态源。")
         extended_item = {
             "name": "paused.example.org",
             "status": "deactivated",

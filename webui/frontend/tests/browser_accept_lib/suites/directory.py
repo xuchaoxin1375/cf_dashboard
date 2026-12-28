@@ -572,6 +572,7 @@ def run(ctx) -> None:
     if detail_errors:
         errors.extend(detail_errors[:3])
 
+    timer.mark('查找详情弹窗：失败态与重试。')
     error_page = browser.new_page(viewport={"width": 1440, "height": 900})
     error_errors: list[str] = []
     error_page.on(

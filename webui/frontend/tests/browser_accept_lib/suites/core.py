@@ -1882,6 +1882,7 @@ def run(ctx) -> None:
     pick_account(page)
     pick_zone(page)
 
+    timer.mark('邮箱转发面板：目标验证、完成配置与深色主题。')
     page.get_by_role("link", name="邮箱转发", exact=True).click()
     page.wait_for_selector("text=邮箱转发（Email Routing）", timeout=10_000)
     email_panel = page.locator("section.panel").filter(
@@ -2002,6 +2003,7 @@ def run(ctx) -> None:
     if page.locator("html").get_attribute("data-theme") != "light":
         raise AssertionError("邮箱转发面板浅色主题未恢复")
 
+    timer.mark('配置向导：邮箱已验证目标阻断与预览提交。')
     page.get_by_role("link", name="配置向导", exact=True).click()
     page.wait_for_selector("text=域名配置向导", timeout=10_000)
     provision_panel = page.locator("section.panel").filter(
@@ -2067,6 +2069,7 @@ def run(ctx) -> None:
     ):
         raise AssertionError("未提交邮箱转发完成请求")
 
+    timer.mark('高级页域名详情、附件快捷动作与记录表列宽。')
     page.get_by_role("button", name="打开域名详情").click()
     page.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
     if page.evaluate("window.location.pathname") != "/zones/t1/example.com":
@@ -2150,6 +2153,7 @@ def run(ctx) -> None:
     page.wait_for_selector("[data-zone-detail-page]", state="detached", timeout=10_000)
     page.wait_for_selector("[data-zones-page]", timeout=10_000)
 
+    timer.mark('域名管理页批量建域与账号范围计数刷新。')
     page.locator(".sidebar [data-domain-nav]").click()
     page.wait_for_function(
         "window.location.pathname === '/zones'", timeout=10_000
@@ -2205,6 +2209,7 @@ def run(ctx) -> None:
         raise AssertionError(f"建域后账号范围计数未更新: {created_scope_options}")
     if account_scope_display(page)["count"] != "3":
         raise AssertionError("建域后账号范围触发按钮计数未更新")
+    timer.mark('域名表排序、粘性列、列宽与显示选项。')
     zone_name_header = page.locator(".zones-table thead th").filter(
         has=page.get_by_role("button", name="域名", exact=True)
     ).first

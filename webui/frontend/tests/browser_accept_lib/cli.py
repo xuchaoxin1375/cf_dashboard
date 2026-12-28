@@ -6,8 +6,13 @@ from __future__ import annotations
 import argparse
 import os
 import socket
+import threading
 import time
 import urllib.request
+
+
+HEARTBEAT_SECONDS = 10.0
+BOOTSTRAP_SECTIONS = frozenset({"startup", "server-ready", "browser-launch"})
 
 
 def free_port() -> int:
@@ -29,34 +34,89 @@ def wait_ready(base: str, timeout: float = 30.0) -> None:
 
 
 class SectionTimer:
-    """记录浏览器验收各分段的墙钟耗时。"""
+    """记录浏览器验收各分段墙钟耗时，默认输出分段完成行与空闲心跳。"""
 
-    def __init__(self, enabled: bool) -> None:
-        self.enabled = enabled
+    def __init__(
+        self,
+        verbose: bool,
+        heartbeat_seconds: float = HEARTBEAT_SECONDS,
+    ) -> None:
+        self.verbose = verbose
+        self.heartbeat_seconds = max(0.0, heartbeat_seconds)
         self.started = time.perf_counter()
         self.last = self.started
         self.current = "startup"
         self.sections: list[tuple[str, float]] = []
+        self._lock = threading.Lock()
+        self._finished = False
+        self._last_output = self.started
+        self._stop_heartbeat = threading.Event()
+        self._heartbeat_thread: threading.Thread | None = None
+        if self.heartbeat_seconds > 0:
+            self._heartbeat_thread = threading.Thread(
+                target=self._heartbeat_loop,
+                name="browser-accept-heartbeat",
+                daemon=True,
+            )
+            self._heartbeat_thread.start()
+
+    def _print_section(self, name: str, elapsed: float) -> None:
+        if name in BOOTSTRAP_SECTIONS:
+            if self.verbose:
+                print(f"[timing] {name}: {elapsed:.2f}s", flush=True)
+            return
+        print(f"[section] {elapsed:.2f}s {name}", flush=True)
 
     def mark(self, name: str) -> None:
         now = time.perf_counter()
-        elapsed = now - self.last
-        self.sections.append((self.current, elapsed))
-        if self.enabled:
-            print(f"[timing] {self.current}: {elapsed:.2f}s", flush=True)
-        self.current = name
-        self.last = now
+        with self._lock:
+            elapsed = now - self.last
+            section = self.current
+            self.sections.append((section, elapsed))
+            self._print_section(section, elapsed)
+            self.current = name
+            self.last = now
+            self._last_output = now
 
     def finish(self) -> None:
         now = time.perf_counter()
-        elapsed = now - self.last
-        self.sections.append((self.current, elapsed))
-        if self.enabled:
-            print(f"[timing] {self.current}: {elapsed:.2f}s", flush=True)
-        total = now - self.started
-        slowest = sorted(self.sections, key=lambda item: item[1], reverse=True)[:5]
-        summary = ", ".join(f"{name}={value:.2f}s" for name, value in slowest)
-        print(f"[timing] total={total:.2f}s slowest: {summary}", flush=True)
+        with self._lock:
+            if self._finished:
+                return
+            self._finished = True
+            elapsed = now - self.last
+            section = self.current
+            self.sections.append((section, elapsed))
+            self._print_section(section, elapsed)
+            total = now - self.started
+            slowest = sorted(
+                self.sections, key=lambda item: item[1], reverse=True
+            )[:5]
+            summary = ", ".join(
+                f"{name}={value:.2f}s" for name, value in slowest
+            )
+            print(f"[timing] total={total:.2f}s slowest: {summary}", flush=True)
+            self._last_output = now
+        self._stop_heartbeat.set()
+        if self._heartbeat_thread is not None:
+            self._heartbeat_thread.join(timeout=1.0)
+
+    def _heartbeat_loop(self) -> None:
+        interval = self.heartbeat_seconds
+        poll = max(0.1, min(1.0, interval / 4))
+        while not self._stop_heartbeat.wait(poll):
+            now = time.perf_counter()
+            with self._lock:
+                if self._finished:
+                    return
+                if now - self._last_output < interval:
+                    continue
+                elapsed = now - self.last
+                print(
+                    f"[heartbeat] {elapsed:.1f}s in {self.current}",
+                    flush=True,
+                )
+                self._last_output = now
 
 
 SUITES = (
@@ -114,7 +174,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--timing",
         action="store_true",
-        help="输出逐分段耗时；默认只输出总耗时与最慢 5 段。",
+        help=(
+            "额外输出启动、服务就绪与浏览器初始化等细粒度阶段耗时；"
+            "默认已输出每个业务分段完成耗时、空闲心跳与总耗时/最慢 5 段。"
+        ),
     )
     parser.add_argument(
         "--cleanup-shots",
