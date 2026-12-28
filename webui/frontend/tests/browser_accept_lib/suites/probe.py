@@ -1037,14 +1037,30 @@ def run(ctx) -> None:
     detail_modal.locator("header button[aria-label='关闭']").click()
     probe_page.wait_for_selector(".site-probe-detail-modal", state="detached", timeout=5_000)
 
+    site_probe_state["run_scenario"] = "fail"
     probe_page.locator('[data-run-site="file.example.com"]').click()
-    probe_page.wait_for_selector(
-        '[data-site-probe-run][data-run-status="done"]', timeout=10_000
+    probe_page.wait_for_function(
+        "document.querySelector('.toast')?.textContent?.includes('单站拨测失败：测试轮次执行异常')",
+        timeout=10_000,
     )
+    if probe_page.locator(".site-probe-run-panel").count() != 0:
+        raise AssertionError("单站拨测失败时不应显示页面运行面板")
+    site_probe_state["run_scenario"] = "single_delayed"
+    probe_page.locator('[data-run-site="file.example.com"]').click()
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-row=\"file.example.com\"]')?.getAttribute('data-site-status') === 'running'",
+        timeout=10_000,
+    )
+    if probe_page.locator(".site-probe-run-panel").count() != 0:
+        raise AssertionError("单站手动拨测不应显示页面运行面板")
+    if probe_page.locator(".toast", has_text="已开始拨测").count() != 0:
+        raise AssertionError("单站手动拨测不应弹出开始通知")
     probe_page.wait_for_function(
         "document.querySelector('[data-site-row=\"file.example.com\"]')?.getAttribute('data-site-verdict') === 'ok'",
         timeout=10_000,
     )
+    if probe_page.locator(".site-probe-run-panel").count() != 0:
+        raise AssertionError("单站手动拨测完成后不应补出运行面板")
     single_run_id = site_probe_state["latest_run"]["run_id"]
     if site_probe_state["runs"][single_run_id]["snapshot"]["total"] != 1:
         raise AssertionError("单站手动拨测应仅包含 1 个站点")
@@ -1065,8 +1081,6 @@ def run(ctx) -> None:
         "document.querySelector('[data-site-row=\"file.example.com\"]') === null",
         timeout=10_000,
     )
-    probe_page.locator("[data-site-probe-run] .site-probe-run-actions button", has_text="关闭").last.click()
-    probe_page.wait_for_selector("[data-site-probe-run]", state="detached", timeout=5_000)
 
     # 拨测记录：筛选、搜索、删除站点后快照、重试（冻结参数）、导出
     timer.mark("拨测记录：列表筛选/搜索、详情导出、重试与冻结参数。")
@@ -1197,7 +1211,7 @@ def run(ctx) -> None:
     probe_page.locator("[data-site-probe-run] .site-probe-run-actions button", has_text="关闭").last.click()
     probe_page.wait_for_selector("[data-site-probe-run]", state="detached", timeout=5_000)
     site_probe_state["run_scenario"] = "waiting"
-    probe_page.locator('[data-run-site="shop.example.net"]').click()
+    probe_page.locator("[data-site-probe-run-all]").click()
     probe_page.wait_for_selector(
         '[data-site-probe-run][data-run-status="running"]', timeout=10_000
     )

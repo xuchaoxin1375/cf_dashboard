@@ -24,6 +24,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -397,6 +398,11 @@ function ProbeLoadingSkeleton({ viewMode }: { viewMode: "table" | "card" }) {
   );
 }
 
+function isSingleSiteProbeRun(run: ApiSiteProbeRun): boolean {
+  if (run.scope !== "selected" || run.total !== 1) return false;
+  return run.items.some((item) => item.site_id !== null);
+}
+
 function RunProgressPanel({
   run,
   runError,
@@ -663,6 +669,7 @@ export default function SiteProbesPage({
     initialRun?: ApiSiteProbeRun | null;
   } | null>(null);
   const [runsRefreshSignal, setRunsRefreshSignal] = useState(0);
+  const singleRunNotifiedRef = useRef("");
   const runQuery = useSiteProbeRun(runId);
   const runNotFound =
     runQuery.error instanceof ApiError && runQuery.error.status === 404;
@@ -744,13 +751,38 @@ export default function SiteProbesPage({
     const data = runQuery.data;
     if (!data) return;
     setObservedRun(data);
+    if (isSingleSiteProbeRun(data) && data.status === "failed") {
+      const marker = `${data.run_id}:${data.error || "failed"}`;
+      if (singleRunNotifiedRef.current !== marker) {
+        singleRunNotifiedRef.current = marker;
+        onNotify(
+          "单站拨测失败：" +
+            (data.error || "未完成，请稍后在拨测记录查看"),
+        );
+      }
+    }
     if (isSiteProbeRunTerminal(data.status)) {
       void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
       void queryClient.invalidateQueries({ queryKey: SITE_PROBE_RUNS_KEY });
       void queryClient.invalidateQueries({ queryKey: ["site-probe-history"] });
       setRunsRefreshSignal((value) => value + 1);
     }
-  }, [runQuery.data, queryClient]);
+  }, [runQuery.data, queryClient, onNotify]);
+
+  useEffect(() => {
+    if (
+      !runErrorText ||
+      !observedRun ||
+      !isSingleSiteProbeRun(observedRun) ||
+      !runId
+    ) {
+      return;
+    }
+    const marker = `${runId}:error:${runErrorText}`;
+    if (singleRunNotifiedRef.current === marker) return;
+    singleRunNotifiedRef.current = marker;
+    onNotify("读取单站拨测进度失败：" + runErrorText);
+  }, [runErrorText, observedRun, runId, onNotify]);
 
   useEffect(() => {
     if (!runNotFound) return;
@@ -900,7 +932,9 @@ export default function SiteProbesPage({
         setRunId(snapshot.run_id);
         setObservedRun(snapshot);
         setActiveTab("sites");
-        onNotify(successMessage(snapshot));
+        if (!isSingleSiteProbeRun(snapshot)) {
+          onNotify(successMessage(snapshot));
+        }
         return snapshot;
       } catch (cause) {
         onNotify("启动拨测失败：" + apiErrorText(cause));
@@ -1405,7 +1439,7 @@ export default function SiteProbesPage({
         </div>
       )}
 
-      {displayRun && (
+      {displayRun && !isSingleSiteProbeRun(displayRun) && (
         <RunProgressPanel
           run={displayRun}
           runError={runErrorText}

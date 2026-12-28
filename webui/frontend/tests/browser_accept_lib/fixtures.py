@@ -3050,6 +3050,35 @@ def build_fixtures() -> SimpleNamespace:
             snapshot["elapsed_ms"] = 900
             site_probe_recount(snapshot)
             return 200, snapshot
+        if scenario == "single_delayed":
+            if int(run.get("polls", 0)) == 1:
+                first = snapshot["items"][0] if snapshot["items"] else None
+                if first is not None and first["status"] == "pending":
+                    first["status"] = "running"
+                snapshot["status"] = "running"
+                snapshot["current_hosts"] = (
+                    [first["host"]] if first is not None else []
+                )
+                snapshot["elapsed_ms"] = 450
+                site_probe_recount(snapshot)
+                return 200, snapshot
+        if scenario == "fail":
+            checked = site_probe_now()
+            snapshot["status"] = "failed"
+            snapshot["can_cancel"] = False
+            snapshot["finished_at"] = checked
+            snapshot["error"] = "测试轮次执行异常"
+            snapshot["elapsed_ms"] = 300
+            for item in snapshot["items"]:
+                if item["status"] in {"pending", "running"}:
+                    item["status"] = "cancelled"
+                    item["verdict"] = ""
+                    item["result"] = None
+                    item["incomplete_reason"] = "轮次执行异常，未执行"
+            snapshot["current_hosts"] = []
+            site_probe_recount(snapshot)
+            site_probe_finalize_run(run)
+            return 200, snapshot
         # normal：首次轮询直接收敛，便于稳定断言终态结果与页面刷新后的历史。
         checked = site_probe_now()
         for item in snapshot["items"]:
