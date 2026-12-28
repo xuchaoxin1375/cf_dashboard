@@ -93,3 +93,4 @@
 - 未运行项与原因：未在真实实例触发同步或任何 Cloudflare 写入；同步与写入交互继续由浏览器路由拦截测试覆盖。未做人工读屏软件实测；键盘与焦点由 Playwright 覆盖。
 - 规格/AC/Oracle/测试/门禁变更记录与旧证据失效：本变更规格替代已否决的“固定状态槽”中间版；[specs/zones-kpi-notices.md](zones-kpi-notices.md) 的卡片/通知/工具菜单规则继续有效，其“状态筛选独立于条件层/状态同字段重叠”描述由本记录替代。文档正本 [TABLE_DESIGN.md](../TABLE_DESIGN.md)、[CROSS_ACCOUNT_DESIGN.md](../CROSS_ACCOUNT_DESIGN.md)、[FEATURES.md](../FEATURES.md)、[USAGE.md](../USAGE.md)、[DECISIONS.md](../DECISIONS.md)、[frontend/README.md](../frontend/README.md) 已同步；skills 真源更新 `action-ia-audit.md`、`filter-presets.md`、`frontend-design/SKILL.md`、`admin-console-design/SKILL.md` 与索引（未提交，等待确认）。
 - 反向检查：全部变更文件可追溯 AC-01..AC-06 或测试/文档基础设施理由；无后端接口、契约、同步参数或数据迁移改动；未触碰用户未跟踪的原型稿与 skills 仓库既有无关未提交改动。
+- 后续变更：[specs/zones-more-status-removal.md](zones-more-status-removal.md) 已移除表格与卡片视图“更多操作”弹窗中的状态下拉分区；本记录中“更多下拉/更多操作状态下拉”作为筛选入口的描述由该记录替代，状态筛选现由概览状态卡（全部/待激活/待迁移）与条件面板原生“状态”条件行（完整 6 种状态）承担；单一状态源、原生条件行与筛选回显规则继续有效。

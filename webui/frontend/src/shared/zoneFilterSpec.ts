@@ -123,7 +123,7 @@ export function matchesZoneConditions(
   return matchesFilterConditions(zoneConditionValues(zone), state, spec);
 }
 
-/** 卡片、更多下拉与状态 chip 读取的唯一状态值；状态保存在条件行的 status 条件中。 */
+/** 概览状态卡片与状态 chip 读取的唯一状态值；状态保存在条件行的 status 条件中。 */
 export function zoneStatusOfConditions(
   state: ZoneConditionState,
 ): ZoneStatusFilterValue {
@@ -135,7 +135,7 @@ export function zoneStatusOfConditions(
     : "all";
 }
 
-/** 快捷状态入口写入条件行的 status 条件：替换已有状态行或追加，全部状态则移除该行。 */
+/** 概览状态卡片写入条件行的 status 条件：替换已有状态行或追加，全部状态则移除该行。 */
 export function withZoneStatusCondition(
   state: ZoneConditionState,
   value: ZoneStatusFilterValue,

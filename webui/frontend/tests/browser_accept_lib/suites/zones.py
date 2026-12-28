@@ -423,22 +423,18 @@ def run(ctx) -> None:
             raise AssertionError(
                 f"待激活卡片筛选未在表格内联动回显: {active_bar.all_inner_texts()}"
             )
-        sheet = open_more(page)
-        sheet.locator('select[aria-label="状态筛选"]').select_option("all")
-        sheet.wait_for(state="detached", timeout=5_000)
-        page.wait_for_function(
-            "document.querySelectorAll('[data-zone-row]').length === 3",
-            timeout=5_000,
-        )
+        more_trigger = page.locator(".zones-toolbar [data-toolbar-more-trigger]")
         if (
-            page.locator('[data-zones-kpi-card="all"]').get_attribute(
-                "aria-pressed"
-            )
-            != "true"
-            or active_bar.count() != 0
-            or "筛选前 3 条" in page.locator(".zones-pagination").inner_text()
+            more_trigger.get_attribute("aria-label") != "更多操作"
+            or more_trigger.locator(".filter-trigger-count").count() != 0
         ):
-            raise AssertionError("更多操作切回全部状态后 KPI 卡片/筛选条/表尾未同步")
+            raise AssertionError("状态筛选生效后更多按钮不应显示筛选计数")
+        sheet = open_more(page)
+        if sheet.locator('select[aria-label="状态筛选"]').count() != 0:
+            raise AssertionError("更多操作不应重复提供状态下拉")
+        if sheet.locator(".toolbar-sheet-section").count() != 0:
+            raise AssertionError("表格视图更多操作不应包含状态下拉分区")
+        close_sheet(page, sheet)
 
         requests_before_cards = len(data_requests)
         page.locator('[data-zones-kpi-card="moved"]').click()
@@ -652,8 +648,13 @@ def run(ctx) -> None:
             raise AssertionError("行内显示选项不应在更多弹窗重复")
         if "列表视图" in sheet.locator(".toolbar-sheet-extra").inner_text():
             raise AssertionError("宽档行内视图切换不应在更多弹窗重复")
-        if sheet.locator('select[aria-label="状态筛选"]').count() != 1:
-            raise AssertionError("更多弹窗缺少状态分区")
+        if sheet.locator('select[aria-label="状态筛选"]').count() != 0:
+            raise AssertionError("卡片视图更多弹窗不应重复提供状态下拉")
+        if "状态" in [
+            label.strip()
+            for label in sheet.locator(".toolbar-sheet-section-label").all_inner_texts()
+        ]:
+            raise AssertionError("卡片视图更多弹窗不应包含状态分区")
         if sheet.locator('select[aria-label="排序"]').count() != 1:
             raise AssertionError("卡片视图更多弹窗缺少排序分区")
         card_display = sheet.locator('[aria-label="卡片显示模式"]')
@@ -1120,7 +1121,7 @@ def run(ctx) -> None:
             timeout=5_000,
         )
 
-        # 表格宽档：更多操作包含状态筛选与重置排序，不含行内项。
+        # 表格宽档：更多操作不重复筛选与行内项，仅包含动作（按清单勾选、仅看已选、重置排序）。
         page.locator(".zones-table thead th").filter(
             has=page.get_by_role("button", name="域名", exact=True)
         ).first.get_by_role("button", name="域名", exact=True).click()
@@ -1132,33 +1133,17 @@ def run(ctx) -> None:
             raise AssertionError("表格宽档更多弹窗重复显示选项")
         if sheet.locator('select[aria-label="排序"]').count() != 0:
             raise AssertionError("表格视图更多弹窗不应显示卡片排序")
+        if sheet.locator('select[aria-label="状态筛选"]').count() != 0:
+            raise AssertionError("表格视图更多弹窗不应重复提供状态下拉")
+        if sheet.locator(".toolbar-sheet-section").count() != 0:
+            raise AssertionError("表格视图更多弹窗不应包含状态下拉分区")
+        if (
+            sheet.locator("[data-zone-list-select-trigger]").count() != 1
+            or sheet.locator("[data-zones-selected-only]").count() != 1
+        ):
+            raise AssertionError("表格宽档更多弹窗缺少动作项")
         sheet.get_by_role("button", name="重置排序", exact=True).click()
         sheet.wait_for(state="detached", timeout=5_000)
-        sheet = open_more(page)
-        sheet.locator('select[aria-label="状态筛选"]').select_option("pending")
-        sheet.wait_for(state="detached", timeout=5_000)
-        page.wait_for_function(
-            "document.querySelectorAll('[data-zone-row]').length === 1 && !!document.querySelector('[data-zone-row=\"pending.example.org\"]')",
-            timeout=5_000,
-        )
-        if page.locator(".zones-toolbar [data-toolbar-more-trigger]").get_attribute(
-            "aria-label"
-        ) != "更多操作，1 项筛选已生效":
-            raise AssertionError("状态筛选生效后更多入口缺少计数提示")
-        if (
-            "状态 等于 待激活"
-            not in page.locator(".zones-panel [data-active-filter-bar]").inner_text()
-        ):
-            raise AssertionError("更多状态筛选未在表格内回显")
-        sheet = open_more(page)
-        sheet.locator('select[aria-label="状态筛选"]').select_option("all")
-        sheet.wait_for(state="detached", timeout=5_000)
-        page.wait_for_function(
-            "document.querySelectorAll('[data-zone-row]').length === 3",
-            timeout=5_000,
-        )
-        if page.locator(".zones-panel [data-active-filter-bar]").count() != 0:
-            raise AssertionError("更多状态切回全部后生效筛选条未隐藏")
 
         # 内联条件筛选与显示选项仍可用。
         page.locator(".zones-toolbar .filter-trigger").click()
@@ -1476,8 +1461,13 @@ def run(ctx) -> None:
             raise AssertionError("390 更多弹窗缺少仅看已选")
         if sheet.locator('[data-toolbar-action="select-page"]').count() != 1:
             raise AssertionError("390 更多弹窗缺少选择本页全部")
-        if sheet.locator('select[aria-label="状态筛选"]').count() != 1:
-            raise AssertionError("390 更多弹窗缺少状态分区")
+        if sheet.locator('select[aria-label="状态筛选"]').count() != 0:
+            raise AssertionError("390 更多弹窗不应重复提供状态下拉")
+        if "状态" in [
+            label.strip()
+            for label in sheet.locator(".toolbar-sheet-section-label").all_inner_texts()
+        ]:
+            raise AssertionError("390 更多弹窗不应包含状态分区")
         if sheet.locator('select[aria-label="排序"]').count() != 1:
             raise AssertionError("390 更多弹窗缺少排序分区")
         if sheet.locator('[aria-label="卡片显示模式"]').count() != 1:
@@ -1734,7 +1724,7 @@ def run(ctx) -> None:
                 close_sheet(probe, sheet)
             probe.close()
 
-        # 扩展状态：条件面板原生“状态”行与卡片/更多下拉共用单一状态源，状态文案本地化。
+        # 扩展状态：条件面板原生“状态”行与概览卡片共用单一状态源，状态文案本地化。
         extended_item = {
             "name": "paused.example.org",
             "status": "deactivated",
@@ -1811,20 +1801,23 @@ def run(ctx) -> None:
                 )
             ):
                 raise AssertionError("扩展状态筛选回显或本地化异常")
-            ext_sheet = open_more(ext_page)
-            if (
-                ext_sheet.locator('select[aria-label="状态筛选"]').input_value()
-                != "deactivated"
-            ):
-                raise AssertionError("更多状态下拉未与条件面板状态行同步")
-            ext_sheet.locator('select[aria-label="状态筛选"]').select_option("active")
-            ext_sheet.wait_for(state="detached", timeout=5_000)
+            ext_page.locator('[data-zones-kpi-card="pending"]').click()
             ext_page.wait_for_function(
-                "document.querySelectorAll('[data-zone-row]').length === 2",
+                "document.querySelectorAll('[data-zone-row]').length === 1 && !!document.querySelector('[data-zone-row=\"pending.example.org\"]')",
                 timeout=5_000,
             )
-            if "状态 等于 已激活" not in ext_bar.inner_text():
-                raise AssertionError("表格状态 chip 未与更多下拉同步")
+            if (
+                "状态 等于 待激活" not in ext_bar.inner_text()
+                or ext_page.locator('[data-zones-kpi-card="pending"]').get_attribute(
+                    "aria-pressed"
+                )
+                != "true"
+                or ext_page.locator('[data-zones-kpi-card="all"]').get_attribute(
+                    "aria-pressed"
+                )
+                != "false"
+            ):
+                raise AssertionError("卡片设置状态后筛选条或选中态未同步")
             ext_page.locator(".zones-toolbar .filter-trigger").click()
             ext_panel = ext_page.locator(
                 ".popover-panel.filter-conditions-panel"
@@ -1834,29 +1827,25 @@ def run(ctx) -> None:
                 ext_panel.locator(".filter-condition-field").input_value()
                 != "status"
                 or ext_panel.locator(".filter-condition-value").input_value()
-                != "active"
+                != "pending"
             ):
-                raise AssertionError("条件面板状态行未与卡片/更多状态同步")
-            ext_panel.locator(".filter-condition-value").select_option("pending")
+                raise AssertionError("条件面板状态行未与卡片状态同步")
+            ext_panel.locator(".filter-condition-value").select_option("active")
             ext_panel.get_by_role("button", name="应用筛选", exact=True).click()
             ext_panel.wait_for(state="detached", timeout=5_000)
             ext_page.wait_for_function(
-                "document.querySelectorAll('[data-zone-row]').length === 1 && !!document.querySelector('[data-zone-row=\"pending.example.org\"]')",
+                "document.querySelectorAll('[data-zone-row]').length === 2",
                 timeout=5_000,
             )
-            if (
-                ext_page.locator('[data-zones-kpi-card="pending"]').get_attribute(
-                    "aria-pressed"
-                )
-                != "true"
-                or ext_page.locator('[data-zones-kpi-card="all"]').get_attribute(
-                    "aria-pressed"
-                )
-                != "false"
+            if "状态 等于 已激活" not in ext_bar.inner_text() or any(
+                card.get_attribute("aria-pressed") == "true"
+                for card in ext_page.locator(
+                    '[data-zones-kpi-card="all"], [data-zones-kpi-card="pending"], [data-zones-kpi-card="moved"]'
+                ).all()
             ):
-                raise AssertionError("条件面板设置状态后卡片选中态未同步")
+                raise AssertionError("条件面板设置状态后筛选条或卡片选中态未同步")
             ext_bar.get_by_role(
-                "button", name="移除筛选：状态 等于 待激活", exact=True
+                "button", name="移除筛选：状态 等于 已激活", exact=True
             ).click()
             ext_page.wait_for_function(
                 "document.querySelectorAll('[data-zone-row]').length === 4",

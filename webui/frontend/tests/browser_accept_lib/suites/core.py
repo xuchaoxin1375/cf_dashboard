@@ -2576,11 +2576,7 @@ def run(ctx) -> None:
         raise AssertionError("域名表头全选未选中筛选内全部域名")
 
     def choose_zone_status(value: str) -> None:
-        page.locator(".zones-toolbar [data-toolbar-more-trigger]").click()
-        status_sheet = page.locator("dialog.table-sheet.toolbar-sheet")
-        status_sheet.wait_for(timeout=5_000)
-        status_sheet.locator('select[aria-label="状态筛选"]').select_option(value)
-        status_sheet.wait_for(state="detached", timeout=5_000)
+        page.locator(f'[data-zones-kpi-card="{value}"]').click()
 
     choose_zone_status("pending")
     page.wait_for_selector(".zones-bulk-bar", state="detached", timeout=5_000)

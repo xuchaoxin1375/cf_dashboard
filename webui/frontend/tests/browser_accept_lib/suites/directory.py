@@ -3094,9 +3094,17 @@ def run(ctx) -> None:
             raise AssertionError(
                 f"进入仅看已选后表格内筛选条或表尾未同步: {match_bar.all_inner_texts()}"
             )
-        match_more = open_zones_more(match_page)
-        if match_more.locator('select[aria-label="状态筛选"]').input_value() != "all":
+        if (
+            "状态 等于" in match_bar.inner_text()
+            or match_page.locator('[data-zones-kpi-card="all"]').get_attribute(
+                "aria-pressed"
+            )
+            != "true"
+        ):
             raise AssertionError("应用按清单勾选后未恢复全部状态")
+        match_more = open_zones_more(match_page)
+        if match_more.locator('select[aria-label="状态筛选"]').count() != 0:
+            raise AssertionError("更多弹窗不应重复提供状态下拉")
         selected_only = match_more.locator("[data-zones-selected-only]")
         if (
             selected_only.get_attribute("aria-pressed") != "true"

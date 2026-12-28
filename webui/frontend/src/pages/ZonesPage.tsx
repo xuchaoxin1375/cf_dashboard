@@ -129,7 +129,6 @@ import { readStoredFindBatchId } from "../shared/findScan";
 import { readStoredListRemovalId } from "../shared/listRemoval";
 import { readStoredMovedRemovalId } from "../shared/movedRemoval";
 import {
-  ZONE_STATUS_FILTER_OPTIONS,
   isZoneStatusFilterValue,
   zoneListStatusLabel,
   type ZoneStatusFilterValue,
@@ -1192,12 +1191,6 @@ export default function ZonesPage({
       : `显示 ${filtered.length}/${zoneItems.length}${
           allScope ? " · 全部账号" : ""
         }${selected.size > 0 ? ` · 已选 ${selected.size}` : ""}`;
-  const activeMoreFilterCount =
-    conditionCount + (effectiveSelectedOnly ? 1 : 0);
-  const moreLabel =
-    activeMoreFilterCount > 0
-      ? `更多操作，${activeMoreFilterCount} 项筛选已生效`
-      : "更多操作";
   const moreItems: ToolbarMoreSheetItem[] = [];
   if (!showInlineToolbarActions) {
     moreItems.push({
@@ -2825,8 +2818,6 @@ export default function ZonesPage({
             onOpenChange={setMoreOpen}
             showTrigger={morePlan.showMore}
             triggerRef={moreTriggerRef}
-            triggerBadge={activeMoreFilterCount}
-            label={moreLabel}
             title="更多操作"
             summary={moreSummary}
             onBeforeOpen={() => {
@@ -2836,32 +2827,6 @@ export default function ZonesPage({
             }}
             items={morePlan.moreItems}
           >
-            <div className="toolbar-sheet-section">
-              <label
-                className="toolbar-sheet-section-label"
-                htmlFor="zones-more-status"
-              >
-                状态
-              </label>
-              <select
-                id="zones-more-status"
-                className="toolbar-sheet-select"
-                aria-label="状态筛选"
-                value={status}
-                disabled={!hasScopeReady || zonesInitialLoading}
-                onChange={(event) => {
-                  handleStatusChange(event.target.value);
-                  setMoreOpen(false);
-                }}
-              >
-                <option value="all">全部状态</option>
-                {ZONE_STATUS_FILTER_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </div>
             {cardView ? (
               <CardListOptions
                 sortValue={sortKey ? rawSort : ""}
