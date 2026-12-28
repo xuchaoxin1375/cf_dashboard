@@ -114,11 +114,23 @@ def run(ctx) -> None:
     if site_probe_state["runs"]:
         raise AssertionError("加入清单不应创建拨测轮次")
     link_page.screenshot(path=os.path.join(shots, "zones_add_to_probes_1440.png"))
+    # 记住的是出口配置页签时，“打开网站拨测”仍应直接进入站点清单。
+    link_page.evaluate("localStorage.setItem('cf-site-probes-tab', 'egress')")
     dialog.locator("[data-open-site-probes]").click()
     link_page.wait_for_function(
-        "window.location.pathname === '/probes'", timeout=10_000
+        "window.location.pathname === '/probes' && window.location.search === ''",
+        timeout=10_000,
     )
     link_page.wait_for_selector("[data-site-probes-page]", timeout=10_000)
+    if (
+        link_page.locator('[data-site-probe-tab="sites"]').get_attribute(
+            "aria-selected"
+        )
+        != "true"
+        or link_page.evaluate("localStorage.getItem('cf-site-probes-tab')")
+        != "sites"
+    ):
+        raise AssertionError("打开网站拨测未进入站点清单页签")
     link_page.wait_for_selector(
         '[data-site-row="linked-a.example.com"]', timeout=10_000
     )

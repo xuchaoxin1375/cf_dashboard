@@ -84,6 +84,121 @@ def run(ctx) -> None:
         raise AssertionError("侧栏网站拨测未高亮")
     probe_page.screenshot(path=os.path.join(shots, "site_probes_empty_1440.png"))
 
+    # 页签记忆：刷新/重开恢复、URL 深链、非法值回退与键盘切换
+    timer.mark("页签记忆：刷新恢复、URL 查询参数、本地偏好与键盘切换。")
+
+    def probe_tab_state() -> dict:
+        return probe_page.evaluate(
+            """() => ({
+              path: window.location.pathname,
+              search: window.location.search,
+              stored: localStorage.getItem('cf-site-probes-tab'),
+              selected: [...document.querySelectorAll('[data-site-probe-tab][aria-selected="true"]')].map((el) => el.getAttribute('data-site-probe-tab')),
+            })"""
+        )
+
+    initial_probe_tab = probe_tab_state()
+    if (
+        initial_probe_tab["selected"] != ["sites"]
+        or initial_probe_tab["search"] != ""
+        or initial_probe_tab["stored"] is not None
+    ):
+        raise AssertionError(f"拨测默认页签状态异常: {initial_probe_tab}")
+    if (
+        probe_page.locator('[data-site-probe-tab="runs"]').get_attribute("tabindex")
+        != "-1"
+    ):
+        raise AssertionError("非活动页签不应进入 Tab 顺序")
+
+    probe_page.locator('[data-site-probe-tab="sites"]').focus()
+    probe_page.keyboard.press("ArrowRight")
+    probe_page.wait_for_selector(".site-probe-runs-panel", timeout=10_000)
+    probe_page.wait_for_function(
+        "() => window.location.search === '?tab=runs'"
+        " && localStorage.getItem('cf-site-probes-tab') === 'runs'"
+        " && document.activeElement?.id === 'site-probe-tab-runs'",
+        timeout=5_000,
+    )
+    keyboard_runs = probe_tab_state()
+    if keyboard_runs["selected"] != ["runs"] or keyboard_runs["path"] != "/probes":
+        raise AssertionError(f"方向键切换拨测页签异常: {keyboard_runs}")
+    probe_page.keyboard.press("End")
+    probe_page.wait_for_selector(".site-probe-egress-panel", timeout=10_000)
+    probe_page.wait_for_function(
+        "() => window.location.search === '?tab=egress'"
+        " && localStorage.getItem('cf-site-probes-tab') === 'egress'"
+        " && document.activeElement?.id === 'site-probe-tab-egress'",
+        timeout=5_000,
+    )
+    probe_page.keyboard.press("Home")
+    probe_page.wait_for_selector(".site-probe-overview", timeout=10_000)
+    probe_page.wait_for_function(
+        "() => window.location.search === ''"
+        " && localStorage.getItem('cf-site-probes-tab') === 'sites'"
+        " && document.activeElement?.id === 'site-probe-tab-sites'",
+        timeout=5_000,
+    )
+
+    # 刷新后保持当前页签（拨测记录 / 出口配置）
+    probe_page.locator('[data-site-probe-tab="runs"]').click()
+    probe_page.wait_for_selector(".site-probe-runs-panel", timeout=10_000)
+    probe_page.reload(wait_until="domcontentloaded")
+    probe_page.wait_for_selector(".site-probe-runs-panel", timeout=10_000)
+    reloaded_runs = probe_tab_state()
+    if reloaded_runs["selected"] != ["runs"] or reloaded_runs["search"] != "?tab=runs":
+        raise AssertionError(f"刷新后未保持拨测记录页签: {reloaded_runs}")
+
+    probe_page.locator('[data-site-probe-tab="egress"]').click()
+    probe_page.wait_for_selector(".site-probe-egress-panel", timeout=10_000)
+    probe_page.reload(wait_until="domcontentloaded")
+    probe_page.wait_for_selector(".site-probe-egress-panel", timeout=10_000)
+    reloaded_egress = probe_tab_state()
+    if (
+        reloaded_egress["selected"] != ["egress"]
+        or reloaded_egress["search"] != "?tab=egress"
+    ):
+        raise AssertionError(f"刷新后未保持出口配置页签: {reloaded_egress}")
+
+    # 裸 /probes 重入恢复上次页签并规范化 URL
+    probe_page.goto(f"{base}/probes", wait_until="domcontentloaded")
+    probe_page.wait_for_selector(".site-probe-egress-panel", timeout=10_000)
+    probe_page.wait_for_function(
+        "() => window.location.search === '?tab=egress'",
+        timeout=5_000,
+    )
+
+    # 深链直接进入指定页签并写入记住的偏好
+    probe_page.evaluate("localStorage.removeItem('cf-site-probes-tab')")
+    probe_page.goto(f"{base}/probes?tab=runs", wait_until="domcontentloaded")
+    probe_page.wait_for_selector(".site-probe-runs-panel", timeout=10_000)
+    deep_link_tab = probe_tab_state()
+    if (
+        deep_link_tab["selected"] != ["runs"]
+        or deep_link_tab["search"] != "?tab=runs"
+        or deep_link_tab["stored"] != "runs"
+    ):
+        raise AssertionError(f"拨测页签深链恢复异常: {deep_link_tab}")
+
+    # 非法查询参数回退到已记住页签并清理参数
+    probe_page.goto(f"{base}/probes?tab=unknown", wait_until="domcontentloaded")
+    probe_page.wait_for_selector(".site-probe-runs-panel", timeout=10_000)
+    probe_page.wait_for_function(
+        "() => window.location.search === '?tab=runs'",
+        timeout=5_000,
+    )
+    # 无偏好且非法参数时回退默认站点清单
+    probe_page.evaluate("localStorage.removeItem('cf-site-probes-tab')")
+    probe_page.goto(f"{base}/probes?tab=unknown", wait_until="domcontentloaded")
+    probe_page.wait_for_selector(".site-probe-overview", timeout=10_000)
+    probe_page.wait_for_function(
+        "() => window.location.search === ''"
+        " && localStorage.getItem('cf-site-probes-tab') === null",
+        timeout=5_000,
+    )
+    final_probe_tab = probe_tab_state()
+    if final_probe_tab["selected"] != ["sites"]:
+        raise AssertionError(f"无偏好非法页签参数未回退站点清单: {final_probe_tab}")
+
     # 单条添加 + 400 错误提示
     probe_page.locator("[data-site-probe-add-trigger]").click()
     probe_page.wait_for_selector(".site-probe-add-modal", timeout=10_000)

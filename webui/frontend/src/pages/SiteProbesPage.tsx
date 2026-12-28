@@ -21,12 +21,14 @@ import {
 } from "lucide-react";
 import {
   type CSSProperties,
+  type KeyboardEvent,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import type {
   ApiSiteProbeResult,
@@ -130,6 +132,14 @@ import {
   matchesSiteProbeConditions,
   type SiteProbeConditionState,
 } from "../shared/siteProbeFilterSpec";
+import {
+  SITE_PROBE_TABS,
+  buildSiteProbeTabSearch,
+  readSiteProbeTabFromSearch,
+  readStoredSiteProbeTab,
+  writeStoredSiteProbeTab,
+  type SiteProbeTab as ProbeTab,
+} from "../shared/siteProbeTabs";
 
 const CHECK_W = 44;
 const ACTION_W = 196;
@@ -137,7 +147,6 @@ const FILLER_MIN = 30;
 const PROBE_COLS_STORAGE_KEY = "cf-site-probes-cols";
 const PROBE_VIEW_MODE_KEY = "cf-site-probes-view-mode";
 
-type ProbeTab = "sites" | "runs" | "egress";
 type SortKey = "host" | "verdict" | "last_checked" | "failures";
 type ProbeColumnId =
   | "host"
@@ -616,6 +625,8 @@ export default function SiteProbesPage({
 }: {
   onNotify: (message: string) => void;
 }) {
+  const location = useLocation();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const overviewQuery = useSiteProbes();
   const overview = overviewQuery.data;
@@ -634,7 +645,93 @@ export default function SiteProbesPage({
   const retryRunMutation = useRetrySiteProbeRun();
   const updateSettings = useUpdateSiteProbeSettings();
 
-  const [activeTab, setActiveTab] = useState<ProbeTab>("sites");
+  // 页签状态：URL 查询参数优先（刷新/深链），无参数时回退到上次记住的页签。
+  const [storedTab, setStoredTab] = useState<ProbeTab | null>(() =>
+    readStoredSiteProbeTab(),
+  );
+  const urlTab = readSiteProbeTabFromSearch(location.search);
+  const activeTab: ProbeTab = urlTab ?? storedTab ?? "sites";
+  const activeTabRef = useRef<ProbeTab>(activeTab);
+  activeTabRef.current = activeTab;
+
+  const selectTab = useCallback(
+    (tab: ProbeTab) => {
+      activeTabRef.current = tab;
+      setStoredTab(tab);
+      writeStoredSiteProbeTab(tab);
+      const nextSearch = buildSiteProbeTabSearch(location.search, tab);
+      if (nextSearch === location.search) return;
+      navigate(
+        {
+          pathname: location.pathname,
+          search: nextSearch,
+          hash: location.hash,
+        },
+        { replace: true, state: location.state },
+      );
+    },
+    [
+      location.hash,
+      location.pathname,
+      location.search,
+      location.state,
+      navigate,
+    ],
+  );
+
+  useEffect(() => {
+    const search = location.search;
+    const fromUrl = readSiteProbeTabFromSearch(search);
+    if (fromUrl) {
+      activeTabRef.current = fromUrl;
+      writeStoredSiteProbeTab(fromUrl);
+      setStoredTab((current) => (current === fromUrl ? current : fromUrl));
+    }
+    const target = fromUrl ?? activeTabRef.current;
+    const canonical = buildSiteProbeTabSearch(search, target);
+    if (canonical === search) return;
+    navigate(
+      {
+        pathname: location.pathname,
+        search: canonical,
+        hash: location.hash,
+      },
+      { replace: true, state: location.state },
+    );
+  }, [
+    location.hash,
+    location.pathname,
+    location.search,
+    location.state,
+    navigate,
+  ]);
+
+  function handleTabKeyDown(
+    event: KeyboardEvent<HTMLButtonElement>,
+    current: ProbeTab,
+  ) {
+    const index = SITE_PROBE_TABS.indexOf(current);
+    if (index < 0) return;
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % SITE_PROBE_TABS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + SITE_PROBE_TABS.length) % SITE_PROBE_TABS.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = SITE_PROBE_TABS.length - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextTab = SITE_PROBE_TABS[nextIndex];
+    if (!nextTab) return;
+    selectTab(nextTab);
+    window.requestAnimationFrame(() => {
+      document.getElementById(`site-probe-tab-${nextTab}`)?.focus();
+    });
+  }
+
   const [search, setSearch] = useState("");
   const [verdictFilter, setVerdictFilter] = useState<string>("all");
   const [onlyIssues, setOnlyIssues] = useState(false);
@@ -931,7 +1028,7 @@ export default function SiteProbesPage({
         setDiscardedRunId(null);
         setRunId(snapshot.run_id);
         setObservedRun(snapshot);
-        setActiveTab("sites");
+        selectTab("sites");
         if (!isSingleSiteProbeRun(snapshot)) {
           onNotify(successMessage(snapshot));
         }
@@ -944,7 +1041,7 @@ export default function SiteProbesPage({
         return null;
       }
     },
-    [runInProgress, startRun, onNotify, queryClient],
+    [runInProgress, startRun, selectTab, onNotify, queryClient],
   );
 
   const startAll = useCallback(async () => {
@@ -995,7 +1092,7 @@ export default function SiteProbesPage({
   async function handleAddSite(host: string, note: string) {
     await addSite.mutateAsync({ host, note });
     setAddOpen(false);
-    setActiveTab("sites");
+    selectTab("sites");
     onNotify(
       `已添加站点 ${host.trim() || host}，可在列表中查看并立即拨测`,
     );
@@ -1003,7 +1100,7 @@ export default function SiteProbesPage({
 
   async function handleBulkAdd(content: string) {
     const result = await bulkAdd.mutateAsync({ content });
-    setActiveTab("sites");
+    selectTab("sites");
     onNotify(
       `批量导入完成：新增 ${result.added} 个，已存在 ${result.existing} 个，无效 ${result.invalid} 个`,
     );
@@ -1046,7 +1143,7 @@ export default function SiteProbesPage({
       setRunId(snapshot.run_id);
       setObservedRun(snapshot);
       setRunDialog(null);
-      setActiveTab("sites");
+      selectTab("sites");
       setRunsRefreshSignal((value) => value + 1);
       onNotify(
         `已创建重试轮次（${snapshot.total} 个可重试项），原轮次快照保持不变`,
@@ -1378,15 +1475,22 @@ export default function SiteProbesPage({
         </div>
       </header>
 
-      <nav className="site-probe-tabs" role="tablist" aria-label="拨测工作区">
+      <nav
+        className="site-probe-tabs"
+        role="tablist"
+        aria-label="拨测工作区"
+        aria-orientation="horizontal"
+      >
         <button
           type="button"
           role="tab"
           id="site-probe-tab-sites"
           aria-selected={activeTab === "sites"}
           aria-controls="site-probe-panel-sites"
+          tabIndex={activeTab === "sites" ? 0 : -1}
           className={`site-probe-tab ${activeTab === "sites" ? "active" : ""}`}
-          onClick={() => setActiveTab("sites")}
+          onClick={() => selectTab("sites")}
+          onKeyDown={(event) => handleTabKeyDown(event, "sites")}
           data-site-probe-tab="sites"
         >
           <Radar size={15} aria-hidden="true" />
@@ -1398,8 +1502,10 @@ export default function SiteProbesPage({
           id="site-probe-tab-runs"
           aria-selected={activeTab === "runs"}
           aria-controls="site-probe-panel-runs"
+          tabIndex={activeTab === "runs" ? 0 : -1}
           className={`site-probe-tab ${activeTab === "runs" ? "active" : ""}`}
-          onClick={() => setActiveTab("runs")}
+          onClick={() => selectTab("runs")}
+          onKeyDown={(event) => handleTabKeyDown(event, "runs")}
           data-site-probe-tab="runs"
         >
           <History size={15} aria-hidden="true" />
@@ -1414,8 +1520,10 @@ export default function SiteProbesPage({
           id="site-probe-tab-egress"
           aria-selected={activeTab === "egress"}
           aria-controls="site-probe-panel-egress"
+          tabIndex={activeTab === "egress" ? 0 : -1}
           className={`site-probe-tab ${activeTab === "egress" ? "active" : ""}`}
-          onClick={() => setActiveTab("egress")}
+          onClick={() => selectTab("egress")}
+          onKeyDown={(event) => handleTabKeyDown(event, "egress")}
           data-site-probe-tab="egress"
         >
           <ShieldCheck size={15} aria-hidden="true" />
@@ -2456,7 +2564,7 @@ export default function SiteProbesPage({
           <SiteProbeRunsPanel
             activeRun={activeOverview}
             refreshingSignal={runsRefreshSignal}
-            onShowActive={() => setActiveTab("sites")}
+            onShowActive={() => selectTab("sites")}
             onOpenRun={(run) =>
               setRunDialog({ runId: run.run_id, initialRun: null })
             }

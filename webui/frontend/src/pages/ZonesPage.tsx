@@ -3451,7 +3451,7 @@ export default function ZonesPage({
           onClose={() => setProbeDialog(null)}
           onOpenProbes={() => {
             setProbeDialog(null);
-            navigate("/probes");
+            navigate("/probes?tab=sites");
           }}
           onNotify={onNotify}
         />

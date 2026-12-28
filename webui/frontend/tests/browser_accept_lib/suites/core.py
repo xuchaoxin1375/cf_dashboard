@@ -62,6 +62,8 @@ def run(ctx) -> None:
         raise AssertionError("域名不应默认选中")
     if any(path.endswith("/api/v1/zones") for _m, path in data_requests):
         raise AssertionError("默认加载不应读取账号域名列表")
+    # 并行跑全部验收组时懒加载页面分块可能晚于顶栏壳层出现，等待页面就绪再断言。
+    page.wait_for_selector("[data-zones-page]", timeout=10_000)
     if not page.locator("[data-zones-page]").is_visible():
         raise AssertionError("默认落地页应显示域名管理")
     if page.get_by_role("link", name="DNS 记录", exact=True).count() != 0:
