@@ -239,10 +239,12 @@ class OldDbMigrateTest(unittest.TestCase):
         self.assertTrue(restored["schedule_enabled"])
         self.assertEqual(restored["probe_mode"], "minimal")
         self.assertEqual(restored["probe_concurrency"], 32)
+        self.assertEqual(restored["single_probe_concurrency"], 4)
         latest = db.get_latest_site_probe_run()
         self.assertIsNotNone(latest)
         self.assertEqual(latest["probe_mode"], "minimal")
         self.assertEqual(latest["concurrency"], 4)
+        self.assertEqual(latest["lane"], "batch")
         self.assertEqual(db.list_site_probe_proxies(), [])
         # 一次性迁移后用户再次显式选择 head 不会被后续初始化重置。
         db.upsert_site_probe_settings(
@@ -252,6 +254,7 @@ class OldDbMigrateTest(unittest.TestCase):
             doh_provider="google",
             probe_mode="head",
             probe_concurrency=16,
+            single_probe_concurrency=7,
             updated_at="t2",
         )
         db.init_db(cfg)
@@ -259,6 +262,7 @@ class OldDbMigrateTest(unittest.TestCase):
         self.assertIsNotNone(restored_again)
         self.assertEqual(restored_again["probe_mode"], "head")
         self.assertEqual(restored_again["probe_concurrency"], 16)
+        self.assertEqual(restored_again["single_probe_concurrency"], 7)
 
 
 if __name__ == "__main__":

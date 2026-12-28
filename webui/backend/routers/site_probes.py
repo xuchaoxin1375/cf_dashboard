@@ -173,6 +173,7 @@ def update_site_probe_settings(
         doh_provider=payload.doh_provider,
         probe_mode=payload.probe_mode,
         probe_concurrency=payload.probe_concurrency,
+        single_probe_concurrency=payload.single_probe_concurrency,
     )
 
 

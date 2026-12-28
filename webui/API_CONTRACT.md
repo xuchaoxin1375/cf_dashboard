@@ -1640,9 +1640,9 @@ flowchart LR
 
 `RunItemView`：`site_id: integer | null`、`host`、`status`（`pending`、`running`、`done`、`cancelled`）、`verdict`（无结果为 `""`）、`result: ProbeResultView | null`、`egress_mode`（逐项冻结生效出口）、`probe_mode`（逐项冻结生效探测方式）、`probe_path`（逐项冻结生效探测路径）、`incomplete_reason: string`（未完成原因，如 `服务重启中断，未执行`、`已取消，未执行`）、`retryable: boolean`（终态轮次中 `probe_error` 或未完成项为 `true`）。
 
-`RunSnapshot`：`run_id`、`trigger`、`status`、`scope`、`egress_mode`（轮次基准生效出口）、`egress_override`（单次显式选择）、`retry_of: string`（由重试创建时为原 `run_id`，否则空字符串）、`doh_provider`、`probe_mode`（轮次基准探测方式）、`concurrency`（轮次冻结并发，默认 `32`；旧历史轮次按 `4` 展示）、`total`、`processed`（`done` 项数量）、`counts: VerdictCounts`、`retryable_count: integer`、`current_hosts: string[]`（当前 `running` 项主机名）、`items: RunItemView[]`、`started_at`、`finished_at`、`elapsed_ms`、`error`、`can_cancel: boolean`。
+`RunSnapshot`：`run_id`、`trigger`、`status`、`scope`、`lane`（`batch` 或 `single`，旧记录默认 `batch`）、`egress_mode`（轮次基准生效出口）、`egress_override`（单次显式选择）、`retry_of: string`（由重试创建时为原 `run_id`，否则空字符串）、`doh_provider`、`probe_mode`（轮次基准探测方式）、`concurrency`（轮次冻结并发，默认 `32`；旧历史轮次按 `4` 展示）、`total`、`processed`（`done` 项数量）、`counts: VerdictCounts`、`retryable_count: integer`、`current_hosts: string[]`（当前 `running` 项主机名）、`items: RunItemView[]`、`started_at`、`finished_at`、`elapsed_ms`、`error`、`can_cancel: boolean`。
 
-`RunSummary`：与 `RunSnapshot` 同名字段但不含 `items`、`current_hosts`、`processed`、`can_cancel`，增加 `retryable_count`。
+`RunSummary`：与 `RunSnapshot` 同名字段（含 `lane`）但不含 `items`、`current_hosts`、`processed`、`can_cancel`，增加 `retryable_count`。
 
 `RunListResponse`：`items: RunSummary[]`、`total: integer`、`limit: integer`、`offset: integer`。
 
@@ -1662,13 +1662,13 @@ flowchart LR
 
 `ProbeProxyDiscoverResponse`：`candidates: ProbeProxyDiscoverCandidate[]`（仅经 DoH 验证可用的 HTTP 代理，按来源优先级去重，最多 16 个）、`discovered: integer`（合并去重后的候选总数）、`skipped: integer`（未通过 DoH 验证的候选数）、`elapsed_ms: integer`、`checked_at: string`（本次扫描完成时间，UTC ISO 字符串）。
 
-`SiteProbeSettingsView`：`schedule_enabled: boolean`、`schedule_interval_minutes: integer`、`egress_mode`、`doh_provider`、`probe_mode`、`probe_concurrency: integer`、`updated_at`、`next_run_at`（关闭时为空字符串）、`proxy: ProbeProxyAvailability`。`proxy` 只反映拨测代理列表，不包含 Cloudflare API 全局出口代理。
+`SiteProbeSettingsView`：`schedule_enabled: boolean`、`schedule_interval_minutes: integer`、`egress_mode`、`doh_provider`、`probe_mode`、`probe_concurrency: integer`、`single_probe_concurrency: integer`（单站手动拨测同时执行上限，默认 `4`，范围 `1–32`）、`updated_at`、`next_run_at`（关闭时为空字符串）、`proxy: ProbeProxyAvailability`。`proxy` 只反映拨测代理列表，不包含 Cloudflare API 全局出口代理。
 
 #### 站点清单与最新结果
 
 `GET /api/v1/site-probes/sites`
 
-响应 `200` 为 `SiteListResponse`：`items: SiteView[]`（按站点 `id` 升序）、`counts: SiteOverviewCounts`、`active_run: RunSnapshot | null`（有活动轮次时返回实时快照）、`latest_run: RunSummary | null`（SQLite 中最近一次终态轮次，含 `interrupted`）、`settings: SiteProbeSettingsView`。站点清单一次返回全部站点，前端本地筛选、排序与分页。
+响应 `200` 为 `SiteListResponse`：`items: SiteView[]`（按站点 `id` 升序）、`counts: SiteOverviewCounts`、`active_run: RunSnapshot | null`（有活动批量轮次时返回实时快照，最多一个）、`active_single_runs: RunSnapshot[]`（活动单站轮次实时快照，按创建顺序，含排队中的 `pending` 项；旧响应缺失时前端按空数组处理）、`latest_run: RunSummary | null`（SQLite 中最近一次终态轮次，含 `interrupted`）、`settings: SiteProbeSettingsView`。站点清单一次返回全部站点，前端本地筛选、排序与分页。
 
 错误：`401` 鉴权错误；读取存储失败返回 `502`。
 
@@ -1730,9 +1730,11 @@ flowchart LR
 | `hosts` | string[] | 否 | `[]` | `scope=hosts` 时必填；逐项按现有规则规范化、去重，1 至 2000 条，任意非法主机名返回 `400` |
 | `egress_override` | string | 否 | `inherit` | 单次出口选择：`inherit` 继承站点/全局，`direct` 强制直连，`proxy` 强制走拨测代理池；优先级：单次显式选择 > 单站覆盖 > 全局默认 |
 
-语义：同一时间仅允许一个活动轮次（`running`/`cancelling`），已有活动轮次返回 `409`。创建时冻结 DoH 主解析器、轮次基准出口/探测方式、并发数（取设置 `probe_concurrency`，默认 `32`）、已启用拨测代理 URL 列表，并为每个站点解析并冻结生效出口（`direct`/`proxy`）、生效探测方式、生效探测路径（单站 `probe_path_override` 或默认 `/robots.txt`）与所用代理地址；运行中修改设置、单站覆盖或代理只影响后续轮次。解析后任一项使用拨测代理池时必须存在至少一个启用拨测代理，否则返回 `400` 且不回退直连。没有可拨测项返回 `400`。对于 `scope=hosts`：主机未在清单中时 `site_id` 为空且不加入站点清单，探测路径为默认 `/robots.txt`；主机已在清单中时沿用该站点覆盖设置并更新其最新结果与站点历史。响应 `200` 为 `RunSnapshot`，通常为 `running`；轮次与全部运行项在创建时即写入 SQLite，逐项完成时写入项快照与对应站点结果（若站点仍存在）。轮次执行期间最多同时处理轮次冻结并发数的站点；默认快速方式先发一次 HEAD 请求探测路径（默认 `/robots.txt` 或单站健康路径），不读取正文；收到任一 HTTP 响应即视为可达并直接结束，不查询 DNS、不请求首页（`dns.status=skipped`）；仅当探测路径在 HTTPS 与 HTTP 尝试后均无 HTTP 响应时才补查 DoH 用于失败归因（NXDOMAIN/无记录为 `suspected_suspended`，SERVFAIL/REFUSED/错误为 `dns_error`，DoH 主备不可达为 `probe_error`，DoH 正常但代理错误为 `probe_error`，其余为 `web_unreachable`）。`head`/`standard` 为进阶方式，先 DoH 解析再探测路径与可选首页（`head` 不读取正文，`standard` 读取首页正文前 64KB），首页只作参考。任一 HTTP 响应视为可达，明确反爬/JavaScript 挑战信号只写原因提示、不触发重试；终态时更新轮次状态与计数、把未完成项记为 `cancelled` 并写明原因、清理 30 天前轮次/运行项/站点结果并写 `kind=site_probe_run` 审计（含 `probe_mode`、`concurrency`、`retry_of`）；内存保留最近 20 个终态快照。终态落库失败时轮次在内存记为 `failed` 并保留错误，不对外伪造终态历史。
+语义：运行分为 `batch`（批量）与 `single`（单站）两条通道。手动请求中 `scope=selected` 且有效去重 `site_ids` 仅 1 个、或 `scope=hosts` 规范化去重后仅 1 个主机时进入 `single` 通道；`scope=all`（即使仅 1 个启用站点）、多目标手动请求与所有定时请求进入 `batch` 通道。批量通道同一时间仅允许一个活动轮次（`running`/`cancelling`），已有活动批量轮次返回 `409`。所有活动运行（batch 与 single）中状态为 `pending`/`running` 的运行项主机名构成占用主机集合（`done`/`cancelled` 不占用）；发起请求时目标主机与占用集合有交集返回 `409`（`detail` 为字符串并列出冲突主机，如“以下主机正在拨测中，请稍候：example.com”）。批量请求仅在无活动批量轮次且目标主机未被活动单站占用时可创建，可与不重叠的单站轮次并行。单站通道拥有独立 FIFO 队列与执行池，同时在途数上限取设置 `single_probe_concurrency`（默认 `4`、范围 `1–32`）；超过上限的单站轮次保持 `running` 且运行项为 `pending`（总览 `active_single_runs` 可见），按创建顺序派发。`scope=all` 的批量轮次创建运行项时，未拨测站点（无最新结果）稳定排在已拨测站点之前，各组内保持站点清单顺序；`selected`/`hosts` 不重排。
 
-错误：`400` 没有可拨测项、所选站点或主机非法、解析后需要代理但无可用代理；`401`；`409` 已有活动轮次；`422` 结构非法。
+创建时冻结 DoH 主解析器、轮次基准出口/探测方式、并发数（取设置 `probe_concurrency`，默认 `32`）、已启用拨测代理 URL 列表，并为每个站点解析并冻结生效出口（`direct`/`proxy`）、生效探测方式、生效探测路径（单站 `probe_path_override` 或默认 `/robots.txt`）与所用代理地址；运行中修改设置、单站覆盖或代理只影响后续轮次。解析后任一项使用拨测代理池时必须存在至少一个启用拨测代理，否则返回 `400` 且不回退直连。没有可拨测项返回 `400`。对于 `scope=hosts`：主机未在清单中时 `site_id` 为空且不加入站点清单，探测路径为默认 `/robots.txt`；主机已在清单中时沿用该站点覆盖设置并更新其最新结果与站点历史。响应 `200` 为 `RunSnapshot`（含 `lane`），通常为 `running`；轮次与全部运行项在创建时即写入 SQLite，逐项完成时写入项快照与对应站点结果（若站点仍存在）。批量轮次执行期间最多同时处理轮次冻结并发数的站点；默认快速方式先发一次 HEAD 请求探测路径（默认 `/robots.txt` 或单站健康路径），不读取正文；收到任一 HTTP 响应即视为可达并直接结束，不查询 DNS、不请求首页（`dns.status=skipped`）；仅当探测路径在 HTTPS 与 HTTP 尝试后均无 HTTP 响应时才补查 DoH 用于失败归因（NXDOMAIN/无记录为 `suspected_suspended`，SERVFAIL/REFUSED/错误为 `dns_error`，DoH 主备不可达为 `probe_error`，DoH 正常但代理错误为 `probe_error`，其余为 `web_unreachable`）。`head`/`standard` 为进阶方式，先 DoH 解析再探测路径与可选首页（`head` 不读取正文，`standard` 读取首页正文前 64KB），首页只作参考。任一 HTTP 响应视为可达，明确反爬/JavaScript 挑战信号只写原因提示、不触发重试；终态时更新轮次状态与计数、把未完成项记为 `cancelled` 并写明原因、清理 30 天前轮次/运行项/站点结果并写 `kind=site_probe_run` 审计（含 `probe_mode`、`concurrency`、`retry_of`、`lane`）；内存保留最近 20 个终态快照。终态落库失败时轮次在内存记为 `failed` 并保留错误，不对外伪造终态历史。
+
+错误：`400` 没有可拨测项、所选站点或主机非法、解析后需要代理但无可用代理；`401`；`409` 已有活动批量轮次（仅批量请求）或目标主机正在拨测中（冲突主机见 `detail`）；`422` 结构非法。
 
 #### 查询轮次记录、取消与重试
 
@@ -1750,7 +1752,7 @@ flowchart LR
 
 `POST /api/v1/site-probes/runs/{run_id}/retry`
 
-重试终态轮次中的可重试项（`verdict=probe_error` 或未完成/取消项；不重试 `ok`、`suspected_suspended`、`dns_error`、`web_unreachable`）。请求体可省略。存在其他活动轮次返回 `409`；原轮次仍在运行或 `run_id` 不存在分别返回 `409`/`404`；没有可重试项返回 `400`。响应 `200` 为新 `RunSnapshot`（通常为 `running`），新轮次记录 `retry_of=原 run_id`、`trigger=manual`，沿用原轮次冻结的 DoH、基准出口/探测方式、并发数（旧轮次按 `4`）、单次覆盖与每个重试项的生效出口/探测方式/探测路径/代理地址（即使当前代理配置已变化）；旧轮次与旧运行项快照保持不变。重试仅包含可重试项，若原站点已删除则该项以 `site_id=null` 执行且不写站点历史；旧轮次缺少 `concurrency` 时按 `4` 冻结。新轮次同样创建即持久化。
+重试终态轮次中的可重试项（`verdict=probe_error` 或未完成/取消项；不重试 `ok`、`suspected_suspended`、`dns_error`、`web_unreachable`）。请求体可省略。原轮次仍在运行返回 `409`“拨测轮次尚未结束，不能重试”，`run_id` 不存在返回 `404`，没有可重试项返回 `400`。新轮次按最终可重试目标数判定 `lane`：仅 1 个目标为 `single`（不占用批量槽位，目标主机需未被占用，否则 `409` 主机冲突），多个目标为 `batch`（需无活动批量轮次，否则 `409`“已有拨测轮次正在运行，请等待完成或先取消”；目标主机与活动单站占用冲突同样 `409`）。响应 `200` 为新 `RunSnapshot`（通常为 `running`，含 `lane`），新轮次记录 `retry_of=原 run_id`、`trigger=manual`，沿用原轮次冻结的 DoH、基准出口/探测方式、并发数（旧轮次按 `4`）、单次覆盖与每个重试项的生效出口/探测方式/探测路径/代理地址（即使当前代理配置已变化）；旧轮次与旧运行项快照保持不变。重试仅包含可重试项，若原站点已删除则该项以 `site_id=null` 执行且不写站点历史；旧轮次缺少 `concurrency` 时按 `4` 冻结。新轮次同样创建即持久化。
 
 服务启动恢复：服务初始化时将 SQLite 中仍为 `running`/`cancelling` 的轮次标记为 `interrupted`，已完成项与站点结果保留，未完成项标记 `cancelled`、`incomplete_reason="服务重启中断，未执行"` 并重算计数；该轮次可在列表/详情查看并重试。超过 30 天的轮次及其运行项与站点结果在终态落库或启动恢复时清理。
 
@@ -1764,7 +1766,7 @@ flowchart LR
 
 `GET /api/v1/site-probes/settings`
 
-响应 `200` 为 `SiteProbeSettingsView`。默认值：`schedule_enabled=false`、`schedule_interval_minutes=60`、`egress_mode=direct`、`doh_provider=cloudflare`、`probe_mode=minimal`、`probe_concurrency=32`。`next_run_at`：定时关闭为空字符串；开启后若从未有定时轮次或已超过间隔，为当前时间（立即到期）；否则为上次定时轮次开始时间加间隔。`proxy` 返回拨测代理可用状态，不含地址与凭据。旧库升级时一次性把已保存的全局默认 `probe_mode=head` 迁移为 `minimal`，单站覆盖保留，迁移后用户手动选择 `head` 不会被重置。
+响应 `200` 为 `SiteProbeSettingsView`。默认值：`schedule_enabled=false`、`schedule_interval_minutes=60`、`egress_mode=direct`、`doh_provider=cloudflare`、`probe_mode=minimal`、`probe_concurrency=32`、`single_probe_concurrency=4`。`next_run_at`：定时关闭为空字符串；开启后若从未有定时轮次或已超过间隔，为当前时间（立即到期）；否则为上次定时轮次开始时间加间隔。`proxy` 返回拨测代理可用状态，不含地址与凭据。旧库升级时一次性把已保存的全局默认 `probe_mode=head` 迁移为 `minimal`，单站覆盖保留，迁移后用户手动选择 `head` 不会被重置；新增 `single_probe_concurrency` 缺省为 `4`。
 
 `PUT /api/v1/site-probes/settings`
 
@@ -1778,6 +1780,7 @@ flowchart LR
 | `doh_provider` | string | DoH 主解析器 `cloudflare` 或 `google`；另一个作为备用 |
 | `probe_mode` | string | `standard`、`head` 或 `minimal`；默认 `minimal`（仅 HEAD 探测路径，成功跳过 DNS 与首页）；`head`/`standard` 为进阶方式，显式启用 DNS 解析与首页探测 |
 | `probe_concurrency` | integer | 每轮并发站点数，默认 `32`，范围 `1–200`；可省略并使用默认值 `32`，创建轮次时冻结 |
+| `single_probe_concurrency` | integer | 单站手动拨测同时执行上限，默认 `4`，范围 `1–32`；可省略并使用默认值 `4`；保存后立即生效：调大时派发排队项，调小时不打断在途项、后续暂不派发直到在途数低于新上限 |
 
 响应 `200` 为保存后的 `SiteProbeSettingsView`，并重算下一次定时时间。间隔或并发越界返回 `400` 与字符串 `detail`；保存后默认出口为 `proxy` 或存在 `egress_override=proxy` 的单站而没有任何启用拨测代理时返回 `400`；枚举或结构非法返回 `422`；`401` 鉴权错误。
 

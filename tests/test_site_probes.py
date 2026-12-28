@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from webui.backend import db, deps  # noqa: E402
 from webui.backend.app import create_app  # noqa: E402
-from webui.backend.errors import InvalidInputError  # noqa: E402
+from webui.backend.errors import InvalidInputError, StateConflictError  # noqa: E402
 from webui.backend.site_probes.checker import (  # noqa: E402
     FetchResult,
     ProbeChecker,
@@ -1836,6 +1836,7 @@ class SiteProbeManagerTest(unittest.TestCase):
             self.assertEqual(snap["trigger"], "scheduled")
             self.assertEqual(snap["scope"], "all")
             self.assertEqual(snap["status"], "done")
+            self.assertEqual(snap["lane"], "batch")
             self.assertEqual(snap["probe_mode"], "minimal")
             self.assertEqual(snap["total"], 1)
 
@@ -1968,6 +1969,244 @@ class SiteProbeManagerTest(unittest.TestCase):
         finally:
             manager.shutdown()
 
+    def test_single_concurrency_queue_and_dynamic_settings(self):
+        hosts = [
+            "a.example.com",
+            "b.example.com",
+            "c.example.com",
+            "d.example.com",
+        ]
+        release = {host: threading.Event() for host in hosts}
+        started = {host: threading.Event() for host in hosts}
+        lock = threading.Lock()
+        active = 0
+        max_active = 0
+
+        def hook(site_id, host, proxies, egress):
+            nonlocal active, max_active
+            with lock:
+                active += 1
+                max_active = max(max_active, active)
+            started[host].set()
+            release[host].wait(5.0)
+            with lock:
+                active -= 1
+            return make_result(
+                site_id,
+                host,
+                egress_mode=egress.mode,
+                probe_mode=egress.probe_mode,
+            )
+
+        def save_single_concurrency(manager: SiteProbeManager, value: int):
+            return manager.update_settings(
+                schedule_enabled=False,
+                schedule_interval_minutes=60,
+                egress_mode="direct",
+                doh_provider="cloudflare",
+                probe_mode="minimal",
+                single_probe_concurrency=value,
+            )
+
+        manager = self.make_manager(hook)
+        try:
+            site_ids = {
+                host: manager.add_site(host)["id"] for host in hosts
+            }
+            saved = save_single_concurrency(manager, 1)
+            self.assertEqual(saved["single_probe_concurrency"], 1)
+
+            def start_single(host: str) -> str:
+                snap = manager.start_run(
+                    scope="selected", site_ids=[site_ids[host]]
+                )
+                self.assertEqual(snap["lane"], "single")
+                return str(snap["run_id"])
+
+            run_a = start_single("a.example.com")
+            run_b = start_single("b.example.com")
+            run_c = start_single("c.example.com")
+            self.assertTrue(started["a.example.com"].wait(2.0))
+            # 上限 1：b/c 按创建顺序排队，运行项保持 pending。
+            self.assertEqual(
+                manager.get_run(run_b)["items"][0]["status"], "pending"
+            )
+            self.assertEqual(
+                manager.get_run(run_c)["items"][0]["status"], "pending"
+            )
+            overview = manager.list_overview()
+            self.assertIsNone(overview["active_run"])
+            self.assertEqual(
+                [run["run_id"] for run in overview["active_single_runs"]],
+                [run_a, run_b, run_c],
+            )
+            # 排队/运行中的主机同样占用，重复发起被拒绝。
+            with self.assertRaises(StateConflictError) as ctx:
+                manager.start_run(
+                    scope="selected",
+                    site_ids=[site_ids["b.example.com"]],
+                )
+            self.assertIn("b.example.com", ctx.exception.detail)
+
+            # 调大上限立即派发排队项（FIFO）。
+            save_single_concurrency(manager, 2)
+            self.assertTrue(started["b.example.com"].wait(2.0))
+            self.assertFalse(started["c.example.com"].wait(0.1))
+            save_single_concurrency(manager, 3)
+            self.assertTrue(started["c.example.com"].wait(2.0))
+
+            # 调小上限不打断在途项；新轮次排队。
+            save_single_concurrency(manager, 1)
+            for run_id in (run_a, run_b, run_c):
+                self.assertEqual(
+                    manager.get_run(run_id)["items"][0]["status"], "running"
+                )
+            run_d = start_single("d.example.com")
+            self.assertFalse(started["d.example.com"].wait(0.1))
+            self.assertEqual(
+                manager.get_run(run_d)["items"][0]["status"], "pending"
+            )
+
+            # 有空位后按 FIFO 自动继续：在途数降到新上限以下才派发 d。
+            release["a.example.com"].set()
+            self.assertEqual(wait_manager_run(manager, run_a)["status"], "done")
+            self.assertEqual(
+                manager.get_run(run_b)["items"][0]["status"], "running"
+            )
+            self.assertEqual(
+                manager.get_run(run_d)["items"][0]["status"], "pending"
+            )
+            release["b.example.com"].set()
+            self.assertEqual(wait_manager_run(manager, run_b)["status"], "done")
+            self.assertEqual(
+                manager.get_run(run_c)["items"][0]["status"], "running"
+            )
+            self.assertEqual(
+                manager.get_run(run_d)["items"][0]["status"], "pending"
+            )
+            release["c.example.com"].set()
+            self.assertEqual(wait_manager_run(manager, run_c)["status"], "done")
+            self.assertTrue(started["d.example.com"].wait(2.0))
+            release["d.example.com"].set()
+            self.assertEqual(wait_manager_run(manager, run_d)["status"], "done")
+            self.assertEqual(
+                manager.list_overview()["active_single_runs"], []
+            )
+            self.assertLessEqual(max_active, 3)
+            self.assertGreaterEqual(max_active, 2)
+            # 单站轮次持久化 lane，并在审计中记录 lane=single。
+            self.assertEqual(manager.get_run(run_a)["lane"], "single")
+            audits = [
+                row
+                for row in db.list_audit(50)
+                if row["kind"] == "site_probe_run" and run_a in row["detail"]
+            ]
+            self.assertTrue(any("lane=single" in row["detail"] for row in audits))
+        finally:
+            for event in release.values():
+                event.set()
+            manager.shutdown()
+
+    def test_cancel_queued_single_run_finalizes_immediately(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def hook(site_id, host, proxies, egress):
+            started.set()
+            release.wait(5.0)
+            return make_result(
+                site_id,
+                host,
+                egress_mode=egress.mode,
+                probe_mode=egress.probe_mode,
+            )
+
+        manager = self.make_manager(hook)
+        try:
+            site_a = manager.add_site("a.example.com")
+            site_b = manager.add_site("b.example.com")
+            manager.update_settings(
+                schedule_enabled=False,
+                schedule_interval_minutes=60,
+                egress_mode="direct",
+                doh_provider="cloudflare",
+                probe_mode="minimal",
+                single_probe_concurrency=1,
+            )
+            run_a = manager.start_run(
+                scope="selected", site_ids=[site_a["id"]]
+            )["run_id"]
+            self.assertTrue(started.wait(2.0))
+            run_b = manager.start_run(
+                scope="selected", site_ids=[site_b["id"]]
+            )["run_id"]
+            self.assertEqual(
+                manager.get_run(run_b)["items"][0]["status"], "pending"
+            )
+            cancelled = manager.cancel_run(run_b)
+            self.assertEqual(cancelled["status"], "cancelled")
+            self.assertFalse(cancelled["can_cancel"])
+            self.assertEqual(manager.get_run(run_b)["status"], "cancelled")
+            persisted = manager._store.get_persisted_run(run_b)  # noqa: SLF001
+            self.assertIsNotNone(persisted)
+            assert persisted is not None
+            self.assertEqual(persisted["lane"], "single")
+            self.assertEqual(persisted["status"], "cancelled")
+            overview = manager.list_overview()
+            self.assertEqual(
+                [run["run_id"] for run in overview["active_single_runs"]],
+                [run_a],
+            )
+            self.assertEqual(manager.history(int(site_b["id"]), 50)["items"], [])
+            release.set()
+            self.assertEqual(wait_manager_run(manager, run_a)["status"], "done")
+        finally:
+            release.set()
+            manager.shutdown()
+
+    def test_schedule_waits_for_single_host_release_without_postponing(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def hook(site_id, host, proxies, egress):
+            started.set()
+            release.wait(5.0)
+            return make_result(
+                site_id,
+                host,
+                egress_mode=egress.mode,
+                probe_mode=egress.probe_mode,
+            )
+
+        manager = self.make_manager(hook)
+        try:
+            site = manager.add_site("example.com")
+            manager.update_settings(
+                schedule_enabled=True,
+                schedule_interval_minutes=5,
+                egress_mode="direct",
+                doh_provider="cloudflare",
+                probe_mode="minimal",
+            )
+            run_id = manager.start_run(
+                scope="selected", site_ids=[site["id"]]
+            )["run_id"]
+            self.assertTrue(started.wait(2.0))
+            # 仅因与活动单站主机重叠而无法启动：不推进到期时间。
+            self.assertIsNone(manager.tick_schedule(self.fixed_now))
+            self.assertEqual(manager._next_due_at, self.fixed_now)
+            release.set()
+            self.assertEqual(wait_manager_run(manager, run_id)["status"], "done")
+            scheduled_id = manager.tick_schedule(self.fixed_now)
+            self.assertIsNotNone(scheduled_id)
+            snap = wait_manager_run(manager, str(scheduled_id))
+            self.assertEqual(snap["trigger"], "scheduled")
+            self.assertEqual(snap["lane"], "batch")
+            self.assertEqual(snap["status"], "done")
+        finally:
+            release.set()
+            manager.shutdown()
+
     def test_scheduler_thread_start_stop(self):
         manager = self.make_manager()
         scheduler = SiteProbeScheduler(manager, tick_seconds=0.05)
@@ -2051,6 +2290,7 @@ class SiteProbeApiTest(unittest.TestCase):
             },
         )
         self.assertIsNone(body["active_run"])
+        self.assertEqual(body["active_single_runs"], [])
         self.assertIsNone(body["latest_run"])
         settings = body["settings"]
         self.assertFalse(settings["schedule_enabled"])
@@ -2059,6 +2299,7 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertEqual(settings["doh_provider"], "cloudflare")
         self.assertEqual(settings["probe_mode"], "minimal")
         self.assertEqual(settings["probe_concurrency"], 32)
+        self.assertEqual(settings["single_probe_concurrency"], 4)
         self.assertEqual(settings["next_run_at"], "")
         self.assertEqual(
             settings["proxy"],
@@ -2438,6 +2679,339 @@ class SiteProbeApiTest(unittest.TestCase):
         # 取消轮次也落库并审计。
         audits = [row for row in db.list_audit(20) if row["kind"] == "site_probe_run"]
         self.assertTrue(any("status=cancelled" in row["detail"] for row in audits))
+
+    def test_lane_determination_manual_hosts_and_all(self):
+        one = self.add_site("one.example.com")
+        two = self.add_site("two.example.com")
+
+        def post(payload: dict[str, Any]) -> dict[str, Any]:
+            response = self.client.post(
+                "/api/v1/site-probes/runs", json=payload
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        r1 = post({"scope": "selected", "site_ids": [one["id"]]})
+        self.assertEqual(r1["lane"], "single")
+        wait_run(self.client, r1["run_id"])
+        r2 = post(
+            {
+                "scope": "hosts",
+                "hosts": ["one.example.com", "ONE.EXAMPLE.COM"],
+            }
+        )
+        self.assertEqual(r2["lane"], "single")
+        self.assertEqual(r2["total"], 1)
+        wait_run(self.client, r2["run_id"])
+        r3 = post(
+            {"scope": "selected", "site_ids": [one["id"], two["id"]]}
+        )
+        self.assertEqual(r3["lane"], "batch")
+        wait_run(self.client, r3["run_id"])
+        r4 = post(
+            {
+                "scope": "hosts",
+                "hosts": ["one.example.com", "three.example.com"],
+            }
+        )
+        self.assertEqual(r4["lane"], "batch")
+        self.assertEqual(r4["total"], 2)
+        wait_run(self.client, r4["run_id"])
+        # scope=all 即使仅 1 个启用站点也进入 batch 通道。
+        self.client.patch(
+            f"/api/v1/site-probes/sites/{two['id']}",
+            json={"enabled": False},
+        )
+        r5 = post({"scope": "all"})
+        self.assertEqual(r5["lane"], "batch")
+        self.assertEqual(r5["total"], 1)
+        wait_run(self.client, r5["run_id"])
+        listed = self.client.get("/api/v1/site-probes/runs").json()
+        self.assertTrue(all("lane" in item for item in listed["items"]))
+        self.assertEqual(
+            self.client.get(f"/api/v1/site-probes/runs/{r1['run_id']}").json()[
+                "lane"
+            ],
+            "single",
+        )
+
+    def test_single_lane_parallel_with_batch_and_host_occupancy(self):
+        first = self.add_site("first.example.com")
+        second = self.add_site("second.example.com")
+        third = self.add_site("third.example.com")
+        first_started = threading.Event()
+        third_started = threading.Event()
+        release_first = threading.Event()
+        release_third = threading.Event()
+
+        def hook(site_id, host, proxies, egress):
+            if host == "first.example.com":
+                first_started.set()
+                release_first.wait(5.0)
+            if host == "third.example.com":
+                third_started.set()
+                release_third.wait(5.0)
+            return make_result(
+                site_id,
+                host,
+                egress_mode=egress.mode,
+                probe_mode=egress.probe_mode,
+            )
+
+        self.hook = hook
+        batch_id = ""
+        single_id = ""
+        try:
+            batch = self.client.post(
+                "/api/v1/site-probes/runs",
+                json={
+                    "scope": "selected",
+                    "site_ids": [first["id"], second["id"]],
+                },
+            )
+            self.assertEqual(batch.status_code, 200, batch.text)
+            batch_id = batch.json()["run_id"]
+            self.assertEqual(batch.json()["lane"], "batch")
+            self.assertTrue(first_started.wait(2.0))
+            # 批量占用的 first 拒绝单站请求，且不创建轮次。
+            before_total = self.client.get(
+                "/api/v1/site-probes/runs?limit=100"
+            ).json()["total"]
+            conflict = self.client.post(
+                "/api/v1/site-probes/runs",
+                json={"scope": "selected", "site_ids": [first["id"]]},
+            )
+            self.assertEqual(conflict.status_code, 409)
+            self.assertIsInstance(conflict.json()["detail"], str)
+            self.assertIn("first.example.com", conflict.json()["detail"])
+            after_total = self.client.get(
+                "/api/v1/site-probes/runs?limit=100"
+            ).json()["total"]
+            self.assertEqual(after_total, before_total)
+
+            # third 未被批量占用：单站请求进入 single 通道并立即运行。
+            single = self.client.post(
+                "/api/v1/site-probes/runs",
+                json={"scope": "selected", "site_ids": [third["id"]]},
+            )
+            self.assertEqual(single.status_code, 200, single.text)
+            single_id = single.json()["run_id"]
+            self.assertEqual(single.json()["lane"], "single")
+            self.assertTrue(third_started.wait(2.0))
+            overview = self.client.get("/api/v1/site-probes/sites").json()
+            self.assertEqual(overview["active_run"]["run_id"], batch_id)
+            self.assertEqual(
+                [run["run_id"] for run in overview["active_single_runs"]],
+                [single_id],
+            )
+            self.assertEqual(
+                overview["active_single_runs"][0]["lane"], "single"
+            )
+            duplicate = self.client.post(
+                "/api/v1/site-probes/runs",
+                json={"scope": "selected", "site_ids": [third["id"]]},
+            )
+            self.assertEqual(duplicate.status_code, 409)
+            self.assertIn("third.example.com", duplicate.json()["detail"])
+
+            release_third.set()
+            single_done = wait_run(self.client, single_id)
+            self.assertEqual(single_done["status"], "done")
+            self.assertEqual(single_done["lane"], "single")
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                overview = self.client.get(
+                    "/api/v1/site-probes/sites"
+                ).json()
+                if not overview["active_single_runs"]:
+                    break
+                time.sleep(0.01)
+            self.assertEqual(overview["active_single_runs"], [])
+            history = self.client.get(
+                f"/api/v1/site-probes/sites/{third['id']}/history"
+            ).json()
+            self.assertEqual(len(history["items"]), 1)
+            self.assertEqual(history["items"][0]["run_id"], single_id)
+            audits = [
+                row
+                for row in db.list_audit(50)
+                if row["kind"] == "site_probe_run"
+                and single_id in row["detail"]
+            ]
+            self.assertTrue(
+                any("lane=single" in row["detail"] for row in audits)
+            )
+        finally:
+            release_first.set()
+            release_third.set()
+        batch_done = wait_run(self.client, batch_id)
+        self.assertEqual(batch_done["status"], "done")
+        self.assertEqual(batch_done["lane"], "batch")
+
+    def test_batch_lane_conflicts_with_active_single_and_runs_in_parallel(self):
+        site_a = self.add_site("a-single.example.com")
+        site_b = self.add_site("b-single.example.com")
+        single_started = threading.Event()
+        batch_started = threading.Event()
+        release_single = threading.Event()
+        release_batch = threading.Event()
+
+        def hook(site_id, host, proxies, egress):
+            if host == "a-single.example.com":
+                single_started.set()
+                release_single.wait(5.0)
+            if host == "b-single.example.com":
+                batch_started.set()
+                release_batch.wait(5.0)
+            return make_result(
+                site_id,
+                host,
+                egress_mode=egress.mode,
+                probe_mode=egress.probe_mode,
+            )
+
+        self.hook = hook
+        single_id = ""
+        batch_id = ""
+        try:
+            single = self.client.post(
+                "/api/v1/site-probes/runs",
+                json={"scope": "selected", "site_ids": [site_a["id"]]},
+            )
+            self.assertEqual(single.status_code, 200, single.text)
+            single_id = single.json()["run_id"]
+            self.assertEqual(single.json()["lane"], "single")
+            self.assertTrue(single_started.wait(2.0))
+            # 批量目标与活动单站占用主机重叠 -> 409 主机冲突。
+            conflict = self.client.post(
+                "/api/v1/site-probes/runs",
+                json={
+                    "scope": "hosts",
+                    "hosts": ["a-single.example.com", "extra.example.com"],
+                },
+            )
+            self.assertEqual(conflict.status_code, 409)
+            self.assertIn(
+                "a-single.example.com", conflict.json()["detail"]
+            )
+            # 不重叠的批量可与单站并行。
+            batch = self.client.post(
+                "/api/v1/site-probes/runs",
+                json={
+                    "scope": "hosts",
+                    "hosts": [
+                        "b-single.example.com",
+                        "other.example.com",
+                    ],
+                },
+            )
+            self.assertEqual(batch.status_code, 200, batch.text)
+            batch_id = batch.json()["run_id"]
+            self.assertEqual(batch.json()["lane"], "batch")
+            self.assertTrue(batch_started.wait(2.0))
+            overview = self.client.get("/api/v1/site-probes/sites").json()
+            self.assertEqual(overview["active_run"]["run_id"], batch_id)
+            self.assertEqual(
+                [run["run_id"] for run in overview["active_single_runs"]],
+                [single_id],
+            )
+            # 已有活动批量时再次发起批量：保持批量互斥文案。
+            busy = self.client.post(
+                "/api/v1/site-probes/runs",
+                json={
+                    "scope": "hosts",
+                    "hosts": [
+                        "b-single.example.com",
+                        "another.example.com",
+                    ],
+                },
+            )
+            self.assertEqual(busy.status_code, 409)
+            self.assertEqual(
+                busy.json()["detail"],
+                "已有拨测轮次正在运行，请等待完成或先取消",
+            )
+        finally:
+            release_single.set()
+            release_batch.set()
+        self.assertEqual(wait_run(self.client, single_id)["lane"], "single")
+        self.assertEqual(wait_run(self.client, batch_id)["lane"], "batch")
+
+    def test_all_batch_orders_untested_sites_first(self):
+        a = self.add_site("a.example.com")
+        b = self.add_site("b.example.com")
+        c = self.add_site("c.example.com")
+        d = self.add_site("d.example.com")
+        seed = self.client.post(
+            "/api/v1/site-probes/runs",
+            json={"scope": "selected", "site_ids": [a["id"], c["id"]]},
+        )
+        self.assertEqual(seed.status_code, 200, seed.text)
+        wait_run(self.client, seed.json()["run_id"])
+        all_run = self.client.post(
+            "/api/v1/site-probes/runs", json={"scope": "all"}
+        )
+        self.assertEqual(all_run.status_code, 200, all_run.text)
+        snap = all_run.json()
+        self.assertEqual(snap["lane"], "batch")
+        self.assertEqual(
+            [item["host"] for item in snap["items"]],
+            [
+                "b.example.com",
+                "d.example.com",
+                "a.example.com",
+                "c.example.com",
+            ],
+        )
+        wait_run(self.client, snap["run_id"])
+        # selected 不按已拨测状态重排。
+        selected = self.client.post(
+            "/api/v1/site-probes/runs",
+            json={
+                "scope": "selected",
+                "site_ids": [c["id"], b["id"], a["id"]],
+            },
+        )
+        self.assertEqual(selected.status_code, 200, selected.text)
+        self.assertEqual(
+            [item["host"] for item in selected.json()["items"]],
+            ["c.example.com", "b.example.com", "a.example.com"],
+        )
+        wait_run(self.client, selected.json()["run_id"])
+
+    def test_retry_lane_batch_for_multiple_targets(self):
+        self.add_site("r1.example.com")
+        self.add_site("r2.example.com")
+
+        def hook(site_id, host, proxies, egress):
+            return make_result(
+                site_id,
+                host,
+                egress_mode=egress.mode,
+                probe_mode=egress.probe_mode,
+                verdict="probe_error",
+            )
+
+        self.hook = hook
+        started = self.client.post(
+            "/api/v1/site-probes/runs",
+            json={
+                "scope": "hosts",
+                "hosts": ["r1.example.com", "r2.example.com"],
+            },
+        )
+        self.assertEqual(started.status_code, 200, started.text)
+        old_run = started.json()
+        self.assertEqual(old_run["lane"], "batch")
+        wait_run(self.client, old_run["run_id"])
+        retried = self.client.post(
+            f"/api/v1/site-probes/runs/{old_run['run_id']}/retry"
+        )
+        self.assertEqual(retried.status_code, 200, retried.text)
+        retry_snap = retried.json()
+        self.assertEqual(retry_snap["lane"], "batch")
+        self.assertEqual(retry_snap["total"], 2)
+        wait_run(self.client, retry_snap["run_id"])
 
     def test_proxy_settings_validation_and_run_uses_probe_proxy(self):
         self.add_site("example.com")
@@ -2891,6 +3465,34 @@ class SiteProbeApiTest(unittest.TestCase):
         )
         self.assertEqual(bad_type.status_code, 422)
         self.assertIsInstance(bad_type.json()["detail"], str)
+        for single_concurrency in (0, 33):
+            bad_single = self.client.put(
+                "/api/v1/site-probes/settings",
+                json={
+                    "schedule_enabled": True,
+                    "schedule_interval_minutes": 15,
+                    "egress_mode": "direct",
+                    "doh_provider": "google",
+                    "probe_mode": "head",
+                    "single_probe_concurrency": single_concurrency,
+                },
+            )
+            self.assertEqual(bad_single.status_code, 400)
+            self.assertIsInstance(bad_single.json()["detail"], str)
+        for bad_single_type in (True, "5", 1.5):
+            bad_single = self.client.put(
+                "/api/v1/site-probes/settings",
+                json={
+                    "schedule_enabled": True,
+                    "schedule_interval_minutes": 15,
+                    "egress_mode": "direct",
+                    "doh_provider": "google",
+                    "probe_mode": "head",
+                    "single_probe_concurrency": bad_single_type,
+                },
+            )
+            self.assertEqual(bad_single.status_code, 422)
+            self.assertIsInstance(bad_single.json()["detail"], str)
         response = self.client.put(
             "/api/v1/site-probes/settings",
             json={
@@ -2900,6 +3502,7 @@ class SiteProbeApiTest(unittest.TestCase):
                 "doh_provider": "google",
                 "probe_mode": "standard",
                 "probe_concurrency": 64,
+                "single_probe_concurrency": 7,
             },
         )
         self.assertEqual(response.status_code, 200, response.text)
@@ -2909,6 +3512,7 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertEqual(settings["doh_provider"], "google")
         self.assertEqual(settings["probe_mode"], "standard")
         self.assertEqual(settings["probe_concurrency"], 64)
+        self.assertEqual(settings["single_probe_concurrency"], 7)
         self.assertTrue(settings["next_run_at"])
         # 重新构造管理器（模拟重启）后设置与数据库仍保留。
         self.manager.shutdown()
@@ -2924,6 +3528,7 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertEqual(restored["doh_provider"], "google")
         self.assertEqual(restored["probe_mode"], "standard")
         self.assertEqual(restored["probe_concurrency"], 64)
+        self.assertEqual(restored["single_probe_concurrency"], 7)
         self.assertEqual(restored["updated_at"], settings["updated_at"])
 
     def test_restart_clears_memory_run_but_keeps_history_and_settings(self):
@@ -3379,6 +3984,7 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertNotEqual(new_snap["run_id"], old_run_id)
         self.assertEqual(new_snap["retry_of"], old_run_id)
         self.assertEqual(new_snap["trigger"], "manual")
+        self.assertEqual(new_snap["lane"], "single")
         self.assertEqual(new_snap["total"], 1)
         self.assertEqual(new_snap["doh_provider"], "cloudflare")
         self.assertEqual(new_snap["items"][0]["host"], "probe-fail.example.com")
@@ -3624,6 +4230,7 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertEqual(detail.status_code, 200, detail.text)
         body = detail.json()
         self.assertEqual(body["status"], "interrupted")
+        self.assertEqual(body["lane"], "batch")
         self.assertEqual(body["processed"], 1)
         self.assertEqual(body["retryable_count"], 1)
         self.assertFalse(body["can_cancel"])
@@ -3655,6 +4262,77 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertEqual(retry_snap["retry_of"], "sp-interrupted")
         self.assertEqual(retry_snap["total"], 1)
         self.assertEqual(retry_snap["items"][0]["host"], "two.example.com")
+        wait_run(self.client, retry_snap["run_id"])
+
+    def test_restart_recovery_keeps_single_lane(self):
+        site = self.add_site("recover.example.com")
+        now = datetime.now(timezone.utc)
+        snapshot = {
+            "run_id": "sp-single-interrupted",
+            "trigger": "manual",
+            "status": "running",
+            "scope": "selected",
+            "lane": "single",
+            "egress_mode": "direct",
+            "egress_override": "inherit",
+            "retry_of": "",
+            "doh_provider": "cloudflare",
+            "probe_mode": "minimal",
+            "concurrency": 4,
+            "total": 1,
+            "counts": {
+                "ok": 0,
+                "suspected_suspended": 0,
+                "dns_error": 0,
+                "web_unreachable": 0,
+                "probe_error": 0,
+            },
+            "started_at": (now - timedelta(seconds=5)).isoformat(
+                timespec="milliseconds"
+            ),
+        }
+        internal_items = [
+            {
+                "site_id": site["id"],
+                "host": "recover.example.com",
+                "egress_mode": "direct",
+                "probe_mode": "minimal",
+                "proxy_url": "",
+            }
+        ]
+        self.manager._store.create_run(snapshot, internal_items, (), now)
+        self.manager.shutdown()
+        self.manager = SiteProbeManager(
+            checker_factory=lambda egress: FakeChecker(egress)
+        )
+        self.patcher.stop()
+        self.patcher = mock.patch.object(
+            deps, "get_site_probe_manager", return_value=self.manager
+        )
+        self.patcher.start()
+
+        detail = self.client.get(
+            "/api/v1/site-probes/runs/sp-single-interrupted"
+        )
+        self.assertEqual(detail.status_code, 200, detail.text)
+        body = detail.json()
+        self.assertEqual(body["status"], "interrupted")
+        self.assertEqual(body["lane"], "single")
+        self.assertEqual(body["items"][0]["status"], "cancelled")
+        self.assertTrue(body["items"][0]["retryable"])
+        overview = self.client.get("/api/v1/site-probes/sites").json()
+        self.assertIsNone(overview["active_run"])
+        self.assertEqual(overview["active_single_runs"], [])
+        retried = self.client.post(
+            "/api/v1/site-probes/runs/sp-single-interrupted/retry"
+        )
+        self.assertEqual(retried.status_code, 200, retried.text)
+        retry_snap = retried.json()
+        self.assertEqual(retry_snap["lane"], "single")
+        self.assertEqual(retry_snap["total"], 1)
+        self.assertEqual(
+            retry_snap["items"][0]["host"], "recover.example.com"
+        )
         wait_run(self.client, retry_snap["run_id"])
 
     def test_run_list_filters_pagination_and_deleted_site_snapshot(self):

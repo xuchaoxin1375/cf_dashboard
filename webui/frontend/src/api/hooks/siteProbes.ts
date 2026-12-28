@@ -53,8 +53,14 @@ export function useSiteProbes() {
     queryKey: SITE_PROBES_KEY,
     queryFn: async ({ signal }): Promise<ApiSiteProbeOverview> =>
       apiGet<ApiSiteProbeOverview>("/api/v1/site-probes/sites", { signal }),
-    refetchInterval: (query) =>
-      query.state.data?.active_run ? 2_000 : false,
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (!data) return false;
+      return data.active_run ||
+        (data.active_single_runs?.length ?? 0) > 0
+        ? 1_000
+        : false;
+    },
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     staleTime: 500,

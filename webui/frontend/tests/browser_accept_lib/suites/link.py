@@ -49,6 +49,7 @@ def run(ctx) -> None:
     site_probe_state["histories"].clear()
     site_probe_state["runs"].clear()
     site_probe_state["active_run_id"] = None
+    site_probe_state["active_single_run_ids"].clear()
     site_probe_state["latest_run"] = None
     site_probe_state["seq"] = 0
     site_probe_state["run_seq"] = 0

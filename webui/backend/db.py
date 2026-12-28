@@ -137,12 +137,16 @@ def _ensure_site_probe_tables(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS site_probe_runs ("
         "id TEXT PRIMARY KEY, trigger TEXT NOT NULL, status TEXT NOT NULL,"
-        " scope TEXT NOT NULL, egress_mode TEXT NOT NULL, doh_provider TEXT NOT NULL,"
+        " scope TEXT NOT NULL, lane TEXT NOT NULL DEFAULT 'batch',"
+        " egress_mode TEXT NOT NULL, doh_provider TEXT NOT NULL,"
         " probe_mode TEXT NOT NULL DEFAULT 'minimal',"
         " concurrency INTEGER NOT NULL DEFAULT 32,"
         " total INTEGER NOT NULL, counts_json TEXT NOT NULL,"
         " started_at TEXT NOT NULL, finished_at TEXT NOT NULL,"
         " elapsed_ms INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '')"
+    )
+    _ensure_column(
+        conn, "site_probe_runs", "lane", "TEXT NOT NULL DEFAULT 'batch'"
     )
     _ensure_column(
         conn, "site_probe_runs", "probe_mode",
@@ -222,11 +226,16 @@ def _ensure_site_probe_tables(conn: sqlite3.Connection) -> None:
         " doh_provider TEXT NOT NULL DEFAULT 'cloudflare',"
         " probe_mode TEXT NOT NULL DEFAULT 'minimal',"
         " probe_concurrency INTEGER NOT NULL DEFAULT 32,"
+        " single_probe_concurrency INTEGER NOT NULL DEFAULT 4,"
         " updated_at TEXT NOT NULL DEFAULT '')"
     )
     _ensure_column(
         conn, "site_probe_settings", "probe_mode",
         "TEXT NOT NULL DEFAULT 'minimal'",
+    )
+    _ensure_column(
+        conn, "site_probe_settings", "single_probe_concurrency",
+        "INTEGER NOT NULL DEFAULT 4",
     )
     settings_columns = {
         str(row["name"])
@@ -955,6 +964,7 @@ def _site_probe_run_row(row: sqlite3.Row) -> dict[str, Any]:
         "trigger": str(row["trigger"] or "manual"),
         "status": str(row["status"] or "done"),
         "scope": str(row["scope"] or "all"),
+        "lane": str(row["lane"] or "batch"),
         "egress_mode": str(row["egress_mode"] or "direct"),
         "egress_override": str(row["egress_override"] or "inherit"),
         "retry_of": str(row["retry_of"] or ""),
@@ -990,7 +1000,7 @@ def _site_probe_run_item_row(row: sqlite3.Row) -> dict[str, Any]:
 
 
 _SITE_PROBE_RUN_COLUMNS = (
-    "id, trigger, status, scope, egress_mode, egress_override, retry_of,"
+    "id, trigger, status, scope, lane, egress_mode, egress_override, retry_of,"
     " doh_provider, probe_mode, concurrency, proxy_urls_json, total,"
     " counts_json, started_at, finished_at, elapsed_ms, error"
 )
@@ -1071,16 +1081,17 @@ def create_site_probe_run(
             _ensure_site_probe_tables(conn)
             conn.execute(
                 "INSERT INTO site_probe_runs("
-                "id, trigger, status, scope, egress_mode, egress_override,"
+                "id, trigger, status, scope, lane, egress_mode, egress_override,"
                 " retry_of, doh_provider, probe_mode, concurrency,"
                 " proxy_urls_json, total,"
                 " counts_json, started_at, finished_at, elapsed_ms, error"
-                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     str(run["id"]),
                     str(run["trigger"]),
                     str(run["status"]),
                     str(run["scope"]),
+                    str(run.get("lane") or "batch"),
                     str(run["egress_mode"]),
                     str(run.get("egress_override") or "inherit"),
                     str(run.get("retry_of") or ""),
@@ -1186,16 +1197,17 @@ def finalize_site_probe_run(
             if existing is None:
                 conn.execute(
                     "INSERT INTO site_probe_runs("
-                    "id, trigger, status, scope, egress_mode, egress_override,"
+                    "id, trigger, status, scope, lane, egress_mode, egress_override,"
                     " retry_of, doh_provider, probe_mode, concurrency,"
                     " proxy_urls_json,"
                     " total, counts_json, started_at, finished_at, elapsed_ms,"
-                    " error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         run_id,
                         str(run["trigger"]),
                         str(run["status"]),
                         str(run["scope"]),
+                        str(run.get("lane") or "batch"),
                         str(run["egress_mode"]),
                         str(run.get("egress_override") or "inherit"),
                         str(run.get("retry_of") or ""),
@@ -1214,7 +1226,7 @@ def finalize_site_probe_run(
             else:
                 conn.execute(
                     "UPDATE site_probe_runs SET trigger=?, status=?, scope=?,"
-                    " egress_mode=?, egress_override=?, retry_of=?,"
+                    " lane=?, egress_mode=?, egress_override=?, retry_of=?,"
                     " doh_provider=?, probe_mode=?, concurrency=?,"
                     " proxy_urls_json=?, total=?,"
                     " counts_json=?, started_at=?, finished_at=?, elapsed_ms=?,"
@@ -1223,6 +1235,7 @@ def finalize_site_probe_run(
                         str(run["trigger"]),
                         str(run["status"]),
                         str(run["scope"]),
+                        str(run.get("lane") or "batch"),
                         str(run["egress_mode"]),
                         str(run.get("egress_override") or "inherit"),
                         str(run.get("retry_of") or ""),
@@ -1333,6 +1346,7 @@ def save_site_probe_run(
         "trigger": str(run["trigger"]),
         "status": str(run["status"]),
         "scope": str(run["scope"]),
+        "lane": str(run.get("lane") or "batch"),
         "egress_mode": str(run["egress_mode"]),
         "egress_override": str(run.get("egress_override") or "inherit"),
         "retry_of": str(run.get("retry_of") or ""),
@@ -1583,7 +1597,7 @@ def get_site_probe_settings() -> dict[str, Any] | None:
             row = conn.execute(
                 "SELECT schedule_enabled, schedule_interval_minutes,"
                 " egress_mode, doh_provider, probe_mode, probe_concurrency,"
-                " updated_at"
+                " single_probe_concurrency, updated_at"
                 " FROM site_probe_settings WHERE id = 1"
             ).fetchone()
             if row is None:
@@ -1597,6 +1611,9 @@ def get_site_probe_settings() -> dict[str, Any] | None:
                 "doh_provider": str(row["doh_provider"] or "cloudflare"),
                 "probe_mode": str(row["probe_mode"] or "minimal"),
                 "probe_concurrency": int(row["probe_concurrency"] or 32),
+                "single_probe_concurrency": int(
+                    row["single_probe_concurrency"] or 4
+                ),
                 "updated_at": str(row["updated_at"] or ""),
             }
         finally:
@@ -1612,6 +1629,7 @@ def upsert_site_probe_settings(
     probe_mode: str,
     updated_at: str,
     probe_concurrency: int = 32,
+    single_probe_concurrency: int = 4,
 ) -> dict[str, Any]:
     _require_db()
     with _lock:
@@ -1621,8 +1639,9 @@ def upsert_site_probe_settings(
             conn.execute(
                 "INSERT INTO site_probe_settings("
                 "id, schedule_enabled, schedule_interval_minutes, egress_mode,"
-                " doh_provider, probe_mode, probe_concurrency, updated_at)"
-                " VALUES(1,?,?,?,?,?,?,?)"
+                " doh_provider, probe_mode, probe_concurrency,"
+                " single_probe_concurrency, updated_at)"
+                " VALUES(1,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(id) DO UPDATE SET"
                 " schedule_enabled=excluded.schedule_enabled,"
                 " schedule_interval_minutes=excluded.schedule_interval_minutes,"
@@ -1630,6 +1649,7 @@ def upsert_site_probe_settings(
                 " doh_provider=excluded.doh_provider,"
                 " probe_mode=excluded.probe_mode,"
                 " probe_concurrency=excluded.probe_concurrency,"
+                " single_probe_concurrency=excluded.single_probe_concurrency,"
                 " updated_at=excluded.updated_at",
                 (
                     1 if schedule_enabled else 0,
@@ -1638,6 +1658,7 @@ def upsert_site_probe_settings(
                     doh_provider,
                     probe_mode,
                     int(probe_concurrency),
+                    int(single_probe_concurrency),
                     updated_at,
                 ),
             )
@@ -1649,6 +1670,7 @@ def upsert_site_probe_settings(
                 "doh_provider": doh_provider,
                 "probe_mode": probe_mode,
                 "probe_concurrency": int(probe_concurrency),
+                "single_probe_concurrency": int(single_probe_concurrency),
                 "updated_at": updated_at,
             }
         finally:

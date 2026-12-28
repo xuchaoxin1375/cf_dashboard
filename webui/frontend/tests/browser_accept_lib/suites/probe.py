@@ -51,6 +51,7 @@ def run(ctx) -> None:
     site_probe_state["histories"].clear()
     site_probe_state["runs"].clear()
     site_probe_state["active_run_id"] = None
+    site_probe_state["active_single_run_ids"].clear()
     site_probe_state["latest_run"] = None
     site_probe_state["seq"] = 0
     site_probe_state["run_seq"] = 0
@@ -64,6 +65,7 @@ def run(ctx) -> None:
         "doh_provider": "cloudflare",
         "probe_mode": "minimal",
         "probe_concurrency": 32,
+        "single_probe_concurrency": 4,
         "updated_at": "2026-12-24T00:00:00.000+00:00",
     }
     site_probe_state["proxies"] = []
@@ -875,6 +877,8 @@ def run(ctx) -> None:
         raise AssertionError("默认探测方式应为快速 minimal")
     if settings_modal.get_by_label("每轮并发数").input_value() != "32":
         raise AssertionError("每轮并发默认应为 32")
+    if settings_modal.get_by_label("单站手动并发数").input_value() != "4":
+        raise AssertionError("单站并发默认应为 4")
     if settings_modal.get_by_label("DoH 主解析器").input_value() != "cloudflare":
         raise AssertionError("DoH 默认应为 cloudflare")
     settings_modal.get_by_label("定时间隔（分钟）").fill("4")
@@ -891,6 +895,13 @@ def run(ctx) -> None:
         timeout=5_000,
     )
     settings_modal.get_by_label("每轮并发数").fill("48")
+    settings_modal.get_by_label("单站手动并发数").fill("33")
+    settings_modal.get_by_role("button", name="保存设置", exact=True).click()
+    probe_page.wait_for_function(
+        "document.querySelector('.site-probe-settings-modal')?.textContent?.includes('单站并发数需为 1 到 32')",
+        timeout=5_000,
+    )
+    settings_modal.get_by_label("单站手动并发数").fill("6")
     settings_modal.get_by_label("默认探测方式").select_option("standard")
     settings_modal.get_by_label("DoH 主解析器").select_option("google")
     settings_modal.locator(".switch-row .switch").click()
@@ -906,6 +917,7 @@ def run(ctx) -> None:
         "含首页正文（GET 前 64KB）" not in status_text
         or "走拨测代理池（2/2 启用）" not in status_text
         or "每轮并发：48" not in status_text
+        or "单站并发：6" not in status_text
     ):
         raise AssertionError(f"拨测摘要未显示探测方式、并发或代理状态: {status_text}")
     if "secret" in status_text:
@@ -917,6 +929,7 @@ def run(ctx) -> None:
         or saved_settings["doh_provider"] != "google"
         or saved_settings["probe_mode"] != "standard"
         or saved_settings["probe_concurrency"] != 48
+        or saved_settings["single_probe_concurrency"] != 6
         or saved_settings["egress_mode"] != "proxy"
     ):
         raise AssertionError(f"拨测设置未保存: {saved_settings}")
@@ -1302,14 +1315,29 @@ def run(ctx) -> None:
 
     run_detail.locator("[data-run-retry]").click()
     probe_page.wait_for_selector(".site-probe-run-detail-modal", state="detached", timeout=5_000)
-    probe_page.wait_for_selector("[data-site-probe-run]", timeout=10_000)
-    probe_page.wait_for_selector(
-        '[data-site-probe-run][data-run-status="done"]', timeout=10_000
-    )
+    # 单目标重试进入 single 通道：站点行内反馈，不显示运行面板与开始通知
+    if probe_page.locator(".site-probe-run-panel").count() != 0:
+        raise AssertionError("单目标重试不应显示页面运行面板")
+    if probe_page.locator(".toast", has_text="已创建重试轮次").count() != 0:
+        raise AssertionError("单目标重试不应弹出开始通知")
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        latest = site_probe_state["latest_run"]
+        if (
+            latest
+            and latest.get("retry_of") == first_run_id
+            and latest.get("status") in {"done", "failed", "cancelled", "interrupted"}
+        ):
+            break
+        probe_page.wait_for_timeout(50)
     retry_run_id = site_probe_state["latest_run"]["run_id"]
     retry_snapshot = site_probe_state["runs"][retry_run_id]["snapshot"]
-    if retry_snapshot["retry_of"] != first_run_id or retry_snapshot["total"] != 1:
-        raise AssertionError(f"重试轮次未关联原轮次或数量异常: {retry_snapshot}")
+    if (
+        retry_snapshot["retry_of"] != first_run_id
+        or retry_snapshot["total"] != 1
+        or retry_snapshot.get("lane") != "single"
+    ):
+        raise AssertionError(f"重试轮次未关联原轮次、通道或数量异常: {retry_snapshot}")
     if (
         retry_snapshot["items"][0]["host"] != "probe.example.org"
         or retry_snapshot["egress_mode"] != "proxy"
@@ -1317,14 +1345,14 @@ def run(ctx) -> None:
         or retry_snapshot["items"][0]["probe_mode"] != "standard"
     ):
         raise AssertionError(f"重试未沿用冻结参数: {retry_snapshot}")
+    if probe_page.locator(".site-probe-run-panel").count() != 0:
+        raise AssertionError("单目标重试完成后不应补出运行面板")
     old_run_after = site_probe_state["runs"][first_run_id]["snapshot"]
     if old_run_after["status"] != "done" or old_run_after["total"] != 5:
         raise AssertionError("重试后旧轮次快照被修改")
 
     # 活动轮次等待态：等待拨测中带点状动画；取消后回到最近结论
     timer.mark("实时拨测状态：等待拨测动画、正在拨测与逐项完成回写。")
-    probe_page.locator("[data-site-probe-run] .site-probe-run-actions button", has_text="关闭").last.click()
-    probe_page.wait_for_selector("[data-site-probe-run]", state="detached", timeout=5_000)
     site_probe_state["run_scenario"] = "waiting"
     probe_page.locator("[data-site-probe-run-all]").click()
     probe_page.wait_for_selector(
@@ -1453,6 +1481,7 @@ def run(ctx) -> None:
         "trigger": "scheduled",
         "status": "interrupted",
         "scope": "all",
+        "lane": "batch",
         "egress_mode": "direct",
         "egress_override": "inherit",
         "retry_of": "",
@@ -1542,6 +1571,199 @@ def run(ctx) -> None:
         raise AssertionError(f"中断轮次重试异常: {interrupted_retry}")
     probe_page.locator("[data-site-probe-run] .site-probe-run-actions button", has_text="关闭").last.click()
     probe_page.wait_for_selector("[data-site-probe-run]", state="detached", timeout=5_000)
+
+    # 单站独立通道：批量运行中未占用站点可单站拨测，占用主机禁用并提示
+    timer.mark("单站独立通道：批量中未占用站点可单站拨测与主机级禁用。")
+    probe_page.locator('[data-site-probe-tab="sites"]').click()
+    probe_page.wait_for_selector('[data-site-row="example.com"]', timeout=10_000)
+    probe_page.locator('input[aria-label="选择 example.com"]').check()
+    probe_page.locator('input[aria-label="选择 shop.example.net"]').check()
+    site_probe_state["run_scenario"] = "waiting"
+    probe_page.locator("[data-site-probe-run-selected]").click()
+    probe_page.wait_for_selector(
+        '[data-site-probe-run][data-run-status="running"]', timeout=10_000
+    )
+    batch_run_id = site_probe_state["active_run_id"]
+    if not batch_run_id:
+        raise AssertionError("批量轮次未记录 active_run_id")
+    batch_snapshot = site_probe_state["runs"][batch_run_id]["snapshot"]
+    if batch_snapshot.get("lane") != "batch" or batch_snapshot["total"] != 2:
+        raise AssertionError(f"批量所选应为 batch 通道 2 项: {batch_snapshot}")
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-row=\"example.com\"]')?.getAttribute('data-site-status') === 'pending'",
+        timeout=8_000,
+    )
+    occupied_button = probe_page.locator(
+        '[data-site-row="example.com"] [data-run-site="example.com"]'
+    )
+    if not occupied_button.is_disabled():
+        raise AssertionError("批量占用中的站点应立即拨测按钮应禁用")
+    if occupied_button.get_attribute("title") != "该站点正在拨测中":
+        raise AssertionError(
+            f"占用站点按钮提示异常: {occupied_button.get_attribute('title')!r}"
+        )
+    if not probe_page.locator("[data-site-probe-run-all]").is_disabled():
+        raise AssertionError("活动批量期间全部启用按钮应禁用")
+    # 站点详情同步按主机占用禁用
+    probe_page.locator('[data-open-site="example.com"]').click()
+    probe_page.wait_for_selector(".site-probe-detail-modal", timeout=10_000)
+    detail_modal = probe_page.locator(".site-probe-detail-modal")
+    detail_run_button = detail_modal.locator("[data-site-probe-detail-run]")
+    if (
+        not detail_run_button.is_disabled()
+        or detail_run_button.get_attribute("title") != "该站点正在拨测中"
+    ):
+        raise AssertionError("占用站点的详情拨测按钮应禁用并提示主机占用")
+    detail_modal.locator("header button[aria-label='关闭']").click()
+    probe_page.wait_for_selector(".site-probe-detail-modal", state="detached", timeout=5_000)
+    # 未占用站点（down.example.org）仍可单站拨测；批量所选 1 个站点亦走 single
+    unoccupied_button = probe_page.locator(
+        '[data-site-row="down.example.org"] [data-run-site="down.example.org"]'
+    )
+    if unoccupied_button.is_disabled():
+        raise AssertionError("批量未占用的站点应可单站拨测")
+    probe_page.locator('input[aria-label="选择 down.example.org"]').check()
+    bulk_selected = probe_page.locator("[data-site-probe-run-selected]")
+    if bulk_selected.is_disabled():
+        raise AssertionError("批量运行中未占用站点的所选 1 项拨测应可用")
+    site_probe_state["run_scenario"] = "single_delayed"
+    bulk_selected.click()
+    deadline = time.time() + 10
+    while time.time() < deadline and not site_probe_state["active_single_run_ids"]:
+        probe_page.wait_for_timeout(50)
+    if not site_probe_state["active_single_run_ids"]:
+        raise AssertionError("未占用站点单站拨测未创建 single 轮次")
+    single_run_id = site_probe_state["active_single_run_ids"][0]
+    single_snapshot = site_probe_state["runs"][single_run_id]["snapshot"]
+    if single_snapshot.get("lane") != "single" or single_snapshot["total"] != 1:
+        raise AssertionError(f"单站请求未进入 single 通道: {single_snapshot}")
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-row=\"down.example.org\"]')?.getAttribute('data-site-status') === 'running'",
+        timeout=10_000,
+    )
+    if probe_page.locator("[data-site-probe-run]").count() != 1:
+        raise AssertionError("单站行内拨测不应替换批量运行面板")
+    if (
+        probe_page.locator("[data-site-probe-run]").get_attribute("data-run-status")
+        != "running"
+    ):
+        raise AssertionError("批量运行面板状态异常")
+    single_button_again = probe_page.locator(
+        '[data-site-row="down.example.org"] [data-run-site="down.example.org"]'
+    )
+    if not single_button_again.is_disabled():
+        raise AssertionError("单站运行中的站点应立即拨测按钮禁用")
+    if single_button_again.get_attribute("title") != "该站点正在拨测中":
+        raise AssertionError("单站运行中的按钮提示异常")
+    # 已有活动批量时全部启用以批量互斥原因禁用
+    all_button = probe_page.locator("[data-site-probe-run-all]")
+    if (
+        not all_button.is_disabled()
+        or all_button.get_attribute("title") != "已有拨测轮次正在运行，请等待完成或先取消"
+    ):
+        raise AssertionError(
+            f"活动批量时全部启用按钮提示异常: {all_button.get_attribute('title')!r}"
+        )
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        snapshot = site_probe_state["runs"][single_run_id]["snapshot"]
+        if snapshot["status"] == "done":
+            break
+        probe_page.wait_for_timeout(50)
+    if site_probe_state["runs"][single_run_id]["snapshot"]["status"] != "done":
+        raise AssertionError("单站拨测未完成")
+    probe_page.get_by_role("button", name="取消本轮", exact=True).click()
+    probe_page.wait_for_selector(
+        '[data-site-probe-run][data-run-status="cancelled"]', timeout=10_000
+    )
+    probe_page.locator(
+        "[data-site-probe-run] .site-probe-run-actions button", has_text="关闭"
+    ).last.click()
+    probe_page.wait_for_selector("[data-site-probe-run]", state="detached", timeout=5_000)
+
+    # 单站并发：排队等待拨测中、占用主机禁用；调大设置立即派发排队项
+    timer.mark("单站并发：FIFO 排队等待态、主机占用与设置立即生效。")
+    probe_page.locator("[data-site-probe-settings-trigger]").click()
+    settings_modal = probe_page.locator(".site-probe-settings-modal")
+    settings_modal.wait_for(timeout=10_000)
+    settings_modal.get_by_label("单站手动并发数").fill("1")
+    settings_modal.get_by_role("button", name="保存设置", exact=True).click()
+    probe_page.wait_for_selector(
+        ".site-probe-settings-modal", state="detached", timeout=5_000
+    )
+    if site_probe_state["settings"]["single_probe_concurrency"] != 1:
+        raise AssertionError("单站并发设置未保存")
+    site_probe_state["run_scenario"] = "running_hold"
+    probe_page.locator('[data-run-site="example.com"]').click()
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-row=\"example.com\"]')?.getAttribute('data-site-status') === 'running'",
+        timeout=10_000,
+    )
+    deadline = time.time() + 5
+    while time.time() < deadline and len(site_probe_state["active_single_run_ids"]) < 1:
+        probe_page.wait_for_timeout(50)
+    first_single_id = site_probe_state["active_single_run_ids"][0]
+    all_button = probe_page.locator("[data-site-probe-run-all]")
+    all_title = all_button.get_attribute("title") or ""
+    if (
+        not all_button.is_disabled()
+        or "以下启用站点正在拨测中" not in all_title
+        or "example.com" not in all_title
+    ):
+        raise AssertionError(
+            f"活动单站主机重叠时全部启用按钮应禁用并说明原因: {all_title!r}"
+        )
+    site_probe_state["run_scenario"] = "single_delayed"
+    probe_page.locator('[data-run-site="shop.example.net"]').click()
+    deadline = time.time() + 5
+    while time.time() < deadline and len(site_probe_state["active_single_run_ids"]) < 2:
+        probe_page.wait_for_timeout(50)
+    if len(site_probe_state["active_single_run_ids"]) < 2:
+        raise AssertionError("单站排队轮次未创建")
+    second_single_id = site_probe_state["active_single_run_ids"][1]
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-row=\"shop.example.net\"]')?.getAttribute('data-site-status') === 'pending'",
+        timeout=10_000,
+    )
+    queued_row = probe_page.locator('[data-site-row="shop.example.net"]')
+    if "等待拨测中" not in queued_row.inner_text():
+        raise AssertionError("排队单站未显示等待拨测中")
+    queued_button = probe_page.locator(
+        '[data-site-row="shop.example.net"] [data-run-site="shop.example.net"]'
+    )
+    if (
+        not queued_button.is_disabled()
+        or queued_button.get_attribute("title") != "该站点正在拨测中"
+    ):
+        raise AssertionError("排队中的站点按钮应禁用并提示主机占用")
+    if probe_page.locator(".site-probe-run-panel").count() != 0:
+        raise AssertionError("单站拨测排队不应显示页面运行面板")
+    # 调大单站并发为 2：排队项立即派发并显示正在拨测
+    probe_page.locator("[data-site-probe-settings-trigger]").click()
+    settings_modal.wait_for(timeout=10_000)
+    settings_modal.get_by_label("单站手动并发数").fill("2")
+    settings_modal.get_by_role("button", name="保存设置", exact=True).click()
+    probe_page.wait_for_selector(
+        ".site-probe-settings-modal", state="detached", timeout=5_000
+    )
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-row=\"shop.example.net\"]')?.getAttribute('data-site-status') === 'running'",
+        timeout=10_000,
+    )
+    # 释放在途项：两个单站依次完成，行内回到最近结论
+    site_probe_state["runs"][first_single_id]["scenario"] = "normal"
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if (
+            site_probe_state["runs"][first_single_id]["snapshot"]["status"] == "done"
+            and site_probe_state["runs"][second_single_id]["snapshot"]["status"] == "done"
+        ):
+            break
+        probe_page.wait_for_timeout(50)
+    if site_probe_state["active_single_run_ids"]:
+        raise AssertionError("单站完成后活动单站列表未清空")
+    if probe_page.locator(".site-probe-run-panel").count() != 0:
+        raise AssertionError("单站拨测完成后不应出现运行面板")
 
     # 响应式：390 卡片、页签与配置页签不横滚；多视口无页面级横滚
     timer.mark("响应式：390 卡片、各页签无横向溢出与设置弹窗。")

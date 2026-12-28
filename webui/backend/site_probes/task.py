@@ -25,6 +25,7 @@ from .contracts import (
     EgressOverride,
     ProbeMode,
     ProbeResultView,
+    RunLane,
     RunScope,
     RunStatus,
     Trigger,
@@ -54,10 +55,12 @@ class ProbeRun:
         egress_override: EgressOverride = "inherit",
         retry_of: str = "",
         concurrency: int = DEFAULT_PROBE_CONCURRENCY,
+        lane: RunLane = "batch",
     ) -> None:
         self.run_id = run_id
         self.trigger: Trigger = trigger
         self.scope: RunScope = scope
+        self.lane: RunLane = lane if lane in {"batch", "single"} else "batch"
         self.egress = egress
         self.egress_override: EgressOverride = egress_override
         self.retry_of = str(retry_of or "")
@@ -138,6 +141,15 @@ class ProbeRun:
             )
             for index, item in enumerate(self.items)
         ]
+
+    def occupying_hosts(self) -> list[str]:
+        """返回状态为 pending/running 的运行项主机名（主机占用判定）。"""
+        with self._lock:
+            return [
+                str(item["host"])
+                for item in self.items
+                if str(item["status"]) in {"pending", "running"}
+            ]
 
     def item_egress(self, index: int) -> EgressSnapshot:
         """返回指定运行项冻结的生效出口与探测方式快照。"""
@@ -307,6 +319,7 @@ class ProbeRun:
                 "trigger": self.trigger,
                 "status": self.status,
                 "scope": self.scope,
+                "lane": self.lane,
                 "egress_mode": self.egress.mode,
                 "egress_override": self.egress_override,
                 "retry_of": self.retry_of,

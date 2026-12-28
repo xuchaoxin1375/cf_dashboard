@@ -56,14 +56,14 @@ export type SiteDetailSavePayload = {
 export function SiteProbeSiteDetailDialog({
   site,
   settings,
-  runActive,
+  siteBusy,
   onClose,
   onSave,
   onRun,
 }: {
   site: ApiSiteProbeSite;
   settings: ApiSiteProbeSettings;
-  runActive: boolean;
+  siteBusy: boolean;
   onClose: () => void;
   onSave: (payload: SiteDetailSavePayload) => Promise<void>;
   onRun: (site: ApiSiteProbeSite) => void;
@@ -486,10 +486,10 @@ export function SiteProbeSiteDetailDialog({
               type="button"
               className="button"
               onClick={() => onRun(site)}
-              disabled={busy || runActive}
+              disabled={busy || siteBusy}
               title={
-                runActive
-                  ? "已有拨测轮次进行中"
+                siteBusy
+                  ? "该站点正在拨测中"
                   : "立即手动拨测该站点（不受自动拨测暂停影响）"
               }
               data-site-probe-detail-run

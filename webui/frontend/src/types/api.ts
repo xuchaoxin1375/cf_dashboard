@@ -1239,6 +1239,7 @@ export type ApiSiteProbeVerdict =
   | "probe_error";
 
 export type ApiSiteProbeTrigger = "manual" | "scheduled";
+export type ApiSiteProbeLane = "batch" | "single";
 export type ApiSiteProbeRunStatus =
   | "running"
   | "cancelling"
@@ -1382,6 +1383,7 @@ export type ApiSiteProbeRun = {
   trigger: ApiSiteProbeTrigger;
   status: ApiSiteProbeRunStatus;
   scope: ApiSiteProbeScope;
+  lane: ApiSiteProbeLane;
   egress_mode: ApiSiteProbeEgressMode;
   egress_override: ApiSiteProbeEgressOverride;
   retry_of: string;
@@ -1406,6 +1408,7 @@ export type ApiSiteProbeRunSummary = {
   trigger: ApiSiteProbeTrigger;
   status: ApiSiteProbeRunStatus;
   scope: ApiSiteProbeScope;
+  lane: ApiSiteProbeLane;
   egress_mode: ApiSiteProbeEgressMode;
   egress_override: ApiSiteProbeEgressOverride;
   retry_of: string;
@@ -1505,6 +1508,7 @@ export type ApiSiteProbeSettings = {
   doh_provider: ApiSiteProbeDohProvider;
   probe_mode: ApiSiteProbeProbeMode;
   probe_concurrency: number;
+  single_probe_concurrency: number;
   updated_at: string;
   next_run_at: string;
   proxy: ApiSiteProbeProxyAvailability;
@@ -1514,6 +1518,7 @@ export type ApiSiteProbeOverview = {
   items: ApiSiteProbeSite[];
   counts: ApiSiteProbeOverviewCounts;
   active_run: ApiSiteProbeRun | null;
+  active_single_runs: ApiSiteProbeRun[];
   latest_run: ApiSiteProbeRunSummary | null;
   settings: ApiSiteProbeSettings;
 };
@@ -1573,4 +1578,5 @@ export type ApiSiteProbeSettingsUpdate = {
   doh_provider: ApiSiteProbeDohProvider;
   probe_mode: ApiSiteProbeProbeMode;
   probe_concurrency: number;
+  single_probe_concurrency: number;
 };

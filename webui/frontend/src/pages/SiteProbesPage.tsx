@@ -312,6 +312,7 @@ function resolveSiteRowStatus(
 }
 
 const EMPTY_SITES: ApiSiteProbeSite[] = [];
+const EMPTY_RUNS: ApiSiteProbeRun[] = [];
 
 function compareProbeSites(
   a: ApiSiteProbeSite,
@@ -407,9 +408,55 @@ function ProbeLoadingSkeleton({ viewMode }: { viewMode: "table" | "card" }) {
   );
 }
 
-function isSingleSiteProbeRun(run: ApiSiteProbeRun): boolean {
-  if (run.scope !== "selected" || run.total !== 1) return false;
-  return run.items.some((item) => item.site_id !== null);
+function siteProbeRunLane(run: ApiSiteProbeRun): "batch" | "single" {
+  return run.lane === "single" ? "single" : "batch";
+}
+
+/**
+ * 单站轮次是否已有可观察的站点行：lane=single、仅 1 项且站点仍在清单中。
+ * 有行可观察时隐藏运行面板与开始通知，反馈集中在行内状态与短暂错误提示。
+ */
+function isObservableSingleRun(
+  run: ApiSiteProbeRun,
+  sites: ApiSiteProbeSite[],
+): boolean {
+  if (siteProbeRunLane(run) !== "single" || run.total !== 1) return false;
+  const siteItem = run.items.find((item) => item.site_id !== null);
+  if (!siteItem || siteItem.site_id === null) return false;
+  return sites.some((site) => site.id === siteItem.site_id);
+}
+
+function SingleRunTracker({
+  runId,
+  onError,
+  onTerminal,
+}: {
+  runId: string;
+  onError: (runId: string, message: string) => void;
+  onTerminal: (run: ApiSiteProbeRun) => void;
+}) {
+  const query = useSiteProbeRun(runId);
+  const settledRef = useRef(false);
+  const errorMarkerRef = useRef("");
+
+  useEffect(() => {
+    const data = query.data;
+    if (!data || settledRef.current) return;
+    if (!isSiteProbeRunTerminal(data.status)) return;
+    settledRef.current = true;
+    onTerminal(data);
+  }, [query.data, onTerminal]);
+
+  useEffect(() => {
+    const error = query.error;
+    if (!error || (error instanceof ApiError && error.status === 404)) return;
+    const message = apiErrorText(error);
+    if (errorMarkerRef.current === message) return;
+    errorMarkerRef.current = message;
+    onError(runId, message);
+  }, [query.error, runId, onError]);
+
+  return null;
 }
 
 function RunProgressPanel({
@@ -766,13 +813,63 @@ export default function SiteProbesPage({
     initialRun?: ApiSiteProbeRun | null;
   } | null>(null);
   const [runsRefreshSignal, setRunsRefreshSignal] = useState(0);
-  const singleRunNotifiedRef = useRef("");
+  const [trackedSingleRunIds, setTrackedSingleRunIds] = useState<string[]>([]);
+  const singleRunNotifiedRef = useRef<Set<string>>(new Set());
   const runQuery = useSiteProbeRun(runId);
   const runNotFound =
     runQuery.error instanceof ApiError && runQuery.error.status === 404;
   const runErrorText =
     runQuery.error && !runNotFound ? apiErrorText(runQuery.error) : "";
   const activeOverview = overview?.active_run ?? null;
+  const activeSingles = overview?.active_single_runs ?? EMPTY_RUNS;
+  const activeSingleFallback = useMemo(
+    () =>
+      activeSingles.find((run) => !isObservableSingleRun(run, sites)) ?? null,
+    [activeSingles, sites],
+  );
+  const panelActiveOverview = activeOverview ?? activeSingleFallback;
+
+  const notifySingleOnce = useCallback(
+    (marker: string, message: string) => {
+      if (singleRunNotifiedRef.current.has(marker)) return;
+      singleRunNotifiedRef.current.add(marker);
+      onNotify(message);
+    },
+    [onNotify],
+  );
+  const trackSingleRun = useCallback((trackedRunId: string) => {
+    setTrackedSingleRunIds((current) =>
+      current.includes(trackedRunId) ? current : [...current, trackedRunId],
+    );
+  }, []);
+  const handleTrackedSingleError = useCallback(
+    (failedRunId: string, message: string) => {
+      notifySingleOnce(
+        `${failedRunId}:error:${message}`,
+        "读取单站拨测进度失败：" + message,
+      );
+    },
+    [notifySingleOnce],
+  );
+  const handleTrackedSingleTerminal = useCallback(
+    (run: ApiSiteProbeRun) => {
+      if (run.status === "failed") {
+        notifySingleOnce(
+          `${run.run_id}:failed:${run.error || "failed"}`,
+          "单站拨测失败：" +
+            (run.error || "未完成，请稍后在拨测记录查看"),
+        );
+      }
+      setTrackedSingleRunIds((current) =>
+        current.filter((id) => id !== run.run_id),
+      );
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
+      void queryClient.invalidateQueries({ queryKey: SITE_PROBE_RUNS_KEY });
+      void queryClient.invalidateQueries({ queryKey: ["site-probe-history"] });
+      setRunsRefreshSignal((value) => value + 1);
+    },
+    [notifySingleOnce, queryClient],
+  );
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
@@ -821,65 +918,40 @@ export default function SiteProbesPage({
       ? "快捷结论筛选中已有结论条件，结果需同时满足快捷筛选与条件筛选。"
       : undefined;
 
-  // 运行中的轮次跟随轮次快照；终态落库后刷新总览与记录，页面刷新后从 overview 恢复。
+  // 运行中的批量/无行可观察的单站轮次跟随面板快照；终态落库后刷新总览与记录。
   useEffect(() => {
-    if (!activeOverview) return;
-    if (discardedRunId && activeOverview.run_id === discardedRunId) return;
+    if (!panelActiveOverview) return;
+    if (discardedRunId && panelActiveOverview.run_id === discardedRunId) return;
     const localActive = Boolean(
       observedRun && isSiteProbeRunActive(observedRun.status),
     );
     if (localActive) {
       if (
         observedRun &&
-        observedRun.run_id === activeOverview.run_id &&
-        observedRun.processed < activeOverview.processed
+        observedRun.run_id === panelActiveOverview.run_id &&
+        observedRun.processed < panelActiveOverview.processed
       ) {
-        setObservedRun(activeOverview);
+        setObservedRun(panelActiveOverview);
       }
       return;
     }
-    if (!observedRun || observedRun.run_id !== activeOverview.run_id) {
-      setRunId(activeOverview.run_id);
-      setObservedRun(activeOverview);
+    if (!observedRun || observedRun.run_id !== panelActiveOverview.run_id) {
+      setRunId(panelActiveOverview.run_id);
+      setObservedRun(panelActiveOverview);
     }
-  }, [activeOverview, observedRun, discardedRunId]);
+  }, [panelActiveOverview, observedRun, discardedRunId]);
 
   useEffect(() => {
     const data = runQuery.data;
     if (!data) return;
     setObservedRun(data);
-    if (isSingleSiteProbeRun(data) && data.status === "failed") {
-      const marker = `${data.run_id}:${data.error || "failed"}`;
-      if (singleRunNotifiedRef.current !== marker) {
-        singleRunNotifiedRef.current = marker;
-        onNotify(
-          "单站拨测失败：" +
-            (data.error || "未完成，请稍后在拨测记录查看"),
-        );
-      }
-    }
     if (isSiteProbeRunTerminal(data.status)) {
       void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
       void queryClient.invalidateQueries({ queryKey: SITE_PROBE_RUNS_KEY });
       void queryClient.invalidateQueries({ queryKey: ["site-probe-history"] });
       setRunsRefreshSignal((value) => value + 1);
     }
-  }, [runQuery.data, queryClient, onNotify]);
-
-  useEffect(() => {
-    if (
-      !runErrorText ||
-      !observedRun ||
-      !isSingleSiteProbeRun(observedRun) ||
-      !runId
-    ) {
-      return;
-    }
-    const marker = `${runId}:error:${runErrorText}`;
-    if (singleRunNotifiedRef.current === marker) return;
-    singleRunNotifiedRef.current = marker;
-    onNotify("读取单站拨测进度失败：" + runErrorText);
-  }, [runErrorText, observedRun, runId, onNotify]);
+  }, [runQuery.data, queryClient]);
 
   useEffect(() => {
     if (!runNotFound) return;
@@ -948,27 +1020,127 @@ export default function SiteProbesPage({
     [sites, selected],
   );
 
-  const displayRun = observedRun ?? runQuery.data ?? activeOverview;
-  const runInProgress =
-    Boolean(observedRun && isSiteProbeRunActive(observedRun.status)) ||
-    Boolean(activeOverview && isSiteProbeRunActive(activeOverview.status)) ||
-    Boolean(runQuery.data && isSiteProbeRunActive(runQuery.data.status));
-  const liveRun =
+  const displayRun =
+    observedRun ?? runQuery.data ?? activeOverview ?? activeSingleFallback;
+  const liveDisplayRun =
     displayRun && isSiteProbeRunActive(displayRun.status) ? displayRun : null;
+  const liveRuns = useMemo(() => {
+    const byId = new Map<string, ApiSiteProbeRun>();
+    for (const run of activeSingles) byId.set(run.run_id, run);
+    if (activeOverview) byId.set(activeOverview.run_id, activeOverview);
+    if (liveDisplayRun) byId.set(liveDisplayRun.run_id, liveDisplayRun);
+    return Array.from(byId.values());
+  }, [activeSingles, activeOverview, liveDisplayRun]);
+  const activeLiveRuns = useMemo(
+    () => liveRuns.filter((run) => isSiteProbeRunActive(run.status)),
+    [liveRuns],
+  );
+  const activeBatchRun = useMemo(
+    () =>
+      liveRuns.find(
+        (run) =>
+          siteProbeRunLane(run) === "batch" &&
+          isSiteProbeRunActive(run.status),
+      ) ?? null,
+    [liveRuns],
+  );
+  const hasActiveRun = activeLiveRuns.length > 0;
+  const occupiedHosts = useMemo(() => {
+    const hosts = new Set<string>();
+    for (const run of activeLiveRuns) {
+      for (const item of run.items) {
+        if (item.status === "pending" || item.status === "running") {
+          hosts.add(item.host.toLowerCase());
+        }
+      }
+    }
+    return hosts;
+  }, [activeLiveRuns]);
   const liveItemsBySiteId = useMemo(() => {
     const items = new Map<number, ApiSiteProbeRunItem>();
-    if (!liveRun) return items;
-    for (const item of liveRun.items) {
-      if (item.site_id !== null) items.set(item.site_id, item);
+    const ranks = new Map<number, number>();
+    const rank = (item: ApiSiteProbeRunItem) =>
+      item.status === "running"
+        ? 3
+        : item.status === "pending"
+          ? 2
+          : item.status === "done"
+            ? 1
+            : 0;
+    for (const run of liveRuns) {
+      for (const item of run.items) {
+        if (item.site_id === null) continue;
+        const priority = rank(item);
+        const current = ranks.get(item.site_id);
+        if (current === undefined || priority > current) {
+          items.set(item.site_id, item);
+          ranks.set(item.site_id, priority);
+        }
+      }
     }
     return items;
-  }, [liveRun]);
+  }, [liveRuns]);
   const batchBusy = bulkStatus.isPending || bulkDelete.isPending;
   const enabledTotal = overview?.counts.enabled ?? 0;
+  const enabledSites = useMemo(
+    () => sites.filter((site) => site.enabled),
+    [sites],
+  );
+  const enabledOccupiedHosts = enabledSites
+    .filter((site) => occupiedHosts.has(site.host.toLowerCase()))
+    .map((site) => site.host);
+  const selectedOccupiedHosts = selectedSites
+    .filter((site) => occupiedHosts.has(site.host.toLowerCase()))
+    .map((site) => site.host);
+  const selectedSingleMode = selectedSites.length === 1;
+  const selectedLaunchDisabled =
+    startRun.isPending ||
+    selectedSites.length === 0 ||
+    selectedOccupiedHosts.length > 0 ||
+    (!selectedSingleMode && activeBatchRun !== null);
+  const allLaunchDisabled =
+    startRun.isPending ||
+    enabledTotal === 0 ||
+    !overview ||
+    activeBatchRun !== null ||
+    enabledOccupiedHosts.length > 0;
+  const allLaunchTitle =
+    enabledTotal === 0
+      ? "没有启用的拨测站点"
+      : activeBatchRun
+        ? "已有拨测轮次正在运行，请等待完成或先取消"
+        : enabledOccupiedHosts.length > 0
+          ? `以下启用站点正在拨测中，请稍候：${enabledOccupiedHosts
+              .slice(0, 3)
+              .join("、")}${
+              enabledOccupiedHosts.length > 3
+                ? ` 等 ${enabledOccupiedHosts.length} 个`
+                : ""
+            }`
+          : "拨测全部启用站点";
+  const selectedLaunchTitle = selectedSingleMode
+    ? selectedOccupiedHosts.length > 0
+      ? "该站点正在拨测中"
+      : "立即手动拨测该站点（含暂停站点，不受自动拨测暂停影响）"
+    : activeBatchRun
+      ? "已有拨测轮次正在运行，请等待完成或先取消"
+      : selectedOccupiedHosts.length > 0
+        ? `以下所选站点正在拨测中，请稍候：${selectedOccupiedHosts
+            .slice(0, 3)
+            .join("、")}${
+            selectedOccupiedHosts.length > 3
+              ? ` 等 ${selectedOccupiedHosts.length} 个`
+              : ""
+          }`
+        : "拨测所选全部站点（包含已暂停自动拨测的站点）";
   const detailSite =
     detailSiteId === null
       ? null
       : sites.find((site) => site.id === detailSiteId) ?? null;
+
+  function isSiteOccupied(site: ApiSiteProbeSite): boolean {
+    return occupiedHosts.has(site.host.toLowerCase());
+  }
 
   const counts = overview?.counts;
   const issueCount = counts
@@ -1022,16 +1194,39 @@ export default function SiteProbesPage({
       payload: Parameters<typeof startRun.mutateAsync>[0],
       successMessage: (snapshot: ApiSiteProbeRun) => string,
     ): Promise<ApiSiteProbeRun | null> => {
-      if (runInProgress || startRun.isPending) return null;
+      if (startRun.isPending) return null;
+      const scope = payload.scope ?? "all";
+      const siteIdCount = new Set(payload.site_ids ?? []).size;
+      const hostCount = new Set(
+        (payload.hosts ?? []).map((host) => host.trim().toLowerCase()),
+      ).size;
+      const singleTarget =
+        scope === "selected"
+          ? siteIdCount === 1
+          : scope === "hosts"
+            ? hostCount === 1
+            : false;
+      if (!singleTarget && activeBatchRun) return null;
       try {
         const snapshot = await startRun.mutateAsync(payload);
+        selectTab("sites");
+        if (
+          siteProbeRunLane(snapshot) === "single" &&
+          isObservableSingleRun(snapshot, sites)
+        ) {
+          // 单站轮次在行内显示等待/正在/结论；无页面运行面板与开始通知。
+          if (!activeBatchRun) {
+            setDiscardedRunId(null);
+            setRunId(null);
+            setObservedRun(null);
+          }
+          trackSingleRun(snapshot.run_id);
+          return snapshot;
+        }
         setDiscardedRunId(null);
         setRunId(snapshot.run_id);
         setObservedRun(snapshot);
-        selectTab("sites");
-        if (!isSingleSiteProbeRun(snapshot)) {
-          onNotify(successMessage(snapshot));
-        }
+        onNotify(successMessage(snapshot));
         return snapshot;
       } catch (cause) {
         onNotify("启动拨测失败：" + apiErrorText(cause));
@@ -1041,7 +1236,15 @@ export default function SiteProbesPage({
         return null;
       }
     },
-    [runInProgress, startRun, selectTab, onNotify, queryClient],
+    [
+      activeBatchRun,
+      startRun,
+      sites,
+      selectTab,
+      trackSingleRun,
+      onNotify,
+      queryClient,
+    ],
   );
 
   const startAll = useCallback(async () => {
@@ -1129,6 +1332,7 @@ export default function SiteProbesPage({
     doh_provider: "cloudflare" | "google";
     probe_mode: "standard" | "head" | "minimal";
     probe_concurrency: number;
+    single_probe_concurrency: number;
   }) {
     await updateSettings.mutateAsync(payload);
     setSettingsOpen(false);
@@ -1139,12 +1343,24 @@ export default function SiteProbesPage({
     if (retryRunMutation.isPending) return;
     try {
       const snapshot = await retryRunMutation.mutateAsync(target.run_id);
-      setDiscardedRunId(null);
-      setRunId(snapshot.run_id);
-      setObservedRun(snapshot);
+      const observableSingle =
+        siteProbeRunLane(snapshot) === "single" &&
+        isObservableSingleRun(snapshot, sites);
       setRunDialog(null);
       selectTab("sites");
       setRunsRefreshSignal((value) => value + 1);
+      if (observableSingle) {
+        if (!activeBatchRun) {
+          setDiscardedRunId(null);
+          setRunId(null);
+          setObservedRun(null);
+        }
+        trackSingleRun(snapshot.run_id);
+        return;
+      }
+      setDiscardedRunId(null);
+      setRunId(snapshot.run_id);
+      setObservedRun(snapshot);
       onNotify(
         `已创建重试轮次（${snapshot.total} 个可重试项），原轮次快照保持不变`,
       );
@@ -1321,19 +1537,22 @@ export default function SiteProbesPage({
   }
 
   function rowActions(site: ApiSiteProbeSite) {
+    const siteOccupied = isSiteOccupied(site);
     return (
       <div className="zone-actions site-probe-actions">
         <button
           type="button"
           className="table-action"
           onClick={() => void startSingleSite(site)}
-          disabled={runInProgress || startRun.isPending}
+          disabled={siteOccupied || startRun.isPending}
           title={
-            runInProgress
-              ? "已有拨测轮次进行中"
-              : site.enabled
-                ? "立即拨测该站点"
-                : "该站点已暂停自动拨测，手动拨测仍可执行"
+            siteOccupied
+              ? "该站点正在拨测中"
+              : startRun.isPending
+                ? "正在启动拨测…"
+                : site.enabled
+                  ? "立即拨测该站点"
+                  : "该站点已暂停自动拨测，手动拨测仍可执行"
           }
           data-run-site={site.host}
         >
@@ -1353,9 +1572,11 @@ export default function SiteProbesPage({
           type="button"
           className="table-action site-probe-delete-button danger-text"
           onClick={() => setRemoveSites([{ id: site.id, host: site.host }])}
-          disabled={runInProgress}
+          disabled={hasActiveRun || startRun.isPending}
           title={
-            runInProgress ? "拨测进行中，暂不可移出站点" : "移出拨测清单"
+            hasActiveRun || startRun.isPending
+              ? "拨测进行中，暂不可移出站点"
+              : "移出拨测清单"
           }
           aria-label={`移出 ${site.host}`}
         >
@@ -1435,7 +1656,6 @@ export default function SiteProbesPage({
 
   const sortValue = sortKey ? `${sortDesc ? "-" : ""}${sortKey}` : "";
   const runsCount = runsCountQuery.data?.total ?? 0;
-  const detailRunActive = runInProgress;
 
   return (
     <div
@@ -1547,7 +1767,7 @@ export default function SiteProbesPage({
         </div>
       )}
 
-      {displayRun && !isSingleSiteProbeRun(displayRun) && (
+      {displayRun && !isObservableSingleRun(displayRun, sites) && (
         <RunProgressPanel
           run={displayRun}
           runError={runErrorText}
@@ -1607,18 +1827,9 @@ export default function SiteProbesPage({
                     type="button"
                     className="button primary"
                     onClick={() => void startAll()}
-                    disabled={
-                      runInProgress ||
-                      startRun.isPending ||
-                      enabledTotal === 0 ||
-                      !overview
-                    }
+                    disabled={allLaunchDisabled}
                     aria-busy={startRun.isPending || undefined}
-                    title={
-                      enabledTotal === 0
-                        ? "没有启用的拨测站点"
-                        : "拨测全部启用站点"
-                    }
+                    title={allLaunchTitle}
                     data-site-probe-run-all
                   >
                     {startRun.isPending ? (
@@ -1699,6 +1910,10 @@ export default function SiteProbesPage({
                 <span>
                   每轮并发：
                   {overview.settings.probe_concurrency ?? 32}
+                </span>
+                <span>
+                  单站并发：
+                  {overview.settings.single_probe_concurrency ?? 4}
                 </span>
                 <span>
                   DoH 主解析器：
@@ -2619,9 +2834,9 @@ export default function SiteProbesPage({
             type="button"
             className="button ghost"
             onClick={() => void startSelected()}
-            disabled={runInProgress || startRun.isPending || selected.size === 0}
+            disabled={selectedLaunchDisabled}
             aria-busy={startRun.isPending || undefined}
-            title="拨测所选全部站点（包含已暂停自动拨测的站点）"
+            title={selectedLaunchTitle}
             data-site-probe-run-selected
           >
             {startRun.isPending ? (
@@ -2629,8 +2844,8 @@ export default function SiteProbesPage({
             ) : (
               <Play size={15} aria-hidden="true" />
             )}
-            {runInProgress
-              ? "拨测进行中…"
+            {startRun.isPending
+              ? "启动中…"
               : `立即拨测所选（${selected.size}）`}
           </button>
           <button
@@ -2662,9 +2877,11 @@ export default function SiteProbesPage({
                 })),
               )
             }
-            disabled={batchBusy || runInProgress}
+            disabled={batchBusy || hasActiveRun || startRun.isPending}
             title={
-              runInProgress ? "拨测进行中，暂不可移出站点" : "移出所选站点"
+              hasActiveRun || startRun.isPending
+                ? "拨测进行中，暂不可移出站点"
+                : "移出所选站点"
             }
           >
             <Trash2 size={15} aria-hidden="true" />
@@ -2700,7 +2917,7 @@ export default function SiteProbesPage({
         <SiteProbeSiteDetailDialog
           site={detailSite}
           settings={settings}
-          runActive={detailRunActive}
+          siteBusy={isSiteOccupied(detailSite)}
           onClose={() => setDetailSiteId(null)}
           onSave={handleSaveSite}
           onRun={(site) => void startSingleSite(site)}
@@ -2724,6 +2941,14 @@ export default function SiteProbesPage({
           onConfirm={handleRemoveConfirm}
         />
       )}
+      {trackedSingleRunIds.map((trackedRunId) => (
+        <SingleRunTracker
+          key={trackedRunId}
+          runId={trackedRunId}
+          onError={handleTrackedSingleError}
+          onTerminal={handleTrackedSingleTerminal}
+        />
+      ))}
     </div>
   );
 }

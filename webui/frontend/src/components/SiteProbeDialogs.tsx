@@ -388,6 +388,9 @@ export function SiteSettingsDialog({
   const [concurrency, setConcurrency] = useState(
     String(settings.probe_concurrency ?? 32),
   );
+  const [singleConcurrency, setSingleConcurrency] = useState(
+    String(settings.single_probe_concurrency ?? 4),
+  );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -419,6 +422,16 @@ export function SiteSettingsDialog({
       document.getElementById("site-probe-concurrency")?.focus();
       return;
     }
+    const singleWorkerCount = Number(singleConcurrency);
+    if (
+      !Number.isInteger(singleWorkerCount) ||
+      singleWorkerCount < 1 ||
+      singleWorkerCount > 32
+    ) {
+      setError("单站并发数需为 1 到 32 之间的整数");
+      document.getElementById("site-probe-single-concurrency")?.focus();
+      return;
+    }
     setError("");
     setBusy(true);
     try {
@@ -429,6 +442,7 @@ export function SiteSettingsDialog({
         doh_provider: dohProvider,
         probe_mode: probeMode,
         probe_concurrency: workerCount,
+        single_probe_concurrency: singleWorkerCount,
       });
     } catch (cause) {
       setError(apiErrorText(cause));
@@ -453,7 +467,7 @@ export function SiteSettingsDialog({
               <Settings2 size={16} aria-hidden="true" /> 拨测设置
             </h2>
             <p className="modal-subtitle">
-              定时调度、默认探测方式、并发与 DNS 解析器 · 修改仅影响之后发起的轮次
+              定时调度、默认探测方式、并发与 DNS 解析器 · 单站并发保存后立即生效
             </p>
           </div>
           <button
@@ -551,6 +565,28 @@ export function SiteSettingsDialog({
               />
               <span className="field-hint" id="site-probe-concurrency-hint">
                 范围 1 至 200，默认 32；创建轮次时冻结，修改只影响之后的轮次。
+              </span>
+            </label>
+            <label className="field" htmlFor="site-probe-single-concurrency">
+              <span>单站手动并发数</span>
+              <input
+                id="site-probe-single-concurrency"
+                type="number"
+                min={1}
+                max={32}
+                step={1}
+                value={singleConcurrency}
+                onChange={(event) =>
+                  setSingleConcurrency(event.target.value)
+                }
+                disabled={busy}
+                aria-describedby="site-probe-single-concurrency-hint"
+              />
+              <span
+                className="field-hint"
+                id="site-probe-single-concurrency-hint"
+              >
+                范围 1 至 32，默认 4；仅限制单站手动拨测的同时执行数，超出按发起顺序排队并在有空位后自动继续。调大立即派发排队项，调小不打断在途项。
               </span>
             </label>
             <label className="field" htmlFor="site-probe-doh">

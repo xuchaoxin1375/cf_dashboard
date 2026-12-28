@@ -2528,12 +2528,14 @@ def build_fixtures() -> SimpleNamespace:
             "doh_provider": "cloudflare",
             "probe_mode": "minimal",
             "probe_concurrency": 32,
+            "single_probe_concurrency": 4,
             "updated_at": "2026-12-24T00:00:00.000+00:00",
         },
         "proxies": [],
         "proxy_seq": 0,
         "runs": {},
         "active_run_id": None,
+        "active_single_run_ids": [],
         "latest_run": None,
         "run_seq": 0,
         "run_scenario": "normal",
@@ -2635,11 +2637,22 @@ def build_fixtures() -> SimpleNamespace:
         active_snapshot = None
         active_id = site_probe_state["active_run_id"]
         if active_id and active_id in site_probe_state["runs"]:
-            active_snapshot = site_probe_state["runs"][active_id]["snapshot"]
+            candidate = site_probe_state["runs"][active_id]["snapshot"]
+            if candidate["status"] in {"running", "cancelling"}:
+                active_snapshot = candidate
+        active_singles: list[dict] = []
+        for single_id in site_probe_state["active_single_run_ids"]:
+            run = site_probe_state["runs"].get(single_id)
+            if run is None:
+                continue
+            candidate = run["snapshot"]
+            if candidate["status"] in {"running", "cancelling"}:
+                active_singles.append(candidate)
         return {
             "items": items,
             "counts": counts,
             "active_run": active_snapshot,
+            "active_single_runs": active_singles,
             "latest_run": site_probe_state["latest_run"],
             "settings": site_probe_settings_view(),
         }
@@ -2650,6 +2663,7 @@ def build_fixtures() -> SimpleNamespace:
             "trigger": snapshot["trigger"],
             "status": snapshot["status"],
             "scope": snapshot["scope"],
+            "lane": snapshot.get("lane", "batch"),
             "egress_mode": snapshot["egress_mode"],
             "egress_override": snapshot.get("egress_override", "inherit"),
             "retry_of": snapshot.get("retry_of", ""),
@@ -2981,7 +2995,29 @@ def build_fixtures() -> SimpleNamespace:
         site_probe_state["latest_run"] = site_probe_summary(snapshot)
         if site_probe_state["active_run_id"] == snapshot["run_id"]:
             site_probe_state["active_run_id"] = None
+        if snapshot["run_id"] in site_probe_state["active_single_run_ids"]:
+            site_probe_state["active_single_run_ids"].remove(snapshot["run_id"])
         run["finished_at_marker"] = now
+
+    def site_probe_single_capacity() -> int:
+        value = site_probe_state["settings"].get("single_probe_concurrency", 4)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return 4
+        if value < 1:
+            return 1
+        if value > 32:
+            return 32
+        return value
+
+    def site_probe_single_dispatched(run_id: str) -> bool:
+        active_ids: list[str] = []
+        for single_id in site_probe_state["active_single_run_ids"]:
+            run = site_probe_state["runs"].get(single_id)
+            if run is None:
+                continue
+            if run["snapshot"]["status"] in {"running", "cancelling"}:
+                active_ids.append(single_id)
+        return run_id in active_ids[: site_probe_single_capacity()]
 
     def site_probe_progress(run_id: str) -> tuple[int, dict]:
         if run_id in site_probe_state["stale_runs"]:
@@ -3006,6 +3042,12 @@ def build_fixtures() -> SimpleNamespace:
             snapshot["current_hosts"] = []
             site_probe_recount(snapshot)
             site_probe_finalize_run(run)
+            return 200, snapshot
+        if (
+            (run.get("lane") or snapshot.get("lane")) == "single"
+            and not site_probe_single_dispatched(run_id)
+        ):
+            # 单站 FIFO 队列中尚未派发：保持 pending，不推进场景。
             return 200, snapshot
         scenario = run["scenario"]
         run["polls"] = int(run.get("polls", 0)) + 1
@@ -3062,6 +3104,17 @@ def build_fixtures() -> SimpleNamespace:
                 snapshot["elapsed_ms"] = 450
                 site_probe_recount(snapshot)
                 return 200, snapshot
+        if scenario == "running_hold":
+            first = snapshot["items"][0] if snapshot["items"] else None
+            if first is not None and first["status"] == "pending":
+                first["status"] = "running"
+            snapshot["status"] = "running"
+            snapshot["current_hosts"] = (
+                [first["host"]] if first is not None else []
+            )
+            snapshot["elapsed_ms"] = 700
+            site_probe_recount(snapshot)
+            return 200, snapshot
         if scenario == "fail":
             checked = site_probe_now()
             snapshot["status"] = "failed"
@@ -3377,6 +3430,18 @@ def build_fixtures() -> SimpleNamespace:
                 or probe_concurrency > 200
             ):
                 return 400, {"detail": "探测并发需为 1 到 200 的整数"}
+            single_probe_concurrency = payload.get(
+                "single_probe_concurrency", 4
+            )
+            if isinstance(single_probe_concurrency, bool) or not isinstance(
+                single_probe_concurrency, int
+            ):
+                return 422, {"detail": "单站并发必须为整数"}
+            if (
+                single_probe_concurrency < 1
+                or single_probe_concurrency > 32
+            ):
+                return 400, {"detail": "单站并发需为 1 到 32 的整数"}
             site_probe_state["settings"].update(
                 {
                     "schedule_enabled": bool(payload.get("schedule_enabled")),
@@ -3387,6 +3452,7 @@ def build_fixtures() -> SimpleNamespace:
                     ),
                     "probe_mode": probe_mode,
                     "probe_concurrency": probe_concurrency,
+                    "single_probe_concurrency": single_probe_concurrency,
                     "updated_at": site_probe_now(),
                 }
             )
@@ -3396,6 +3462,7 @@ def build_fixtures() -> SimpleNamespace:
             scope: str,
             target_entries: list[dict],
             egress_override: str,
+            lane: str = "batch",
             retry_of: str = "",
             frozen: dict | None = None,
             scenario: str = "normal",
@@ -3477,6 +3544,7 @@ def build_fixtures() -> SimpleNamespace:
                 "trigger": "manual",
                 "status": "running",
                 "scope": scope,
+                "lane": lane,
                 "egress_mode": base_egress,
                 "egress_override": egress_override,
                 "retry_of": retry_of,
@@ -3509,9 +3577,58 @@ def build_fixtures() -> SimpleNamespace:
                 "probe_mode": base_probe,
                 "concurrency": base_concurrency,
                 "scope": scope,
+                "lane": lane,
             }
-            site_probe_state["active_run_id"] = run_id
+            if lane == "single":
+                site_probe_state["active_single_run_ids"].append(run_id)
+            else:
+                site_probe_state["active_run_id"] = run_id
             return snapshot
+
+        def site_probe_active_batch_run() -> dict | None:
+            active_id = site_probe_state["active_run_id"]
+            if not active_id:
+                return None
+            run = site_probe_state["runs"].get(active_id)
+            if run is None:
+                return None
+            if run["snapshot"]["status"] not in {"running", "cancelling"}:
+                return None
+            return run
+
+        def site_probe_occupied_hosts() -> set[str]:
+            occupied: set[str] = set()
+            runs_to_check: list[dict] = []
+            batch = site_probe_active_batch_run()
+            if batch is not None:
+                runs_to_check.append(batch)
+            for single_id in site_probe_state["active_single_run_ids"]:
+                single = site_probe_state["runs"].get(single_id)
+                if single is None:
+                    continue
+                if single["snapshot"]["status"] in {"running", "cancelling"}:
+                    runs_to_check.append(single)
+            for run in runs_to_check:
+                for item in run["snapshot"]["items"]:
+                    if item["status"] in {"pending", "running"}:
+                        occupied.add(str(item["host"]).lower())
+            return occupied
+
+        def site_probe_host_conflicts(entries: list[dict]) -> list[str]:
+            occupied = site_probe_occupied_hosts()
+            conflicts: list[str] = []
+            seen: set[str] = set()
+            for entry in entries:
+                site = entry.get("site")
+                host = str(
+                    entry.get("host")
+                    or (site["host"] if site is not None else "")
+                )
+                key = host.lower()
+                if key and key in occupied and key not in seen:
+                    seen.add(key)
+                    conflicts.append(host)
+            return conflicts
 
         if parts == ["runs"] and method == "GET":
             status_filter = str((query.get("status") or [""])[0] or "")
@@ -3562,20 +3679,17 @@ def build_fixtures() -> SimpleNamespace:
                 "offset": offset_value,
             }
         if parts == ["runs"] and method == "POST":
-            active_id = site_probe_state["active_run_id"]
-            if active_id and active_id in site_probe_state["runs"]:
-                active_status = site_probe_state["runs"][active_id]["snapshot"][
-                    "status"
-                ]
-                if active_status in {"running", "cancelling"}:
-                    return 409, {"detail": "已有拨测轮次正在运行，请等待完成或先取消"}
             scope = str(payload.get("scope") or "all")
+            lane = "batch"
             egress_override = str(payload.get("egress_override") or "inherit")
             if egress_override not in {"inherit", "direct", "proxy"}:
                 return 400, {"detail": f"不支持的单次出口选择: {egress_override}"}
             target_entries: list[dict] = []
             if scope == "selected":
-                requested = [int(value) for value in payload.get("site_ids") or []]
+                raw_requested = [
+                    int(value) for value in payload.get("site_ids") or []
+                ]
+                requested = list(dict.fromkeys(raw_requested))
                 if not requested:
                     return 400, {"detail": "请选择要拨测的站点"}
                 by_id = {item["id"]: item for item in site_probe_state["items"]}
@@ -3586,6 +3700,8 @@ def build_fixtures() -> SimpleNamespace:
                     {"site": by_id[site_id]}
                     for site_id in requested
                 ]
+                if len(requested) == 1:
+                    lane = "single"
             elif scope == "hosts":
                 raw_hosts = payload.get("hosts") or []
                 if not isinstance(raw_hosts, list) or not raw_hosts:
@@ -3611,11 +3727,23 @@ def build_fixtures() -> SimpleNamespace:
                         None,
                     )
                     target_entries.append({"site": site, "host": host})
+                if len(seen_hosts) == 1:
+                    lane = "single"
             else:
-                target_entries = [
+                enabled_targets = [
                     {"site": item}
                     for item in site_probe_state["items"]
                     if item["enabled"]
+                ]
+                # all 批量轮次：未拨测站点稳定排在已拨测站点之前。
+                target_entries = [
+                    entry
+                    for entry in enabled_targets
+                    if entry["site"].get("latest_result") is None
+                ] + [
+                    entry
+                    for entry in enabled_targets
+                    if entry["site"].get("latest_result") is not None
                 ]
             if not target_entries:
                 return 400, {"detail": "没有启用的拨测站点"}
@@ -3638,12 +3766,23 @@ def build_fixtures() -> SimpleNamespace:
                         return 400, {
                             "detail": "解析后需要走拨测代理，但当前没有启用的拨测代理，请先在出口配置中添加并启用代理（不会回退直连）"
                         }
+            if lane == "batch" and site_probe_active_batch_run() is not None:
+                return 409, {
+                    "detail": "已有拨测轮次正在运行，请等待完成或先取消"
+                }
+            conflicts = site_probe_host_conflicts(target_entries)
+            if conflicts:
+                return 409, {
+                    "detail": "以下主机正在拨测中，请稍候："
+                    + ", ".join(conflicts)
+                }
             scenario = site_probe_state["run_scenario"]
             site_probe_state["run_scenario"] = "normal"
             snapshot = site_probe_build_run(
                 scope=scope,
                 target_entries=target_entries,
                 egress_override=egress_override,
+                lane=lane,
                 scenario=scenario,
             )
             return 200, snapshot
@@ -3670,15 +3809,6 @@ def build_fixtures() -> SimpleNamespace:
                     snapshot["can_cancel"] = False
                 return 200, snapshot
             if len(parts) == 3 and parts[2] == "retry" and method == "POST":
-                active_id = site_probe_state["active_run_id"]
-                if active_id and active_id in site_probe_state["runs"]:
-                    active_status = site_probe_state["runs"][active_id][
-                        "snapshot"
-                    ]["status"]
-                    if active_status in {"running", "cancelling"}:
-                        return 409, {
-                            "detail": "已有拨测轮次正在运行，请等待完成或先取消"
-                        }
                 run = site_probe_state["runs"].get(run_id)
                 if run is None:
                     return 404, {"detail": f"拨测轮次不存在: {run_id}"}
@@ -3722,10 +3852,27 @@ def build_fixtures() -> SimpleNamespace:
                             or "/robots.txt",
                         }
                     )
+                retry_lane = (
+                    "single" if len(retryable_items) == 1 else "batch"
+                )
+                if (
+                    retry_lane == "batch"
+                    and site_probe_active_batch_run() is not None
+                ):
+                    return 409, {
+                        "detail": "已有拨测轮次正在运行，请等待完成或先取消"
+                    }
+                conflicts = site_probe_host_conflicts(target_entries)
+                if conflicts:
+                    return 409, {
+                        "detail": "以下主机正在拨测中，请稍候："
+                        + ", ".join(conflicts)
+                    }
                 new_snapshot = site_probe_build_run(
                     scope=snapshot["scope"],
                     target_entries=target_entries,
                     egress_override=snapshot.get("egress_override", "inherit"),
+                    lane=retry_lane,
                     retry_of=run_id,
                     frozen=frozen,
                     scenario="normal",

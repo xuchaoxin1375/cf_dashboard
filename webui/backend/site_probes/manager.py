@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""网站拨测管理器：站点清单、单活动轮次、终态落库与定时调度决策。"""
+"""网站拨测管理器：站点清单、批量/单站双通道、终态落库与定时调度决策。"""
 
 from __future__ import annotations
 
 import logging
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from secrets import token_hex
@@ -18,6 +18,7 @@ from .contracts import (
     DEFAULT_PROBE_MODE,
     DEFAULT_PROBE_PATH,
     DEFAULT_RUN_LIST_LIMIT,
+    DEFAULT_SINGLE_PROBE_CONCURRENCY,
     DEFAULT_SOURCE,
     EGRESS_OVERRIDES,
     LEGACY_PROBE_CONCURRENCY,
@@ -28,11 +29,13 @@ from .contracts import (
     MAX_PROBE_PROXIES,
     MAX_RUN_LIST_LIMIT,
     MAX_SCHEDULE_INTERVAL_MINUTES,
+    MAX_SINGLE_PROBE_CONCURRENCY,
     MAX_SOURCE_CHARS,
     MAX_SOURCE_LABEL_CHARS,
     MAX_TERMINAL_RUNS,
     MIN_PROBE_CONCURRENCY,
     MIN_SCHEDULE_INTERVAL_MINUTES,
+    MIN_SINGLE_PROBE_CONCURRENCY,
     PROBE_MODES,
     PROBE_MODE_OVERRIDES,
     PROBE_PROXY_TEST_CONCURRENCY,
@@ -41,6 +44,7 @@ from .contracts import (
     EgressMode,
     EgressOverride,
     ProbeMode,
+    RunLane,
     RunScope,
     Trigger,
 )
@@ -64,6 +68,9 @@ from .store import SiteProbeStore
 from .task import ProbeRun
 
 logger = logging.getLogger(__name__)
+
+HOST_BUSY_PREFIX = "以下主机正在拨测中，请稍候："
+BATCH_BUSY_MESSAGE = "已有拨测轮次正在运行，请等待完成或先取消"
 
 
 def _clean_proxy_inputs(
@@ -142,9 +149,17 @@ class SiteProbeManager:
         self._pool = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="site-probe-run"
         )
+        self._single_pool = ThreadPoolExecutor(
+            max_workers=MAX_SINGLE_PROBE_CONCURRENCY,
+            thread_name_prefix="site-probe-single",
+        )
         self._lock = RLock()
         self._runs: "OrderedDict[str, ProbeRun]" = OrderedDict()
         self._active: Optional[ProbeRun] = None
+        self._single_runs: "OrderedDict[str, ProbeRun]" = OrderedDict()
+        self._single_queue: deque[str] = deque()
+        self._single_inflight: set[str] = set()
+        self._single_dispatching = False
         self._next_due_at: Optional[datetime] = None
         try:
             self._recovered_runs = self._store.recover_interrupted_runs(
@@ -458,6 +473,10 @@ class SiteProbeManager:
             "probe_concurrency": int(
                 data.get("probe_concurrency") or DEFAULT_PROBE_CONCURRENCY
             ),
+            "single_probe_concurrency": int(
+                data.get("single_probe_concurrency")
+                or DEFAULT_SINGLE_PROBE_CONCURRENCY
+            ),
             "updated_at": str(data.get("updated_at", "")),
             "next_run_at": next_run_at,
             "proxy": proxy,
@@ -476,6 +495,7 @@ class SiteProbeManager:
         doh_provider: str,
         probe_mode: str,
         probe_concurrency: int = DEFAULT_PROBE_CONCURRENCY,
+        single_probe_concurrency: int = DEFAULT_SINGLE_PROBE_CONCURRENCY,
     ) -> dict[str, Any]:
         if (
             int(schedule_interval_minutes) < MIN_SCHEDULE_INTERVAL_MINUTES
@@ -500,6 +520,21 @@ class SiteProbeManager:
                 f"探测并发需为 {MIN_PROBE_CONCURRENCY} 到 "
                 f"{MAX_PROBE_CONCURRENCY} 的整数"
             )
+        if isinstance(single_probe_concurrency, bool) or not isinstance(
+            single_probe_concurrency, int
+        ):
+            raise InvalidInputError(
+                f"单站并发需为 {MIN_SINGLE_PROBE_CONCURRENCY} 到 "
+                f"{MAX_SINGLE_PROBE_CONCURRENCY} 的整数"
+            )
+        if (
+            single_probe_concurrency < MIN_SINGLE_PROBE_CONCURRENCY
+            or single_probe_concurrency > MAX_SINGLE_PROBE_CONCURRENCY
+        ):
+            raise InvalidInputError(
+                f"单站并发需为 {MIN_SINGLE_PROBE_CONCURRENCY} 到 "
+                f"{MAX_SINGLE_PROBE_CONCURRENCY} 的整数"
+            )
         if egress_mode not in {"direct", "proxy"}:
             raise InvalidInputError(f"不支持的出口模式: {egress_mode}")
         if doh_provider not in {"cloudflare", "google"}:
@@ -522,9 +557,11 @@ class SiteProbeManager:
                 doh_provider=provider_value,
                 probe_mode=probe_mode_value,
                 probe_concurrency=int(probe_concurrency),
+                single_probe_concurrency=int(single_probe_concurrency),
                 updated_at=self._iso_now(),
             )
             self._next_due_at = None
+            self._dispatch_single_locked()
             return self._settings_view_unlocked(saved)
 
     # ---- 拨测代理 ----
@@ -764,17 +801,91 @@ class SiteProbeManager:
                 candidate = active_run.snapshot()
                 if candidate["status"] in {"running", "cancelling"}:
                     active_snapshot = candidate
+            active_singles: list[dict[str, Any]] = []
+            for single_run in self._single_runs.values():
+                candidate = single_run.snapshot()
+                if candidate["status"] in {"running", "cancelling"}:
+                    active_singles.append(candidate)
             latest_run = self._store.latest_run_summary()
             settings_view = self._settings_view_unlocked()
             return {
                 "items": items,
                 "counts": counts,
                 "active_run": active_snapshot,
+                "active_single_runs": active_singles,
                 "latest_run": latest_run,
                 "settings": settings_view,
             }
 
     # ---- 轮次 ----
+
+    @staticmethod
+    def _host_key(host: str) -> str:
+        return str(host or "").strip().lower()
+
+    def _occupied_hosts_locked(self) -> set[str]:
+        """所有活动运行中 pending/running 项的主机名集合（小写规范化）。"""
+        occupied: set[str] = set()
+        runs: list[ProbeRun] = []
+        if self._active is not None and self._active.is_active():
+            runs.append(self._active)
+        for single_run in self._single_runs.values():
+            if single_run.is_active():
+                runs.append(single_run)
+        for run in runs:
+            for host in run.occupying_hosts():
+                key = self._host_key(host)
+                if key:
+                    occupied.add(key)
+        return occupied
+
+    def _conflicting_hosts_locked(self, hosts: list[str]) -> list[str]:
+        occupied = self._occupied_hosts_locked()
+        conflicts: list[str] = []
+        seen: set[str] = set()
+        for host in hosts:
+            text = str(host or "").strip()
+            key = self._host_key(text)
+            if key and key in occupied and key not in seen:
+                seen.add(key)
+                conflicts.append(text)
+        return conflicts
+
+    def _single_concurrency_limit_locked(self) -> int:
+        value = self._store.get_settings().get("single_probe_concurrency")
+        if isinstance(value, bool) or not isinstance(value, int):
+            return DEFAULT_SINGLE_PROBE_CONCURRENCY
+        if (
+            value < MIN_SINGLE_PROBE_CONCURRENCY
+            or value > MAX_SINGLE_PROBE_CONCURRENCY
+        ):
+            return DEFAULT_SINGLE_PROBE_CONCURRENCY
+        return value
+
+    def _dispatch_single_locked(self) -> None:
+        """按 single_probe_concurrency 上限从单站 FIFO 队列派发等待项。"""
+        if self._single_dispatching:
+            return
+        self._single_dispatching = True
+        try:
+            limit = self._single_concurrency_limit_locked()
+            while self._single_queue:
+                if len(self._single_inflight) >= limit:
+                    break
+                run_id = self._single_queue.popleft()
+                run = self._single_runs.get(run_id)
+                if run is None or not run.is_active():
+                    continue
+                self._single_inflight.add(run_id)
+                try:
+                    self._single_pool.submit(self._run_job, run)
+                except Exception as exc:  # noqa: BLE001 - 派发失败收敛为 failed
+                    self._single_inflight.discard(run_id)
+                    error = _safe_error_text(exc, run.egress.proxy_urls)
+                    run.finish(fatal_error=f"启动拨测失败：{error}")
+                    self._finalize(run)
+        finally:
+            self._single_dispatching = False
 
     def start_run(
         self,
@@ -786,8 +897,6 @@ class SiteProbeManager:
         trigger: str = "manual",
     ) -> dict[str, Any]:
         with self._lock:
-            if self._active is not None and self._active.is_active():
-                raise StateConflictError("已有拨测轮次正在运行，请等待完成或先取消")
             return self._start_run_locked(
                 scope=scope,
                 site_ids=site_ids or [],
@@ -843,6 +952,7 @@ class SiteProbeManager:
         by_host = {str(site["host"]): site for site in all_sites}
 
         raw_targets: list[tuple[Optional[int], str, str, str, str]] = []
+        run_lane: RunLane = "batch"
         if scope == "selected":
             requested = self._normalize_site_ids(site_ids)
             missing = [site_id for site_id in requested if site_id not in by_id]
@@ -863,6 +973,8 @@ class SiteProbeManager:
                 )
             if not raw_targets:
                 raise InvalidInputError("请选择要拨测的站点")
+            if trigger == "manual" and len(requested) == 1:
+                run_lane = "single"
         elif scope == "hosts":
             normalized_hosts = self._normalize_run_hosts(hosts)
             for host in normalized_hosts:
@@ -879,6 +991,8 @@ class SiteProbeManager:
                             str(site.get("probe_path_override") or ""),
                         )
                     )
+            if trigger == "manual" and len(normalized_hosts) == 1:
+                run_lane = "single"
         else:
             for site in all_sites:
                 if not site["enabled"]:
@@ -894,6 +1008,15 @@ class SiteProbeManager:
                 )
             if not raw_targets:
                 raise InvalidInputError("没有启用的拨测站点")
+            # all 批量轮次把未拨测站点稳定排在已拨测站点之前（组内保持清单顺序）。
+            tested_ids = self._store.sites_with_latest_result()
+            untested_targets = [
+                target for target in raw_targets if target[0] not in tested_ids
+            ]
+            tested_targets = [
+                target for target in raw_targets if target[0] in tested_ids
+            ]
+            raw_targets = untested_targets + tested_targets
 
         global_mode = str(settings["egress_mode"])
         global_probe = str(settings.get("probe_mode") or DEFAULT_PROBE_MODE)
@@ -979,6 +1102,7 @@ class SiteProbeManager:
             egress_override=cast(EgressOverride, egress_override),
             retry_of=retry_of,
             concurrency=concurrency,
+            lane=run_lane,
         )
         return self._launch_run_locked(run, now, settings)
 
@@ -988,6 +1112,19 @@ class SiteProbeManager:
         now: datetime,
         settings: dict[str, Any],
     ) -> dict[str, Any]:
+        if (
+            run.lane == "batch"
+            and self._active is not None
+            and self._active.is_active()
+        ):
+            raise StateConflictError(BATCH_BUSY_MESSAGE)
+        conflicts = self._conflicting_hosts_locked(
+            [host for _index, _site_id, host in run.targets()]
+        )
+        if conflicts:
+            raise StateConflictError(
+                HOST_BUSY_PREFIX + ", ".join(conflicts)
+            )
         snapshot = run.snapshot()
         internal_items = [run.item_state(i) for i in range(run.total)]
         self._store.create_run(
@@ -997,18 +1134,23 @@ class SiteProbeManager:
             now,
         )
         self._runs[run.run_id] = run
-        self._active = run
-        if run.trigger == "scheduled":
-            self._next_due_at = _as_utc(now) + timedelta(
-                minutes=int(settings["schedule_interval_minutes"])
-            )
-        try:
-            self._pool.submit(self._run_job, run)
-        except Exception as exc:
-            error = _safe_error_text(exc, run.egress.proxy_urls)
-            run.finish(fatal_error=f"启动拨测失败：{error}")
-            self._finalize(run)
-            raise
+        if run.lane == "batch":
+            self._active = run
+            if run.trigger == "scheduled":
+                self._next_due_at = _as_utc(now) + timedelta(
+                    minutes=int(settings["schedule_interval_minutes"])
+                )
+            try:
+                self._pool.submit(self._run_job, run)
+            except Exception as exc:
+                error = _safe_error_text(exc, run.egress.proxy_urls)
+                run.finish(fatal_error=f"启动拨测失败：{error}")
+                self._finalize(run)
+                raise
+            return snapshot
+        self._single_runs[run.run_id] = run
+        self._single_queue.append(run.run_id)
+        self._dispatch_single_locked()
         return snapshot
 
     def _run_job(self, run: ProbeRun) -> None:
@@ -1053,6 +1195,7 @@ class SiteProbeManager:
                 f"trigger={snapshot.get('trigger', '')} "
                 f"status={snapshot.get('status', '')} "
                 f"scope={snapshot.get('scope', '')} "
+                f"lane={snapshot.get('lane', 'batch')} "
                 f"egress_override={snapshot.get('egress_override', 'inherit')} "
                 f"retry_of={snapshot.get('retry_of', '')} "
                 f"total={snapshot.get('total', 0)} "
@@ -1073,7 +1216,18 @@ class SiteProbeManager:
 
     def _release_active(self, run: ProbeRun) -> None:
         with self._lock:
-            if self._active is run:
+            dispatch_single = False
+            if run.lane == "single":
+                if self._single_runs.get(run.run_id) is run:
+                    del self._single_runs[run.run_id]
+                self._single_inflight.discard(run.run_id)
+                if run.run_id in self._single_queue:
+                    try:
+                        self._single_queue.remove(run.run_id)
+                    except ValueError:
+                        pass
+                dispatch_single = True
+            elif self._active is run:
                 self._active = None
             while len(self._runs) > self._max_terminal_runs:
                 oldest_key = next(iter(self._runs))
@@ -1081,6 +1235,8 @@ class SiteProbeManager:
                 if not oldest.is_terminal():
                     break
                 del self._runs[oldest_key]
+            if dispatch_single:
+                self._dispatch_single_locked()
 
     def get_run(self, run_id: str) -> dict[str, Any]:
         with self._lock:
@@ -1120,10 +1276,6 @@ class SiteProbeManager:
 
     def retry_run(self, run_id: str) -> dict[str, Any]:
         with self._lock:
-            if self._active is not None and self._active.is_active():
-                if self._active.run_id == run_id:
-                    raise StateConflictError("拨测轮次尚未结束，不能重试")
-                raise StateConflictError("已有拨测轮次正在运行，请等待完成或先取消")
             memory_run = self._runs.get(run_id)
             if memory_run is not None and memory_run.is_active():
                 raise StateConflictError("拨测轮次尚未结束，不能重试")
@@ -1272,6 +1424,9 @@ class SiteProbeManager:
                 frozen_concurrency = LEGACY_PROBE_CONCURRENCY
             now = self._now_dt()
             settings = self._store.get_settings()
+            retry_lane: RunLane = (
+                "single" if len(retry_targets) == 1 else "batch"
+            )
             run = ProbeRun(
                 run_id=f"sp-{token_hex(8)}",
                 targets=retry_targets,
@@ -1283,20 +1438,25 @@ class SiteProbeManager:
                 egress_override=cast(EgressOverride, frozen_override),
                 retry_of=run_id,
                 concurrency=frozen_concurrency,
+                lane=retry_lane,
             )
             return self._launch_run_locked(run, now, settings)
 
     def cancel_run(self, run_id: str) -> dict[str, Any]:
         with self._lock:
             run = self._runs.get(run_id)
-        if run is None:
-            persisted = self._store.get_persisted_run(run_id)
-            if persisted is None:
-                raise NotFoundError(f"拨测轮次不存在: {run_id}")
-            raise StateConflictError("拨测轮次已结束，不能取消")
-        if not run.is_active() or not run.request_cancel():
-            raise StateConflictError("拨测轮次已结束，不能取消")
-        return run.snapshot()
+            if run is None:
+                persisted = self._store.get_persisted_run(run_id)
+                if persisted is None:
+                    raise NotFoundError(f"拨测轮次不存在: {run_id}")
+                raise StateConflictError("拨测轮次已结束，不能取消")
+            if not run.is_active() or not run.request_cancel():
+                raise StateConflictError("拨测轮次已结束，不能取消")
+            if run.lane == "single" and run_id not in self._single_inflight:
+                # 仍在单站 FIFO 排队、尚未派发：直接收敛终态并释放占用。
+                run.finish()
+                self._finalize(run)
+            return run.snapshot()
 
     # ---- 定时调度 ----
 
@@ -1330,8 +1490,15 @@ class SiteProbeManager:
             if self._active is not None and self._active.is_active():
                 self._next_due_at = current + interval
                 return None
-            if not self._store.list_enabled_sites():
+            enabled_sites = self._store.list_enabled_sites()
+            if not enabled_sites:
                 self._next_due_at = current + interval
+                return None
+            # 仅因与活动单站占用主机重叠而无法启动：不推进到期时间，
+            # 由后续 1 秒 tick 在占用释放后自动重试。
+            if self._conflicting_hosts_locked(
+                [str(site["host"]) for site in enabled_sites]
+            ):
                 return None
             try:
                 snapshot = self._start_run_locked(
@@ -1346,7 +1513,9 @@ class SiteProbeManager:
                 logger.warning("定时拨测本轮跳过：%s", exc.detail)
                 self._next_due_at = current + interval
                 return None
-            except StateConflictError:
+            except StateConflictError as exc:
+                if str(exc.detail).startswith(HOST_BUSY_PREFIX):
+                    return None
                 self._next_due_at = current + interval
                 return None
             return str(snapshot["run_id"])
@@ -1355,9 +1524,19 @@ class SiteProbeManager:
         """停止接受新轮次并取消进行中的执行（测试或重新配置用）。"""
         with self._lock:
             active = self._active
+            singles = list(self._single_runs.values())
             self._active = None
+            self._single_runs.clear()
+            self._single_queue.clear()
+            self._single_inflight.clear()
             self._runs.clear()
             self._next_due_at = None
-        if active is not None and active.is_active():
-            active.request_cancel()
+        runs: list[ProbeRun] = []
+        if active is not None:
+            runs.append(active)
+        runs.extend(singles)
+        for run in runs:
+            if run.is_active():
+                run.request_cancel()
         self._pool.shutdown(wait=False, cancel_futures=True)
+        self._single_pool.shutdown(wait=False, cancel_futures=True)

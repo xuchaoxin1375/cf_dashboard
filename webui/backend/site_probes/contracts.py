@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 Verdict = Literal[
     "ok",
@@ -35,6 +35,7 @@ RunStatus = Literal[
     "running", "cancelling", "done", "cancelled", "failed", "interrupted"
 ]
 RunScope = Literal["all", "selected", "hosts"]
+RunLane = Literal["batch", "single"]
 EgressMode = Literal["direct", "proxy"]
 EgressOverride = Literal["inherit", "direct", "proxy"]
 DoHProvider = Literal["cloudflare", "google"]
@@ -63,6 +64,9 @@ DEFAULT_PROBE_CONCURRENCY = 32
 MIN_PROBE_CONCURRENCY = 1
 MAX_PROBE_CONCURRENCY = 200
 LEGACY_PROBE_CONCURRENCY = 4
+DEFAULT_SINGLE_PROBE_CONCURRENCY = 4
+MIN_SINGLE_PROBE_CONCURRENCY = 1
+MAX_SINGLE_PROBE_CONCURRENCY = 32
 SITE_PROBE_WORKERS = DEFAULT_PROBE_CONCURRENCY
 MAX_BULK_SITES = 2000
 MAX_BULK_BYTES = 2 * 1024 * 1024
@@ -270,6 +274,7 @@ class RunSnapshot(BaseModel):
     trigger: Trigger
     status: RunStatus
     scope: RunScope
+    lane: RunLane = "batch"
     egress_mode: EgressMode
     egress_override: EgressOverride = "inherit"
     retry_of: str = ""
@@ -294,6 +299,7 @@ class RunSummary(BaseModel):
     trigger: Trigger
     status: RunStatus
     scope: RunScope
+    lane: RunLane = "batch"
     egress_mode: EgressMode
     egress_override: EgressOverride = "inherit"
     retry_of: str = ""
@@ -388,6 +394,7 @@ class SiteProbeSettingsView(BaseModel):
     doh_provider: DoHProvider = "cloudflare"
     probe_mode: ProbeMode = DEFAULT_PROBE_MODE
     probe_concurrency: int = DEFAULT_PROBE_CONCURRENCY
+    single_probe_concurrency: int = DEFAULT_SINGLE_PROBE_CONCURRENCY
     updated_at: str = ""
     next_run_at: str = ""
     proxy: ProbeProxyAvailability = Field(default_factory=ProbeProxyAvailability)
@@ -397,6 +404,7 @@ class SiteListResponse(BaseModel):
     items: list[SiteView] = Field(default_factory=list)
     counts: SiteOverviewCounts
     active_run: Optional[RunSnapshot] = None
+    active_single_runs: list[RunSnapshot] = Field(default_factory=list)
     latest_run: Optional[RunSummary] = None
     settings: SiteProbeSettingsView
 
@@ -478,3 +486,11 @@ class SiteProbeSettingsUpdate(BaseModel):
     doh_provider: DoHProvider
     probe_mode: ProbeMode
     probe_concurrency: int = DEFAULT_PROBE_CONCURRENCY
+    single_probe_concurrency: int = DEFAULT_SINGLE_PROBE_CONCURRENCY
+
+    @field_validator("single_probe_concurrency", mode="before")
+    @classmethod
+    def _single_probe_concurrency_must_be_int(cls, value: object) -> object:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("单站并发必须为整数")
+        return value

@@ -19,6 +19,7 @@ from .contracts import (
     DEFAULT_PROBE_PATH,
     DEFAULT_SCHEDULE_ENABLED,
     DEFAULT_SCHEDULE_INTERVAL_MINUTES,
+    DEFAULT_SINGLE_PROBE_CONCURRENCY,
     HISTORY_RETENTION_DAYS,
     INTERRUPTED_ITEM_REASON,
     LEGACY_PROBE_CONCURRENCY,
@@ -155,6 +156,7 @@ class SiteProbeStore:
                 "doh_provider": DEFAULT_DOH_PROVIDER,
                 "probe_mode": DEFAULT_PROBE_MODE,
                 "probe_concurrency": DEFAULT_PROBE_CONCURRENCY,
+                "single_probe_concurrency": DEFAULT_SINGLE_PROBE_CONCURRENCY,
                 "updated_at": "",
             }
         return {
@@ -169,6 +171,10 @@ class SiteProbeStore:
             "probe_concurrency": int(
                 row.get("probe_concurrency") or DEFAULT_PROBE_CONCURRENCY
             ),
+            "single_probe_concurrency": int(
+                row.get("single_probe_concurrency")
+                or DEFAULT_SINGLE_PROBE_CONCURRENCY
+            ),
             "updated_at": str(row.get("updated_at", "")),
         }
 
@@ -182,6 +188,7 @@ class SiteProbeStore:
         probe_mode: str,
         updated_at: str,
         probe_concurrency: int = DEFAULT_PROBE_CONCURRENCY,
+        single_probe_concurrency: int = DEFAULT_SINGLE_PROBE_CONCURRENCY,
     ) -> dict[str, Any]:
         return db.upsert_site_probe_settings(
             schedule_enabled=schedule_enabled,
@@ -190,6 +197,7 @@ class SiteProbeStore:
             doh_provider=doh_provider,
             probe_mode=probe_mode,
             probe_concurrency=probe_concurrency,
+            single_probe_concurrency=single_probe_concurrency,
             updated_at=updated_at,
         )
 
@@ -253,6 +261,14 @@ class SiteProbeStore:
             for site in sites
         ]
 
+    def sites_with_latest_result(self) -> set[int]:
+        """返回已有最新拨测结果的站点 ID 集合（用于 all 轮次未拨测优先排序）。"""
+        return {
+            int(row["site_id"])
+            for row in db.list_site_probe_latest_result_rows()
+            if row.get("site_id") is not None
+        }
+
     def get_site_view(self, site_id: int) -> Optional[dict[str, Any]]:
         site = db.get_site_probe_site(site_id)
         if site is None:
@@ -278,6 +294,7 @@ class SiteProbeStore:
             "trigger": str(row.get("trigger") or "manual"),
             "status": str(row.get("status") or "done"),
             "scope": str(row.get("scope") or "all"),
+            "lane": str(row.get("lane") or "batch"),
             "egress_mode": str(row.get("egress_mode") or "direct"),
             "egress_override": str(row.get("egress_override") or "inherit"),
             "retry_of": str(row.get("retry_of") or ""),
@@ -370,6 +387,7 @@ class SiteProbeStore:
             "trigger": str(row["trigger"] or "manual"),
             "status": str(row["status"] or "done"),
             "scope": str(row["scope"] or "all"),
+            "lane": str(row.get("lane") or "batch"),
             "egress_mode": str(row["egress_mode"] or "direct"),
             "egress_override": str(row["egress_override"] or "inherit"),
             "retry_of": str(row["retry_of"] or ""),
@@ -425,6 +443,7 @@ class SiteProbeStore:
             "trigger": str(snapshot["trigger"]),
             "status": "running",
             "scope": str(snapshot["scope"]),
+            "lane": str(snapshot.get("lane") or "batch"),
             "egress_mode": str(snapshot["egress_mode"]),
             "egress_override": str(
                 snapshot.get("egress_override") or "inherit"
@@ -505,6 +524,7 @@ class SiteProbeStore:
             "trigger": str(snapshot["trigger"]),
             "status": str(snapshot["status"]),
             "scope": str(snapshot["scope"]),
+            "lane": str(snapshot.get("lane") or "batch"),
             "egress_mode": str(snapshot["egress_mode"]),
             "egress_override": str(
                 snapshot.get("egress_override") or "inherit"
