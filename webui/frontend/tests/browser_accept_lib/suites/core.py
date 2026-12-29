@@ -758,6 +758,152 @@ def run(ctx) -> None:
         "button", name="恢复默认列宽", exact=True
     ).is_disabled():
         raise AssertionError("默认列宽时恢复按钮应禁用")
+
+    # 列宽页签：最适合列宽、隐藏列禁用、全部自适应与双击分隔线。
+    records_default_widths = json.loads(
+        page.evaluate("localStorage.getItem('cf-records-cols')")
+    )["widths"]
+    panel.get_by_role("tab", name="显示列", exact=True).click()
+    comment_checkbox.uncheck()
+    page.wait_for_function(
+        "() => !Array.from(document.querySelectorAll('.zone-detail-page .records-table thead th .th-label')).some((el) => el.textContent?.includes('备注'))",
+        timeout=5_000,
+    )
+    panel.get_by_role("tab", name="列宽", exact=True).click()
+    hidden_comment_row = panel.locator('[data-display-width-key="comment"]')
+    hidden_comment_fit = panel.locator(
+        '[data-display-fit-column="comment"]'
+    )
+    if (
+        "（隐藏）" not in hidden_comment_row.inner_text()
+        or not hidden_comment_fit.is_disabled()
+        or "隐藏列不参与自适应"
+        not in panel.locator(".display-fit-note").inner_text()
+    ):
+        raise AssertionError(
+            f"隐藏列应标注并禁用最适合: {hidden_comment_row.inner_text()}"
+        )
+    records_fit_all = panel.locator("[data-display-fit-all]")
+    records_fit_content = panel.locator(
+        '[data-display-fit-column="content"]'
+    )
+    if records_fit_all.is_disabled() or records_fit_content.is_disabled():
+        raise AssertionError("表格视图下最适合列宽入口不应禁用")
+    records_fit_content.click()
+    wait_for_layout(page)
+    stored_after_content_fit = json.loads(
+        page.evaluate("localStorage.getItem('cf-records-cols')")
+    )["widths"]
+    fitted_content_width = stored_after_content_fit["content"]
+    records_content_header = page.locator(
+        '.zone-detail-page .records-table thead th[data-column-key="content"]'
+    )
+    if (
+        fitted_content_width != round(
+            records_content_header.bounding_box()["width"]
+        )
+        or not (140 <= fitted_content_width < 280)
+    ):
+        raise AssertionError(
+            f"单列最适合列宽结果异常: {fitted_content_width}, default={records_default_widths.get('content')}"
+        )
+    if stored_after_content_fit["comment"] != records_default_widths["comment"]:
+        raise AssertionError("隐藏列宽度不应被自适应改写")
+    if (
+        f"{fitted_content_width}px"
+        not in panel.locator('[data-display-width-key="content"]').inner_text()
+        or "已按当前页内容将“内容”列宽设为"
+        not in panel.locator('[role="status"]').inner_text()
+    ):
+        raise AssertionError("单列最适合列宽未更新面板值或未播报")
+    content_cell_overflow = page.evaluate(
+        """() => {
+          const table = document.querySelector('.zone-detail-page .records-table');
+          const headers = Array.from(table.querySelectorAll('thead th[data-column-key]'));
+          const index = headers.findIndex((th) => th.dataset.columnKey === 'content');
+          if (index < 0) return -1;
+          let overflow = 0;
+          for (const row of table.querySelectorAll('tbody tr')) {
+            const cell = row.querySelectorAll(':scope > td')[index + 1];
+            if (cell && cell.scrollWidth > cell.clientWidth + 1) overflow += 1;
+          }
+          return overflow;
+        }"""
+    )
+    if content_cell_overflow != 0:
+        raise AssertionError(
+            f"最适合内容列宽后单元格内容仍被截断: {content_cell_overflow}"
+        )
+    panel.get_by_role("button", name="恢复默认列宽", exact=True).click()
+    wait_for_layout(page)
+    if (
+        abs(records_content_header.bounding_box()["width"] - 280) > 1
+        or not panel.get_by_role(
+            "button", name="恢复默认列宽", exact=True
+        ).is_disabled()
+    ):
+        raise AssertionError("恢复默认列宽后内容列宽未回到默认 280")
+    records_fit_all.click()
+    wait_for_layout(page)
+    stored_after_all_fit = json.loads(
+        page.evaluate("localStorage.getItem('cf-records-cols')")
+    )["widths"]
+    if (
+        stored_after_all_fit["content"] != fitted_content_width
+        or stored_after_all_fit["comment"] != records_default_widths["comment"]
+    ):
+        raise AssertionError(
+            f"全部自适应应保持同列结果且不改隐藏列: {stored_after_all_fit}"
+        )
+    visible_width_issues = page.evaluate(
+        """() => {
+          const table = document.querySelector('.zone-detail-page .records-table');
+          const headers = Array.from(table.querySelectorAll('thead th[data-column-key]'));
+          const keys = headers.map((th) => th.dataset.columnKey);
+          const issues = [];
+          headers.forEach((th, index) => {
+            const rendered = Math.round(th.getBoundingClientRect().width);
+            const width = rendered;
+            if (width <= 0) issues.push(`width:${keys[index]}`);
+          });
+          for (const row of table.querySelectorAll('tbody tr')) {
+            const cells = row.querySelectorAll(':scope > td');
+            for (let i = 0; i < headers.length; i += 1) {
+              const cell = cells[i + 1];
+              if (!cell || cell.scrollWidth > cell.clientWidth + 1) {
+                issues.push(`cell:${keys[i] || i}`);
+              }
+            }
+          }
+          return issues;
+        }"""
+    )
+    if visible_width_issues:
+        raise AssertionError(
+            f"全部自适应后可见列内容仍被截断: {visible_width_issues[:6]}"
+        )
+    if (
+        "已按当前页内容自适应 5 个可见列"
+        not in panel.locator('[role="status"]').inner_text()
+    ):
+        raise AssertionError("全部自适应未播报可见列数量")
+    panel.get_by_role("tab", name="显示列", exact=True).click()
+    comment_checkbox.check()
+    page.wait_for_function(
+        "() => Array.from(document.querySelectorAll('.zone-detail-page .records-table thead th .th-label')).some((el) => el.textContent?.includes('备注'))",
+        timeout=5_000,
+    )
+    panel.get_by_role("tab", name="列宽", exact=True).click()
+    if not panel.get_by_role(
+        "button", name="恢复默认列宽", exact=True
+    ).is_enabled():
+        raise AssertionError("全部自适应后恢复默认列宽应可用")
+    panel.get_by_role("button", name="恢复默认列宽", exact=True).click()
+    wait_for_layout(page)
+    if not panel.get_by_role(
+        "button", name="恢复默认列宽", exact=True
+    ).is_disabled():
+        raise AssertionError("全部自适应后恢复默认列宽应回到禁用态")
     panel.get_by_role("button", name="完成", exact=True).click()
     panel.wait_for(state="detached", timeout=5_000)
     page.wait_for_function(
@@ -792,6 +938,72 @@ def run(ctx) -> None:
         "document.activeElement?.hasAttribute('data-table-display-trigger')"
     ):
         raise AssertionError("点外部关闭显示选项不应抢回焦点")
+
+    # 双击列宽分隔线按当前页内容自适应；Enter 仍恢复默认。
+    records_content_resizer = page.locator(
+        '.zone-detail-page .records-table .col-resizer[data-column="content"]'
+    )
+    records_widths_before_dbl = json.loads(
+        page.evaluate("localStorage.getItem('cf-records-cols')")
+    )["widths"]
+    records_order_before_dbl = page.locator(
+        ".zone-detail-page .records-table thead th[data-column-key]"
+    ).evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
+    records_content_resizer.focus()
+    page.keyboard.press("Enter")
+    wait_for_layout(page)
+    if abs(records_content_header.bounding_box()["width"] - 280) > 1:
+        raise AssertionError("双击前 Enter 未把内容列宽恢复默认 280")
+    records_content_resizer.dblclick()
+    wait_for_layout(page)
+    stored_after_dbl = json.loads(
+        page.evaluate("localStorage.getItem('cf-records-cols')")
+    )["widths"]
+    if (
+        stored_after_dbl["content"] != fitted_content_width
+        or abs(records_content_header.bounding_box()["width"] - fitted_content_width)
+        > 1
+        or records_content_resizer.get_attribute("aria-valuenow")
+        != str(fitted_content_width)
+    ):
+        raise AssertionError(
+            f"双击分隔线未按当前页内容自适应: stored={stored_after_dbl['content']}, panel={fitted_content_width}"
+        )
+    if {
+        key: value
+        for key, value in stored_after_dbl.items()
+        if key != "content"
+    } != {
+        key: value
+        for key, value in records_widths_before_dbl.items()
+        if key != "content"
+    }:
+        raise AssertionError("双击分隔线不应改写其他列宽")
+    if (
+        page.locator(
+            ".zone-detail-page .records-table thead th[data-column-key]"
+        ).evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
+        != records_order_before_dbl
+        or not page.evaluate(
+            "document.activeElement?.classList.contains('col-resizer') && document.activeElement?.dataset.column === 'content'"
+        )
+    ):
+        raise AssertionError("双击分隔线不应触发列序拖动或丢失焦点")
+    if page.locator(
+        '.zone-detail-page .records-table thead th[data-column-key="name"]'
+    ).get_attribute("aria-sort") != "none":
+        raise AssertionError("双击列宽分隔线不应触发排序")
+    records_content_resizer.focus()
+    page.keyboard.press("Enter")
+    wait_for_layout(page)
+    if (
+        abs(records_content_header.bounding_box()["width"] - 280) > 1
+        or json.loads(
+            page.evaluate("localStorage.getItem('cf-records-cols')")
+        )["widths"]["content"]
+        != 280
+    ):
+        raise AssertionError("双击自适应后 Enter 未恢复内容列默认宽度")
 
     timer.mark('表头整格拖动调整列顺序：只改 columnOrder，不触发排序或列宽变化。')
     # 表头整格拖动调整列顺序：只改 columnOrder，不触发排序或列宽变化。

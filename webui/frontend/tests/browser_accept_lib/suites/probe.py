@@ -586,6 +586,70 @@ def run(ctx) -> None:
         "() => Array.from(document.querySelectorAll('.site-probe-table thead th .th-label')).some((el) => el.textContent?.includes('首页'))",
         timeout=5_000,
     )
+    probe_panel.get_by_role("tab", name="列宽", exact=True).click()
+    probe_default_store = json.loads(
+        probe_page.evaluate("localStorage.getItem('cf-site-probes-cols')")
+    )
+    probe_default_widths = probe_default_store["widths"]
+    probe_fit_all = probe_panel.locator("[data-display-fit-all]")
+    probe_fit_reason = probe_panel.locator(
+        '[data-display-fit-column="reason"]'
+    )
+    if probe_fit_all.is_disabled() or probe_fit_reason.is_disabled():
+        raise AssertionError("拨测表表格视图下最适合列宽入口不应禁用")
+    probe_fit_reason.click()
+    wait_for_layout(probe_page)
+    probe_fitted_reason = json.loads(
+        probe_page.evaluate("localStorage.getItem('cf-site-probes-cols')")
+    )["widths"]["reason"]
+    probe_reason_header = probe_page.locator(
+        '.site-probe-table thead th[data-column-key="reason"]'
+    )
+    if (
+        round(probe_reason_header.bounding_box()["width"]) != probe_fitted_reason
+        or not (120 <= probe_fitted_reason <= 360)
+        or f"{probe_fitted_reason}px"
+        not in probe_panel.locator('[data-display-width-key="reason"]').inner_text()
+        or "已按当前页内容将“原因”列宽设为"
+        not in probe_panel.locator('[role="status"]').inner_text()
+    ):
+        raise AssertionError(
+            f"拨测表单列最适合列宽结果异常: {probe_fitted_reason}"
+        )
+    probe_panel.get_by_role("button", name="恢复默认列宽", exact=True).click()
+    wait_for_layout(probe_page)
+    if (
+        abs(probe_reason_header.bounding_box()["width"] - 160) > 1
+        or not probe_panel.get_by_role(
+            "button", name="恢复默认列宽", exact=True
+        ).is_disabled()
+    ):
+        raise AssertionError("拨测表恢复默认列宽后原因列未回到默认 160")
+    probe_fit_all.click()
+    wait_for_layout(probe_page)
+    probe_all_store = json.loads(
+        probe_page.evaluate("localStorage.getItem('cf-site-probes-cols')")
+    )["widths"]
+    probe_visible_headers = probe_page.locator(
+        ".site-probe-table thead th[data-column-key]"
+    ).evaluate_all(
+        "(els) => Object.fromEntries(els.map((el) => [el.dataset.columnKey, Math.round(el.getBoundingClientRect().width)]))"
+    )
+    if (
+        probe_all_store["reason"] != probe_fitted_reason
+        or probe_all_store == probe_default_widths
+        or any(
+            probe_all_store.get(key) != width
+            for key, width in probe_visible_headers.items()
+        )
+        or f"已按当前页内容自适应 {len(probe_visible_headers)} 个可见列"
+        not in probe_panel.locator('[role="status"]').inner_text()
+    ):
+        raise AssertionError(
+            f"拨测表全部自适应结果异常: store={probe_all_store}, rendered={probe_visible_headers}"
+        )
+    probe_panel.get_by_role("button", name="恢复默认列宽", exact=True).click()
+    wait_for_layout(probe_page)
     probe_panel.get_by_role("tab", name="列顺序", exact=True).click()
     probe_panel.get_by_role("button", name="下移站点", exact=True).click()
     probe_order_keys = probe_page.locator(

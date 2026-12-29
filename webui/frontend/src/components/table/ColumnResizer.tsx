@@ -20,6 +20,8 @@ export interface ColumnResizerProps {
    * 避免每帧触发 React 渲染与存储写入；省略时 onChange 即时更新。
    */
   onPreview?: (width: number) => void;
+  /** 双击分隔线按当前页内容自适应该列；省略时双击回退为恢复默认宽度。 */
+  onAutoFit?: () => void;
   /** 最后一个数据列不画常驻分隔线，但保留拖动热区和悬停提示。 */
   isLast?: boolean;
 }
@@ -33,6 +35,7 @@ export function ColumnResizer({
   defaultWidth,
   onChange,
   onPreview,
+  onAutoFit,
   isLast,
 }: ColumnResizerProps) {
   const drag = useRef<{ x: number; width: number } | null>(null);
@@ -40,8 +43,10 @@ export function ColumnResizer({
   const [active, setActive] = useState(false);
   const onChangeRef = useRef(onChange);
   const onPreviewRef = useRef(onPreview);
+  const onAutoFitRef = useRef(onAutoFit);
   onChangeRef.current = onChange;
   onPreviewRef.current = onPreview;
+  onAutoFitRef.current = onAutoFit;
 
   const clamp = useCallback(
     (value: number) => Math.min(max, Math.max(min, Math.round(value))),
@@ -158,12 +163,13 @@ export function ColumnResizer({
       tabIndex={0}
       data-column={column}
       data-active={active || undefined}
-      title={`拖动调整${label}列宽；双击或按 Enter 恢复默认；方向键 8px，Shift 32px，Home 最小，End 最大，Esc 取消拖动`}
+      title={`拖动调整${label}列宽；双击按当前页内容自适应；Enter 恢复默认；方向键 8px，Shift 32px，Home 最小，End 最大，Esc 取消拖动`}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        onChangeRef.current(clamp(defaultWidth));
+        if (onAutoFitRef.current) onAutoFitRef.current();
+        else onChangeRef.current(clamp(defaultWidth));
       }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}

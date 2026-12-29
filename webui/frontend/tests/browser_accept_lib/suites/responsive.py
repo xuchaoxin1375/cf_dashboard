@@ -105,12 +105,31 @@ def run(ctx) -> None:
     desktop_panel = desktop.locator(".popover-panel.display-panel")
     desktop_panel.wait_for(state="visible", timeout=5_000)
     wait_for_animations(desktop, ".popover-panel.display-panel")
+    desktop_panel.get_by_role("tab", name="列宽", exact=True).click()
     desktop_panel_box = desktop_panel.bounding_box()
     if (
         desktop_panel_box["x"] < 0
         or desktop_panel_box["x"] + desktop_panel_box["width"] > 1280
     ):
         raise AssertionError(f"1280 显示选项面板越出视口: {desktop_panel_box}")
+    desktop_fit_bad = desktop.evaluate(
+        """() => {
+          const panel = document.querySelector('.popover-panel.display-panel');
+          const box = panel.getBoundingClientRect();
+          return [...panel.querySelectorAll('.display-width-toolbar button, .display-width-row')]
+            .map((el) => el.getBoundingClientRect())
+            .filter((r) => r.left < box.left - 1 || r.right > box.right + 1).length;
+        }"""
+    )
+    if (
+        desktop_panel.locator("[data-display-fit-all]").is_disabled()
+        or desktop_panel.locator(
+            "[data-display-fit-column]:disabled"
+        ).count()
+        != 0
+        or desktop_fit_bad != 0
+    ):
+        raise AssertionError("1280 表格视图列宽自适应入口异常或越出面板")
     desktop.screenshot(path=os.path.join(shots, "workspace_1280.png"))
     desktop.keyboard.press("Escape")
     desktop_panel.wait_for(state="detached", timeout=5_000)
@@ -156,9 +175,97 @@ def run(ctx) -> None:
         "document.querySelectorAll('.record-card .record-card-content').length > 0",
         timeout=5_000,
     )
+    mobile_panel.get_by_role("tab", name="列宽", exact=True).click()
+    mobile_width_panel = mobile.evaluate(
+        """() => {
+          const panel = document.querySelector('.popover-panel.display-panel');
+          const box = panel.getBoundingClientRect();
+          const body = panel.querySelector('.display-body:not([hidden])');
+          const bad = [...panel.querySelectorAll('.display-width-toolbar button, .display-width-row')]
+            .filter((el) => {
+              const r = el.getBoundingClientRect();
+              return r.left < box.left - 1 || r.right > box.right + 1;
+            }).length;
+          return {
+            bad,
+            within: box.left >= -1 && box.right <= window.innerWidth + 1,
+            pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+            bodyOverflow: body ? body.scrollWidth - body.clientWidth : null,
+          };
+        }"""
+    )
+    if (
+        mobile_width_panel["bad"] != 0
+        or not mobile_width_panel["within"]
+        or mobile_width_panel["pageOverflow"] > 1
+        or (mobile_width_panel["bodyOverflow"] or 0) > 1
+        or not mobile_panel.locator("[data-display-fit-all]").is_disabled()
+        or mobile_panel.locator("[data-display-fit-column]:not(:disabled)").count()
+        != 0
+        or "当前为卡片视图，切换到表格视图后可用"
+        not in mobile_panel.locator(".display-fit-note").inner_text()
+    ):
+        raise AssertionError(f"390 列宽页签布局或卡片禁用态异常: {mobile_width_panel}")
+    mobile.screenshot(
+        path=os.path.join(shots, "records_display_widths_390.png")
+    )
     mobile.screenshot(path=os.path.join(shots, "records_display_panel_390.png"))
+    mobile_panel.get_by_role("tab", name="显示列", exact=True).click()
     mobile_panel.get_by_role("button", name="完成", exact=True).click()
     mobile_panel.wait_for(state="detached", timeout=5_000)
+
+    narrow = browser.new_page(viewport={"width": 320, "height": 720})
+    narrow.on("pageerror", lambda exc: errors.append(f"320 pageerror: {exc}"))
+    narrow.route("**/api/v1/**", api)
+    narrow.goto(base, wait_until="domcontentloaded")
+    pick_account(narrow)
+    pick_zone(narrow)
+    ctx.click_zone_row_action(narrow, "example.com", "detail")
+    narrow.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
+    narrow.wait_for_selector(".record-card", state="visible", timeout=10_000)
+    narrow.locator(
+        ".zone-detail-page .records-toolbar [data-table-display-trigger]"
+    ).click()
+    narrow_panel = narrow.locator(".popover-panel.display-panel")
+    narrow_panel.wait_for(state="visible", timeout=5_000)
+    narrow_panel.get_by_role("tab", name="列宽", exact=True).click()
+    narrow_metrics = narrow.evaluate(
+        """() => {
+          const panel = document.querySelector('.popover-panel.display-panel');
+          const box = panel.getBoundingClientRect();
+          const body = panel.querySelector('.display-body:not([hidden])');
+          const bad = [...panel.querySelectorAll('.display-width-toolbar button, .display-width-row')]
+            .filter((el) => {
+              const r = el.getBoundingClientRect();
+              return r.left < box.left - 1 || r.right > box.right + 1;
+            }).length;
+          return {
+            bad,
+            within: box.left >= -1 && box.right <= window.innerWidth + 1,
+            pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+            bodyOverflow: body ? body.scrollWidth - body.clientWidth : null,
+          };
+        }"""
+    )
+    if (
+        narrow_metrics["bad"] != 0
+        or not narrow_metrics["within"]
+        or narrow_metrics["pageOverflow"] > 1
+        or (narrow_metrics["bodyOverflow"] or 0) > 1
+        or not narrow_panel.locator("[data-display-fit-all]").is_disabled()
+        or narrow_panel.locator("[data-display-fit-column]:not(:disabled)").count()
+        != 0
+        or "当前为卡片视图，切换到表格视图后可用"
+        not in narrow_panel.locator(".display-fit-note").inner_text()
+    ):
+        raise AssertionError(
+            f"320 列宽页签布局或卡片禁用态异常: {narrow_metrics}"
+        )
+    narrow.screenshot(path=os.path.join(shots, "records_display_widths_320.png"))
+    narrow_panel.get_by_role("tab", name="显示列", exact=True).click()
+    narrow_panel.get_by_role("button", name="完成", exact=True).click()
+    narrow_panel.wait_for(state="detached", timeout=5_000)
+    narrow.close()
 
     timer.mark('390 条件筛选面板：视口内、两行条件网格、无页面横滚。')
     # 390 条件筛选面板：视口内、两行条件网格、无页面横滚。

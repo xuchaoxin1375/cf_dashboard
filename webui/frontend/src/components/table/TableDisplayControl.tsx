@@ -5,6 +5,7 @@ import type {
   BaseColumnConfig,
   TablePrefsController,
 } from "./table-preferences";
+import type { ColumnAutoFitController } from "./useColumnAutoFit";
 
 /**
  * 工具栏“显示选项”触发按钮 + 三页签偏好面板。
@@ -18,6 +19,8 @@ export function TableDisplayControl<
   prefs,
   columns,
   optionalColumns,
+  fit,
+  fitUnavailableReason,
   className = "button ghost",
   disabled = false,
   elevated = false,
@@ -30,6 +33,8 @@ export function TableDisplayControl<
   prefs: TablePrefsController<C, O>;
   columns: readonly C[];
   optionalColumns: readonly O[];
+  fit?: ColumnAutoFitController<C["key"]>;
+  fitUnavailableReason?: string | null;
   className?: string;
   disabled?: boolean;
   elevated?: boolean;
@@ -77,6 +82,8 @@ export function TableDisplayControl<
           prefs={prefs}
           columns={columns}
           optionalColumns={optionalColumns}
+          fit={fit}
+          fitUnavailableReason={fitUnavailableReason}
           anchorRef={anchorRef ?? buttonRef}
           elevated={elevated}
           onClose={() => setOpen(false)}

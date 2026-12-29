@@ -555,12 +555,34 @@ def run(ctx) -> None:
             != "true"
         ):
             raise AssertionError("详情弹窗 DNS 记录加载区未标记 aria-busy")
+        detail_display_trigger = detail_page.locator(
+            ".zone-detail-page .records-toolbar [data-table-display-trigger]"
+        )
+        detail_display_trigger.click()
+        detail_display_panel = detail_page.locator(
+            ".popover-panel.display-panel"
+        )
+        detail_display_panel.wait_for(state="visible", timeout=5_000)
+        detail_display_panel.get_by_role("tab", name="列宽", exact=True).click()
+        if (
+            not detail_display_panel.locator("[data-display-fit-all]").is_disabled()
+            or detail_display_panel.locator(
+                "[data-display-fit-column]:not(:disabled)"
+            ).count()
+            != 0
+            or "正在读取记录，加载完成后可用"
+            not in detail_display_panel.locator(".display-fit-note").inner_text()
+        ):
+            raise AssertionError("DNS 记录加载中列宽自适应入口应禁用并说明原因")
+        detail_page.keyboard.press("Escape")
+        detail_display_panel.wait_for(state="detached", timeout=5_000)
         detail_page.screenshot(
             path=os.path.join(shots, "loading_find_detail_1440.png")
         )
         release_held("/api/v1/records", RECORDS)
         detail_page.wait_for_selector(
-            ".zone-detail-page .records-table tbody tr", timeout=10_000
+            ".zone-detail-page .records-table tbody tr:not(.skeleton-row)",
+            timeout=10_000,
         )
         if detail_page.locator(".zone-detail-page .data-banner").count() != 0:
             raise AssertionError("详情弹窗记录返回后加载提示未移除")

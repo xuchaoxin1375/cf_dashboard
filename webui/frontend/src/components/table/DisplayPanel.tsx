@@ -6,6 +6,7 @@ import {
   Info,
   RefreshCcw,
   RotateCcw,
+  Wand2,
 } from "lucide-react";
 import {
   type KeyboardEvent,
@@ -19,6 +20,7 @@ import type {
   BaseColumnConfig,
   TablePrefsController,
 } from "./table-preferences";
+import type { ColumnAutoFitController } from "./useColumnAutoFit";
 import {
   AnchoredPopover,
   type PopoverDismissReason,
@@ -39,6 +41,8 @@ export function DisplayPanel<
   prefs,
   columns,
   optionalColumns,
+  fit,
+  fitUnavailableReason,
   anchorRef,
   elevated = false,
   onClose,
@@ -46,6 +50,8 @@ export function DisplayPanel<
   prefs: TablePrefsController<C, O>;
   columns: readonly C[];
   optionalColumns: readonly O[];
+  fit?: ColumnAutoFitController<C["key"]>;
+  fitUnavailableReason?: string | null;
   anchorRef?: RefObject<HTMLElement | null>;
   elevated?: boolean;
   onClose: () => void;
@@ -92,6 +98,47 @@ export function DisplayPanel<
   }
 
   const guideId = `${baseId}-guide`;
+  const fitNoteId = `${baseId}-fit-note`;
+  const fitReason =
+    fitUnavailableReason?.trim() ||
+    (!fit ? "当前表格不支持自适应列宽" : "");
+  const canFit = Boolean(fit) && !fitReason;
+  const hiddenColumns = new Set(
+    columns
+      .filter(
+        (column) =>
+          !column.required &&
+          !prefs.prefs.columns[column.key as unknown as O],
+      )
+      .map((column) => column.key),
+  );
+  const fitNotice =
+    fitReason ||
+    (hiddenColumns.size > 0
+      ? "隐藏列不参与自适应，重新显示后可单独设置。"
+      : null);
+
+  function handleFitColumn(column: C) {
+    if (!canFit || !fit || hiddenColumns.has(column.key)) return;
+    const target = fit.fitColumn(column.key);
+    if (target === null) {
+      setAnnouncement(`未能计算“${column.label}”列的最适合宽度`);
+      return;
+    }
+    setAnnouncement(
+      `已按当前页内容将“${column.label}”列宽设为 ${target}px`,
+    );
+  }
+
+  function handleFitAll() {
+    if (!canFit || !fit) return;
+    const count = fit.fitVisible();
+    if (count <= 0) {
+      setAnnouncement("当前页没有可自适应列宽的可见列");
+      return;
+    }
+    setAnnouncement(`已按当前页内容自适应 ${count} 个可见列`);
+  }
 
   function handleTabKeyDown(
     event: KeyboardEvent<HTMLButtonElement>,
@@ -305,8 +352,12 @@ export function DisplayPanel<
         ) : (
           <ul className="display-guide-list">
             <li>
-              <span className="display-guide-label">鼠标：</span>
-              拖动表头右缘的短分隔线调整列宽；双击分隔线恢复该列默认宽度。
+              <span className="display-guide-label">鼠标与双击：</span>
+              拖动表头右缘的短分隔线调整列宽；双击分隔线按表头和当前页内容自适应为最适合列宽。
+            </li>
+            <li>
+              <span className="display-guide-label">最适合：</span>
+              列宽页签可逐列点击“最适合”或顶部“全部自适应”，结果夹取到该列最小/最大范围；隐藏列、卡片视图与加载中不可自适应。
             </li>
             <li>
               <span className="display-guide-label">键盘：</span>聚焦分隔线后，方向键{" "}
@@ -432,19 +483,79 @@ export function DisplayPanel<
         aria-labelledby={tabId("widths")}
         hidden={activeTab !== "widths"}
       >
+        <div className="display-width-toolbar">
+          <div className="display-section-label">列宽调整</div>
+          <button
+            className="button ghost display-fit-all"
+            type="button"
+            disabled={!canFit}
+            aria-describedby={fitNotice ? fitNoteId : undefined}
+            title={
+              fitReason || "按表头和当前页可见内容自适应所有可见列"
+            }
+            onClick={handleFitAll}
+            data-display-fit-all=""
+          >
+            <Wand2 size={12} aria-hidden="true" /> 全部自适应
+          </button>
+        </div>
+        {fitNotice ? (
+          <p className="display-fit-note" id={fitNoteId} role="note">
+            {fitNotice}
+          </p>
+        ) : null}
         <div className="display-list">
-          <div className="display-section-label">列宽范围</div>
-          {columns.map((column) => (
-            <div className="display-item locked" key={column.key}>
-              <span>{column.label}</span>
-              <span className="display-width-value">
-                {widths[column.key] ?? column.width}px
-                <span className="display-width-range">
-                  {column.min}–{column.max}px
+          {columns.map((column) => {
+            const hidden = hiddenColumns.has(column.key);
+            const disabledReason =
+              fitReason ||
+              (hidden
+                ? "隐藏列不参与自适应"
+                : !fit
+                  ? "当前表格不支持自适应列宽"
+                  : null);
+            return (
+              <div
+                className="display-item display-width-row"
+                key={column.key}
+                data-display-width-key={column.key}
+              >
+                <span className="display-width-name" title={column.label}>
+                  {column.label}
+                  {hidden ? (
+                    <span className="display-width-tag">（隐藏）</span>
+                  ) : null}
                 </span>
-              </span>
-            </div>
-          ))}
+                <span className="display-width-value">
+                  {widths[column.key] ?? column.width}px
+                  <span className="display-width-range">
+                    {column.min}–{column.max}px
+                  </span>
+                </span>
+                <button
+                  className="button ghost display-fit-column"
+                  type="button"
+                  disabled={Boolean(disabledReason)}
+                  aria-label={
+                    hidden
+                      ? `最适合${column.label}列宽（隐藏列不可用）`
+                      : `最适合${column.label}列宽`
+                  }
+                  aria-describedby={
+                    disabledReason && fitNotice ? fitNoteId : undefined
+                  }
+                  title={
+                    disabledReason ||
+                    `按当前页内容将${column.label}设为最适合列宽`
+                  }
+                  onClick={() => handleFitColumn(column)}
+                  data-display-fit-column={column.key}
+                >
+                  <Wand2 size={12} aria-hidden="true" /> 最适合
+                </button>
+              </div>
+            );
+          })}
         </div>
       </div>
 

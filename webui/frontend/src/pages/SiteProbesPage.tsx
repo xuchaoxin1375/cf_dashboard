@@ -106,6 +106,7 @@ import {
   tableMinWidth,
 } from "../components/table/table-geometry";
 import { useTablePreferences } from "../components/table/table-preferences";
+import { useColumnAutoFit } from "../components/table/useColumnAutoFit";
 import { useColumnWidthPreview } from "../components/table/useColumnWidthPreview";
 import { useColumnOrderDrag } from "../components/table/useColumnOrderDrag";
 import { useStickyFooterHeight } from "../components/table/useStickyFooterHeight";
@@ -1034,6 +1035,17 @@ export default function SiteProbesPage({
     widths: prefs.prefs.widths,
     fixedWidth,
   });
+  const fit = useColumnAutoFit({
+    tableRef,
+    columns: PROBE_COLUMNS,
+    setWidth: prefs.setWidth,
+  });
+  const columnFitUnavailableReason =
+    overviewQuery.isPending && !overview
+      ? "正在读取站点，加载完成后可用"
+      : viewMode === "card"
+        ? "当前为卡片视图，切换到表格视图后可用"
+        : null;
   const tableWidth = tableMinWidth(columns, prefs.prefs.widths, fixedWidth);
   const normalizedConditions = useMemo(
     () => normalizeFilterConditionState(conditions, SITE_PROBE_CONDITION_SPEC),
@@ -2288,6 +2300,8 @@ export default function SiteProbesPage({
                   prefs={prefs}
                   columns={PROBE_COLUMNS}
                   optionalColumns={OPTIONAL_PROBE_COLUMNS}
+                  fit={fit}
+                  fitUnavailableReason={columnFitUnavailableReason}
                 />
                 <SelectionScopeControl
                   summary={selectionSummary}
@@ -2456,6 +2470,7 @@ export default function SiteProbesPage({
                       }}
                       prefs={prefs}
                       onPreviewWidth={previewWidth}
+                      onAutoFitColumn={fit.fitColumn}
                       drag={drag}
                       selection={{
                         allSelected: allPagedSelected,

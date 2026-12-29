@@ -34,9 +34,11 @@ import {
   tableMinWidth,
 } from "./table/table-geometry";
 import { useTablePreferences } from "./table/table-preferences";
+import { useColumnAutoFit } from "./table/useColumnAutoFit";
 import { useColumnWidthPreview } from "./table/useColumnWidthPreview";
 import { useColumnOrderDrag } from "./table/useColumnOrderDrag";
 import { useStickyFooterHeight } from "./table/useStickyFooterHeight";
+import { useMediaQuery } from "../shared/useMediaQuery";
 import {
   EMPTY_RECORD_CONDITION_STATE,
   RECORD_CONDITION_SPEC,
@@ -163,6 +165,7 @@ const CHECK_W = 44;
 const ACTION_W = 144;
 const FILLER_MIN = 40;
 const MAX_RECORD_EXPORT = 5000;
+const RECORDS_CARD_VIEW_QUERY = "(max-width: 1023px)";
 
 function isSortKey(id: string): id is SortKey {
   return SORTABLE_COLUMNS.some((column) => column.id === id);
@@ -248,6 +251,7 @@ export default function RecordsTable({
     columns: RECORD_COLUMNS,
     optionalColumns: OPTIONAL_RECORD_COLUMNS,
   });
+  const isCardView = useMediaQuery(RECORDS_CARD_VIEW_QUERY);
   const columns = prefs.visibleColumns;
   const visibleKeys = new Set(columns.map((column) => column.key));
   const drag = useColumnOrderDrag<RecordColumnId>({
@@ -262,6 +266,16 @@ export default function RecordsTable({
     widths: prefs.prefs.widths,
     fixedWidth,
   });
+  const fit = useColumnAutoFit({
+    tableRef,
+    columns: RECORD_COLUMNS,
+    setWidth: prefs.setWidth,
+  });
+  const fitUnavailableReason = loading
+    ? "正在读取记录，加载完成后可用"
+    : isCardView
+      ? "当前为卡片视图，切换到表格视图后可用"
+      : null;
   const minWidth = tableMinWidth(columns, prefs.prefs.widths, fixedWidth);
 
   useEffect(() => {
@@ -423,6 +437,8 @@ export default function RecordsTable({
           prefs={prefs}
           columns={RECORD_COLUMNS}
           optionalColumns={OPTIONAL_RECORD_COLUMNS}
+          fit={fit}
+          fitUnavailableReason={fitUnavailableReason}
           disabled={locked}
           elevated={elevatedPopovers}
         />
@@ -541,6 +557,7 @@ export default function RecordsTable({
             }}
             prefs={prefs}
             onPreviewWidth={previewWidth}
+            onAutoFitColumn={fit.fitColumn}
             drag={drag}
             selection={{
               allSelected,

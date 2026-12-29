@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from datetime import datetime, timedelta, timezone
@@ -1135,6 +1136,37 @@ def run(ctx) -> None:
         page.locator(".zones-toolbar [data-table-display-trigger]").click()
         display_panel = page.locator(".popover-panel.display-panel")
         display_panel.wait_for(state="visible", timeout=5_000)
+        card_store_key = (
+            "cf-zones-directory-cols"
+            if page.evaluate(
+                "Boolean(localStorage.getItem('cf-zones-directory-cols'))"
+            )
+            else "cf-zones-cols"
+        )
+        card_widths_before = json.loads(
+            page.evaluate("(key) => localStorage.getItem(key)", card_store_key)
+        )["widths"]
+        display_panel.get_by_role("tab", name="列宽", exact=True).click()
+        if (
+            not display_panel.locator("[data-display-fit-all]").is_disabled()
+            or display_panel.locator(
+                "[data-display-fit-column]:not(:disabled)"
+            ).count()
+            != 0
+            or "当前为卡片视图，切换到表格视图后可用"
+            not in display_panel.locator(".display-fit-note").inner_text()
+            or "（隐藏）"
+            not in display_panel.locator(
+                '[data-display-width-key="id"]'
+            ).inner_text()
+        ):
+            raise AssertionError("域名卡片视图列宽自适应应禁用并显示原因")
+        card_widths_after = json.loads(
+            page.evaluate("(key) => localStorage.getItem(key)", card_store_key)
+        )["widths"]
+        if card_widths_after != card_widths_before:
+            raise AssertionError("域名卡片视图禁用态不应改写列宽")
+        display_panel.get_by_role("tab", name="显示列", exact=True).click()
         for label in ("Zone ID", "Nameservers"):
             display_panel.locator(".display-item", has_text=label).locator(
                 "input[type=checkbox]"
@@ -1605,6 +1637,90 @@ def run(ctx) -> None:
         page.locator(".zones-toolbar [data-table-display-trigger]").click()
         panel = page.locator(".popover-panel.display-panel")
         panel.wait_for(state="visible", timeout=5_000)
+        panel.get_by_role("tab", name="列宽", exact=True).click()
+        zones_store_key = (
+            "cf-zones-directory-cols"
+            if page.locator(
+                '.zones-table thead th[data-column-key="account"]'
+            ).count()
+            else "cf-zones-cols"
+        )
+        zones_default_rendered = page.locator(
+            ".zones-table thead th[data-column-key]"
+        ).evaluate_all(
+            "(els) => Object.fromEntries(els.map((el) => [el.dataset.columnKey, Math.round(el.getBoundingClientRect().width)]))"
+        )
+        zones_fit_all = panel.locator("[data-display-fit-all]")
+        zones_fit_nameservers = panel.locator(
+            '[data-display-fit-column="nameservers"]'
+        )
+        if zones_fit_all.is_disabled() or zones_fit_nameservers.is_disabled():
+            raise AssertionError("域名表表格视图下最适合列宽入口不应禁用")
+        zones_fit_nameservers.click()
+        wait_for_layout(page)
+        zones_single_store = json.loads(
+            page.evaluate("(key) => localStorage.getItem(key)", zones_store_key)
+        )["widths"]
+        zones_fitted_nameservers = zones_single_store["nameservers"]
+        zones_nameservers_header = page.locator(
+            '.zones-table thead th[data-column-key="nameservers"]'
+        )
+        if (
+            zones_fitted_nameservers != round(
+                zones_nameservers_header.bounding_box()["width"]
+            )
+            or not (160 <= zones_fitted_nameservers <= 480)
+            or f"{zones_fitted_nameservers}px"
+            not in panel.locator(
+                '[data-display-width-key="nameservers"]'
+            ).inner_text()
+            or "已按当前页内容将“Nameservers”列宽设为"
+            not in panel.locator('[role="status"]').inner_text()
+        ):
+            raise AssertionError(
+                f"域名表单列最适合列宽结果异常: {zones_fitted_nameservers}"
+            )
+        panel.get_by_role("button", name="恢复默认列宽", exact=True).click()
+        wait_for_layout(page)
+        if (
+            abs(
+                zones_nameservers_header.bounding_box()["width"]
+                - zones_default_rendered["nameservers"]
+            )
+            > 1
+            or not panel.get_by_role(
+                "button", name="恢复默认列宽", exact=True
+            ).is_disabled()
+        ):
+            raise AssertionError("域名表恢复默认列宽后未回到默认宽度")
+        zones_fit_all.click()
+        wait_for_layout(page)
+        zones_all_store = json.loads(
+            page.evaluate("(key) => localStorage.getItem(key)", zones_store_key)
+        )["widths"]
+        zones_rendered_after = page.locator(
+            ".zones-table thead th[data-column-key]"
+        ).evaluate_all(
+            "(els) => Object.fromEntries(els.map((el) => [el.dataset.columnKey, Math.round(el.getBoundingClientRect().width)]))"
+        )
+        if (
+            zones_all_store["nameservers"] != zones_fitted_nameservers
+            or all(
+                zones_all_store.get(key) == width
+                for key, width in zones_default_rendered.items()
+            )
+            or any(
+                zones_all_store.get(key) != width
+                for key, width in zones_rendered_after.items()
+            )
+            or f"已按当前页内容自适应 {len(zones_rendered_after)} 个可见列"
+            not in panel.locator('[role="status"]').inner_text()
+        ):
+            raise AssertionError(
+                f"域名表全部自适应结果异常: store={zones_all_store}, rendered={zones_rendered_after}"
+            )
+        panel.get_by_role("button", name="恢复默认列宽", exact=True).click()
+        wait_for_layout(page)
         panel.get_by_role("button", name="完成", exact=True).click()
         panel.wait_for(state="detached", timeout=5_000)
 

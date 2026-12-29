@@ -141,6 +141,7 @@ import {
   tableMinWidth,
 } from "../components/table/table-geometry";
 import { useTablePreferences } from "../components/table/table-preferences";
+import { useColumnAutoFit } from "../components/table/useColumnAutoFit";
 import { useColumnWidthPreview } from "../components/table/useColumnWidthPreview";
 import { useColumnOrderDrag } from "../components/table/useColumnOrderDrag";
 import { useStickyFooterHeight } from "../components/table/useStickyFooterHeight";
@@ -789,6 +790,11 @@ export default function ZonesPage({
     widths: prefs.prefs.widths,
     fixedWidth,
   });
+  const fit = useColumnAutoFit({
+    tableRef,
+    columns: columnSpecs,
+    setWidth: prefs.setWidth,
+  });
   const tableWidth = tableMinWidth(columns, prefs.prefs.widths, fixedWidth);
   const conditionSpec = useMemo(
     () =>
@@ -1342,6 +1348,11 @@ export default function ZonesPage({
       !directoryQuery.isError &&
       (autoSyncEnabled || settingsPending || scopeSyncing));
   const zonesError = directoryQuery.isError && zoneItems.length === 0;
+  const columnFitUnavailableReason = zonesInitialLoading
+    ? "正在读取域名，加载完成后可用"
+    : viewMode === "card"
+      ? "当前为卡片视图，切换到表格视图后可用"
+      : null;
   const scopeNeedsSync = needsSyncAccounts.length > 0;
   const hasScopeCache = scopeAccountRows.some((row) => Boolean(row.synced_at));
 
@@ -3467,6 +3478,8 @@ export default function ZonesPage({
                 prefs={prefs}
                 columns={columnSpecs}
                 optionalColumns={optionalColumns}
+                fit={fit}
+                fitUnavailableReason={columnFitUnavailableReason}
                 className="button ghost zones-toolbar-action toolbar-inline-action"
                 open={displayOpen}
                 onOpenChange={handleDisplayOpenChange}
@@ -3541,6 +3554,8 @@ export default function ZonesPage({
                 prefs={prefs}
                 columns={columnSpecs}
                 optionalColumns={optionalColumns}
+                fit={fit}
+                fitUnavailableReason={columnFitUnavailableReason}
                 open={displayOpen}
                 onOpenChange={setDisplayOpen}
                 anchorRef={moreTriggerRef}
@@ -3838,6 +3853,7 @@ export default function ZonesPage({
                   onSort={changeSort}
                   prefs={prefs}
                   onPreviewWidth={previewWidth}
+                  onAutoFitColumn={fit.fitColumn}
                   drag={drag}
                   selection={{
                     allSelected,
