@@ -38,6 +38,7 @@ import {
   buildSelectionScopeActions,
   formatSelectionBreakdown,
   invert as invertSelection,
+  normalizeSelectionSummary,
   replace as replaceSelection,
   summarize as summarizeSelection,
   toggle as toggleSelection,
@@ -282,15 +283,13 @@ export default function ZoneDetailPage({
       matchesServerRecordFilters(record, filters),
     ).length;
     const total = selectedRecords.length;
-    const filteredCount = recordPage.total;
-    return {
+    return normalizeSelectionSummary({
       total,
       filteredSelected,
       outsideSelected: total - filteredSelected,
-      filteredCount,
-      allFilteredSelected:
-        filteredCount > 0 && filteredSelected === filteredCount,
-    };
+      filteredCount: recordPage.total,
+      allFilteredSelected: false,
+    });
   }, [
     recordsMode,
     selectedIds,
@@ -301,9 +300,13 @@ export default function ZoneDetailPage({
   ]);
   const showSelectionBreakdown =
     hasQueryFilters || selectionSummary.outsideSelected > 0;
+  const pageSelectedCount = records.filter((record) =>
+    selectedIds.has(record.id),
+  ).length;
   const selectionScopeActions = buildSelectionScopeActions({
     summary: selectionSummary,
     pageCount: records.length,
+    pageSelectedCount,
     lockedReason: selectionLockedReason,
     emptyFilteredReason: "当前筛选结果为 0 条记录",
     emptyPageReason: "当前页没有可选择记录",

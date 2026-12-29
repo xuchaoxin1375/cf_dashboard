@@ -3,6 +3,7 @@
 ### 状态
 
 - 状态：VERIFIED（自动化验证、真实实例只读走查与用户界面验收均已通过）
+- 后续变更：反选文案、全部反选动作与批量条“反选当前页”命名按最新表格标准调整，见 [table-selection-invert.md](table-selection-invert.md)
 - 日期：2026-12-29
 - 风险/等级：T3 / L2；理由与影响面：改动三张主数据表的选择、批量条、工具栏菜单与筛选联动；为服务端分页 DNS 记录新增只读选择快照接口（新增 `/api/v1/records/selection` 契约、后端测试与前端拦截夹具）；新增共享选择纯函数、选择范围菜单与禁用动作原因气泡，并同步表格/详情/拨测/清单选择文档与浏览器验收。
 - 采用方式：轻量；复用设计文档/契约：[TABLE_DESIGN.md](../TABLE_DESIGN.md)、[ZONE_DETAIL_DESIGN.md](../ZONE_DETAIL_DESIGN.md)、[ZONE_LIST_SELECTION_DESIGN.md](../ZONE_LIST_SELECTION_DESIGN.md)、[SITE_PROBE_DESIGN.md](../SITE_PROBE_DESIGN.md)、[API_CONTRACT.md](../API_CONTRACT.md)、[DECISIONS.md](../DECISIONS.md)、[frontend/README.md](../frontend/README.md)、[SPEC_WORKFLOW.md](../SPEC_WORKFLOW.md)

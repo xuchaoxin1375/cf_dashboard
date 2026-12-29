@@ -1147,6 +1147,9 @@ export default function SiteProbesPage({
     pagedSites.length > 0 && pagedSites.every((site) => selected.has(site.id));
   const somePagedSelected =
     !allPagedSelected && pagedSites.some((site) => selected.has(site.id));
+  const pageSelectedCount = pagedSites.filter((site) =>
+    selected.has(site.id),
+  ).length;
   const selectedSites = useMemo(
     () => displaySites.filter((site) => selected.has(site.id)),
     [displaySites, selected],
@@ -1234,6 +1237,7 @@ export default function SiteProbesPage({
   const selectionScopeActions = buildSelectionScopeActions({
     summary: selectionSummary,
     pageCount: pagedSites.length,
+    pageSelectedCount,
     lockedReason: selectionLockedReason,
     emptyFilteredReason: "当前筛选结果为 0 个站点",
     emptyPageReason: "当前页没有可选择站点",
@@ -3082,7 +3086,7 @@ export default function SiteProbesPage({
             data-site-probe-invert-page=""
           >
             <ArrowRightLeft size={15} aria-hidden="true" />
-            反选本页（{pagedSites.length}）
+            反选当前页（{pagedSites.length}）
           </ReasonTooltipButton>
           <ReasonTooltipButton
             type="button"

@@ -947,8 +947,8 @@ def run(ctx) -> None:
         card_zone_bulk = page.locator(".zones-bulk-bar")
         if "已选 3 个域名" not in card_zone_bulk.inner_text():
             raise AssertionError("卡片选择本页全部未生效")
-        if "反选本页（3）" not in card_zone_bulk.inner_text():
-            raise AssertionError("域名批量条缺少反选本页")
+        if "反选当前页（3）" not in card_zone_bulk.inner_text():
+            raise AssertionError("域名批量条缺少反选当前页")
         page.screenshot(
             path=os.path.join(shots, "zones_selection_bulk_card_1440.png")
         )
@@ -1712,6 +1712,76 @@ def run(ctx) -> None:
             "document.activeElement?.hasAttribute('data-toolbar-more-trigger')"
         ):
             raise AssertionError("关闭更多弹窗后未回焦更多按钮")
+
+        # 390 选择范围：从更多弹窗退出后锚定更多按钮，短视口内列表滚动且键盘可达末项。
+        sheet = open_more(mobile)
+        sheet.locator("[data-selection-scope-more-trigger]").click()
+        sheet.wait_for(state="detached", timeout=5_000)
+        mobile_scope = mobile.locator(".selection-scope-popover")
+        mobile_scope.wait_for(state="visible", timeout=5_000)
+        wait_for_animations(mobile, ".selection-scope-popover")
+        mobile_scope_text = mobile_scope.inner_text()
+        if (
+            mobile_scope.locator("[data-selection-scope-action]").count() != 4
+            or "全选当前筛选结果（3）" not in mobile_scope_text
+            or "全部反选（3）" not in mobile_scope_text
+            or "扣除已选 0 条，选中其余 3 条" not in mobile_scope_text
+        ):
+            raise AssertionError(f"390 选择范围菜单内容异常: {mobile_scope_text}")
+        mobile.wait_for_function(
+            "document.activeElement?.getAttribute('data-selection-scope-action') === 'toggle-filtered'",
+            timeout=2_000,
+        )
+        mobile.screenshot(path=os.path.join(shots, "zones_selection_scope_390.png"))
+        mobile.set_viewport_size({"width": 390, "height": 360})
+        mobile.evaluate(
+            "document.querySelector('.zones-toolbar')?.scrollIntoView({ block: 'center' })"
+        )
+        mobile.wait_for_function(
+            """() => {
+              const panel = document.querySelector('.selection-scope-popover');
+              if (!panel) return false;
+              const box = panel.getBoundingClientRect();
+              return box.top >= 0 && box.bottom <= window.innerHeight + 1 && box.height <= window.innerHeight;
+            }""",
+            timeout=3_000,
+        )
+        mobile.keyboard.press("End")
+        mobile.wait_for_function(
+            "document.activeElement?.getAttribute('data-selection-scope-action') === 'invert-all-filtered'",
+            timeout=2_000,
+        )
+        mobile_scope_scroll = mobile.evaluate(
+            """() => {
+              const panel = document.querySelector('.selection-scope-popover');
+              const list = panel?.querySelector('.selection-scope-list');
+              const active = document.activeElement;
+              const activeBox = active?.getBoundingClientRect();
+              const listBox = list?.getBoundingClientRect();
+              return {
+                pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+                activeVisible: Boolean(activeBox && listBox && activeBox.top >= listBox.top - 1 && activeBox.bottom <= listBox.bottom + 1),
+                scrollable: Boolean(list && list.scrollHeight > list.clientHeight),
+                scrolled: Boolean(list && list.scrollTop > 0),
+                overflowY: list ? getComputedStyle(list).overflowY : '',
+              };
+            }"""
+        )
+        if (
+            mobile_scope_scroll["pageOverflow"] > 1
+            or not mobile_scope_scroll["activeVisible"]
+            or not mobile_scope_scroll["scrollable"]
+            or not mobile_scope_scroll["scrolled"]
+            or mobile_scope_scroll["overflowY"] not in {"auto", "scroll"}
+        ):
+            raise AssertionError(f"390 短视口选择范围菜单滚动异常: {mobile_scope_scroll}")
+        mobile.keyboard.press("Escape")
+        mobile_scope.wait_for(state="detached", timeout=5_000)
+        mobile.set_viewport_size({"width": 390, "height": 900})
+        if not mobile.evaluate(
+            "document.activeElement?.hasAttribute('data-toolbar-more-trigger')"
+        ):
+            raise AssertionError("390 选择范围菜单 Esc 关闭后未回焦更多按钮")
 
         # 卡片密度在刷新后保持；切回简洁便于测试展开按钮。
         sheet = open_more(mobile)

@@ -1221,6 +1221,9 @@ export default function ZonesPage({
   const partiallySelected =
     !allSelected &&
     pagedZones.some((zone) => selected.has(selectionKeyFor(zone, allScope)));
+  const pageSelectedCount = pagedZones.filter((zone) =>
+    selected.has(selectionKeyFor(zone, allScope)),
+  ).length;
   const selectedAccountCount = new Set(
     selectedZones.map((zone) => zone.account),
   ).size;
@@ -1354,6 +1357,7 @@ export default function ZonesPage({
   const selectionScopeActions = buildSelectionScopeActions({
     summary: selectionSummary,
     pageCount: pagedZones.length,
+    pageSelectedCount,
     lockedReason: selectionLockedReason,
     emptyFilteredReason: "当前筛选结果为 0 个域名",
     emptyPageReason: "当前页没有可选择域名",
@@ -1404,7 +1408,7 @@ export default function ZonesPage({
       id: "selection-scope",
       label: "选择范围",
       icon: <ListChecks size={17} aria-hidden="true" />,
-      description: "全选当前筛选结果、反选或仅选当前筛选结果",
+      description: "全选/反选当前筛选结果或仅选当前筛选结果",
       ariaLabel: `选择范围，已选 ${selectionSummary.total} 项，当前筛选内 ${selectionSummary.filteredSelected} 项，筛选外 ${selectionSummary.outsideSelected} 项`,
       dataAttribute: "data-selection-scope-more-trigger",
       onSelect: () => {
@@ -4179,7 +4183,7 @@ export default function ZonesPage({
             data-zone-invert-page=""
           >
             <ArrowRightLeft size={15} aria-hidden="true" />
-            反选本页（{pagedZones.length}）
+            反选当前页（{pagedZones.length}）
           </ReasonTooltipButton>
           <button
             type="button"

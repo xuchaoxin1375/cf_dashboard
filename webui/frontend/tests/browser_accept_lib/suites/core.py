@@ -3050,20 +3050,46 @@ def run(ctx) -> None:
         sel_menu_text = sel_menu.inner_text()
         if (
             "全选当前筛选结果（201）" not in sel_menu_text
+            or "当前筛选内已选 0 条，新增选中 201 条" not in sel_menu_text
             or "反选本页（50）" not in sel_menu_text
+            or "当前页已选 0 条，将选中全部 50 条" not in sel_menu_text
             or "反选当前筛选结果（201）" not in sel_menu_text
+            or "当前筛选内已选 0 条，将选中全部 201 条"
+            not in sel_menu_text
+            or "全部反选（201）" not in sel_menu_text
+            or "扣除已选 0 条，选中其余 201 条" not in sel_menu_text
+            or "仅选当前筛选结果" in sel_menu_text
         ):
             raise AssertionError(f"DNS 记录选择范围菜单异常: {sel_menu_text}")
         sel_menu.locator(
-            '[data-selection-scope-action="toggle-filtered"]'
+            '[data-selection-scope-action="invert-all-filtered"]'
         ).click()
         sel_menu.wait_for(state="detached", timeout=5_000)
         sel_bulk = sel_page.locator("[data-bulk-zone]")
         sel_bulk.wait_for(timeout=5_000)
         if "已选 201 条" not in sel_bulk.inner_text():
             raise AssertionError(
-                f"DNS 记录全选当前筛选结果计数异常: {sel_bulk.inner_text()}"
+                f"DNS 记录全部反选计数异常: {sel_bulk.inner_text()}"
             )
+        sel_scope_trigger.click()
+        sel_menu = sel_page.locator(".selection-scope-popover")
+        sel_menu.wait_for(state="visible", timeout=5_000)
+        selected_menu_text = sel_menu.inner_text()
+        if (
+            "取消当前筛选已选（201）" not in selected_menu_text
+            or "当前筛选内已选 201 条，将全部取消" not in selected_menu_text
+            or "取消当前筛选已选（201）"
+            not in sel_menu.locator(
+                '[data-selection-scope-action="toggle-filtered"]'
+            ).inner_text()
+            or "全部反选（0）" not in selected_menu_text
+            or "扣除已选 201 条，选中其余 0 条" not in selected_menu_text
+        ):
+            raise AssertionError(
+                f"DNS 记录全选态菜单文案异常: {selected_menu_text}"
+            )
+        sel_page.keyboard.press("Escape")
+        sel_menu.wait_for(state="detached", timeout=5_000)
         bulk_posts_before = len(bulk_update_posts)
         for quick_key, expected_text in (
             ("proxied", "200 条可代理记录"),
@@ -3099,10 +3125,14 @@ def run(ctx) -> None:
         if sel_page.locator(".modal").count() != 0:
             raise AssertionError("超限删除按钮点击不应打开确认弹窗")
         sel_page.keyboard.press("Escape")
+        if "反选当前页（50）" not in sel_bulk.inner_text():
+            raise AssertionError(
+                f"DNS 记录批量条反选当前页文案异常: {sel_bulk.inner_text()}"
+            )
         sel_page.locator('[data-quick-bulk="invert-page"]').click()
         if "已选 151 条" not in sel_bulk.inner_text():
             raise AssertionError(
-                f"DNS 记录反选本页应保留其他页已选: {sel_bulk.inner_text()}"
+                f"DNS 记录反选当前页应保留其他页已选: {sel_bulk.inner_text()}"
             )
         sel_bulk.locator('[data-quick-bulk="clear"]').click()
         sel_bulk.wait_for(state="detached", timeout=5_000)
@@ -3133,12 +3163,17 @@ def run(ctx) -> None:
         sel_scope_trigger.click()
         sel_menu = sel_page.locator(".selection-scope-popover")
         sel_menu.wait_for(state="visible", timeout=5_000)
-        if "全选当前筛选结果（100）" not in sel_menu.inner_text():
+        server_menu_text = sel_menu.inner_text()
+        if (
+            "全选当前筛选结果（100）" not in server_menu_text
+            or "全部反选（100）" not in server_menu_text
+            or "扣除已选 0 条，选中其余 100 条" not in server_menu_text
+        ):
             raise AssertionError(
-                f"服务端分页筛选后菜单计数异常: {sel_menu.inner_text()}"
+                f"服务端分页筛选后菜单计数异常: {server_menu_text}"
             )
         sel_menu.locator(
-            '[data-selection-scope-action="toggle-filtered"]'
+            '[data-selection-scope-action="invert-all-filtered"]'
         ).click()
         sel_menu.wait_for(state="detached", timeout=5_000)
         sel_bulk = sel_page.locator("[data-bulk-zone]")
@@ -3199,8 +3234,15 @@ def run(ctx) -> None:
         sel_scope_trigger.click()
         sel_menu = sel_page.locator(".selection-scope-popover")
         sel_menu.wait_for(state="visible", timeout=5_000)
-        if "读取当前筛选结果失败" not in sel_menu.inner_text():
-            raise AssertionError("选择快照失败后菜单缺少错误与重试提示")
+        retry_menu_text = sel_menu.inner_text()
+        if (
+            "读取当前筛选结果失败" not in retry_menu_text
+            or "全部反选（520）" not in retry_menu_text
+            or "扣除已选 100 条，选中其余 520 条" not in retry_menu_text
+        ):
+            raise AssertionError(
+                f"选择快照失败后菜单缺少错误、重试提示或全部反选文案: {retry_menu_text}"
+            )
         sel_menu.locator(
             '[data-selection-scope-action="toggle-filtered"]'
         ).click()
@@ -3284,6 +3326,51 @@ def run(ctx) -> None:
         )
         if "共 1001 条" not in limit_page.locator(".zones-pagination").inner_text():
             raise AssertionError("1001 条域名目录总分页统计异常")
+        limit_rows = limit_page.locator("[data-zone-row] .check-cell input")
+        for index in range(10):
+            limit_rows.nth(index).check()
+        limit_bulk = limit_page.locator(".zones-bulk-bar")
+        limit_bulk.wait_for(timeout=5_000)
+        if "已选 10 个域名" not in limit_bulk.inner_text():
+            raise AssertionError(
+                f"1001 条目录勾选前 10 条计数异常: {limit_bulk.inner_text()}"
+            )
+        limit_page.locator("[data-selection-scope-trigger]").click()
+        limit_menu = limit_page.locator(".selection-scope-popover")
+        limit_menu.wait_for(state="visible", timeout=5_000)
+        partial_menu_text = limit_menu.inner_text()
+        if (
+            "全选当前筛选结果（1001）" not in partial_menu_text
+            or "当前筛选内已选 10 条，新增选中 991 条"
+            not in partial_menu_text
+            or "反选本页（50）" not in partial_menu_text
+            or "当前页已选 10 条，将取消 10 条并选中其余 40 条"
+            not in partial_menu_text
+            or "反选当前筛选结果（1001）" not in partial_menu_text
+            or "当前筛选内已选 10 条，将取消 10 条并选中其余 991 条"
+            not in partial_menu_text
+            or "全部反选（991）" not in partial_menu_text
+            or "扣除已选 10 条，选中其余 991 条" not in partial_menu_text
+            or "仅选当前筛选结果" in partial_menu_text
+        ):
+            raise AssertionError(
+                f"1001 条目录部分已选菜单文案异常: {partial_menu_text}"
+            )
+        wait_for_animations(limit_page, ".selection-scope-popover")
+        limit_page.screenshot(
+            path=os.path.join(shots, "zones_invert_all_partial_1440.png")
+        )
+        limit_menu.locator(
+            '[data-selection-scope-action="invert-all-filtered"]'
+        ).click()
+        limit_menu.wait_for(state="detached", timeout=5_000)
+        if "已选 991 个域名" not in limit_bulk.inner_text():
+            raise AssertionError(
+                f"1001 条目录全部反选后计数异常: {limit_bulk.inner_text()}"
+            )
+        limit_bulk.get_by_role("button", name="清除选择", exact=True).click()
+        limit_bulk.wait_for(state="detached", timeout=5_000)
+
         limit_page.locator("[data-selection-scope-trigger]").click()
         limit_menu = limit_page.locator(".selection-scope-popover")
         limit_menu.wait_for(state="visible", timeout=5_000)

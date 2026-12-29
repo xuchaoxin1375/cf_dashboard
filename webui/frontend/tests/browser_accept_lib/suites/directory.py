@@ -3193,13 +3193,51 @@ def run(ctx) -> None:
             or scope_menu.get_attribute("role") != "menu"
         ):
             raise AssertionError("选择范围菜单可访问属性异常")
+        scope_menu_text = scope_menu.inner_text()
+        scope_action_keys = [
+            scope_menu.locator("[data-selection-scope-action]")
+            .nth(index)
+            .get_attribute("data-selection-scope-action")
+            for index in range(
+                scope_menu.locator("[data-selection-scope-action]").count()
+            )
+        ]
+        if scope_action_keys != [
+            "toggle-filtered",
+            "invert-page",
+            "invert-filtered",
+            "invert-all-filtered",
+            "only-filtered",
+        ]:
+            raise AssertionError(f"选择范围菜单顺序异常: {scope_action_keys}")
         if (
-            "已选 3 · 当前筛选内 0 · 筛选外 3" not in scope_menu.inner_text()
-            or scope_menu.locator(
-                '[data-selection-scope-action="only-filtered"]'
-            ).count() != 1
+            "已选 3 · 当前筛选内 0 · 筛选外 3" not in scope_menu_text
+            or "全选当前筛选结果（1）" not in scope_menu_text
+            or "当前筛选内已选 0 条，新增选中 1 条；保留筛选外已选 3 条"
+            not in scope_menu_text
+            or "全部反选（1）" not in scope_menu_text
+            or "扣除已选 0 条，选中其余 1 条" not in scope_menu_text
+            or "仅选当前筛选结果（1）" not in scope_menu_text
+            or "将移除筛选外已选 3 条" not in scope_menu_text
         ):
-            raise AssertionError("选择范围菜单缺少筛选外摘要或仅选动作")
+            raise AssertionError(
+                f"选择范围菜单摘要、全部反选或筛选外动作异常: {scope_menu_text}"
+            )
+        disabled_page_action = scope_menu.locator(
+            '[data-selection-scope-action="invert-page"]'
+        )
+        if (
+            disabled_page_action.get_attribute("aria-disabled") != "true"
+            or disabled_page_action.locator(
+                ".selection-scope-item-reason"
+            ).inner_text().strip()
+            != "当前页没有可选择域名"
+            or disabled_page_action.locator(".selection-scope-item-desc").count()
+            != 0
+        ):
+            raise AssertionError(
+                "禁用反本页动作应在副文案位置显示原因且不叠加普通副文案"
+            )
         match_page.wait_for_function(
             "document.activeElement?.getAttribute('data-selection-scope-action') === 'toggle-filtered'",
             timeout=2_000,

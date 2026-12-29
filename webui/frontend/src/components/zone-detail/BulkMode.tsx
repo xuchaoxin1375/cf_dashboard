@@ -92,7 +92,7 @@ export default function BulkMode({
           }
         >
           <ArrowRightLeft size={14} aria-hidden="true" />
-          反选本页（{pageRecords.length}）
+          反选当前页（{pageRecords.length}）
         </ReasonTooltipButton>
         <ReasonTooltipButton
           type="button"

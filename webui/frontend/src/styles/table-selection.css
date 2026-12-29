@@ -9,6 +9,7 @@
 
 .selection-scope-menu {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
@@ -60,6 +61,7 @@
 
 .selection-scope-list {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 1px;
   min-height: 0;
@@ -69,6 +71,7 @@
 
 .selection-scope-item {
   display: flex;
+  flex: none;
   align-items: flex-start;
   gap: 9px;
   width: 100%;

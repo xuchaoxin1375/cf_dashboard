@@ -14,7 +14,11 @@ import {
   useState,
 } from "react";
 import { AnchoredPopover, type PopoverDismissReason } from "./AnchoredPopover";
-import type { SelectionScopeAction, SelectionSummary } from "./selection";
+import {
+  normalizeSelectionSummary,
+  type SelectionScopeAction,
+  type SelectionSummary,
+} from "./selection";
 
 function actionIcon(key: SelectionScopeAction["key"]) {
   if (key === "toggle-filtered") return <Check size={16} aria-hidden="true" />;
@@ -111,14 +115,15 @@ export function SelectionScopeControl({
       .filter((item): item is HTMLButtonElement => Boolean(item));
   }
 
-  // 打开后聚焦首个可用项；全部禁用时聚焦首项。
+  // 打开后聚焦首个可用项；全部禁用时聚焦首项。短视口下确保焦点项可见。
   useEffect(() => {
     if (!open) return;
     const items = orderedItems();
     const target =
       items.find((item) => item.getAttribute("aria-disabled") !== "true") ??
       items[0];
-    target?.focus({ preventScroll: true });
+    target?.focus();
+    target?.scrollIntoView({ block: "nearest" });
     // 只在开合变化时初始化焦点，菜单打开期间计数/忙态刷新不抢焦点。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -190,10 +195,13 @@ export function SelectionScopeControl({
     } else {
       next = items[items.length - 1];
     }
-    next?.focus({ preventScroll: true });
+    next?.focus();
+    next?.scrollIntoView({ block: "nearest" });
   }
 
   if (hideTrigger && !open) return null;
+
+  const displaySummary = normalizeSelectionSummary(summary);
 
   const trigger = !hideTrigger ? (
     <button
@@ -240,8 +248,9 @@ export function SelectionScopeControl({
         <div className="selection-scope-head" role="presentation">
           <span className="selection-scope-title">选择范围</span>
           <span className="selection-scope-counts" data-selection-scope-counts>
-            已选 {summary.total} · 当前筛选内 {summary.filteredSelected} ·
-            筛选外 {summary.outsideSelected}
+            已选 {displaySummary.total} · 当前筛选内{" "}
+            {displaySummary.filteredSelected} · 筛选外{" "}
+            {displaySummary.outsideSelected}
           </span>
         </div>
         {busy ? (
@@ -290,14 +299,15 @@ export function SelectionScopeControl({
                 <span className="selection-scope-item-label">
                   {action.label}
                 </span>
-                {action.description ? (
+                {action.disabled ? (
+                  action.reason ? (
+                    <span className="selection-scope-item-reason">
+                      {action.reason}
+                    </span>
+                  ) : null
+                ) : action.description ? (
                   <span className="selection-scope-item-desc">
                     {action.description}
-                  </span>
-                ) : null}
-                {action.disabled && action.reason ? (
-                  <span className="selection-scope-item-reason">
-                    {action.reason}
                   </span>
                 ) : null}
               </span>

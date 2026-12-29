@@ -342,18 +342,36 @@ def run(ctx) -> None:
     probe_scope_text = probe_scope_menu.inner_text()
     if (
         "全选当前筛选结果（6）" not in probe_scope_text
+        or "当前筛选内已选 0 条，新增选中 6 条" not in probe_scope_text
         or "反选本页（6）" not in probe_scope_text
+        or "当前页已选 0 条，将选中全部 6 条" not in probe_scope_text
         or "反选当前筛选结果（6）" not in probe_scope_text
+        or "当前筛选内已选 0 条，将选中全部 6 条" not in probe_scope_text
+        or "全部反选（6）" not in probe_scope_text
+        or "扣除已选 0 条，选中其余 6 条" not in probe_scope_text
         or "仅选当前筛选结果" in probe_scope_text
     ):
         raise AssertionError(f"拨测选择范围菜单条目异常: {probe_scope_text}")
+    probe_scope_keys = [
+        probe_scope_menu.locator("[data-selection-scope-action]")
+        .nth(index)
+        .get_attribute("data-selection-scope-action")
+        for index in range(probe_scope_menu.locator("[data-selection-scope-action]").count())
+    ]
+    if probe_scope_keys != [
+        "toggle-filtered",
+        "invert-page",
+        "invert-filtered",
+        "invert-all-filtered",
+    ]:
+        raise AssertionError(f"拨测选择范围菜单顺序异常: {probe_scope_keys}")
     probe_page.wait_for_function(
         "document.activeElement?.getAttribute('data-selection-scope-action') === 'toggle-filtered'",
         timeout=2_000,
     )
     probe_page.keyboard.press("End")
     probe_page.wait_for_function(
-        "document.activeElement?.getAttribute('data-selection-scope-action') === 'invert-filtered'",
+        "document.activeElement?.getAttribute('data-selection-scope-action') === 'invert-all-filtered'",
         timeout=2_000,
     )
     probe_page.keyboard.press("Home")
@@ -381,7 +399,7 @@ def run(ctx) -> None:
     if (
         "已选 1 个站点" not in probe_bulk_text
         or "（当前筛选内 0 · 筛选外 1）" not in probe_bulk_text
-        or "反选本页（1）" not in probe_bulk_text
+        or "反选当前页（1）" not in probe_bulk_text
     ):
         raise AssertionError(f"拨测筛选保留选择摘要异常: {probe_bulk_text}")
     probe_page.screenshot(
