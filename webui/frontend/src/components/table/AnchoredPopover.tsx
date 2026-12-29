@@ -1,6 +1,8 @@
 import {
   type KeyboardEventHandler,
+  type PointerEventHandler,
   type ReactNode,
+  type RefObject,
   useEffect,
   useRef,
 } from "react";
@@ -26,6 +28,9 @@ export function AnchoredPopover({
   onDismiss,
   blockDismiss,
   elevated = false,
+  panelRef: externalPanelRef,
+  onPointerEnter,
+  onPointerLeave,
   children,
 }: {
   id?: string;
@@ -43,9 +48,14 @@ export function AnchoredPopover({
   blockDismiss?: () => boolean;
   /** 在域名详情弹窗等模态层内使用时提升层级，使气泡位于弹窗之上。 */
   elevated?: boolean;
+  /** 可选外部面板 ref，供宿主在固定展开时把焦点移入面板。 */
+  panelRef?: RefObject<HTMLDivElement | null>;
+  onPointerEnter?: PointerEventHandler<HTMLDivElement>;
+  onPointerLeave?: PointerEventHandler<HTMLDivElement>;
   children: ReactNode;
 }) {
-  const panelRef = useRef<HTMLDivElement>(null);
+  const internalPanelRef = useRef<HTMLDivElement>(null);
+  const panelRef = externalPanelRef ?? internalPanelRef;
   useAnchoredPopover({
     panelRef,
     anchorRef,
@@ -98,6 +108,8 @@ export function AnchoredPopover({
       aria-labelledby={labelledBy}
       tabIndex={tabIndex}
       onKeyDown={onKeyDown}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
     >
       <span className="popover-arrow" aria-hidden="true" />
       {children}

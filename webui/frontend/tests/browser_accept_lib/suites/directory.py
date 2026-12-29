@@ -2899,10 +2899,16 @@ def run(ctx) -> None:
             timeout=10_000,
         )
         def open_zones_more(target):
+            width = (target.viewport_size or {}).get("width", 1440)
+            selector = (
+                "dialog.table-sheet.toolbar-sheet"
+                if width <= 800
+                else ".popover-panel.toolbar-more-popover"
+            )
+            panel = target.locator(selector)
             target.locator(".zones-toolbar [data-toolbar-more-trigger]").click()
-            sheet = target.locator("dialog.table-sheet.toolbar-sheet")
-            sheet.wait_for(timeout=5_000)
-            return sheet
+            panel.wait_for(state="visible", timeout=5_000)
+            return panel
 
         # 先在筛选状态下勾选 alpha，验证匹配不受筛选影响且应用后清除筛选。
         match_page.locator('[aria-label="过滤域名"]').fill("alpha")

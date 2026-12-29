@@ -2225,11 +2225,17 @@ def run(ctx) -> None:
     zone_name_selector = '.zones-table thead th[data-column-key="name"]'
 
     def reset_zone_sort() -> None:
+        width = (page.viewport_size or {}).get("width", 1440)
+        selector = (
+            "dialog.table-sheet.toolbar-sheet"
+            if width <= 800
+            else ".popover-panel.toolbar-more-popover"
+        )
+        more_panel = page.locator(selector)
         page.locator(".zones-toolbar [data-toolbar-more-trigger]").click()
-        more_sheet = page.locator("dialog.table-sheet.toolbar-sheet")
-        more_sheet.wait_for(timeout=5_000)
-        more_sheet.get_by_role("button", name="重置排序", exact=True).click()
-        more_sheet.wait_for(state="detached", timeout=5_000)
+        more_panel.wait_for(state="visible", timeout=5_000)
+        more_panel.get_by_role("button", name="重置排序", exact=True).click()
+        more_panel.wait_for(state="detached", timeout=5_000)
 
     zone_name_button.click()
     wait_for_attr(page, zone_name_selector, "aria-sort", "ascending")

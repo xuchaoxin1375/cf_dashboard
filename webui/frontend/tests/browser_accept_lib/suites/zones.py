@@ -66,11 +66,18 @@ def run(ctx) -> None:
         page.route("**/api/v1/**", api)
         return page
 
+    def more_panel_selector(page) -> str:
+        viewport = page.viewport_size or {}
+        width = viewport.get("width", 1440)
+        if width <= 800:
+            return "dialog.table-sheet.toolbar-sheet"
+        return ".popover-panel.toolbar-more-popover"
+
     def open_more(page):
+        panel = page.locator(more_panel_selector(page))
         page.locator(".zones-toolbar [data-toolbar-more-trigger]").click()
-        sheet = page.locator("dialog.table-sheet.toolbar-sheet")
-        sheet.wait_for(timeout=5_000)
-        return sheet
+        panel.wait_for(state="visible", timeout=5_000)
+        return panel
 
     def close_sheet(page, sheet) -> None:
         page.keyboard.press("Escape")
@@ -286,6 +293,213 @@ def run(ctx) -> None:
             timeout=5_000,
         )
         page.screenshot(path=os.path.join(shots, "zones_sync_time_1440.png"))
+
+        # 桌面端“更多操作”：锚定气泡、悬停预览/固定、回焦与跨断点关闭。
+        timer.mark("桌面端更多操作：锚定气泡、悬停预览/固定、回焦与跨断点关闭。")
+        more_page = new_page(1440)
+        try:
+            more_page.goto(base + "/zones", wait_until="domcontentloaded")
+            more_page.wait_for_selector("[data-zones-page]", timeout=10_000)
+            more_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 3",
+                timeout=10_000,
+            )
+            more_trigger = more_page.locator(
+                ".zones-toolbar [data-toolbar-more-trigger]"
+            )
+            more_panel = more_page.locator(
+                ".popover-panel.toolbar-more-popover"
+            )
+            more_trigger.click()
+            more_panel.wait_for(state="visible", timeout=5_000)
+            wait_for_animations(
+                more_page, ".popover-panel.toolbar-more-popover"
+            )
+            if more_page.locator("dialog.table-sheet.toolbar-sheet").count() != 0:
+                raise AssertionError("桌面端更多操作不应使用底部 dialog")
+            popover_metrics = more_page.evaluate(
+                """() => {
+                  const trigger = document.querySelector('[data-toolbar-more-trigger]');
+                  const panel = document.querySelector('.popover-panel.toolbar-more-popover');
+                  const arrow = panel?.querySelector('.popover-arrow');
+                  const body = panel?.querySelector('.toolbar-more-body');
+                  const header = panel?.querySelector('.toolbar-more-head');
+                  const box = panel?.getBoundingClientRect();
+                  const tbox = trigger?.getBoundingClientRect();
+                  const abox = arrow?.getBoundingClientRect();
+                  const style = panel ? getComputedStyle(panel) : null;
+                  const bodyStyle = body ? getComputedStyle(body) : null;
+                  return {
+                    role: panel?.getAttribute('role'),
+                    ariaModal: panel?.getAttribute('aria-modal'),
+                    expanded: trigger?.getAttribute('aria-expanded'),
+                    controlsMatch: trigger?.getAttribute('aria-controls') === panel?.id,
+                    activeIsPanel: document.activeElement === panel,
+                    position: style?.position,
+                    anchored: panel?.getAttribute('data-anchored'),
+                    placement: panel?.getAttribute('data-placement'),
+                    width: box?.width,
+                    top: box?.top,
+                    bottom: box?.bottom,
+                    left: box?.left,
+                    right: box?.right,
+                    triggerBottom: tbox?.bottom,
+                    triggerCenter: tbox ? tbox.left + tbox.width / 2 : null,
+                    arrowVisible: Boolean(arrow && style && getComputedStyle(arrow).display !== 'none'),
+                    arrowCenter: abox ? abox.left + abox.width / 2 : null,
+                    bodyOverflowY: bodyStyle?.overflowY,
+                    headerOutsideBody: Boolean(header && body && !body.contains(header)),
+                    pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+                  };
+                }"""
+            )
+            if (
+                popover_metrics["role"] != "dialog"
+                or popover_metrics["ariaModal"] is not None
+                or popover_metrics["expanded"] != "true"
+                or not popover_metrics["controlsMatch"]
+                or not popover_metrics["activeIsPanel"]
+                or popover_metrics["position"] != "fixed"
+                or popover_metrics["anchored"] != "true"
+                or popover_metrics["placement"] != "below"
+            ):
+                raise AssertionError(
+                    f"桌面更多气泡语义或焦点异常: {popover_metrics}"
+                )
+            if (
+                abs(popover_metrics["width"] - 360) > 1
+                or popover_metrics["top"] < popover_metrics["triggerBottom"] + 10
+                or popover_metrics["left"] < 11
+                or popover_metrics["right"] > 1440 - 11
+                or popover_metrics["bottom"] > 1001
+                or not popover_metrics["arrowVisible"]
+                or abs(
+                    popover_metrics["arrowCenter"]
+                    - popover_metrics["triggerCenter"]
+                )
+                > 24
+                or popover_metrics["bodyOverflowY"] not in {"auto", "scroll"}
+                or not popover_metrics["headerOutsideBody"]
+                or popover_metrics["pageOverflow"] > 1
+            ):
+                raise AssertionError(
+                    f"桌面更多气泡几何或滚动结构异常: {popover_metrics}"
+                )
+            more_page.screenshot(
+                path=os.path.join(shots, "zones_more_popover_1440.png")
+            )
+            # 固定展开时点击外部关闭且不抢焦点。
+            search_input = more_page.get_by_label("过滤域名", exact=True)
+            search_input.click()
+            more_panel.wait_for(state="detached", timeout=5_000)
+            if not more_page.evaluate(
+                "document.activeElement === document.querySelector('[aria-label=\"过滤域名\"]')"
+            ):
+                raise AssertionError("桌面更多气泡点外关闭抢走了点击目标焦点")
+            # 键盘打开固定态：焦点进入面板、Tab 到关闭、Esc 回焦“更多”。
+            more_trigger.focus()
+            more_page.keyboard.press("Enter")
+            more_panel.wait_for(state="visible", timeout=5_000)
+            if not more_page.evaluate(
+                "document.activeElement?.classList.contains('toolbar-more-popover') === true"
+            ):
+                raise AssertionError("键盘打开桌面更多气泡后焦点未进入面板")
+            more_page.keyboard.press("Tab")
+            if not more_page.evaluate(
+                "Boolean(document.activeElement?.closest('.toolbar-more-popover')?.querySelector('.table-sheet-close'))"
+            ):
+                raise AssertionError("桌面更多气泡 Tab 未到达关闭按钮")
+            more_page.keyboard.press("Escape")
+            more_panel.wait_for(state="detached", timeout=5_000)
+            if not more_page.evaluate(
+                "document.activeElement?.hasAttribute('data-toolbar-more-trigger')"
+            ):
+                raise AssertionError("桌面更多气泡 Esc 关闭后未回焦更多按钮")
+            # 关闭按钮关闭并回焦触发按钮。
+            more_trigger.click()
+            more_panel.wait_for(state="visible", timeout=5_000)
+            more_panel.locator(".table-sheet-close").click()
+            more_panel.wait_for(state="detached", timeout=5_000)
+            if not more_page.evaluate(
+                "document.activeElement?.hasAttribute('data-toolbar-more-trigger')"
+            ):
+                raise AssertionError("桌面更多气泡关闭按钮关闭后未回焦更多按钮")
+            # 悬停预览：约 120ms 展开且不抢焦点；移入保持；移出约 200ms 收起。
+            more_trigger.hover()
+            more_page.wait_for_timeout(40)
+            if more_panel.count() != 0:
+                raise AssertionError("悬停更多按钮不应在 120ms 延迟内立即展开")
+            more_panel.wait_for(state="visible", timeout=1_500)
+            if more_page.evaluate(
+                "Boolean(document.activeElement?.closest('.popover-panel.toolbar-more-popover'))"
+            ):
+                raise AssertionError("悬停预览更多气泡不应抢焦点")
+            hover_box = more_panel.bounding_box()
+            if not hover_box:
+                raise AssertionError("悬停预览更多气泡缺少几何信息")
+            more_page.mouse.move(
+                hover_box["x"] + hover_box["width"] / 2,
+                hover_box["y"] + min(40, hover_box["height"] / 2),
+            )
+            more_page.wait_for_timeout(260)
+            if more_panel.count() != 1:
+                raise AssertionError("指针移入更多气泡后未保持展开")
+            more_page.mouse.move(12, 300)
+            if more_panel.count() != 1:
+                raise AssertionError("指针移出更多按钮与气泡后未保留收起宽限")
+            more_panel.wait_for(state="detached", timeout=1_500)
+            # 悬停预览已展开时点击“更多”转为固定展开，移出不收起，再点击关闭。
+            more_trigger.hover()
+            more_panel.wait_for(state="visible", timeout=1_500)
+            more_trigger.click()
+            more_page.wait_for_function(
+                "document.activeElement?.classList.contains('toolbar-more-popover') === true",
+                timeout=2_000,
+            )
+            more_page.mouse.move(12, 300)
+            more_page.wait_for_timeout(280)
+            if more_panel.count() != 1:
+                raise AssertionError("悬停后点击固定的更多气泡不应因移出关闭")
+            more_trigger.click()
+            more_panel.wait_for(state="detached", timeout=5_000)
+            # 触屏/笔指针不触发悬停预览。
+            more_page.evaluate(
+                """() => {
+                  const trigger = document.querySelector('[data-toolbar-more-trigger]');
+                  if (!trigger) return;
+                  trigger.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }));
+                  trigger.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'touch', pointerId: 11, isPrimary: true }));
+                }"""
+            )
+            more_page.wait_for_timeout(260)
+            if more_panel.count() != 0:
+                raise AssertionError("触屏指针不应触发更多按钮悬停预览")
+            # 跨断点直接关闭当前浮层，不瞬切底部弹窗或双挂载。
+            more_trigger.click()
+            more_panel.wait_for(state="visible", timeout=5_000)
+            more_page.set_viewport_size({"width": 800, "height": 900})
+            more_panel.wait_for(state="detached", timeout=5_000)
+            if (
+                more_page.locator("dialog.table-sheet.toolbar-sheet").count() != 0
+                or more_trigger.get_attribute("aria-expanded") != "false"
+            ):
+                raise AssertionError(
+                    "跨到窄屏后更多浮层应直接关闭且不挂载底部弹窗: "
+                    f"dialogs={more_page.locator('dialog.table-sheet.toolbar-sheet').count()}, "
+                    f"expanded={more_trigger.get_attribute('aria-expanded')}, "
+                    f"popovers={more_panel.count()}"
+                )
+            more_page.set_viewport_size({"width": 1440, "height": 1000})
+            wait_for_layout(more_page)
+            more_trigger.hover()
+            more_panel.wait_for(state="visible", timeout=1_500)
+            more_page.set_viewport_size({"width": 800, "height": 900})
+            more_panel.wait_for(state="detached", timeout=5_000)
+            if more_page.locator("dialog.table-sheet.toolbar-sheet").count() != 0:
+                raise AssertionError("悬停预览跨到窄屏后不应切换为底部弹窗")
+        finally:
+            more_page.close()
+
         timer.mark("账号范围计数、KPI 概览与筛选联动。")
         scope_options = account_scope_options(page)
         if scope_options != [
@@ -2302,14 +2516,27 @@ def run(ctx) -> None:
             ):
                 raise AssertionError(f"{width} 视图切换内联状态与档位不符")
             if width == 801:
-                sheet = open_more(probe)
-                if sheet.locator('[data-toolbar-action="condition-filter"]').count() != 0:
+                panel = open_more(probe)
+                if (
+                    probe.locator("dialog.table-sheet.toolbar-sheet").count() != 0
+                    or panel.get_attribute("role") != "dialog"
+                ):
+                    raise AssertionError("801 桌面视口应使用锚定气泡而非底部弹窗")
+                if panel.locator('[data-toolbar-action="condition-filter"]').count() != 0:
                     raise AssertionError("801 中档更多弹窗不应重复条件筛选")
-                if sheet.locator('[data-toolbar-action="display-options"]').count() != 0:
+                if panel.locator('[data-toolbar-action="display-options"]').count() != 0:
                     raise AssertionError("801 中档更多弹窗不应重复显示选项")
-                if sheet.locator('[aria-label="列表视图"]').count() != 1:
+                if panel.locator('[aria-label="列表视图"]').count() != 1:
                     raise AssertionError("801 中档更多弹窗缺少列表视图切换")
-                close_sheet(probe, sheet)
+                close_sheet(probe, panel)
+            if width == 800:
+                panel = open_more(probe)
+                if (
+                    probe.locator(".popover-panel.toolbar-more-popover").count() != 0
+                    or panel.get_attribute("aria-modal") != "true"
+                ):
+                    raise AssertionError("800 窄屏应使用模态底部弹窗而非锚定气泡")
+                close_sheet(probe, panel)
             probe.close()
 
         # 扩展状态：条件面板原生“状态”行与概览卡片共用单一状态源，状态文案本地化。

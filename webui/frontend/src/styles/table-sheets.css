@@ -65,6 +65,54 @@
   flex: none;
 }
 
+/* 桌面端“更多操作”：锚定“更多”按钮的非模态气泡，头/摘要固定、正文唯一滚动。 */
+.popover-panel.toolbar-more-popover {
+  padding: 0;
+  overflow: visible;
+}
+
+.toolbar-more-popover .toolbar-more-head {
+  flex: none;
+  padding: 12px 8px 4px 16px;
+}
+
+.toolbar-more-popover .toolbar-more-head h2 {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 24px;
+}
+
+.toolbar-more-popover .table-sheet-close {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+}
+
+.toolbar-more-popover .toolbar-more-summary {
+  flex: none;
+  margin: 0;
+  padding: 0 16px 8px;
+}
+
+.toolbar-more-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0 16px 12px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.toolbar-more-body .toolbar-sheet-summary {
+  margin: 0 0 10px;
+  padding: 0;
+}
+
 /* ---------- native <dialog> bottom sheets ---------- */
 
 dialog.table-sheet {
