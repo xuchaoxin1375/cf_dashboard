@@ -123,6 +123,7 @@ uv run --locked playwright install chromium
 | [webui/API_CONTRACT.md](webui/API_CONTRACT.md) | 后端接口约定、错误模型与跨账号域名目录、目录按清单匹配、批量建域/待迁移域名移除任务状态机、邮箱转发与域名邮箱设置、网站拨测接口 |
 | [webui/TASK_PROGRESS_DESIGN.md](webui/TASK_PROGRESS_DESIGN.md) | 批量任务进度展示设计标准、扫描条目有序编号、并发呈现与紧凑表格规范 |
 | [webui/TABLE_DESIGN.md](webui/TABLE_DESIGN.md) | 主数据表表头、排序、列宽、列顺序、显示列偏好与显示选项交互规范 |
+| [webui/BULK_DOCK_DESIGN.md](webui/BULK_DOCK_DESIGN.md) | 批量操作浮条（Dock）：术语边界、结构文案、主题化磨砂材质与回退、停靠/内嵌布局、状态交互、宿主扩展规则与验收 |
 | [webui/ZONE_DETAIL_DESIGN.md](webui/ZONE_DETAIL_DESIGN.md) | 域名详情页、面包屑与列表视图恢复、复选框批量模式、批量工具菜单与作用域、页面内右侧动作面板与全局任务抽屉设计 |
 | [webui/EMAIL_ROUTING_DESIGN.md](webui/EMAIL_ROUTING_DESIGN.md) | 域名邮箱设置与转发设置：详情页邮箱面板、域名管理行入口、账号注册邮箱默认目标、catch-all 与按前缀规则、只读规则边界与失败恢复设计 |
 | [webui/ZONES_BULK_TOOLS_DESIGN.md](webui/ZONES_BULK_TOOLS_DESIGN.md) | 域名管理页跨域名/多账号批量工具：常驻菜单、三档作用域、`zone_targets` 目标契约、账号隔离与失败重跑设计 |

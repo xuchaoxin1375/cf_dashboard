@@ -38,6 +38,7 @@
 - API 字段、状态机与错误模型：[webui/API_CONTRACT.md](webui/API_CONTRACT.md)
 - 批量任务进度展示标准、扫描条目有序编号、并发与紧凑表格：[webui/TASK_PROGRESS_DESIGN.md](webui/TASK_PROGRESS_DESIGN.md)
 - 主数据表表头、排序、列宽/列顺序/显示列偏好与显示选项交互：[webui/TABLE_DESIGN.md](webui/TABLE_DESIGN.md)
+- 批量操作浮条（术语、材质、布局与验收）：[webui/BULK_DOCK_DESIGN.md](webui/BULK_DOCK_DESIGN.md)
 - 域名详情页、面包屑与列表视图恢复、复选框批量模式、批量工具菜单与作用域、页面内右侧动作面板与全局任务抽屉设计：[webui/ZONE_DETAIL_DESIGN.md](webui/ZONE_DETAIL_DESIGN.md)
 - 域名管理页跨域名/多账号批量工具设计（常驻菜单、三档作用域、`zone_targets` 目标契约、账号隔离与失败重跑）：[webui/ZONES_BULK_TOOLS_DESIGN.md](webui/ZONES_BULK_TOOLS_DESIGN.md)
 - 跨账号域名目录、快照缓存、同步并发与页内进度设计：[webui/CROSS_ACCOUNT_DESIGN.md](webui/CROSS_ACCOUNT_DESIGN.md)
