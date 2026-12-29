@@ -109,6 +109,12 @@ import { downloadCsv } from "../shared/csv";
 import { apiErrorText } from "../shared/errors";
 import { formatElapsed, timestamp } from "../shared/format";
 import {
+  applyLiveResultsToSites,
+  collectLiveDoneResults,
+  deriveSiteProbeOverviewCounts,
+  isSiteProbeStorageFailedRun,
+} from "../shared/siteProbeLive";
+import {
   DEFAULT_SITE_PROBE_PATH,
   SITE_PROBE_VERDICT_RANK,
   formatSiteProbeRelativeTime,
@@ -158,6 +164,8 @@ const ACTION_W = 196;
 const FILLER_MIN = 30;
 const PROBE_COLS_STORAGE_KEY = "cf-site-probes-cols";
 const PROBE_VIEW_MODE_KEY = "cf-site-probes-view-mode";
+const LIVE_OVERVIEW_HINT =
+  "指标按全部站点最新已知结论实时统计：本轮已完成项立即计入；等待、正在拨测或本轮未完成的站点暂保留上次结论（从未拨测则为“未拨测”）。轮次结束后以落库结果为准。";
 
 type SortKey = "host" | "verdict" | "last_checked" | "failures";
 type ProbeColumnId =
@@ -611,6 +619,7 @@ function RunProgressPanel({
         </span>
       </div>
       <div className="site-probe-run-counts">
+        <span className="site-probe-run-counts-label">本轮结果</span>
         <span>
           正常 <strong>{run.counts.ok}</strong>
         </span>
@@ -840,6 +849,117 @@ export default function SiteProbesPage({
     [activeSingles, sites],
   );
   const panelActiveOverview = activeOverview ?? activeSingleFallback;
+  const displayRun =
+    observedRun ?? runQuery.data ?? activeOverview ?? activeSingleFallback;
+  const liveDisplayRun =
+    displayRun && isSiteProbeRunActive(displayRun.status) ? displayRun : null;
+  const liveRuns = useMemo(() => {
+    const byId = new Map<string, ApiSiteProbeRun>();
+    for (const run of activeSingles) byId.set(run.run_id, run);
+    if (activeOverview) byId.set(activeOverview.run_id, activeOverview);
+    if (liveDisplayRun) byId.set(liveDisplayRun.run_id, liveDisplayRun);
+    return Array.from(byId.values());
+  }, [activeSingles, activeOverview, liveDisplayRun]);
+  const activeLiveRuns = useMemo(
+    () => liveRuns.filter((run) => isSiteProbeRunActive(run.status)),
+    [liveRuns],
+  );
+  const activeBatchRun = useMemo(
+    () =>
+      liveRuns.find(
+        (run) =>
+          siteProbeRunLane(run) === "batch" &&
+          isSiteProbeRunActive(run.status),
+      ) ?? null,
+    [liveRuns],
+  );
+  const hasActiveRun = activeLiveRuns.length > 0;
+  const occupiedHosts = useMemo(() => {
+    const hosts = new Set<string>();
+    for (const run of activeLiveRuns) {
+      for (const item of run.items) {
+        if (item.status === "pending" || item.status === "running") {
+          hosts.add(item.host.toLowerCase());
+        }
+      }
+    }
+    return hosts;
+  }, [activeLiveRuns]);
+  const liveItemsBySiteId = useMemo(() => {
+    const items = new Map<number, ApiSiteProbeRunItem>();
+    const ranks = new Map<number, number>();
+    const rank = (item: ApiSiteProbeRunItem) =>
+      item.status === "running"
+        ? 3
+        : item.status === "pending"
+          ? 2
+          : item.status === "done"
+            ? 1
+            : 0;
+    for (const run of liveRuns) {
+      for (const item of run.items) {
+        if (item.site_id === null) continue;
+        const priority = rank(item);
+        const current = ranks.get(item.site_id);
+        if (current === undefined || priority > current) {
+          items.set(item.site_id, item);
+          ranks.set(item.site_id, priority);
+        }
+      }
+    }
+    return items;
+  }, [liveRuns]);
+  const projectionRuns = useMemo(() => {
+    const byId = new Map<string, ApiSiteProbeRun>();
+    for (const run of activeSingles) byId.set(run.run_id, run);
+    if (activeOverview) byId.set(activeOverview.run_id, activeOverview);
+    if (liveDisplayRun) byId.set(liveDisplayRun.run_id, liveDisplayRun);
+    if (
+      displayRun &&
+      !liveDisplayRun &&
+      isSiteProbeRunTerminal(displayRun.status) &&
+      !isSiteProbeStorageFailedRun(displayRun)
+    ) {
+      byId.set(displayRun.run_id, displayRun);
+    }
+    return Array.from(byId.values());
+  }, [activeSingles, activeOverview, liveDisplayRun, displayRun]);
+  const liveDoneResultsBySiteId = useMemo(
+    () => collectLiveDoneResults(projectionRuns),
+    [projectionRuns],
+  );
+  const displaySites = useMemo(
+    () => applyLiveResultsToSites(sites, liveDoneResultsBySiteId),
+    [sites, liveDoneResultsBySiteId],
+  );
+  const displayCounts = useMemo(
+    () => deriveSiteProbeOverviewCounts(displaySites),
+    [displaySites],
+  );
+  const liveOverviewState = useMemo(() => {
+    const singlesCount = activeSingles.length;
+    if (activeBatchRun && isSiteProbeRunActive(activeBatchRun.status)) {
+      const progress = `${activeBatchRun.processed}/${activeBatchRun.total}`;
+      const singlesSuffix = singlesCount > 0 ? ` · 单站 ${singlesCount}` : "";
+      const label =
+        activeBatchRun.status === "cancelling"
+          ? `取消中 · 已完成 ${progress} 已计入${singlesSuffix}`
+          : `实时同步中 · 本轮已完成 ${progress}${singlesSuffix}`;
+      return {
+        mode: "batch" as const,
+        status: activeBatchRun.status,
+        label,
+      };
+    }
+    if (singlesCount > 0) {
+      return {
+        mode: "single" as const,
+        status: "running",
+        label: `实时同步中 · 单站拨测 ${singlesCount} 项`,
+      };
+    }
+    return null;
+  }, [activeBatchRun, activeSingles.length]);
 
   const notifySingleOnce = useCallback(
     (marker: string, message: string) => {
@@ -991,7 +1111,7 @@ export default function SiteProbesPage({
 
   const filtered = useMemo(() => {
     const keyword = search.trim().toLowerCase();
-    const rows = sites.filter((site) => {
+    const rows = displaySites.filter((site) => {
       if (
         keyword &&
         !site.host.toLowerCase().includes(keyword) &&
@@ -1012,7 +1132,7 @@ export default function SiteProbesPage({
     if (!sortKey) return rows;
     const sorted = [...rows].sort((a, b) => compareProbeSites(a, b, sortKey));
     return sortDesc ? sorted.reverse() : sorted;
-  }, [sites, search, verdictFilter, onlyIssues, conditions, sortKey, sortDesc]);
+  }, [displaySites, search, verdictFilter, onlyIssues, conditions, sortKey, sortDesc]);
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / perPage));
   const currentPage = Math.min(page, pageCount);
@@ -1028,8 +1148,8 @@ export default function SiteProbesPage({
   const somePagedSelected =
     !allPagedSelected && pagedSites.some((site) => selected.has(site.id));
   const selectedSites = useMemo(
-    () => sites.filter((site) => selected.has(site.id)),
-    [sites, selected],
+    () => displaySites.filter((site) => selected.has(site.id)),
+    [displaySites, selected],
   );
   const filteredSiteIds = useMemo(
     () => filtered.map((site) => site.id),
@@ -1050,71 +1170,11 @@ export default function SiteProbesPage({
     ? `取消本页已选 ${pagedSites.length} 个站点`
     : `选择本页全部 ${pagedSites.length} 个站点`;
 
-  const displayRun =
-    observedRun ?? runQuery.data ?? activeOverview ?? activeSingleFallback;
-  const liveDisplayRun =
-    displayRun && isSiteProbeRunActive(displayRun.status) ? displayRun : null;
-  const liveRuns = useMemo(() => {
-    const byId = new Map<string, ApiSiteProbeRun>();
-    for (const run of activeSingles) byId.set(run.run_id, run);
-    if (activeOverview) byId.set(activeOverview.run_id, activeOverview);
-    if (liveDisplayRun) byId.set(liveDisplayRun.run_id, liveDisplayRun);
-    return Array.from(byId.values());
-  }, [activeSingles, activeOverview, liveDisplayRun]);
-  const activeLiveRuns = useMemo(
-    () => liveRuns.filter((run) => isSiteProbeRunActive(run.status)),
-    [liveRuns],
-  );
-  const activeBatchRun = useMemo(
-    () =>
-      liveRuns.find(
-        (run) =>
-          siteProbeRunLane(run) === "batch" &&
-          isSiteProbeRunActive(run.status),
-      ) ?? null,
-    [liveRuns],
-  );
-  const hasActiveRun = activeLiveRuns.length > 0;
-  const occupiedHosts = useMemo(() => {
-    const hosts = new Set<string>();
-    for (const run of activeLiveRuns) {
-      for (const item of run.items) {
-        if (item.status === "pending" || item.status === "running") {
-          hosts.add(item.host.toLowerCase());
-        }
-      }
-    }
-    return hosts;
-  }, [activeLiveRuns]);
-  const liveItemsBySiteId = useMemo(() => {
-    const items = new Map<number, ApiSiteProbeRunItem>();
-    const ranks = new Map<number, number>();
-    const rank = (item: ApiSiteProbeRunItem) =>
-      item.status === "running"
-        ? 3
-        : item.status === "pending"
-          ? 2
-          : item.status === "done"
-            ? 1
-            : 0;
-    for (const run of liveRuns) {
-      for (const item of run.items) {
-        if (item.site_id === null) continue;
-        const priority = rank(item);
-        const current = ranks.get(item.site_id);
-        if (current === undefined || priority > current) {
-          items.set(item.site_id, item);
-          ranks.set(item.site_id, priority);
-        }
-      }
-    }
-    return items;
-  }, [liveRuns]);
   const batchBusy = bulkStatus.isPending || bulkDelete.isPending;
-  const enabledTotal = overview?.counts.enabled ?? 0;
+  const enabledTotal = displayCounts.enabled;
   const enabledSites = useMemo(
-    () => sites.filter((site) => site.enabled),
-    [sites],
+    () => displaySites.filter((site) => site.enabled),
+    [displaySites],
   );
   const enabledOccupiedHosts = enabledSites
     .filter((site) => occupiedHosts.has(site.host.toLowerCase()))
@@ -1215,55 +1275,57 @@ export default function SiteProbesPage({
   const detailSite =
     detailSiteId === null
       ? null
-      : sites.find((site) => site.id === detailSiteId) ?? null;
+      : displaySites.find((site) => site.id === detailSiteId) ?? null;
+  const detailSiteLivePending =
+    detailSite !== null &&
+    liveDoneResultsBySiteId.get(detailSite.id) === detailSite.latest_result;
 
   function isSiteOccupied(site: ApiSiteProbeSite): boolean {
     return occupiedHosts.has(site.host.toLowerCase());
   }
 
-  const counts = overview?.counts;
-  const issueCount = counts
-    ? counts.verdicts.suspected_suspended +
-      counts.verdicts.dns_error +
-      counts.verdicts.web_unreachable +
-      counts.verdicts.probe_error
-    : 0;
+  const counts = displayCounts;
+  const issueCount =
+    counts.verdicts.suspected_suspended +
+    counts.verdicts.dns_error +
+    counts.verdicts.web_unreachable +
+    counts.verdicts.probe_error;
   const verdictChips = [
-    { key: "all", label: "全部", count: counts?.total ?? 0, tone: "" },
+    { key: "all", label: "全部", count: counts.total, tone: "" },
     {
       key: "ok",
       label: "正常",
-      count: counts?.verdicts.ok ?? 0,
+      count: counts.verdicts.ok,
       tone: "ok",
     },
     {
       key: "suspected_suspended",
       label: "疑似停止解析",
-      count: counts?.verdicts.suspected_suspended ?? 0,
+      count: counts.verdicts.suspected_suspended,
       tone: "danger",
     },
     {
       key: "dns_error",
       label: "解析异常",
-      count: counts?.verdicts.dns_error ?? 0,
+      count: counts.verdicts.dns_error,
       tone: "warn",
     },
     {
       key: "web_unreachable",
       label: "无法访问",
-      count: counts?.verdicts.web_unreachable ?? 0,
+      count: counts.verdicts.web_unreachable,
       tone: "web",
     },
     {
       key: "probe_error",
       label: "探测失败",
-      count: counts?.verdicts.probe_error ?? 0,
+      count: counts.verdicts.probe_error,
       tone: "neutral",
     },
     {
       key: "untested",
       label: "未拨测",
-      count: counts?.untested ?? 0,
+      count: counts.untested,
       tone: "muted",
     },
   ];
@@ -1895,24 +1957,51 @@ export default function SiteProbesPage({
           className="site-probe-tab-panel"
         >
           {overview && (
-            <section className="site-probe-overview" aria-label="拨测摘要">
+            <section
+              className={`site-probe-overview ${
+                liveOverviewState ? "is-live" : ""
+              }`}
+              aria-label="拨测摘要"
+              data-site-probe-overview
+              data-overview-live={liveOverviewState?.mode}
+              data-overview-live-status={liveOverviewState?.status}
+            >
               <div className="site-probe-overview-top">
-                <div className="site-probe-summary-counts">
-                  <span>
-                    <strong>{overview.counts.total}</strong> 站点
-                  </span>
-                  <span>
-                    <strong>{overview.counts.enabled}</strong> 启用
-                  </span>
-                  <span className="is-issues">
-                    <strong>{issueCount}</strong> 需要关注
-                  </span>
-                  <span className="is-ok">
-                    <strong>{overview.counts.verdicts.ok}</strong> 正常
-                  </span>
-                  <span>
-                    <strong>{overview.counts.untested}</strong> 未拨测
-                  </span>
+                <div className="site-probe-overview-summary">
+                  <div className="site-probe-summary-counts">
+                    <span data-site-probe-summary="total">
+                      <strong>{displayCounts.total}</strong> 站点
+                    </span>
+                    <span data-site-probe-summary="enabled">
+                      <strong>{displayCounts.enabled}</strong> 启用
+                    </span>
+                    <span
+                      className="is-issues"
+                      data-site-probe-summary="issues"
+                    >
+                      <strong>{issueCount}</strong> 需要关注
+                    </span>
+                    <span className="is-ok" data-site-probe-summary="ok">
+                      <strong>{displayCounts.verdicts.ok}</strong> 正常
+                    </span>
+                    <span data-site-probe-summary="untested">
+                      <strong>{displayCounts.untested}</strong> 未拨测
+                    </span>
+                  </div>
+                  {liveOverviewState && (
+                    <span
+                      className={`site-probe-live-badge is-${liveOverviewState.mode}`}
+                      data-site-probe-live={liveOverviewState.mode}
+                      data-live-status={liveOverviewState.status}
+                      title={LIVE_OVERVIEW_HINT}
+                    >
+                      <span
+                        className="site-probe-live-dot"
+                        aria-hidden="true"
+                      />
+                      {liveOverviewState.label}
+                    </span>
+                  )}
                 </div>
                 <div className="site-probe-summary-actions">
                   <span className="site-probe-schedule-line">
@@ -1948,44 +2037,70 @@ export default function SiteProbesPage({
                   </button>
                 </div>
               </div>
-              <div className="site-probe-metrics">
-                <div className="site-probe-metric">
+              <div
+                className="site-probe-metrics"
+                title={LIVE_OVERVIEW_HINT}
+                data-site-probe-metrics
+              >
+                <div className="site-probe-metric" data-site-probe-metric="total">
                   <span>全部站点</span>
-                  <strong>{overview.counts.total}</strong>
+                  <strong>{displayCounts.total}</strong>
                 </div>
-                <div className="site-probe-metric">
+                <div
+                  className="site-probe-metric"
+                  data-site-probe-metric="enabled"
+                >
                   <span>已启用</span>
-                  <strong>{overview.counts.enabled}</strong>
+                  <strong>{displayCounts.enabled}</strong>
                 </div>
-                <div className="site-probe-metric is-issues">
+                <div
+                  className="site-probe-metric is-issues"
+                  data-site-probe-metric="issues"
+                >
                   <span>需要关注</span>
                   <strong>{issueCount}</strong>
                 </div>
-                <div className="site-probe-metric">
+                <div
+                  className="site-probe-metric"
+                  data-site-probe-metric="untested"
+                >
                   <span>未拨测</span>
-                  <strong>{overview.counts.untested}</strong>
+                  <strong>{displayCounts.untested}</strong>
                 </div>
-                <div className="site-probe-metric is-ok">
+                <div
+                  className="site-probe-metric is-ok"
+                  data-site-probe-metric="ok"
+                >
                   <span>正常</span>
-                  <strong>{overview.counts.verdicts.ok}</strong>
+                  <strong>{displayCounts.verdicts.ok}</strong>
                 </div>
-                <div className="site-probe-metric is-suspected">
+                <div
+                  className="site-probe-metric is-suspected"
+                  data-site-probe-metric="suspected_suspended"
+                >
                   <span>疑似停止解析</span>
-                  <strong>
-                    {overview.counts.verdicts.suspected_suspended}
-                  </strong>
+                  <strong>{displayCounts.verdicts.suspected_suspended}</strong>
                 </div>
-                <div className="site-probe-metric is-dns-error">
+                <div
+                  className="site-probe-metric is-dns-error"
+                  data-site-probe-metric="dns_error"
+                >
                   <span>解析异常</span>
-                  <strong>{overview.counts.verdicts.dns_error}</strong>
+                  <strong>{displayCounts.verdicts.dns_error}</strong>
                 </div>
-                <div className="site-probe-metric is-web-unreachable">
+                <div
+                  className="site-probe-metric is-web-unreachable"
+                  data-site-probe-metric="web_unreachable"
+                >
                   <span>无法访问</span>
-                  <strong>{overview.counts.verdicts.web_unreachable}</strong>
+                  <strong>{displayCounts.verdicts.web_unreachable}</strong>
                 </div>
-                <div className="site-probe-metric is-probe-error">
+                <div
+                  className="site-probe-metric is-probe-error"
+                  data-site-probe-metric="probe_error"
+                >
                   <span>探测失败</span>
-                  <strong>{overview.counts.verdicts.probe_error}</strong>
+                  <strong>{displayCounts.verdicts.probe_error}</strong>
                 </div>
               </div>
               <div className="site-probe-status-lines">
@@ -2153,7 +2268,7 @@ export default function SiteProbesPage({
               <span className="zones-count">
                 {overviewQuery.isPending && !overview
                   ? "读取中…"
-                  : `显示 ${filtered.length}/${sites.length}`}
+                  : `显示 ${filtered.length}/${displaySites.length}`}
               </span>
               <span className="sr-only" role="status" aria-live="polite">
                 {drag.liveMessage}
@@ -2268,7 +2383,7 @@ export default function SiteProbesPage({
                   重试
                 </button>
               </div>
-            ) : sites.length === 0 ? (
+            ) : displaySites.length === 0 ? (
               <div className="empty-state">
                 <Radar size={26} aria-hidden="true" />
                 <p className="empty-title">还没有拨测站点</p>
@@ -2864,7 +2979,7 @@ export default function SiteProbesPage({
               </div>
             )}
 
-            {sites.length > 0 && filtered.length > 0 && (
+            {displaySites.length > 0 && filtered.length > 0 && (
               <TableFooter
                 className="records-footer zones-pagination site-probe-footer"
                 footerRef={setFooterRef}
@@ -2872,8 +2987,8 @@ export default function SiteProbesPage({
                 summary={
                   <>
                     第 {pageStart}–{pageEnd} 条，共 {filtered.length} 条
-                    {filtered.length !== sites.length
-                      ? `（全部 ${sites.length} 个站点）`
+                    {filtered.length !== displaySites.length
+                      ? `（全部 ${displaySites.length} 个站点）`
                       : ""}
                     {" · "}站点结果保留 30 天，轮次快照独立保留
                   </>
@@ -3060,6 +3175,7 @@ export default function SiteProbesPage({
       {detailSite && settings && (
         <SiteProbeSiteDetailDialog
           site={detailSite}
+          livePreview={detailSiteLivePending}
           settings={settings}
           siteBusy={isSiteOccupied(detailSite)}
           onClose={() => setDetailSiteId(null)}

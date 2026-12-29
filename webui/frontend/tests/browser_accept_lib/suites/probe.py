@@ -1876,6 +1876,354 @@ def run(ctx) -> None:
     if probe_page.locator(".site-probe-run-panel").count() != 0:
         raise AssertionError("单站拨测完成后不应出现运行面板")
 
+    # 实时概览 KPI：活动轮次已完成项即时计入，等待/进行中保留上次结论；筛选/导出/详情同源
+    timer.mark("实时概览 KPI：批量/单站实时计入、状态标识、取消/写入失败与全链路一致性。")
+
+    def add_probe_site(host: str) -> None:
+        probe_page.locator("[data-site-probe-add-trigger]").click()
+        probe_page.wait_for_selector(".site-probe-add-modal", timeout=10_000)
+        add_modal_live = probe_page.locator(".site-probe-add-modal")
+        add_modal_live.locator("#site-probe-host").fill(host)
+        add_modal_live.get_by_role("button", name="添加站点", exact=True).click()
+        probe_page.wait_for_selector(
+            ".site-probe-add-modal", state="detached", timeout=5_000
+        )
+        probe_page.wait_for_selector(f'[data-site-row="{host}"]', timeout=5_000)
+
+    def read_live_metrics() -> dict:
+        return probe_page.evaluate(
+            """() => {
+              const read = (key) => Number(
+                document.querySelector('[data-site-probe-metric="' + key + '"] strong')?.textContent?.trim() || 'NaN'
+              );
+              return {
+                total: read('total'),
+                enabled: read('enabled'),
+                issues: read('issues'),
+                untested: read('untested'),
+                ok: read('ok'),
+                suspected: read('suspected_suspended'),
+                dns: read('dns_error'),
+                web: read('web_unreachable'),
+                probe: read('probe_error'),
+              };
+            }"""
+        )
+
+    def read_live_chips() -> dict:
+        return probe_page.evaluate(
+            """() => Object.fromEntries(
+              [...document.querySelectorAll('[data-verdict-chip]')].map((el) => [
+                el.getAttribute('data-verdict-chip'),
+                Number(el.querySelector('strong')?.textContent?.trim() || 'NaN'),
+              ])
+            )"""
+        )
+
+    def assert_live_invariant(values: dict) -> None:
+        verdict_sum = (
+            values["ok"]
+            + values["suspected"]
+            + values["dns"]
+            + values["web"]
+            + values["probe"]
+            + values["untested"]
+        )
+        issue_sum = (
+            values["suspected"] + values["dns"] + values["web"] + values["probe"]
+        )
+        if values["total"] != verdict_sum or values["issues"] != issue_sum:
+            raise AssertionError(f"实时 KPI 计数不变量异常: {values}")
+
+    add_probe_site("live-a.example.test")
+    add_probe_site("live-b.example.test")
+    before_live = read_live_metrics()
+    assert_live_invariant(before_live)
+    enabled_live_total = sum(
+        1 for item in site_probe_state["items"] if item["enabled"]
+    )
+    site_probe_state["run_scenario"] = "live_kpi"
+    probe_page.locator("[data-site-probe-run-all]").click()
+    probe_page.wait_for_selector(
+        '[data-site-probe-run][data-run-status="running"]', timeout=10_000
+    )
+    probe_page.wait_for_selector('[data-site-probe-live="batch"]', timeout=10_000)
+    probe_page.wait_for_function(
+        """() => {
+          const read = (key) => Number(
+            document.querySelector('[data-site-probe-metric="' + key + '"] strong')?.textContent?.trim() || 'NaN'
+          );
+          return read('untested') === %d
+            && read('suspected_suspended') === %d
+            && read('ok') === %d;
+        }"""
+        % (
+            before_live["untested"] - 2,
+            before_live["suspected"] + 1,
+            before_live["ok"] + 1,
+        ),
+        timeout=10_000,
+    )
+    during_live = read_live_metrics()
+    expected_live = dict(before_live)
+    expected_live.update(
+        untested=before_live["untested"] - 2,
+        suspected=before_live["suspected"] + 1,
+        ok=before_live["ok"] + 1,
+        issues=before_live["issues"] + 1,
+    )
+    if during_live != expected_live:
+        raise AssertionError(f"批量活动轮次 KPI 未实时同步: {during_live} != {expected_live}")
+    assert_live_invariant(during_live)
+    live_badge = probe_page.locator('[data-site-probe-live="batch"]')
+    live_badge_text = live_badge.inner_text()
+    if (
+        "实时同步中" not in live_badge_text
+        or "本轮已完成 2/%d" % enabled_live_total not in live_badge_text
+    ):
+        raise AssertionError(f"批量实时状态标识异常: {live_badge_text!r}")
+    if live_badge.get_attribute("data-live-status") != "running":
+        raise AssertionError("批量实时状态标识缺少 running 状态属性")
+    summary_values = probe_page.evaluate(
+        """() => Object.fromEntries(
+          [...document.querySelectorAll('[data-site-probe-summary]')].map((el) => [
+            el.getAttribute('data-site-probe-summary'),
+            Number(el.querySelector('strong')?.textContent?.trim() || 'NaN'),
+          ])
+        )"""
+    )
+    if summary_values != {
+        "total": during_live["total"],
+        "enabled": during_live["enabled"],
+        "issues": during_live["issues"],
+        "ok": during_live["ok"],
+        "untested": during_live["untested"],
+    }:
+        raise AssertionError(f"顶部摘要计数与 KPI 不一致: {summary_values}")
+    run_counts_text = probe_page.locator(".site-probe-run-counts").inner_text()
+    if (
+        "本轮结果" not in run_counts_text
+        or "正常 1" not in run_counts_text
+        or "疑似停止解析 1" not in run_counts_text
+        or "未完成 %d" % (enabled_live_total - 2) not in run_counts_text
+    ):
+        raise AssertionError(f"运行面板本轮结果计数异常: {run_counts_text}")
+    live_chips = read_live_chips()
+    if (
+        live_chips["all"] != during_live["total"]
+        or live_chips["ok"] != during_live["ok"]
+        or live_chips["suspected_suspended"] != during_live["suspected"]
+        or live_chips["untested"] != during_live["untested"]
+    ):
+        raise AssertionError(f"结论 chips 计数未随 KPI 实时同步: {live_chips}")
+    probe_page.screenshot(path=os.path.join(shots, "site_probes_live_kpi_1440.png"))
+    probe_page.get_by_role("button", name="卡片视图", exact=True).click()
+    probe_page.wait_for_selector(".site-probe-cards .zone-card", timeout=5_000)
+    probe_page.set_viewport_size({"width": 390, "height": 900})
+    wait_for_layout(probe_page)
+    live_overflow = probe_page.evaluate(
+        "document.documentElement.scrollWidth - window.innerWidth"
+    )
+    if live_overflow > 1:
+        raise AssertionError(f"390 活动轮次实时概览页面横滚 {live_overflow}px")
+    live_badge_box = probe_page.locator('[data-site-probe-live="batch"]').bounding_box()
+    if (
+        not live_badge_box
+        or live_badge_box["x"] < 0
+        or live_badge_box["x"] + live_badge_box["width"] > 390
+    ):
+        raise AssertionError(f"390 实时状态标识超出视口: {live_badge_box}")
+    probe_page.set_viewport_size({"width": 1440, "height": 1000})
+    wait_for_layout(probe_page)
+    probe_page.get_by_role("button", name="表格视图", exact=True).click()
+    probe_page.wait_for_selector('[data-site-row="live-a.example.test"]', timeout=5_000)
+    # 结论筛选、仅看异常、导出与详情均使用实时有效结论
+    probe_page.locator('[data-verdict-chip="suspected_suspended"]').click()
+    probe_page.wait_for_function(
+        """() => document.querySelectorAll('[data-site-row]').length === %d
+          && !!document.querySelector('[data-site-row="live-a.example.test"]')
+          && !document.querySelector('[data-site-row="live-b.example.test"]')"""
+        % during_live["suspected"],
+        timeout=5_000,
+    )
+    probe_page.locator('[data-verdict-chip="all"]').click()
+    probe_page.wait_for_function(
+        "document.querySelectorAll('[data-site-row]').length === %d"
+        % during_live["total"],
+        timeout=5_000,
+    )
+    probe_page.get_by_label("仅看异常").check()
+    probe_page.wait_for_function(
+        """() => !!document.querySelector('[data-site-row="live-a.example.test"]')
+          && !document.querySelector('[data-site-row="live-b.example.test"]')""",
+        timeout=5_000,
+    )
+    probe_page.get_by_label("仅看异常").uncheck()
+    probe_page.wait_for_function(
+        "document.querySelectorAll('[data-site-row]').length === %d"
+        % during_live["total"],
+        timeout=5_000,
+    )
+    with probe_page.expect_download() as live_download_info:
+        probe_page.locator("[data-site-probe-export]").click()
+    live_download = live_download_info.value
+    with open(live_download.path(), encoding="utf-8-sig", newline="") as handle:
+        live_export_rows = {row["host"]: row for row in csv.DictReader(handle)}
+    if (
+        live_export_rows["live-a.example.test"]["verdict"] != "疑似停止解析"
+        or live_export_rows["live-b.example.test"]["verdict"] != "正常"
+    ):
+        raise AssertionError(
+            "活动轮次 CSV 导出未使用实时结论: "
+            f"{live_export_rows['live-a.example.test']['verdict']!r}, "
+            f"{live_export_rows['live-b.example.test']['verdict']!r}"
+        )
+    probe_page.locator('[data-open-site="live-a.example.test"]').click()
+    probe_page.wait_for_selector(".site-probe-detail-modal", timeout=10_000)
+    live_detail = probe_page.locator(".site-probe-detail-modal")
+    live_detail.locator("[data-site-probe-detail-live]").wait_for(timeout=5_000)
+    if "疑似停止解析" not in live_detail.inner_text():
+        raise AssertionError("站点详情未显示实时有效结论")
+    live_detail.locator("header button[aria-label='关闭']").click()
+    probe_page.wait_for_selector(
+        ".site-probe-detail-modal", state="detached", timeout=5_000
+    )
+    # 取消后已完成项落库，KPI 保持连续且实时标识消失
+    probe_page.get_by_role("button", name="取消本轮", exact=True).click()
+    probe_page.wait_for_selector(
+        '[data-site-probe-run][data-run-status="cancelled"]', timeout=10_000
+    )
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-probe-live]') === null", timeout=10_000
+    )
+    after_cancel_metrics = read_live_metrics()
+    if after_cancel_metrics != during_live:
+        raise AssertionError(
+            f"取消轮次后 KPI 出现跳变: {after_cancel_metrics} != {during_live}"
+        )
+    assert_live_invariant(after_cancel_metrics)
+    live_a_state = next(
+        item for item in site_probe_state["items"] if item["host"] == "live-a.example.test"
+    )
+    if (
+        not live_a_state.get("latest_result")
+        or live_a_state["latest_result"]["verdict"] != "suspected_suspended"
+    ):
+        raise AssertionError("取消轮次后已完成站点结果未落库")
+    probe_page.locator(
+        "[data-site-probe-run] .site-probe-run-actions button", has_text="关闭"
+    ).last.click()
+    probe_page.wait_for_selector("[data-site-probe-run]", state="detached", timeout=5_000)
+
+    # 单站实时 KPI：无运行面板，完成项实时计入，终态落库后保持连续
+    add_probe_site("live-c.example.test")
+    probe_page.wait_for_function(
+        """() => Number(
+          document.querySelector('[data-site-probe-metric="untested"] strong')?.textContent?.trim() || 'NaN'
+        ) === %d"""
+        % (after_cancel_metrics["untested"] + 1),
+        timeout=10_000,
+    )
+    before_single_live = read_live_metrics()
+    site_probe_state["run_scenario"] = "live_single_hold"
+    probe_page.locator('[data-run-site="live-c.example.test"]').click()
+    probe_page.wait_for_selector('[data-site-probe-live="single"]', timeout=10_000)
+    probe_page.wait_for_function(
+        """() => {
+          const read = (key) => Number(
+            document.querySelector('[data-site-probe-metric="' + key + '"] strong')?.textContent?.trim() || 'NaN'
+          );
+          return read('untested') === %d && read('ok') === %d;
+        }"""
+        % (before_single_live["untested"] - 1, before_single_live["ok"] + 1),
+        timeout=10_000,
+    )
+    if probe_page.locator("[data-site-probe-run]").count() != 0:
+        raise AssertionError("单站实时拨测不应显示页面运行面板")
+    single_live_badge = probe_page.locator('[data-site-probe-live="single"]')
+    single_badge_text = single_live_badge.inner_text()
+    if (
+        "实时同步中" not in single_badge_text
+        or "单站拨测 1 项" not in single_badge_text
+    ):
+        raise AssertionError(f"单站实时状态标识异常: {single_badge_text!r}")
+    single_live_metrics = read_live_metrics()
+    expected_single_live = dict(before_single_live)
+    expected_single_live.update(
+        untested=before_single_live["untested"] - 1,
+        ok=before_single_live["ok"] + 1,
+    )
+    if single_live_metrics != expected_single_live:
+        raise AssertionError(
+            f"单站活动轮次 KPI 未实时同步: {single_live_metrics} != {expected_single_live}"
+        )
+    assert_live_invariant(single_live_metrics)
+    single_live_run_id = site_probe_state["active_single_run_ids"][-1]
+    site_probe_state["runs"][single_live_run_id]["scenario"] = "normal"
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if site_probe_state["runs"][single_live_run_id]["snapshot"]["status"] == "done":
+            break
+        probe_page.wait_for_timeout(50)
+    if site_probe_state["runs"][single_live_run_id]["snapshot"]["status"] != "done":
+        raise AssertionError("单站实时拨测未完成")
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-probe-live]') === null", timeout=10_000
+    )
+    after_single_live = read_live_metrics()
+    if after_single_live != single_live_metrics:
+        raise AssertionError(
+            f"单站终态落库后 KPI 出现跳变: {after_single_live} != {single_live_metrics}"
+        )
+    assert_live_invariant(after_single_live)
+
+    # 写入历史失败：终态快照不得把未落库完成项计入 KPI、行或筛选
+    before_storage_fail = read_live_metrics()
+    before_persisted_verdicts = {
+        item["host"]: (
+            item["latest_result"]["verdict"]
+            if item.get("latest_result")
+            else None
+        )
+        for item in site_probe_state["items"]
+    }
+    site_probe_state["run_scenario"] = "fail_storage"
+    probe_page.locator("[data-site-probe-run-all]").click()
+    probe_page.wait_for_selector(
+        '[data-site-probe-run][data-run-status="failed"]', timeout=10_000
+    )
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-probe-live]') === null", timeout=10_000
+    )
+    if read_live_metrics() != before_storage_fail:
+        raise AssertionError("写入历史失败轮次的完成项不应计入实时 KPI")
+    failed_run_text = probe_page.locator("[data-site-probe-run]").inner_text()
+    if "写入轮次历史失败" not in failed_run_text:
+        raise AssertionError(f"写入历史失败错误未展示: {failed_run_text[:200]}")
+    after_persisted_verdicts = {
+        item["host"]: (
+            item["latest_result"]["verdict"]
+            if item.get("latest_result")
+            else None
+        )
+        for item in site_probe_state["items"]
+    }
+    if after_persisted_verdicts != before_persisted_verdicts:
+        raise AssertionError("写入历史失败轮次不应提前写入站点最新结果")
+    first_run_host = site_probe_state["items"][0]["host"]
+    expected_first_attr = before_persisted_verdicts[first_run_host] or "untested"
+    if (
+        probe_page.locator(f'[data-site-row="{first_run_host}"]').get_attribute(
+            "data-site-verdict"
+        )
+        != expected_first_attr
+    ):
+        raise AssertionError("写入历史失败轮次的未落库结果不应显示在站点行")
+    probe_page.locator(
+        "[data-site-probe-run] .site-probe-run-actions button", has_text="关闭"
+    ).last.click()
+    probe_page.wait_for_selector("[data-site-probe-run]", state="detached", timeout=5_000)
+
     # 响应式：390 卡片、页签与配置页签不横滚；多视口无页面级横滚
     timer.mark("响应式：390 卡片、各页签无横向溢出与设置弹窗。")
     probe_page.set_viewport_size({"width": 1440, "height": 1000})

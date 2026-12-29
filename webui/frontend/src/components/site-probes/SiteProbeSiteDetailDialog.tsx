@@ -55,6 +55,7 @@ export type SiteDetailSavePayload = {
 
 export function SiteProbeSiteDetailDialog({
   site,
+  livePreview = false,
   settings,
   siteBusy,
   onClose,
@@ -62,6 +63,7 @@ export function SiteProbeSiteDetailDialog({
   onRun,
 }: {
   site: ApiSiteProbeSite;
+  livePreview?: boolean;
   settings: ApiSiteProbeSettings;
   siteBusy: boolean;
   onClose: () => void;
@@ -204,6 +206,15 @@ export function SiteProbeSiteDetailDialog({
                   {siteProbeResultReason(latest)}
                 </span>
               </div>
+              {livePreview && (
+                <div
+                  className="site-probe-detail-live-note"
+                  role="note"
+                  data-site-probe-detail-live
+                >
+                  当前显示本轮拨测已完成的结果并已实时计入概览指标；历史记录与连续异常将在本轮结束后写入。
+                </div>
+              )}
               <div className="site-probe-detail-meta">
                 <span>
                   <Clock size={12} aria-hidden="true" />

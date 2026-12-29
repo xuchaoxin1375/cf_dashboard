@@ -32,6 +32,64 @@
   background: var(--surface);
 }
 
+.site-probe-overview.is-live {
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
+}
+
+.site-probe-overview-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.site-probe-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 22px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.site-probe-live-badge.is-single {
+  border-color: color-mix(in srgb, var(--success) 30%, var(--line));
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.site-probe-live-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: site-probe-live-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes site-probe-live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  50% {
+    opacity: 0.35;
+    transform: scale(0.75);
+  }
+}
+
 .site-probe-metrics {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
@@ -285,6 +343,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+.site-probe-run-counts-label {
+  color: var(--muted-2);
+  font-weight: 600;
+}
+
 .site-probe-current-hosts {
   display: inline-flex;
   align-items: center;
@@ -490,7 +553,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .site-probe-status-dots i,
-  .site-probe-verdict .spin {
+  .site-probe-verdict .spin,
+  .site-probe-live-dot {
     animation: none;
   }
 }
@@ -1619,6 +1683,17 @@
 .inline-success svg {
   flex: none;
   margin-top: 1px;
+}
+
+.site-probe-detail-live-note {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 10px;
+  line-height: 1.5;
 }
 
 /* ---------- 轮次列表与轮次详情 ---------- */

@@ -3178,6 +3178,144 @@ def build_fixtures() -> SimpleNamespace:
             snapshot["elapsed_ms"] = 700
             site_probe_recount(snapshot)
             return 200, snapshot
+        if scenario == "live_kpi":
+            checked = site_probe_now()
+            snapshot["status"] = "running"
+            snapshot["can_cancel"] = True
+            started_other = False
+            for item in snapshot["items"]:
+                if item["status"] == "done":
+                    continue
+                host = str(item["host"])
+                if host.startswith("live-"):
+                    verdict = (
+                        "suspected_suspended"
+                        if host.startswith("live-a")
+                        else "ok"
+                    )
+                    site_id = item.get("site_id")
+                    site = (
+                        site_probe_find(int(site_id))
+                        if site_id is not None
+                        else None
+                    ) or {"id": site_id, "host": host}
+                    result = site_probe_result(
+                        site,
+                        run=run,
+                        verdict=verdict,
+                        checked_at=checked,
+                        egress_mode=item.get("egress_mode"),
+                        probe_mode=item.get("probe_mode"),
+                        probe_path=item.get("probe_path"),
+                    )
+                    item.update(
+                        status="done",
+                        verdict=verdict,
+                        result=result,
+                        incomplete_reason="",
+                    )
+                elif not started_other:
+                    item.update(
+                        status="running",
+                        verdict="",
+                        result=None,
+                        incomplete_reason="",
+                    )
+                    started_other = True
+                else:
+                    item.update(
+                        status="pending",
+                        verdict="",
+                        result=None,
+                        incomplete_reason="",
+                    )
+            snapshot["current_hosts"] = [
+                item["host"]
+                for item in snapshot["items"]
+                if item["status"] == "running"
+            ]
+            snapshot["elapsed_ms"] = 1200
+            site_probe_recount(snapshot)
+            return 200, snapshot
+        if scenario == "live_single_hold":
+            snapshot["status"] = "running"
+            item = snapshot["items"][0] if snapshot["items"] else None
+            if item is not None and item["status"] == "pending":
+                item["status"] = "running"
+                snapshot["current_hosts"] = [item["host"]]
+                snapshot["elapsed_ms"] = 300
+                site_probe_recount(snapshot)
+                return 200, snapshot
+            if item is not None and item["status"] == "running":
+                checked = site_probe_now()
+                site_id = item.get("site_id")
+                site = (
+                    site_probe_find(int(site_id))
+                    if site_id is not None
+                    else None
+                ) or {"id": site_id, "host": item["host"]}
+                result = site_probe_result(
+                    site,
+                    run=run,
+                    verdict="ok",
+                    checked_at=checked,
+                    egress_mode=item.get("egress_mode"),
+                    probe_mode=item.get("probe_mode"),
+                    probe_path=item.get("probe_path"),
+                )
+                item.update(
+                    status="done",
+                    verdict="ok",
+                    result=result,
+                    incomplete_reason="",
+                )
+                snapshot["current_hosts"] = []
+                snapshot["elapsed_ms"] = 500
+                site_probe_recount(snapshot)
+            return 200, snapshot
+        if scenario == "fail_storage":
+            first = snapshot["items"][0] if snapshot["items"] else None
+            if first is not None and first["status"] == "pending":
+                checked = site_probe_now()
+                site_id = first.get("site_id")
+                site = (
+                    site_probe_find(int(site_id))
+                    if site_id is not None
+                    else None
+                ) or {"id": site_id, "host": first["host"]}
+                result = site_probe_result(
+                    site,
+                    run=run,
+                    verdict="suspected_suspended",
+                    checked_at=checked,
+                    egress_mode=first.get("egress_mode"),
+                    probe_mode=first.get("probe_mode"),
+                    probe_path=first.get("probe_path"),
+                )
+                first.update(
+                    status="done",
+                    verdict="suspected_suspended",
+                    result=result,
+                    incomplete_reason="",
+                )
+                for item in snapshot["items"][1:]:
+                    if item["status"] in {"pending", "running"}:
+                        item.update(
+                            status="cancelled",
+                            verdict="",
+                            result=None,
+                            incomplete_reason="轮次执行异常，未执行",
+                        )
+            snapshot["status"] = "failed"
+            snapshot["can_cancel"] = False
+            snapshot["finished_at"] = site_probe_now()
+            snapshot["error"] = "写入轮次历史失败：模拟写入异常"
+            snapshot["elapsed_ms"] = 300
+            snapshot["current_hosts"] = []
+            if site_probe_state["active_run_id"] == run_id:
+                site_probe_state["active_run_id"] = None
+            site_probe_recount(snapshot)
+            return 200, snapshot
         if scenario == "fail":
             checked = site_probe_now()
             snapshot["status"] = "failed"
