@@ -1016,7 +1016,7 @@ def run(ctx) -> None:
             "[data-zone-export-dialog]", state="detached", timeout=5_000
         )
         export_page.locator(".zones-bulk-bar").get_by_role(
-            "button", name="清除", exact=True
+            "button", name="清除选择", exact=True
         ).click()
 
         # 1024 视口下 split button 菜单保持在视口内且不撑宽页面。

@@ -10,9 +10,12 @@ import type {
 import { apiErrorText } from "../../shared/errors";
 import { shortName } from "../../shared/names";
 import { useJob, useJobResults } from "../../api/hooks";
+import { ReasonTooltipButton } from "../table/ReasonTooltipButton";
 import { ACTION_CARDS } from "../inspector/actionConfig";
 import ActionForm from "../inspector/ActionForm";
 import PreviewPanel from "../inspector/PreviewPanel";
+
+const MAX_RECORD_JOB_IDS = 500;
 
 type DrawerShellProps = {
   open: boolean;
@@ -102,8 +105,14 @@ function DrawerContent({
   const [submitting, setSubmitting] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [scope, setScope] = useState<RecordActionScope>(
-    selectedCount > 0 ? "selected" : "zone",
+    selectedCount > 0 && selectedCount <= MAX_RECORD_JOB_IDS
+      ? "selected"
+      : "zone",
   );
+  const selectedLimitReason =
+    selectedCount > MAX_RECORD_JOB_IDS
+      ? `已选 ${selectedCount} 条超过单次批量任务上限 ${MAX_RECORD_JOB_IDS} 条；请缩小选择范围，或改用“当前域名全部记录”。`
+      : null;
   const submittingRef = useRef(false);
   const executingRef = useRef(false);
   const shellRef = useRef<HTMLDivElement>(null);
@@ -175,6 +184,7 @@ function DrawerContent({
   function changeScope(next: RecordActionScope) {
     if (scopeLocked || next === scope) return;
     if (next === "selected" && selectedCount === 0) return;
+    if (next === "selected" && selectedCount > MAX_RECORD_JOB_IDS) return;
     setScope(next);
     setPreviewOpen(false);
     setPreviewJobId(null);
@@ -183,6 +193,9 @@ function DrawerContent({
 
   async function handlePreview(draft: ActionDraft) {
     if (submittingRef.current) return;
+    if (scope === "selected" && selectedRecords.length > MAX_RECORD_JOB_IDS) {
+      return;
+    }
     submittingRef.current = true;
     setSubmitting(true);
     try {
@@ -268,22 +281,27 @@ function DrawerContent({
           role="group"
           aria-label="动作作用域"
         >
-          <button
+          <ReasonTooltipButton
             type="button"
             className={`zd-scope-option ${
               scope === "selected" ? "active" : ""
             }`}
             aria-pressed={scope === "selected"}
-            disabled={selectedCount === 0 || scopeLocked}
-            title={
+            disabled={
+              selectedCount === 0 ||
+              selectedCount > MAX_RECORD_JOB_IDS ||
+              scopeLocked
+            }
+            disabledReason={
               selectedCount === 0
                 ? "未勾选记录，无法使用已选作用域"
-                : undefined
+                : selectedLimitReason ??
+                  (scopeLocked ? "预览或提交中，请先返回修改" : null)
             }
             onClick={() => changeScope("selected")}
           >
             已选记录（{selectedCount} 条）
-          </button>
+          </ReasonTooltipButton>
           <button
             type="button"
             className={`zd-scope-option ${scope === "zone" ? "active" : ""}`}
@@ -311,9 +329,11 @@ function DrawerContent({
         <span className="zd-drawer-scope-note">
           {scope === "selected"
             ? `仅处理已选 ${selectedCount} 条记录；按动作条件筛选，不匹配的已选记录会跳过。先生成预览再确认。`
-            : selectedCount > 0
-              ? "按当前域名全部记录匹配；已选记录仅用于预填与核对，不限制执行范围。先生成预览再确认。"
-              : "按当前域名全部记录匹配；先生成预览再确认。"}
+            : selectedLimitReason
+              ? `${selectedLimitReason} 当前按当前域名全部记录匹配；先生成预览再确认。`
+              : selectedCount > 0
+                ? "按当前域名全部记录匹配；已选记录仅用于预填与核对，不限制执行范围。先生成预览再确认。"
+                : "按当前域名全部记录匹配；先生成预览再确认。"}
         </span>
         {hasAttachments && (
           <div className="zd-scope-attachments">

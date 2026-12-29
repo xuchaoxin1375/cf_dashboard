@@ -23,6 +23,7 @@ def run(ctx) -> None:
     shots = ctx.shots
     site_probe_state = ctx.site_probe_state
     timer = ctx.timer
+    wait_for_animations = ctx.wait_for_animations
     wait_for_layout = ctx.wait_for_layout
 
     timer.mark("网站拨测：页签、空态、添加与批量导入、详情覆盖、出口配置与设置。")
@@ -312,6 +313,116 @@ def run(ctx) -> None:
     probe_page.wait_for_function(
         "document.querySelectorAll('[data-site-row]').length === 6", timeout=5_000
     )
+
+    # 选择作用域：菜单键盘、筛选保留、摘要筛选内外计数、反选本页与卡片本页全选。
+    probe_scope_trigger = probe_page.locator(
+        ".site-probe-toolbar [data-selection-scope-trigger]"
+    )
+    if (
+        probe_scope_trigger.get_attribute("aria-haspopup") != "menu"
+        or probe_scope_trigger.get_attribute("aria-expanded") != "false"
+    ):
+        raise AssertionError("拨测选择范围触发按钮可访问属性异常")
+    probe_scope_trigger.click()
+    probe_scope_menu = probe_page.locator(".selection-scope-popover")
+    probe_scope_menu.wait_for(state="visible", timeout=5_000)
+    wait_for_animations(probe_page, ".selection-scope-popover")
+    probe_page.screenshot(
+        path=os.path.join(shots, "probe_selection_scope_1440.png")
+    )
+    if probe_scope_menu.get_attribute("role") != "menu":
+        raise AssertionError("拨测选择范围菜单 role 异常")
+    if probe_scope_trigger.get_attribute("aria-expanded") != "true":
+        raise AssertionError("拨测选择范围菜单展开态未同步")
+    if (
+        probe_scope_trigger.get_attribute("aria-controls")
+        != probe_scope_menu.get_attribute("id")
+    ):
+        raise AssertionError("拨测选择范围 aria-controls 未关联菜单")
+    probe_scope_text = probe_scope_menu.inner_text()
+    if (
+        "全选当前筛选结果（6）" not in probe_scope_text
+        or "反选本页（6）" not in probe_scope_text
+        or "反选当前筛选结果（6）" not in probe_scope_text
+        or "仅选当前筛选结果" in probe_scope_text
+    ):
+        raise AssertionError(f"拨测选择范围菜单条目异常: {probe_scope_text}")
+    probe_page.wait_for_function(
+        "document.activeElement?.getAttribute('data-selection-scope-action') === 'toggle-filtered'",
+        timeout=2_000,
+    )
+    probe_page.keyboard.press("End")
+    probe_page.wait_for_function(
+        "document.activeElement?.getAttribute('data-selection-scope-action') === 'invert-filtered'",
+        timeout=2_000,
+    )
+    probe_page.keyboard.press("Home")
+    probe_page.keyboard.press("Enter")
+    probe_scope_menu.wait_for(state="detached", timeout=5_000)
+    if not probe_page.evaluate(
+        "document.activeElement?.hasAttribute('data-selection-scope-trigger')"
+    ):
+        raise AssertionError("拨测选择范围菜单执行后未回焦触发按钮")
+    probe_bulk = probe_page.locator(".site-probe-bulk-bar")
+    probe_bulk.wait_for(timeout=5_000)
+    if "已选 6 个站点" not in probe_bulk.inner_text():
+        raise AssertionError(f"拨测全选当前筛选结果计数异常: {probe_bulk.inner_text()}")
+    probe_bulk.get_by_role("button", name="清除选择", exact=True).click()
+    probe_bulk.wait_for(state="detached", timeout=5_000)
+
+    probe_page.locator('input[aria-label="选择 example.com"]').check()
+    probe_bulk.wait_for(timeout=5_000)
+    probe_page.get_by_label("搜索站点").fill("shop")
+    probe_page.wait_for_function(
+        "document.querySelectorAll('[data-site-row]').length === 1",
+        timeout=5_000,
+    )
+    probe_bulk_text = probe_bulk.inner_text()
+    if (
+        "已选 1 个站点" not in probe_bulk_text
+        or "（当前筛选内 0 · 筛选外 1）" not in probe_bulk_text
+        or "反选本页（1）" not in probe_bulk_text
+    ):
+        raise AssertionError(f"拨测筛选保留选择摘要异常: {probe_bulk_text}")
+    probe_page.screenshot(
+        path=os.path.join(shots, "probe_selection_bulk_filtered_1440.png")
+    )
+    probe_scope_trigger.click()
+    probe_scope_menu = probe_page.locator(".selection-scope-popover")
+    probe_scope_menu.wait_for(state="visible", timeout=5_000)
+    probe_scope_menu.locator(
+        '[data-selection-scope-action="only-filtered"]'
+    ).click()
+    probe_scope_menu.wait_for(state="detached", timeout=5_000)
+    if "（当前筛选内 1 · 筛选外 0）" not in probe_bulk.inner_text():
+        raise AssertionError("拨测仅选当前筛选结果后摘要异常")
+    probe_page.get_by_label("搜索站点").fill("")
+    probe_page.wait_for_function(
+        "document.querySelectorAll('[data-site-row]').length === 6",
+        timeout=5_000,
+    )
+    probe_bulk.locator("[data-site-probe-invert-page]").click()
+    if "已选 5 个站点" not in probe_bulk.inner_text():
+        raise AssertionError(f"拨测反选本页计数异常: {probe_bulk.inner_text()}")
+    probe_bulk.get_by_role("button", name="清除选择", exact=True).click()
+    probe_bulk.wait_for(state="detached", timeout=5_000)
+
+    probe_page.get_by_role("button", name="卡片视图", exact=True).click()
+    probe_page.wait_for_selector(".site-probe-cards .zone-card", timeout=5_000)
+    card_select_page = probe_page.locator("[data-site-probe-card-select-page]")
+    if "选择本页全部 6 个站点" not in card_select_page.inner_text():
+        raise AssertionError("拨测卡片本页全选入口文案异常")
+    card_select_page.click()
+    probe_bulk.wait_for(timeout=5_000)
+    if "已选 6 个站点" not in probe_bulk.inner_text():
+        raise AssertionError("拨测卡片本页全选未生效")
+    if "取消本页已选 6 个站点" not in card_select_page.inner_text():
+        raise AssertionError("拨测卡片本页取消文案异常")
+    card_select_page.click()
+    probe_bulk.wait_for(state="detached", timeout=5_000)
+    probe_page.get_by_role("button", name="表格视图", exact=True).click()
+    probe_page.wait_for_selector('[data-site-row="example.com"]', timeout=5_000)
+
     probe_page.locator('.col-resizer[data-column="host"]').focus()
     probe_page.keyboard.press("ArrowRight")
     wait_for_layout(probe_page)

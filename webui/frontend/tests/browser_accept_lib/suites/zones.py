@@ -82,6 +82,20 @@ def run(ctx) -> None:
             ).all_inner_texts()
         ]
 
+    def data_request_count() -> int:
+        """统计域名数据请求；忽略顶栏任务列表的 20s 后台轮询。"""
+        return sum(
+            1
+            for method, path in data_requests
+            if not (method == "GET" and path == "/api/v1/jobs")
+        )
+
+    def wait_display_focus_restore(page) -> None:
+        page.wait_for_function(
+            "document.activeElement?.hasAttribute('data-table-display-trigger') === true",
+            timeout=5_000,
+        )
+
     def assert_toolbar_single_row(page, width: int) -> str:
         metrics = page.evaluate(
             """() => {
@@ -361,6 +375,10 @@ def run(ctx) -> None:
             raise AssertionError("1440 宽档未内联条件筛选")
         if not page.locator(".zones-toolbar [data-table-display-trigger]").is_visible():
             raise AssertionError("1440 宽档未内联显示选项")
+        if not page.locator(
+            ".zones-toolbar [data-selection-scope-trigger]"
+        ).is_visible():
+            raise AssertionError("1440 宽档未内联选择范围")
         if not page.locator(".toolbar-inline-view-switch").is_visible():
             raise AssertionError("1440 宽档未内联视图切换")
         if page.locator(".zones-toolbar select[aria-label='状态筛选']").count() != 0:
@@ -557,7 +575,7 @@ def run(ctx) -> None:
             raise AssertionError("表格视图更多操作不应包含状态下拉分区")
         close_sheet(page, sheet)
 
-        requests_before_cards = len(data_requests)
+        requests_before_cards = data_request_count()
         page.locator('[data-zones-kpi-card="moved"]').click()
         page.wait_for_function(
             "document.querySelectorAll('[data-zone-row]').length === 0 && document.body.innerText.includes('没有匹配域名')",
@@ -601,7 +619,7 @@ def run(ctx) -> None:
         )
         if page.locator(".zones-overview .zones-count").count() != 0:
             raise AssertionError("恢复全部状态后应隐藏筛选计数")
-        if len(data_requests) != requests_before_cards:
+        if data_request_count() != requests_before_cards:
             raise AssertionError("KPI 卡片筛选不应发起额外 API 请求")
 
         # 筛选结果等于全量时仍保持筛选回显；搜索/状态/条件组合进入统一筛选条并可单层或全部清除。
@@ -709,7 +727,7 @@ def run(ctx) -> None:
             or condition_trigger.locator(".filter-trigger-count").count() != 0
         ):
             raise AssertionError("统一清除全部筛选后仍有筛选层残留")
-        requests_before_switch_search = len(data_requests)
+        requests_before_switch_search = data_request_count()
 
         # 切换视图保留搜索、页码等状态，不发起额外请求，不渲染旧卡片容器。
         timer.mark("卡片视图、显示选项、排序与选择本页。")
@@ -727,9 +745,13 @@ def run(ctx) -> None:
             raise AssertionError("账号范围缓存计数不应随当前搜索变化")
         if account_scope_display(page)["count"] != "3":
             raise AssertionError("账号范围触发按钮计数不应随当前搜索变化")
-        requests_before_switch = len(data_requests)
+        requests_before_switch = data_request_count()
         if requests_before_switch != requests_before_switch_search:
-            raise AssertionError("组合筛选与清除不应发起额外 API 请求")
+            raise AssertionError(
+                "组合筛选与清除不应发起额外 API 请求: "
+                f"count {requests_before_switch_search} -> {requests_before_switch}; "
+                f"recent={data_requests[-6:]}"
+            )
         page.locator(".toolbar-inline-view-switch").get_by_role(
             "button", name="卡片视图", exact=True
         ).click()
@@ -740,7 +762,7 @@ def run(ctx) -> None:
             raise AssertionError("切换卡片视图未写入显式偏好")
         if page.get_by_label("过滤域名", exact=True).input_value() != "shop":
             raise AssertionError("切换视图丢失搜索条件")
-        if len(data_requests) != requests_before_switch:
+        if data_request_count() != requests_before_switch:
             raise AssertionError("切换视图不应发起额外 API 请求")
         if page.locator(".zones-sort").count() != 0:
             raise AssertionError("卡片视图不应保留旧版顶部排序控制条")
@@ -769,6 +791,15 @@ def run(ctx) -> None:
         if not page.locator('[data-zone-card="shop.example.net"] .zone-card-expand').is_visible():
             raise AssertionError("简洁卡片缺少“更多字段与操作”入口")
         page.screenshot(path=os.path.join(shots, "zones_card_wide_1440.png"))
+        page.locator(".zones-toolbar [data-selection-scope-trigger]").click()
+        zones_scope_menu = page.locator(".selection-scope-popover")
+        zones_scope_menu.wait_for(state="visible", timeout=5_000)
+        wait_for_animations(page, ".selection-scope-popover")
+        page.screenshot(
+            path=os.path.join(shots, "zones_selection_scope_1440.png")
+        )
+        page.keyboard.press("Escape")
+        zones_scope_menu.wait_for(state="detached", timeout=5_000)
 
         # 宽档卡片视图“更多操作”包含列表头等价入口，且不重复行内动作/视图切换。
         sheet = open_more(page)
@@ -834,6 +865,7 @@ def run(ctx) -> None:
             ).uncheck()
         display_panel.get_by_role("button", name="完成", exact=True).click()
         display_panel.wait_for(state="detached", timeout=5_000)
+        wait_display_focus_restore(page)
         wait_for_layout(page)
         if card_labels(page, "shop.example.net") != [
             "账号",
@@ -868,13 +900,32 @@ def run(ctx) -> None:
             ).check()
         display_panel.get_by_role("button", name="完成", exact=True).click()
         display_panel.wait_for(state="detached", timeout=5_000)
+        wait_display_focus_restore(page)
 
         # 清除搜索后卡片排序与选择本页。
         page.get_by_label("过滤域名", exact=True).fill("")
-        page.wait_for_function(
-            "document.querySelectorAll('[data-zone-card]').length === 3",
-            timeout=5_000,
-        )
+        try:
+            page.wait_for_function(
+                "document.querySelectorAll('[data-zone-card]').length === 3",
+                timeout=5_000,
+            )
+        except Exception as exc:
+            state = page.evaluate(
+                """() => ({
+                  filter: document.querySelector('[aria-label="过滤域名"]')?.value,
+                  viewMode: localStorage.getItem('cf-zones-view-mode'),
+                  cards: document.querySelectorAll('[data-zone-card]').length,
+                  rows: document.querySelectorAll('[data-zone-row]').length,
+                  table: !!document.querySelector('.zones-table'),
+                  grid: !!document.querySelector('.zones-card-grid'),
+                  activeBar: document.querySelector('[data-active-filter-bar]')?.textContent || '',
+                  bodyText: document.body.innerText.slice(0, 500),
+                })"""
+            )
+            raise AssertionError(
+                f"清除搜索后未恢复 3 张卡片: {state}; "
+                f"errors={zone_errors}; recent={data_requests[-6:]}"
+            ) from exc
         sheet = open_more(page)
         sheet.locator('select[aria-label="排序"]').select_option("-name")
         sheet.wait_for(state="detached", timeout=5_000)
@@ -888,14 +939,20 @@ def run(ctx) -> None:
         sheet.locator('select[aria-label="排序"]').select_option("")
         sheet.wait_for(state="detached", timeout=5_000)
         sheet = open_more(page)
-        sheet.get_by_role("button", name="选择本页全部域名", exact=True).click()
+        sheet.get_by_role(
+            "button", name="选择本页全部 3 个域名", exact=True
+        ).click()
         sheet.wait_for(state="detached", timeout=5_000)
         page.wait_for_selector(".zones-bulk-bar", timeout=5_000)
-        if "已选 3 个域名" not in page.locator(".zones-bulk-bar").inner_text():
+        card_zone_bulk = page.locator(".zones-bulk-bar")
+        if "已选 3 个域名" not in card_zone_bulk.inner_text():
             raise AssertionError("卡片选择本页全部未生效")
-        page.locator(".zones-bulk-bar").get_by_role(
-            "button", name="清除", exact=True
-        ).click()
+        if "反选本页（3）" not in card_zone_bulk.inner_text():
+            raise AssertionError("域名批量条缺少反选本页")
+        page.screenshot(
+            path=os.path.join(shots, "zones_selection_bulk_card_1440.png")
+        )
+        card_zone_bulk.locator("[data-zone-invert-page]").click()
         page.wait_for_selector(".zones-bulk-bar", state="detached", timeout=5_000)
 
         # 切回表格视图并验证摘要抽屉（宽屏非模态分层覆盖）。
@@ -1610,6 +1667,8 @@ def run(ctx) -> None:
             raise AssertionError("390 更多弹窗缺少条件筛选")
         if sheet.locator('[data-toolbar-action="display-options"]').count() != 1:
             raise AssertionError("390 更多弹窗缺少显示选项")
+        if sheet.locator("[data-selection-scope-more-trigger]").count() != 1:
+            raise AssertionError("390 更多弹窗缺少选择范围")
         if sheet.locator("[data-zone-list-select-trigger]").count() != 1:
             raise AssertionError("390 更多弹窗缺少按清单勾选")
         if sheet.locator("[data-zones-selected-only]").count() != 1:
@@ -1869,6 +1928,10 @@ def run(ctx) -> None:
                 1 if medium_or_wide else 0
             ):
                 raise AssertionError(f"{width} 显示选项内联状态与档位不符")
+            if probe.locator(
+                ".zones-toolbar [data-selection-scope-trigger]"
+            ).count() != (1 if medium_or_wide else 0):
+                raise AssertionError(f"{width} 选择范围内联状态与档位不符")
             if probe.locator(".toolbar-inline-view-switch").count() != (
                 1 if expected_tier == "wide" else 0
             ):

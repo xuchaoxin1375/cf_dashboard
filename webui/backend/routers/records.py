@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from typing import Any, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 
 from .. import db, engine_adapter
@@ -28,6 +28,7 @@ from ..services.records import (
     RecordImportResponse,
     RecordListResponse,
     RecordPatch,
+    RecordSelectionResponse,
     RecordPatchResponse,
     RecordRefreshRequest,
     RecordRefreshResponse,
@@ -51,6 +52,9 @@ from ..services.zones import get_zones, resolve_zone
 router = APIRouter(dependencies=[Depends(require_auth)])
 
 ALL_RECORDS_LIMIT = 5000
+SELECTION_ALLOWED_QUERY_PARAMS = frozenset(
+    {"account", "zone", "type", "search", "proxied", "condition", "match"}
+)
 
 
 def _parse_record_conditions(
@@ -97,6 +101,57 @@ def _filtered_records(
             continue
         rows.append(engine_adapter.slim_record(record))
     return rows
+
+
+@router.get(
+    "/api/v1/records/selection",
+    response_model=RecordSelectionResponse,
+)
+def record_selection(
+    request: Request,
+    account: str,
+    zone: str,
+    type: str = "ALL",  # noqa: A002 - 查询参数名与 Cloudflare 语义对齐
+    search: str = "",
+    proxied: str = "all",
+    condition: list[str] | None = Query(default=None),
+    match: str = "all",
+) -> dict[str, Any]:
+    """服务端分页记录表的选择快照：只接受筛选参数，返回全部匹配记录（不截断）。"""
+    unknown = sorted(
+        set(request.query_params.keys()) - SELECTION_ALLOWED_QUERY_PARAMS
+    )
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的查询参数: {', '.join(unknown)}",
+        )
+    condition_query = _parse_record_conditions(condition, match)
+    matched = lookup_accounts([account])
+    try:
+        all_zones = get_zones(matched[0])
+    except engine_adapter.EngineError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    zone_id = ""
+    for item in all_zones:
+        if str(item.get("name", "")).lower() == zone.strip().lower():
+            zone_id = item.get("id", "")
+            break
+    if not zone_id:
+        raise HTTPException(status_code=404, detail=f"域名不在该账号中: {zone}")
+    try:
+        loaded_records = load_records(matched[0], zone_id, "ALL")
+    except engine_adapter.EngineError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    rows = _filtered_records(
+        loaded_records, type, search, proxied, condition_query
+    )
+    return {
+        "account": account,
+        "zone": zone,
+        "total": len(rows),
+        "items": rows,
+    }
 
 
 @router.get(

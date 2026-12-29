@@ -756,6 +756,13 @@ export type ApiPage<T> = {
   truncated?: boolean;
 };
 
+export type ApiRecordSelectionResponse = {
+  account: string;
+  zone: string;
+  total: number;
+  items: ApiRecord[];
+};
+
 export type ApiJobScope = {
   accounts?: string[];
   domains?: string[];

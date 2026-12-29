@@ -298,6 +298,16 @@
   box-shadow: var(--shadow-1);
 }
 
+.records-card-select-page {
+  display: none !important;
+}
+
+@media (max-width: 1023px) {
+  .records-card-select-page {
+    display: inline-flex !important;
+  }
+}
+
 .zd-quick-count {
   padding: 4px;
   font-size: 12px;

@@ -118,6 +118,16 @@ import {
   ActiveFilterBar,
   type ActiveFilterChipItem,
 } from "../components/table/ActiveFilterBar";
+import { ReasonTooltipButton } from "../components/table/ReasonTooltipButton";
+import { SelectionScopeControl } from "../components/table/SelectionScopeControl";
+import {
+  buildSelectionScopeActions,
+  formatSelectionBreakdown,
+  invert as invertSelection,
+  replace as replaceSelection,
+  summarize as summarizeSelection,
+  toggle as toggleSelection,
+} from "../components/table/selection";
 import { FilterConditionChips } from "../components/table/FilterConditionChips";
 import { FilterConditionsPanel } from "../components/table/FilterConditionsPanel";
 import { FilterConditionsTrigger } from "../components/table/FilterConditionsTrigger";
@@ -216,6 +226,8 @@ const ZONES_DIRECTORY_COLS_STORAGE_KEY = "cf-zones-directory-cols";
 const ZONE_COLUMN_INSERT_AFTER = { syncedAt: "status" } as const;
 const ACTIVATION_CONCURRENCY = 4;
 const MAX_ONLINE_EXPORT_SELECTED = 1000;
+const MAX_REFRESH_SELECTED = 1000;
+const MAX_OFFLINE_EXPORT_SELECTED = 5000;
 
 function readZonesViewState(value: unknown): Partial<ZonesViewState> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -608,6 +620,8 @@ export default function ZonesPage({
   const searchTriggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [displayOpen, setDisplayOpen] = useState(false);
+  const [inlineSelectionOpen, setInlineSelectionOpen] = useState(false);
+  const [moreSelectionOpen, setMoreSelectionOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [summaryKey, setSummaryKey] = useState<string | null>(null);
   const [summaryOpen, setSummaryOpen] = useState(false);
@@ -828,6 +842,9 @@ export default function ZonesPage({
   });
 
   function openConditionPanel(focusIndex?: number) {
+    setInlineSelectionOpen(false);
+    setMoreSelectionOpen(false);
+    setDisplayOpen(false);
     conditionFilter.openPanel(focusIndex);
   }
 
@@ -1145,15 +1162,9 @@ export default function ZonesPage({
     if (!isNarrow) setSearchPanelOpen(false);
   }, [isNarrow]);
 
-  const filtered = useMemo(() => {
+  const queryFiltered = useMemo(() => {
     const keyword = filter.trim().toLowerCase();
     const rows = zoneItems.filter((zone) => {
-      if (
-        effectiveSelectedOnly &&
-        !selected.has(selectionKeyFor(zone, allScope))
-      ) {
-        return false;
-      }
       if (!matchesZoneConditions(zone, conditions, conditionSpec)) return false;
       return !keyword || zone.name.toLowerCase().includes(keyword);
     });
@@ -1162,17 +1173,14 @@ export default function ZonesPage({
     return [...rows].sort(
       (a, b) => direction * compareZones(a, b, sortKey),
     );
-  }, [
-    zoneItems,
-    filter,
-    conditions,
-    conditionSpec,
-    sortKey,
-    sortDesc,
-    effectiveSelectedOnly,
-    selected,
-    allScope,
-  ]);
+  }, [zoneItems, filter, conditions, conditionSpec, sortKey, sortDesc]);
+
+  const filtered = useMemo(() => {
+    if (!effectiveSelectedOnly) return queryFiltered;
+    return queryFiltered.filter((zone) =>
+      selected.has(selectionKeyFor(zone, allScope)),
+    );
+  }, [queryFiltered, effectiveSelectedOnly, selected, allScope]);
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / perPage));
   const currentPage = Math.min(Math.max(1, page), pageCount);
@@ -1216,9 +1224,65 @@ export default function ZonesPage({
   const selectedAccountCount = new Set(
     selectedZones.map((zone) => zone.account),
   ).size;
-  const selectedCountLabel = allScope
-    ? `已选 ${selectedZones.length} 个域名（跨 ${selectedAccountCount} 个账号）`
-    : `已选 ${selectedZones.length} 个域名`;
+  const filteredSelectionIds = useMemo(
+    () => queryFiltered.map((zone) => selectionKeyFor(zone, allScope)),
+    [queryFiltered, allScope],
+  );
+  const selectionSummary = useMemo(
+    () => summarizeSelection(selected, filteredSelectionIds),
+    [selected, filteredSelectionIds],
+  );
+  const showSelectionBreakdown =
+    hasActiveFilters || selectionSummary.outsideSelected > 0;
+  const selectedCountLabel = `已选 ${selectedZones.length} 个域名${
+    allScope ? `（跨 ${selectedAccountCount} 个账号）` : ""
+  }${
+    showSelectionBreakdown
+      ? `（${formatSelectionBreakdown(selectionSummary)}）`
+      : ""
+  }`;
+  const pageSelectionLabel = allSelected
+    ? `取消本页已选 ${pagedZones.length} 个域名`
+    : `选择本页全部 ${pagedZones.length} 个域名`;
+  const pageSelectionDisabledReason = batchBusy
+    ? "批量催激活进行中，暂不能调整选择"
+    : null;
+  const selectedMissingIdCount = selectedZones.filter((zone) => !zone.id).length;
+  const onlineExportDisabledReason =
+    selectedZones.length > MAX_ONLINE_EXPORT_SELECTED
+      ? `单次最多在线导出 ${MAX_ONLINE_EXPORT_SELECTED} 个域名，当前已选 ${selectedZones.length} 个；请缩小选择范围，或改用离线导出所选。`
+      : selectedMissingIdCount > 0
+        ? `所选中有 ${selectedMissingIdCount} 个域名缺少 Zone ID，请刷新目录后重试。`
+        : batchBusy
+          ? "批量催激活进行中，暂不能导出"
+          : refreshBusy
+            ? "域名刷新任务进行中，请先完成或取消"
+            : exportBusy
+              ? "域名导出任务进行中，请先完成或取消"
+              : offlineExportBusy
+                ? "正在生成离线导出文件…"
+                : null;
+  const offlineExportSelectedDisabledReason =
+    selectedZones.length > MAX_OFFLINE_EXPORT_SELECTED
+      ? `单次最多离线导出 ${MAX_OFFLINE_EXPORT_SELECTED} 个域名，当前已选 ${selectedZones.length} 个；请分批选择。`
+      : null;
+  const refreshSelectedDisabledReason =
+    batchBusy
+      ? "批量催激活进行中，暂不能刷新所选域名"
+      : refreshStarting
+        ? "正在创建刷新任务…"
+        : refreshTaskId !== null
+          ? "域名刷新任务进行中，请先在弹窗中完成或取消"
+          : selectedZones.length > MAX_REFRESH_SELECTED
+            ? `单次最多刷新 ${MAX_REFRESH_SELECTED} 个域名，当前已选 ${selectedZones.length} 个；请缩小选择范围。`
+            : selectedMissingIdCount > 0
+              ? `所选中有 ${selectedMissingIdCount} 个域名缺少 Zone ID，无法刷新。`
+              : null;
+  const pageInvertDisabledReason = batchBusy
+    ? "批量催激活进行中，暂不能调整选择"
+    : pagedZones.length === 0
+      ? "当前页没有可选择域名"
+      : null;
 
   function openZoneBulkDialog(mode: RecordActionMode) {
     zoneBulkSessionRef.current += 1;
@@ -1278,6 +1342,26 @@ export default function ZonesPage({
   const scopeNeedsSync = needsSyncAccounts.length > 0;
   const hasScopeCache = scopeAccountRows.some((row) => Boolean(row.synced_at));
 
+  const selectionLockedReason = !hasScopeReady
+    ? "请选择账号范围"
+    : zonesInitialLoading
+      ? "正在读取域名目录…"
+      : zonesError && zoneItems.length === 0
+        ? "域名目录读取失败，请重试"
+        : batchBusy
+          ? "批量催激活进行中，暂不能调整选择"
+          : null;
+  const selectionScopeActions = buildSelectionScopeActions({
+    summary: selectionSummary,
+    pageCount: pagedZones.length,
+    lockedReason: selectionLockedReason,
+    emptyFilteredReason: "当前筛选结果为 0 个域名",
+    emptyPageReason: "当前页没有可选择域名",
+    onToggleFiltered: toggleFilteredSelection,
+    onInvertPage: invertPageSelection,
+    onInvertFiltered: invertFilteredSelection,
+    onOnlyFiltered: onlyFilteredSelection,
+  });
   const moreSummary = !hasScopeReady
     ? "未选择账号"
     : zonesInitialLoading
@@ -1314,6 +1398,18 @@ export default function ZonesPage({
       onSelect: () => {
         conditionFilter.closePanel("outside");
         setDisplayOpen(true);
+      },
+    });
+    moreItems.push({
+      id: "selection-scope",
+      label: "选择范围",
+      icon: <ListChecks size={17} aria-hidden="true" />,
+      description: "全选当前筛选结果、反选或仅选当前筛选结果",
+      ariaLabel: `选择范围，已选 ${selectionSummary.total} 项，当前筛选内 ${selectionSummary.filteredSelected} 项，筛选外 ${selectionSummary.outsideSelected} 项`,
+      dataAttribute: "data-selection-scope-more-trigger",
+      onSelect: () => {
+        setInlineSelectionOpen(false);
+        setMoreSelectionOpen(true);
       },
     });
   }
@@ -1359,10 +1455,10 @@ export default function ZonesPage({
   if (cardView && pagedZones.length > 0) {
     moreItems.push({
       id: "select-page",
-      label: allSelected ? "取消本页已选" : "选择本页全部域名",
+      label: pageSelectionLabel,
       icon: <ListChecks size={17} aria-hidden="true" />,
-      description: `当前页 ${pagedZones.length} 个域名，不影响其他页已选`,
-      ariaLabel: allSelected ? "取消本页已选" : "选择本页全部域名",
+      description: `当前页 ${pagedZones.length} 个域名，不影响其他页与筛选外已选`,
+      ariaLabel: pageSelectionLabel,
       onSelect: () => toggleAll(pagedZones),
     });
   }
@@ -1735,6 +1831,8 @@ export default function ZonesPage({
 
   function handleViewModeChange(mode: ListViewMode) {
     closeQuickMenu("replace", false);
+    setInlineSelectionOpen(false);
+    setMoreSelectionOpen(false);
     setViewMode(mode);
     setMoreOpen(false);
     setSearchPanelOpen(false);
@@ -1742,8 +1840,24 @@ export default function ZonesPage({
     conditionFilter.closePanel("outside");
   }
 
+  function handleInlineSelectionOpenChange(next: boolean) {
+    if (next) {
+      closeQuickMenu("replace", false);
+      setMoreOpen(false);
+      setSearchPanelOpen(false);
+      setDisplayOpen(false);
+      conditionFilter.closePanel("outside");
+      setMoreSelectionOpen(false);
+    }
+    setInlineSelectionOpen(next);
+  }
+
   function handleDisplayOpenChange(next: boolean) {
-    if (next) conditionFilter.closePanel("outside");
+    if (next) {
+      setInlineSelectionOpen(false);
+      setMoreSelectionOpen(false);
+      conditionFilter.closePanel("outside");
+    }
     setDisplayOpen(next);
   }
 
@@ -1752,6 +1866,8 @@ export default function ZonesPage({
       conditionFilter.closePanel("close");
       return;
     }
+    setInlineSelectionOpen(false);
+    setMoreSelectionOpen(false);
     setDisplayOpen(false);
     openConditionPanel();
   }
@@ -1842,24 +1958,55 @@ export default function ZonesPage({
   }
 
   function toggleAll(items: DirectoryZone[]) {
-    commitSelection((current) => {
-      const next = new Set(current);
-      const keys = items.map((item) => selectionKeyFor(item, allScope));
-      const all = keys.length > 0 && keys.every((key) => current.has(key));
-      if (all) keys.forEach((key) => next.delete(key));
-      else keys.forEach((key) => next.add(key));
-      return next;
-    });
+    commitSelection((current) =>
+      toggleSelection(
+        current,
+        items.map((item) => selectionKeyFor(item, allScope)),
+      ),
+    );
+  }
+
+  function toggleFilteredSelection() {
+    if (selectionLockedReason) return;
+    commitSelection((current) =>
+      toggleSelection(current, filteredSelectionIds),
+    );
+    setBatchFailed([]);
+  }
+
+  function invertPageSelection() {
+    if (selectionLockedReason) return;
+    commitSelection((current) =>
+      invertSelection(
+        current,
+        pagedZones.map((zone) => selectionKeyFor(zone, allScope)),
+      ),
+    );
+    setBatchFailed([]);
+  }
+
+  function invertFilteredSelection() {
+    if (selectionLockedReason) return;
+    commitSelection((current) =>
+      invertSelection(current, filteredSelectionIds),
+    );
+    setBatchFailed([]);
+  }
+
+  function onlyFilteredSelection() {
+    if (selectionLockedReason) return;
+    commitSelection(() => replaceSelection(filteredSelectionIds));
+    setBatchFailed([]);
   }
 
   function clearSelection() {
     commitSelection((current) => (current.size ? new Set() : current));
     setSelectedOnly(false);
+    setBatchFailed([]);
   }
 
   function resetSelectionForFilterChange() {
-    commitSelection((current) => (current.size ? new Set() : current));
-    setSelectedOnly(false);
+    // 筛选/搜索只改变 F 与筛选内外计数，不清空或改写已选集合 S。
     setPage(1);
     setBatchFailed([]);
   }
@@ -3251,6 +3398,8 @@ export default function ZonesPage({
                   return;
                 }
                 setMoreOpen(false);
+                setInlineSelectionOpen(false);
+                setMoreSelectionOpen(false);
                 setSearchPanelOpen(true);
               }}
             >
@@ -3306,6 +3455,13 @@ export default function ZonesPage({
                 open={displayOpen}
                 onOpenChange={handleDisplayOpenChange}
               />
+              <SelectionScopeControl
+                summary={selectionSummary}
+                actions={selectionScopeActions}
+                open={inlineSelectionOpen}
+                onOpenChange={handleInlineSelectionOpenChange}
+                className="button ghost zones-toolbar-action toolbar-inline-action"
+              />
             </>
           ) : null}
           {showInlineViewSwitch ? (
@@ -3329,6 +3485,8 @@ export default function ZonesPage({
             onBeforeOpen={() => {
               setSearchPanelOpen(false);
               setDisplayOpen(false);
+              setInlineSelectionOpen(false);
+              setMoreSelectionOpen(false);
               conditionFilter.closePanel("outside");
             }}
             items={morePlan.moreItems}
@@ -3362,15 +3520,26 @@ export default function ZonesPage({
             ) : null}
           </ToolbarMoreSheet>
           {!showInlineToolbarActions ? (
-            <TableDisplayControl
-              prefs={prefs}
-              columns={columnSpecs}
-              optionalColumns={optionalColumns}
-              open={displayOpen}
-              onOpenChange={setDisplayOpen}
-              anchorRef={moreTriggerRef}
-              hideTrigger
-            />
+            <>
+              <TableDisplayControl
+                prefs={prefs}
+                columns={columnSpecs}
+                optionalColumns={optionalColumns}
+                open={displayOpen}
+                onOpenChange={setDisplayOpen}
+                anchorRef={moreTriggerRef}
+                hideTrigger
+              />
+              <SelectionScopeControl
+                summary={selectionSummary}
+                actions={selectionScopeActions}
+                open={moreSelectionOpen}
+                onOpenChange={setMoreSelectionOpen}
+                anchorRef={moreTriggerRef}
+                restoreFocusRef={moreTriggerRef}
+                hideTrigger
+              />
+            </>
           ) : null}
         </div>
         {isNarrow && searchPanelOpen ? (
@@ -3657,9 +3826,12 @@ export default function ZonesPage({
                   selection={{
                     allSelected,
                     partiallySelected,
-                    disabled: batchBusy,
+                    disabled: Boolean(pageSelectionDisabledReason),
+                    disabledReason:
+                      pageSelectionDisabledReason ?? undefined,
+                    busy: batchBusy,
                     onToggleAll: () => toggleAll(pagedZones),
-                    label: "全选当前页域名",
+                    label: pageSelectionLabel,
                   }}
                 />
                 <tbody>
@@ -3997,6 +4169,18 @@ export default function ZonesPage({
         >
           <span className="bulk-count">{selectedCountLabel}</span>
           <span className="bulk-divider" />
+          <ReasonTooltipButton
+            type="button"
+            className="button ghost"
+            onClick={invertPageSelection}
+            disabled={Boolean(pageInvertDisabledReason)}
+            disabledReason={pageInvertDisabledReason}
+            title="只切换当前页可选项，保留其他页与筛选外已选"
+            data-zone-invert-page=""
+          >
+            <ArrowRightLeft size={15} aria-hidden="true" />
+            反选本页（{pagedZones.length}）
+          </ReasonTooltipButton>
           <button
             type="button"
             className="button ghost"
@@ -4017,18 +4201,14 @@ export default function ZonesPage({
             }
             onPrimary={() => void startOnlineExportSelected()}
             primaryDisabled={
-              batchBusy ||
-              refreshBusy ||
-              exportBusy ||
-              offlineExportBusy ||
+              Boolean(onlineExportDisabledReason) ||
               selectedZones.length === 0
             }
+            primaryDisabledReason={onlineExportDisabledReason}
             primaryTitle={
-              selectedZones.length > MAX_ONLINE_EXPORT_SELECTED
-                ? `单次最多在线导出 ${MAX_ONLINE_EXPORT_SELECTED} 个域名，请分批选择或使用离线导出所选`
-                : selectedZones.some((zone) => !zone.id)
-                  ? "所选域名缺少 Zone ID，请刷新目录后重试"
-                  : "实时读取所选域名的详情与邮箱转发摘要（最多 1000 个）"
+              onlineExportDisabledReason
+                ? undefined
+                : "实时读取所选域名的详情与邮箱转发摘要"
             }
             menuLabel="离线导出所选选项"
             menuDisabled={
@@ -4042,28 +4222,33 @@ export default function ZonesPage({
                   "读取当前所选行的目录缓存，不访问 Cloudflare；缺失行写入错误列",
                 icon: <FileText size={14} aria-hidden="true" />,
                 onSelect: () => void offlineExportSelected(),
-                disabled: batchBusy || offlineExportBusy,
+                disabled:
+                  batchBusy ||
+                  offlineExportBusy ||
+                  Boolean(offlineExportSelectedDisabledReason),
+                disabledReason:
+                  offlineExportSelectedDisabledReason ?? undefined,
               },
             ]}
             className="zones-bulk-split"
             dataAttribute="zones-export-selected"
           />
-          <button
+          <ReasonTooltipButton
             type="button"
             className="button ghost"
             onClick={() => void refreshSelectedZones()}
             disabled={
-              batchBusy || refreshBusy || selectedZones.length === 0
+              Boolean(refreshSelectedDisabledReason) ||
+              selectedZones.length === 0
             }
+            disabledReason={refreshSelectedDisabledReason}
             aria-busy={refreshStarting || undefined}
             title={
-              batchBusy
-                ? "批量催激活进行中，暂不能刷新所选域名"
-                : refreshBusy
-                  ? "域名刷新任务进行中，请先在弹窗中完成或取消"
-                  : "仅刷新所选域名的目录信息（名称、状态、Zone ID、nameservers）"
+              refreshSelectedDisabledReason
+                ? undefined
+                : "仅刷新所选域名的目录信息（名称、状态、Zone ID、nameservers）"
             }
-            data-zone-refresh-selected
+            data-zone-refresh-selected=""
           >
             {refreshStarting ? (
               <Loader2 size={15} className="spin" aria-hidden="true" />
@@ -4071,7 +4256,7 @@ export default function ZonesPage({
               <RefreshCw size={15} aria-hidden="true" />
             )}
             {refreshStarting ? "提交中…" : "刷新所选"}
-          </button>
+          </ReasonTooltipButton>
           {(batchBusy || refreshBusy || exportBusy || offlineExportBusy) && (
             <span className="bulk-hint" data-zone-refresh-busy-hint>
               {batchBusy
@@ -4118,26 +4303,38 @@ export default function ZonesPage({
             <Radar size={15} aria-hidden="true" />
             发送到拨测
           </button>
-          <button
-            type="button"
-            className="button ghost"
-            onClick={() => void runBatchActivation()}
-            disabled={batchBusy || activationTargets.length === 0}
-            aria-busy={batchBusy || undefined}
-          >
-            {batchBusy ? (
+          {batchBusy ? (
+            <button
+              type="button"
+              className="button ghost"
+              disabled
+              aria-busy="true"
+            >
               <Loader2 size={15} className="spin" aria-hidden="true" />
-            ) : (
+              {`催激活中 ${batchActivation?.done ?? 0}/${batchActivation?.total ?? 0}…`}
+            </button>
+          ) : (
+            <ReasonTooltipButton
+              type="button"
+              className="button ghost"
+              onClick={() => void runBatchActivation()}
+              disabled={activationTargets.length === 0}
+              disabledReason={
+                activationTargets.length === 0
+                  ? "所选域名中没有待激活或待迁移域名"
+                  : null
+              }
+              title={
+                activationTargets.length > 0
+                  ? "批量催激活所选域名"
+                  : undefined
+              }
+            >
               <ShieldCheck size={15} aria-hidden="true" />
-            )}
-            {batchBusy
-              ? `催激活中 ${batchActivation?.done ?? 0}/${batchActivation?.total ?? 0}…`
-              : activationTargets.length > 0
+              {activationTargets.length > 0
                 ? `批量催激活（${activationTargets.length}）`
                 : "批量催激活"}
-          </button>
-          {!batchBusy && activationTargets.length === 0 && (
-            <span className="bulk-hint">所选域名无需催激活</span>
+            </ReasonTooltipButton>
           )}
           {!batchBusy && batchFailed.length > 0 && (
             <button
@@ -4158,15 +4355,19 @@ export default function ZonesPage({
             <Trash2 size={15} aria-hidden="true" />
             移除域名
           </button>
-          <button
+          <ReasonTooltipButton
             type="button"
             className="button ghost"
             onClick={clearSelection}
             disabled={batchBusy}
+            disabledReason={
+              batchBusy ? "批量催激活进行中，暂不能清除选择" : null
+            }
+            data-zones-clear-selection=""
           >
             <X size={15} aria-hidden="true" />
-            清除
-          </button>
+            清除选择
+          </ReasonTooltipButton>
         </div>
       )}
 

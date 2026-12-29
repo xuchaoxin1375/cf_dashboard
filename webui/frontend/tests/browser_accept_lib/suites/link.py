@@ -74,7 +74,7 @@ def run(ctx) -> None:
         )
         if link_page.locator(".zones-bulk-bar").count():
             clear_button = link_page.locator(".zones-bulk-bar").get_by_role(
-                "button", name="清除", exact=True
+                "button", name="清除选择", exact=True
             )
             if clear_button.count():
                 clear_button.click()

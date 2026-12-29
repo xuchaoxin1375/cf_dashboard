@@ -76,6 +76,61 @@ def build_fixtures() -> SimpleNamespace:
         "scan_id": "fb-9001",
     }
     records_failures = {"remaining": 0}
+    records_state = {
+        "mode": "default",
+        "selection_requests": [],
+        "selection_fail_remaining": 0,
+        "rows_by_mode": {
+            "limit": [
+                {
+                    "id": f"lim-{i:04d}",
+                    "type": "A",
+                    "name": f"limit-{i:03d}.example.com",
+                    "content": f"198.51.100.{i % 250}",
+                    "ttl": 1,
+                    "proxied": True,
+                    "comment": "",
+                    "priority": None,
+                }
+                for i in range(201)
+            ],
+            "server": [
+                {
+                    "id": f"srv-{i:04d}",
+                    "type": "A",
+                    "name": f"server-{i:03d}.example.com",
+                    "content": f"198.51.100.{i % 250}",
+                    "ttl": 1,
+                    "proxied": True,
+                    "comment": "",
+                    "priority": None,
+                }
+                for i in range(620)
+            ],
+        },
+    }
+
+    def filter_state_records(rows: list[dict], query: dict) -> list[dict]:
+        wanted_type = (query.get("type", ["ALL"])[0] or "ALL").upper()
+        keyword = (query.get("search", [""])[0] or "").strip().lower()
+        proxy_want = (query.get("proxied", ["all"])[0] or "all").lower()
+        result: list[dict] = []
+        for row in rows:
+            if wanted_type not in {"", "ALL"} and str(row.get("type", "")).upper() != wanted_type:
+                continue
+            if proxy_want in {"true", "1", "proxied", "on"} and not row.get("proxied"):
+                continue
+            if proxy_want in {"false", "0", "dns", "off"} and row.get("proxied"):
+                continue
+            if (
+                keyword
+                and keyword not in str(row.get("name", "")).lower()
+                and keyword not in str(row.get("content", "")).lower()
+            ):
+                continue
+            result.append(row)
+        return result
+
     activation_requests: list[dict] = []
     activation_failures = {"remaining": 0}
     zone_delete_requests: list[dict] = []
@@ -4496,6 +4551,34 @@ def build_fixtures() -> SimpleNamespace:
             body = ZONES
         elif path.endswith("/api/v1/records/refresh") and method == "POST":
             body = {"account": "t1", "zone": "example.com", "refreshed": True}
+        elif path.endswith("/api/v1/records/selection") and method == "GET":
+            records_state["selection_requests"].append(
+                {
+                    "keys": sorted(query.keys()),
+                    "query": {key: list(values) for key, values in query.items()},
+                }
+            )
+            if records_state["selection_fail_remaining"] > 0:
+                records_state["selection_fail_remaining"] -= 1
+                route.fulfill(
+                    status=502,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "模拟选择快照失败"}),
+                )
+                return
+            mode = records_state["mode"]
+            if mode in {"limit", "server"}:
+                rows = filter_state_records(
+                    records_state["rows_by_mode"][mode], query
+                )
+            else:
+                rows = filter_state_records(RECORDS["items"], query)
+            body = {
+                "account": query.get("account", ["t1"])[0],
+                "zone": query.get("zone", ["example.com"])[0],
+                "total": len(rows),
+                "items": rows,
+            }
         elif path.endswith("/api/v1/records") and method == "GET":
             if records_failures["remaining"] > 0:
                 records_failures["remaining"] -= 1
@@ -4505,14 +4588,46 @@ def build_fixtures() -> SimpleNamespace:
                     body=json.dumps({"detail": "模拟读取失败"}),
                 )
                 return
-            records = RECORDS
-            wanted = query.get("type", ["ALL"])[0]
-            if wanted != "ALL":
-                records = {
-                    **RECORDS,
-                    "items": [r for r in RECORDS["items"] if r["type"] == wanted],
-                }
-            body = records
+            mode = records_state["mode"]
+            if mode in {"limit", "server"}:
+                rows = filter_state_records(
+                    records_state["rows_by_mode"][mode], query
+                )
+                account = query.get("account", ["t1"])[0]
+                zone = query.get("zone", ["example.com"])[0]
+                if str(query.get("all", ["false"])[0]).lower() == "true":
+                    body = {
+                        "total": len(rows),
+                        "page": 1,
+                        "per_page": len(rows) or 1,
+                        "items": rows,
+                        "truncated": False,
+                        "account": account,
+                        "zone": zone,
+                    }
+                else:
+                    page = max(1, int(query.get("page", ["1"])[0]))
+                    per_page = max(
+                        1, min(200, int(query.get("per_page", ["50"])[0]))
+                    )
+                    start = (page - 1) * per_page
+                    body = {
+                        "total": len(rows),
+                        "page": page,
+                        "per_page": per_page,
+                        "items": rows[start : start + per_page],
+                        "account": account,
+                        "zone": zone,
+                    }
+            else:
+                records = RECORDS
+                wanted = query.get("type", ["ALL"])[0]
+                if wanted != "ALL":
+                    records = {
+                        **RECORDS,
+                        "items": [r for r in RECORDS["items"] if r["type"] == wanted],
+                    }
+                body = records
         elif path.endswith("/api/v1/records") and method == "PATCH":
             body = {"status": "updated", "message": "已更新"}
         elif path.endswith("/api/v1/records") and method == "POST":

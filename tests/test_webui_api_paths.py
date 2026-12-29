@@ -74,6 +74,7 @@ class FrontendApiPathTest(unittest.TestCase):
         self.assertIn("/api/v1/email-routing/catch-all", self.front)
         self.assertIn("/api/v1/email-routing/rules", self.front)
         self.assertIn("/api/v1/email-routing/rules/{}", self.front)
+        self.assertIn("/api/v1/records/selection", self.front)
         self.assertIn("/api/v1/site-probes/sites", self.front)
         self.assertIn("/api/v1/site-probes/sites/bulk", self.front)
         self.assertIn("/api/v1/site-probes/sites/bulk-status", self.front)
@@ -139,6 +140,13 @@ class BackendOpenApiContractTest(unittest.TestCase):
             path for path in self.spec["paths"] if not path.startswith("/api/v1/")
         )
         self.assertEqual(legacy, [])
+
+    def test_records_selection_route_published(self):
+        paths = self.spec["paths"]
+        self.assertIn("get", paths["/api/v1/records/selection"])
+        responses = paths["/api/v1/records/selection"]["get"]["responses"]
+        self.assertIn("200", responses)
+        self.assertIn("schema", responses["200"]["content"]["application/json"])
 
     def test_zone_directory_settings_and_refresh_routes_published(self):
         paths = self.spec["paths"]

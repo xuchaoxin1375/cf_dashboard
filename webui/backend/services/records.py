@@ -142,6 +142,15 @@ class RecordAllResponse(RecordListResponse):
     truncated: bool
 
 
+class RecordSelectionResponse(BaseModel):
+    """服务端分页记录表的选择快照：当前筛选全部匹配精简记录与总数。"""
+
+    account: str
+    zone: str
+    total: int
+    items: list[SlimRecord]
+
+
 class RecordRefreshResponse(BaseModel):
     account: str
     zone: str

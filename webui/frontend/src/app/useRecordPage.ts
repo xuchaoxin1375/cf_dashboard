@@ -109,5 +109,5 @@ export function useRecordPage({
     perPage: filters.perPage,
   };
 
-  return { bootstrapPage, pageCount, recordPage };
+  return { bootstrapPage, pageCount, recordPage, filteredRecords };
 }

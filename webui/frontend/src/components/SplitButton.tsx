@@ -1,6 +1,7 @@
 import { Check, ChevronDown } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
+import { ReasonTooltipButton } from "./table/ReasonTooltipButton";
 
 export type SplitMenuItem = {
   id: string;
@@ -17,6 +18,7 @@ export type SplitButtonProps = {
   icon?: ReactNode;
   onPrimary: () => void;
   primaryDisabled?: boolean;
+  primaryDisabledReason?: string | null;
   primaryTitle?: string;
   menuLabel?: string;
   items: SplitMenuItem[];
@@ -31,6 +33,7 @@ export default function SplitButton({
   icon,
   onPrimary,
   primaryDisabled = false,
+  primaryDisabledReason = null,
   primaryTitle = "",
   menuLabel = "更多导出选项",
   items,
@@ -151,17 +154,31 @@ export default function SplitButton({
         closeMenu();
       }}
     >
-      <button
-        type="button"
-        className="button split-button-main"
-        onClick={handlePrimary}
-        disabled={primaryDisabled}
-        title={primaryTitle || undefined}
-        aria-busy={busy || undefined}
-      >
-        {icon}
-        {label}
-      </button>
+      {primaryDisabled && primaryDisabledReason ? (
+        <ReasonTooltipButton
+          type="button"
+          className="button split-button-main"
+          onClick={handlePrimary}
+          disabled={primaryDisabled}
+          disabledReason={primaryDisabledReason}
+          aria-busy={busy || undefined}
+        >
+          {icon}
+          {label}
+        </ReasonTooltipButton>
+      ) : (
+        <button
+          type="button"
+          className="button split-button-main"
+          onClick={handlePrimary}
+          disabled={primaryDisabled}
+          title={primaryTitle || undefined}
+          aria-busy={busy || undefined}
+        >
+          {icon}
+          {label}
+        </button>
+      )}
       <button
         type="button"
         className="button split-button-toggle"

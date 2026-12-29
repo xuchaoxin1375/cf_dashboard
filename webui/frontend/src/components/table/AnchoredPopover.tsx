@@ -1,4 +1,9 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import {
+  type KeyboardEventHandler,
+  type ReactNode,
+  useEffect,
+  useRef,
+} from "react";
 import { createPortal } from "react-dom";
 import { useAnchoredPopover } from "./useAnchoredPopover";
 
@@ -15,6 +20,9 @@ export function AnchoredPopover({
   className,
   label,
   labelledBy,
+  role = "dialog",
+  onKeyDown,
+  tabIndex,
   onDismiss,
   blockDismiss,
   elevated = false,
@@ -25,8 +33,12 @@ export function AnchoredPopover({
   fallbackAnchorRef?: AnchoredTarget;
   maxWidth: number;
   className?: string;
-  label: string;
+  label?: string;
   labelledBy?: string;
+  /** 默认 dialog；工具栏选择范围菜单用 menu，禁用原因气泡用 tooltip。 */
+  role?: "dialog" | "menu" | "tooltip";
+  onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
+  tabIndex?: number;
   onDismiss?: (reason: PopoverDismissReason) => void;
   blockDismiss?: () => boolean;
   /** 在域名详情弹窗等模态层内使用时提升层级，使气泡位于弹窗之上。 */
@@ -81,9 +93,11 @@ export function AnchoredPopover({
       className={`popover-panel${elevated ? " popover-elevated" : ""}${
         className ? ` ${className}` : ""
       }`}
-      role="dialog"
-      aria-label={labelledBy ? undefined : label}
+      role={role}
+      aria-label={labelledBy ? undefined : label || undefined}
       aria-labelledby={labelledBy}
+      tabIndex={tabIndex}
+      onKeyDown={onKeyDown}
     >
       <span className="popover-arrow" aria-hidden="true" />
       {children}

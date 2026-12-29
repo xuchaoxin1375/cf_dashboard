@@ -1,5 +1,6 @@
 import {
   Download,
+  ListChecks,
   Loader2,
   Pencil,
   RotateCcw,
@@ -20,6 +21,12 @@ import { TABLE_PAGE_SIZES } from "./table/pagination";
 import { FilterConditionChips } from "./table/FilterConditionChips";
 import { FilterConditionsPanel } from "./table/FilterConditionsPanel";
 import { FilterConditionsTrigger } from "./table/FilterConditionsTrigger";
+import { ReasonTooltipButton } from "./table/ReasonTooltipButton";
+import { SelectionScopeControl } from "./table/SelectionScopeControl";
+import type {
+  SelectionScopeAction,
+  SelectionSummary,
+} from "./table/selection";
 import { normalizeFilterConditionState } from "./table/filter-condition-model";
 import { useFilterConditions } from "./table/useFilterConditions";
 import {
@@ -46,6 +53,11 @@ type Props = {
   error: string | null;
   filters: RecordFilters;
   selectedIds: Set<string>;
+  selectionSummary: SelectionSummary;
+  selectionScopeActions: readonly SelectionScopeAction[];
+  selectionScopeBusy?: boolean;
+  selectionScopeError?: string | null;
+  selectionPageDisabledReason?: string | null;
   onFilters: (patch: Partial<RecordFilters>) => void;
   onPage: (page: number) => void;
   onToggle: (record: DnsRecord) => void;
@@ -150,6 +162,7 @@ const OPTIONAL_RECORD_COLUMNS: ReadonlyArray<RecordOptionalColumn> = [
 const CHECK_W = 44;
 const ACTION_W = 144;
 const FILLER_MIN = 40;
+const MAX_RECORD_EXPORT = 5000;
 
 function isSortKey(id: string): id is SortKey {
   return SORTABLE_COLUMNS.some((column) => column.id === id);
@@ -180,6 +193,11 @@ export default function RecordsTable({
   error,
   filters,
   selectedIds,
+  selectionSummary,
+  selectionScopeActions,
+  selectionScopeBusy = false,
+  selectionScopeError = null,
+  selectionPageDisabledReason = null,
   onFilters,
   onPage,
   onToggle,
@@ -273,6 +291,23 @@ export default function RecordsTable({
     filters.proxied !== "all" ||
     conditionCount > 0 ||
     query.trim() !== "";
+  const pageSelectionLabel = allSelected
+    ? `取消本页已选 ${records.length} 条记录`
+    : `选择本页全部 ${records.length} 条记录`;
+  const resolvedPageSelectionDisabledReason =
+    locked
+      ? "右侧面板打开中，请先关闭"
+      : loading
+        ? "正在读取记录…"
+        : selectionPageDisabledReason ??
+          (records.length === 0 ? "当前页没有可选择记录" : null);
+  const exportDisabledReason = locked
+    ? "右侧面板打开中，请先关闭"
+    : selectedIds.size > MAX_RECORD_EXPORT
+      ? `单次最多导出 ${MAX_RECORD_EXPORT} 条记录，当前已选 ${selectedIds.size} 条；请缩小选择范围。`
+      : total === 0 && selectedIds.size === 0
+        ? "当前筛选结果为空，没有可导出的记录"
+        : null;
 
   function changeSort(key: SortKey) {
     // 两态：新列从升序开始，同列在升序/降序间切换；回到默认顺序用“重置排序”。
@@ -391,6 +426,29 @@ export default function RecordsTable({
           disabled={locked}
           elevated={elevatedPopovers}
         />
+        <SelectionScopeControl
+          summary={selectionSummary}
+          actions={selectionScopeActions}
+          busy={selectionScopeBusy}
+          error={selectionScopeError}
+          className="button ghost"
+        />
+        <ReasonTooltipButton
+          type="button"
+          className="button ghost records-card-select-page"
+          onClick={() => onToggleAll(records)}
+          disabled={Boolean(resolvedPageSelectionDisabledReason)}
+          disabledReason={resolvedPageSelectionDisabledReason}
+          title={
+            resolvedPageSelectionDisabledReason
+              ? undefined
+              : "只切换当前页可选项，保留其他页与筛选外已选"
+          }
+          data-records-card-select-page=""
+        >
+          <ListChecks size={15} aria-hidden="true" />
+          {pageSelectionLabel}
+        </ReasonTooltipButton>
         <span className="fetch-state" aria-live="polite">
           {fetching ? (
             <>
@@ -400,13 +458,22 @@ export default function RecordsTable({
             `${total} 条`
           )}
         </span>
-        <button
+        <ReasonTooltipButton
+          type="button"
           className="button ghost"
           onClick={onExport}
-          disabled={locked || (total === 0 && selectedIds.size === 0)}
+          disabled={Boolean(exportDisabledReason)}
+          disabledReason={exportDisabledReason}
+          title={
+            exportDisabledReason
+              ? undefined
+              : selectedIds.size > 0
+                ? "导出所选记录"
+                : "导出当前筛选范围"
+          }
         >
-          <Download size={15} /> 导出
-        </button>
+          <Download size={15} aria-hidden="true" /> 导出
+        </ReasonTooltipButton>
       </div>
 
       <span className="sr-only" role="status" aria-live="polite">
@@ -478,8 +545,12 @@ export default function RecordsTable({
             selection={{
               allSelected,
               partiallySelected,
+              disabled: Boolean(resolvedPageSelectionDisabledReason),
+              disabledReason:
+                resolvedPageSelectionDisabledReason ?? undefined,
+              busy: loading || locked,
               onToggleAll: () => onToggleAll(records),
-              label: "全选当前页记录",
+              label: pageSelectionLabel,
             }}
           />
           <tbody>

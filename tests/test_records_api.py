@@ -541,6 +541,114 @@ class RecordCacheTest(unittest.TestCase):
         self.assertTrue(r.json()["refreshed"])
         invalidate.assert_called_once_with({"name": "t1"}, "z1")
 
+    def test_selection_snapshot_filters_full_collection_without_pagination(self):
+        from unittest import mock
+
+        from webui.backend.routers import records as records_router
+
+        c = self._client()
+        rows = [
+            {
+                "id": f"r{i}",
+                "type": "A" if i % 2 == 0 else "TXT",
+                "name": f"h{i}.example.com",
+                "content": f"203.0.113.{i % 250}",
+                "proxied": i % 4 == 0,
+                "ttl": 1,
+                "comment": "edge" if i % 5 == 0 else "",
+            }
+            for i in range(620)
+        ]
+        calls: list[str] = []
+
+        def fake_get_records(account, zone_id, record_type):
+            calls.append(zone_id)
+            return [dict(item) for item in rows]
+
+        with mock.patch.object(
+            records_router, "lookup_accounts", return_value=[{"name": "t1"}]
+        ):
+            with mock.patch.object(
+                records_router,
+                "get_zones",
+                return_value=[{"name": "example.com", "id": "z1", "status": "active"}],
+            ):
+                with mock.patch.object(
+                    records_service.engine_adapter,
+                    "get_records",
+                    side_effect=fake_get_records,
+                ):
+                    full = c.get(
+                        "/api/v1/records/selection",
+                        params={"account": "t1", "zone": "example.com"},
+                    )
+                    filtered = c.get(
+                        "/api/v1/records/selection",
+                        params={
+                            "account": "t1",
+                            "zone": "example.com",
+                            "type": "A",
+                            "search": "h10.example.com",
+                            "proxied": "dnsonly",
+                            "condition": ["comment:contains:edge"],
+                            "match": "all",
+                        },
+                    )
+                    for key in ("page", "per_page", "sort", "order", "unknown"):
+                        bad = c.get(
+                            "/api/v1/records/selection",
+                            params={
+                                "account": "t1",
+                                "zone": "example.com",
+                                key: "1",
+                            },
+                        )
+                        self.assertEqual(bad.status_code, 400, key)
+                        self.assertIsInstance(bad.json()["detail"], str)
+                    self.assertIn("不支持的查询参数", bad.json()["detail"])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(full.status_code, 200, full.text)
+        body = full.json()
+        self.assertEqual(body["total"], 620)
+        self.assertEqual(len(body["items"]), 620)
+        self.assertEqual(set(body.keys()), {"account", "zone", "total", "items"})
+        self.assertEqual(filtered.status_code, 200, filtered.text)
+        filtered_body = filtered.json()
+        self.assertEqual(filtered_body["total"], 1)
+        self.assertEqual([item["id"] for item in filtered_body["items"]], ["r10"])
+        self.assertEqual(
+            set(filtered_body["items"][0].keys()),
+            {"id", "type", "name", "content", "ttl", "proxied", "comment", "priority"},
+        )
+
+    def test_selection_snapshot_unknown_zone_and_engine_error(self):
+        from unittest import mock
+
+        from webui.backend.routers import records as records_router
+
+        c = self._client()
+        with mock.patch.object(
+            records_router, "lookup_accounts", return_value=[{"name": "t1"}]
+        ):
+            with mock.patch.object(records_router, "get_zones", return_value=[]):
+                missing = c.get(
+                    "/api/v1/records/selection",
+                    params={"account": "t1", "zone": "missing.example"},
+                )
+            with mock.patch.object(
+                records_router,
+                "get_zones",
+                side_effect=engine_adapter.EngineError("配置读取失败"),
+            ):
+                failed = c.get(
+                    "/api/v1/records/selection",
+                    params={"account": "t1", "zone": "example.com"},
+                )
+        self.assertEqual(missing.status_code, 404)
+        self.assertIsInstance(missing.json()["detail"], str)
+        self.assertEqual(failed.status_code, 502)
+        self.assertIsInstance(failed.json()["detail"], str)
+
     @staticmethod
     def _client():
         from .test_webui import make_client

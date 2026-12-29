@@ -31,7 +31,16 @@
 - 记录条件字段：文本 `name`、`content`、`comment`；枚举 `type`（`RECORD_TYPES`）、`proxied`（`proxied` / `dnsonly`）。
 - 域名条件字段：文本 `name`、`account`、`id`、`nameservers`；枚举 `status`（`active` / `pending` / `moved` / `initializing` / `deactivated` / `deleted`）。
 - 最多 5 条条件、单值最多 500 字符、忽略空字符串查询项、重复条件去重；非法字段、操作符、枚举值、空值、`match` 或格式返回 `400`，`detail` 为中文可读字符串。
-- 受影响接口：`GET /api/v1/records`（查询参数 `condition`/`match`）、`POST /api/v1/records/export`（请求体 `conditions: string[]` 与 `match`）、`GET /api/v1/zones`、`GET /api/v1/zones.csv`、`GET /api/v1/zones/directory.csv`、`GET /api/v1/zones/directory/export-offline.csv`（查询参数 `condition`/`match`）。导出选中项时只按显式 `ids`/选择集合导出，不受条件筛选影响。
+- 受影响接口：`GET /api/v1/records`、`GET /api/v1/records/selection`（查询参数 `condition`/`match`）、`POST /api/v1/records/export`（请求体 `conditions: string[]` 与 `match`）、`GET /api/v1/zones`、`GET /api/v1/zones.csv`、`GET /api/v1/zones/directory.csv`、`GET /api/v1/zones/directory/export-offline.csv`（查询参数 `condition`/`match`）。导出选中项时只按显式 `ids`/选择集合导出，不受条件筛选影响。
+
+### 记录选择快照
+
+`GET /api/v1/records/selection` 为服务端分页记录表的选择范围动作提供只读选择快照：
+
+- 查询参数仅允许 `account`、`zone`（必填）、`type`（默认 `ALL`）、`search`（默认空）、`proxied`（默认 `all`）、`condition`（可重复）与 `match`（默认 `all`）。不接受 `page`、`per_page`、`sort`、`order` 或其他未知参数；出现即返回 `400`，`detail` 为中文可读字符串。
+- 过滤口径与 `GET /api/v1/records` 一致：`type`、`search`、`proxied`、`condition`/`match` 同时生效时取 AND；条件参数校验同“条件筛选参数”。
+- 响应 `200` 为 `RecordSelectionResponse`：`account: string`、`zone: string`、`total: integer`、`items: SlimRecord[]`。`total === len(items)`，不截断、不返回分页或排序字段；不传排序参数时按记录源顺序返回稳定集合。
+- 只读：复用 30 秒记录内存缓存（`load_records`），不访问写入接口、不写数据库与审计；账号不存在等校验错误为 `400`、域名不在账号中为 `404`、账号配置或引擎读取失败为 `502`，`detail` 为字符串。
 
 ### 记录级任务范围参数（record_ids）
 

@@ -18,7 +18,10 @@ export type TableSelectionHead = {
   allSelected: boolean;
   partiallySelected?: boolean;
   disabled?: boolean;
+  disabledReason?: string;
+  busy?: boolean;
   onToggleAll?: () => void;
+  /** 含“本页”与数量的可访问名称：“选择本页全部 N 个对象”/“取消本页已选 N 个对象”。 */
   label: string;
 };
 
@@ -51,11 +54,15 @@ export function DataTableHead<K extends string>({
       <tr>
         {selection && (
           <th scope="col" className="check-cell">
-            <label className="checkbox-hit">
+            <label
+              className="checkbox-hit"
+              title={selection.disabled ? selection.disabledReason : undefined}
+            >
               <input
                 type="checkbox"
                 checked={selection.allSelected}
                 disabled={selection.disabled || !selection.onToggleAll}
+                aria-busy={selection.busy || undefined}
                 ref={(element) => {
                   if (element) {
                     element.indeterminate = Boolean(selection.partiallySelected);

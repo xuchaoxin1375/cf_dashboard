@@ -1,11 +1,13 @@
 import {
   AlertTriangle,
+  ArrowRightLeft,
   CheckCircle2,
   Clock,
   Download,
   Eye,
   ExternalLink,
   History,
+  ListChecks,
   Loader2,
   Pause,
   Play,
@@ -81,6 +83,16 @@ import { TABLE_PAGE_SIZES } from "../components/table/pagination";
 import { FilterConditionChips } from "../components/table/FilterConditionChips";
 import { FilterConditionsPanel } from "../components/table/FilterConditionsPanel";
 import { FilterConditionsTrigger } from "../components/table/FilterConditionsTrigger";
+import { ReasonTooltipButton } from "../components/table/ReasonTooltipButton";
+import { SelectionScopeControl } from "../components/table/SelectionScopeControl";
+import {
+  buildSelectionScopeActions,
+  formatSelectionBreakdown,
+  invert as invertSelection,
+  replace as replaceSelection,
+  summarize as summarizeSelection,
+  toggle as toggleSelection,
+} from "../components/table/selection";
 import { normalizeFilterConditionState } from "../components/table/filter-condition-model";
 import { useFilterConditions } from "../components/table/useFilterConditions";
 import { ViewModeToggle } from "../components/table/ViewModeToggle";
@@ -1019,6 +1031,24 @@ export default function SiteProbesPage({
     () => sites.filter((site) => selected.has(site.id)),
     [sites, selected],
   );
+  const filteredSiteIds = useMemo(
+    () => filtered.map((site) => site.id),
+    [filtered],
+  );
+  const selectionSummary = useMemo(
+    () => summarizeSelection(selected, filteredSiteIds),
+    [selected, filteredSiteIds],
+  );
+  const hasActiveFilters =
+    search.trim() !== "" ||
+    verdictFilter !== "all" ||
+    onlyIssues ||
+    conditionCount > 0;
+  const showSelectionBreakdown =
+    hasActiveFilters || selectionSummary.outsideSelected > 0;
+  const pageSelectionLabel = allPagedSelected
+    ? `取消本页已选 ${pagedSites.length} 个站点`
+    : `选择本页全部 ${pagedSites.length} 个站点`;
 
   const displayRun =
     observedRun ?? runQuery.data ?? activeOverview ?? activeSingleFallback;
@@ -1133,6 +1163,55 @@ export default function SiteProbesPage({
               : ""
           }`
         : "拨测所选全部站点（包含已暂停自动拨测的站点）";
+  const selectionLockedReason =
+    overviewQuery.isPending && !overview
+      ? "正在读取站点清单…"
+      : overviewQuery.isError && !overview
+        ? "站点清单读取失败，请重试"
+        : batchBusy
+          ? "批量操作进行中，暂不能调整选择"
+          : null;
+  const selectionScopeActions = buildSelectionScopeActions({
+    summary: selectionSummary,
+    pageCount: pagedSites.length,
+    lockedReason: selectionLockedReason,
+    emptyFilteredReason: "当前筛选结果为 0 个站点",
+    emptyPageReason: "当前页没有可选择站点",
+    onToggleFiltered: toggleFilteredSelection,
+    onInvertPage: invertPageSelection,
+    onInvertFiltered: invertFilteredSelection,
+    onOnlyFiltered: onlyFilteredSelection,
+  });
+  const pageSelectionDisabledReason =
+    selectionLockedReason ??
+    (pagedSites.length === 0 ? "当前页没有可选择站点" : null);
+  const pageInvertDisabledReason = pageSelectionDisabledReason;
+  const selectedPausedCount = selectedSites.filter(
+    (site) => !site.enabled,
+  ).length;
+  const selectedCountLabel = `已选 ${selectedSites.length} 个站点${
+    selectedPausedCount > 0 ? `（含暂停 ${selectedPausedCount}）` : ""
+  }${
+    showSelectionBreakdown
+      ? `（${formatSelectionBreakdown(selectionSummary)}）`
+      : ""
+  }`;
+  const startSelectedDisabledReason = selectedLaunchDisabled
+    ? startRun.isPending
+      ? "正在启动拨测…"
+      : selectedSites.length === 0
+        ? "请先选择站点"
+        : selectedOccupiedHosts.length > 0 || activeBatchRun
+          ? selectedLaunchTitle
+          : "暂不能启动拨测"
+    : null;
+  const removeSelectedDisabledReason = startRun.isPending
+    ? "正在启动拨测…"
+    : hasActiveRun
+      ? "拨测进行中，暂不可移出站点"
+      : batchBusy
+        ? "批量操作进行中，暂不可移出站点"
+        : null;
   const detailSite =
     detailSiteId === null
       ? null
@@ -1418,15 +1497,37 @@ export default function SiteProbesPage({
   }
 
   function toggleAllPaged() {
-    setSelected((current) => {
-      const next = new Set(current);
-      if (allPagedSelected) {
-        pagedSites.forEach((site) => next.delete(site.id));
-      } else {
-        pagedSites.forEach((site) => next.add(site.id));
-      }
-      return next;
-    });
+    setSelected((current) =>
+      toggleSelection(
+        current,
+        pagedSites.map((site) => site.id),
+      ),
+    );
+  }
+
+  function toggleFilteredSelection() {
+    if (selectionLockedReason) return;
+    setSelected((current) => toggleSelection(current, filteredSiteIds));
+  }
+
+  function invertPageSelection() {
+    if (selectionLockedReason) return;
+    setSelected((current) =>
+      invertSelection(
+        current,
+        pagedSites.map((site) => site.id),
+      ),
+    );
+  }
+
+  function invertFilteredSelection() {
+    if (selectionLockedReason) return;
+    setSelected((current) => invertSelection(current, filteredSiteIds));
+  }
+
+  function onlyFilteredSelection() {
+    if (selectionLockedReason) return;
+    setSelected(() => replaceSelection(filteredSiteIds));
   }
 
   function changeSort(key: SortKey) {
@@ -2074,6 +2175,29 @@ export default function SiteProbesPage({
                   columns={PROBE_COLUMNS}
                   optionalColumns={OPTIONAL_PROBE_COLUMNS}
                 />
+                <SelectionScopeControl
+                  summary={selectionSummary}
+                  actions={selectionScopeActions}
+                  className="button ghost"
+                />
+                {viewMode === "card" ? (
+                  <ReasonTooltipButton
+                    type="button"
+                    className="button ghost"
+                    onClick={toggleAllPaged}
+                    disabled={Boolean(pageSelectionDisabledReason)}
+                    disabledReason={pageSelectionDisabledReason}
+                    title={
+                      pageSelectionDisabledReason
+                        ? undefined
+                        : "只切换当前页可选项，保留其他页与筛选外已选"
+                    }
+                    data-site-probe-card-select-page=""
+                  >
+                    <ListChecks size={14} aria-hidden="true" />
+                    {pageSelectionLabel}
+                  </ReasonTooltipButton>
+                ) : null}
                 <button
                   type="button"
                   className="button ghost"
@@ -2216,8 +2340,12 @@ export default function SiteProbesPage({
                       selection={{
                         allSelected: allPagedSelected,
                         partiallySelected: somePagedSelected,
+                        disabled: Boolean(pageSelectionDisabledReason),
+                        disabledReason:
+                          pageSelectionDisabledReason ?? undefined,
+                        busy: batchBusy,
                         onToggleAll: toggleAllPaged,
-                        label: "全选当前页站点",
+                        label: pageSelectionLabel,
                       }}
                     />
                     <tbody>
@@ -2823,21 +2951,33 @@ export default function SiteProbesPage({
           aria-label="网站拨测批量操作"
           aria-busy={batchBusy || startRun.isPending || undefined}
         >
-          <span className="bulk-count">
-            已选 {selected.size} 个站点
-            {selectedSites.some((site) => !site.enabled)
-              ? `（含暂停 ${selectedSites.filter((site) => !site.enabled).length}）`
-              : ""}
-          </span>
+          <span className="bulk-count">{selectedCountLabel}</span>
           <span className="bulk-divider" />
-          <button
+          <ReasonTooltipButton
+            type="button"
+            className="button ghost"
+            onClick={invertPageSelection}
+            disabled={Boolean(pageInvertDisabledReason)}
+            disabledReason={pageInvertDisabledReason}
+            title={
+              pageInvertDisabledReason
+                ? undefined
+                : "只切换当前页可选项，保留其他页与筛选外已选"
+            }
+            data-site-probe-invert-page=""
+          >
+            <ArrowRightLeft size={15} aria-hidden="true" />
+            反选本页（{pagedSites.length}）
+          </ReasonTooltipButton>
+          <ReasonTooltipButton
             type="button"
             className="button ghost"
             onClick={() => void startSelected()}
             disabled={selectedLaunchDisabled}
+            disabledReason={startSelectedDisabledReason}
             aria-busy={startRun.isPending || undefined}
-            title={selectedLaunchTitle}
-            data-site-probe-run-selected
+            title={selectedLaunchDisabled ? undefined : selectedLaunchTitle}
+            data-site-probe-run-selected=""
           >
             {startRun.isPending ? (
               <Loader2 size={15} className="spin" aria-hidden="true" />
@@ -2847,7 +2987,7 @@ export default function SiteProbesPage({
             {startRun.isPending
               ? "启动中…"
               : `立即拨测所选（${selected.size}）`}
-          </button>
+          </ReasonTooltipButton>
           <button
             type="button"
             className="button ghost"
@@ -2866,7 +3006,7 @@ export default function SiteProbesPage({
             <Pause size={14} aria-hidden="true" />
             暂停自动拨测
           </button>
-          <button
+          <ReasonTooltipButton
             type="button"
             className="button ghost danger-text"
             onClick={() =>
@@ -2877,25 +3017,29 @@ export default function SiteProbesPage({
                 })),
               )
             }
-            disabled={batchBusy || hasActiveRun || startRun.isPending}
+            disabled={
+              batchBusy || hasActiveRun || startRun.isPending
+            }
+            disabledReason={removeSelectedDisabledReason}
             title={
-              hasActiveRun || startRun.isPending
-                ? "拨测进行中，暂不可移出站点"
-                : "移出所选站点"
+              removeSelectedDisabledReason ? undefined : "移出所选站点"
             }
           >
             <Trash2 size={15} aria-hidden="true" />
             移出清单
-          </button>
-          <button
+          </ReasonTooltipButton>
+          <ReasonTooltipButton
             type="button"
             className="button ghost"
             onClick={() => setSelected(new Set())}
             disabled={batchBusy}
+            disabledReason={
+              batchBusy ? "批量操作进行中，暂不能清除选择" : null
+            }
           >
             <X size={15} aria-hidden="true" />
             清除选择
-          </button>
+          </ReasonTooltipButton>
         </div>
       )}
 

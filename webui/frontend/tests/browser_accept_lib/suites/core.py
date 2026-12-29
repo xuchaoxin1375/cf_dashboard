@@ -41,7 +41,9 @@ def run(ctx) -> None:
     pick_account = ctx.pick_account
     pick_zone = ctx.pick_zone
     record_posts = ctx.record_posts
+    records_state = ctx.records_state
     select_account_scope = ctx.select_account_scope
+    wait_for_animations = ctx.wait_for_animations
     shots = ctx.shots
     timer = ctx.timer
     wait_for_attr = ctx.wait_for_attr
@@ -2631,9 +2633,25 @@ def run(ctx) -> None:
         page.locator(f'[data-zones-kpi-card="{value}"]').click()
 
     choose_zone_status("pending")
-    page.wait_for_selector(".zones-bulk-bar", state="detached", timeout=5_000)
+    page.wait_for_function(
+        "document.querySelectorAll('[data-zone-row]').length === 1",
+        timeout=5_000,
+    )
+    if page.locator(".zones-bulk-bar").count() != 1:
+        raise AssertionError("修改状态筛选后不应清空已选域名")
+    if "（当前筛选内 1 · 筛选外 2）" not in page.locator(
+        ".zones-bulk-bar"
+    ).inner_text():
+        raise AssertionError("筛选后已选摘要缺少筛选内外计数")
     choose_zone_status("all")
-    page.wait_for_selector("[data-zone-row]", timeout=5_000)
+    page.wait_for_function(
+        "document.querySelectorAll('[data-zone-row]').length === 3",
+        timeout=5_000,
+    )
+    page.locator(".zones-bulk-bar").get_by_role(
+        "button", name="清除选择", exact=True
+    ).click()
+    page.wait_for_selector(".zones-bulk-bar", state="detached", timeout=5_000)
     page.screenshot(path=os.path.join(shots, "zones_1440.png"))
 
     page.locator('[data-zone-row="shop.example.net"] .check-cell input').check()
@@ -2992,3 +3010,351 @@ def run(ctx) -> None:
     stress_page.close()
     ZONES["items"] = zones_snapshot["items"]
     ZONES["total"] = zones_snapshot["total"]
+
+    timer.mark(
+        "DNS 记录选择作用域：本地超 200 原因气泡、服务端 620 快照与失败重试、任务 500 上限。"
+    )
+    records_state["mode"] = "limit"
+    records_state["selection_requests"].clear()
+    records_state["selection_fail_remaining"] = 0
+    sel_page = browser.new_page(viewport={"width": 1440, "height": 1000})
+    sel_errors: list[str] = []
+    sel_page.on(
+        "pageerror",
+        lambda exc: sel_errors.append(f"records selection pageerror: {exc}"),
+    )
+    sel_page.route("**/api/v1/**", api)
+    try:
+        sel_page.goto(
+            base + "/zones/t1/example.com", wait_until="domcontentloaded"
+        )
+        sel_page.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
+        sel_page.wait_for_function(
+            "document.querySelectorAll('.zone-detail-page .records-table tbody tr:not(.skeleton-row)').length === 50",
+            timeout=10_000,
+        )
+        if "共 201 条" not in sel_page.locator(".records-footer").inner_text():
+            raise AssertionError("本地大记录集分页总数异常")
+        sel_scope_trigger = sel_page.locator(
+            ".records-toolbar [data-selection-scope-trigger]"
+        )
+        if sel_scope_trigger.count() != 1:
+            raise AssertionError("DNS 记录工具栏缺少选择范围入口")
+        sel_scope_trigger.click()
+        sel_menu = sel_page.locator(".selection-scope-popover")
+        sel_menu.wait_for(state="visible", timeout=5_000)
+        wait_for_animations(sel_page, ".selection-scope-popover")
+        sel_page.screenshot(
+            path=os.path.join(shots, "records_selection_scope_1440.png")
+        )
+        sel_menu_text = sel_menu.inner_text()
+        if (
+            "全选当前筛选结果（201）" not in sel_menu_text
+            or "反选本页（50）" not in sel_menu_text
+            or "反选当前筛选结果（201）" not in sel_menu_text
+        ):
+            raise AssertionError(f"DNS 记录选择范围菜单异常: {sel_menu_text}")
+        sel_menu.locator(
+            '[data-selection-scope-action="toggle-filtered"]'
+        ).click()
+        sel_menu.wait_for(state="detached", timeout=5_000)
+        sel_bulk = sel_page.locator("[data-bulk-zone]")
+        sel_bulk.wait_for(timeout=5_000)
+        if "已选 201 条" not in sel_bulk.inner_text():
+            raise AssertionError(
+                f"DNS 记录全选当前筛选结果计数异常: {sel_bulk.inner_text()}"
+            )
+        bulk_posts_before = len(bulk_update_posts)
+        for quick_key, expected_text in (
+            ("proxied", "200 条可代理记录"),
+            ("content", "200 条记录"),
+            ("delete", "200 条记录"),
+        ):
+            quick_btn = sel_page.locator(f'[data-quick-bulk="{quick_key}"]')
+            if quick_btn.get_attribute("aria-disabled") != "true":
+                raise AssertionError(f"{quick_key} 超限时应为 aria-disabled")
+            if quick_btn.get_attribute("title"):
+                raise AssertionError(f"{quick_key} 超限原因不应重复原生 title")
+            quick_btn.hover()
+            quick_tip = sel_page.locator(
+                ".popover-panel.action-reason-tooltip"
+            )
+            quick_tip.wait_for(state="visible", timeout=3_000)
+            if expected_text not in quick_tip.inner_text():
+                raise AssertionError(
+                    f"{quick_key} 超限原因气泡异常: {quick_tip.inner_text()}"
+                )
+            if sel_page.locator(".popover-panel.action-reason-tooltip").count() != 1:
+                raise AssertionError("超限原因气泡应保持唯一")
+            if quick_key == "content":
+                wait_for_animations(sel_page, ".action-reason-tooltip")
+                sel_page.screenshot(
+                    path=os.path.join(
+                        shots, "records_limit_reason_tooltip_1440.png"
+                    )
+                )
+            sel_page.mouse.move(0, 0)
+            quick_tip.wait_for(state="detached", timeout=3_000)
+        sel_page.locator('[data-quick-bulk="delete"]').dispatch_event("click")
+        if sel_page.locator(".modal").count() != 0:
+            raise AssertionError("超限删除按钮点击不应打开确认弹窗")
+        sel_page.keyboard.press("Escape")
+        sel_page.locator('[data-quick-bulk="invert-page"]').click()
+        if "已选 151 条" not in sel_bulk.inner_text():
+            raise AssertionError(
+                f"DNS 记录反选本页应保留其他页已选: {sel_bulk.inner_text()}"
+            )
+        sel_bulk.locator('[data-quick-bulk="clear"]').click()
+        sel_bulk.wait_for(state="detached", timeout=5_000)
+        if len(bulk_update_posts) != bulk_posts_before:
+            raise AssertionError("超限禁用期间不应触发批量写入")
+
+        # 服务端分页：620 条时全选当前筛选调用只读快照，失败保留原选择并可重试。
+        records_state["mode"] = "server"
+        records_state["selection_requests"].clear()
+        sel_page.reload(wait_until="domcontentloaded")
+        sel_page.wait_for_selector("[data-zone-detail-page]", timeout=10_000)
+        sel_page.wait_for_function(
+            "document.querySelectorAll('.zone-detail-page .records-table tbody tr:not(.skeleton-row)').length === 50",
+            timeout=10_000,
+        )
+        if "共 620 条" not in sel_page.locator(".records-footer").inner_text():
+            raise AssertionError("服务端分页记录总数异常")
+        if "服务端分页" not in sel_page.locator(".zone-detail-mode").inner_text():
+            raise AssertionError("大记录集未进入服务端分页模式")
+        sel_page.get_by_label("搜索记录", exact=True).fill("server-1")
+        sel_page.wait_for_function(
+            "document.querySelector('.records-footer')?.textContent?.includes('共 100 条') === true",
+            timeout=10_000,
+        )
+        sel_scope_trigger = sel_page.locator(
+            ".records-toolbar [data-selection-scope-trigger]"
+        )
+        sel_scope_trigger.click()
+        sel_menu = sel_page.locator(".selection-scope-popover")
+        sel_menu.wait_for(state="visible", timeout=5_000)
+        if "全选当前筛选结果（100）" not in sel_menu.inner_text():
+            raise AssertionError(
+                f"服务端分页筛选后菜单计数异常: {sel_menu.inner_text()}"
+            )
+        sel_menu.locator(
+            '[data-selection-scope-action="toggle-filtered"]'
+        ).click()
+        sel_menu.wait_for(state="detached", timeout=5_000)
+        sel_bulk = sel_page.locator("[data-bulk-zone]")
+        sel_page.wait_for_function(
+            "document.querySelector('.zd-quick-count')?.textContent?.includes('已选 100 条') && document.querySelector('.zd-quick-count')?.textContent?.includes('当前筛选内 100 · 筛选外 0')",
+            timeout=10_000,
+        )
+        if len(records_state["selection_requests"]) != 1:
+            raise AssertionError(
+                f"服务端选择快照请求次数异常: {records_state['selection_requests']}"
+            )
+        first_request = records_state["selection_requests"][0]
+        allowed_selection_params = {
+            "account",
+            "zone",
+            "type",
+            "search",
+            "proxied",
+            "condition",
+            "match",
+        }
+        if not set(first_request["keys"]).issubset(allowed_selection_params):
+            raise AssertionError(
+                f"选择快照携带非法参数: {first_request['keys']}"
+            )
+        if first_request["query"].get("search") != ["server-1"]:
+            raise AssertionError(
+                f"选择快照未携带当前筛选: {first_request['query']}"
+            )
+
+        sel_page.get_by_label("搜索记录", exact=True).fill("")
+        sel_page.wait_for_function(
+            "document.querySelector('.records-footer')?.textContent?.includes('共 620 条') === true",
+            timeout=10_000,
+        )
+        records_state["selection_fail_remaining"] = 1
+        sel_scope_trigger.click()
+        sel_menu = sel_page.locator(".selection-scope-popover")
+        sel_menu.wait_for(state="visible", timeout=5_000)
+        sel_page.wait_for_function(
+            "document.querySelector('[data-selection-scope-action=\"toggle-filtered\"]')?.getAttribute('aria-disabled') !== 'true'",
+            timeout=5_000,
+        )
+        sel_menu.locator(
+            '[data-selection-scope-action="toggle-filtered"]'
+        ).click()
+        sel_menu.wait_for(state="detached", timeout=5_000)
+        sel_page.wait_for_function(
+            "document.querySelector('.toast')?.textContent?.includes('读取当前筛选结果失败') === true",
+            timeout=10_000,
+        )
+        sel_page.wait_for_function(
+            "document.querySelector('[data-selection-scope-trigger]')?.getAttribute('aria-busy') !== 'true'",
+            timeout=5_000,
+        )
+        if "已选 100 条" not in sel_page.locator("[data-bulk-zone]").inner_text():
+            raise AssertionError("选择快照失败后不应改写原已选集合")
+        sel_scope_trigger.click()
+        sel_menu = sel_page.locator(".selection-scope-popover")
+        sel_menu.wait_for(state="visible", timeout=5_000)
+        if "读取当前筛选结果失败" not in sel_menu.inner_text():
+            raise AssertionError("选择快照失败后菜单缺少错误与重试提示")
+        sel_menu.locator(
+            '[data-selection-scope-action="toggle-filtered"]'
+        ).click()
+        sel_menu.wait_for(state="detached", timeout=5_000)
+        sel_page.wait_for_function(
+            "document.querySelector('.zd-quick-count')?.textContent?.includes('已选 620 条') === true",
+            timeout=10_000,
+        )
+        if len(records_state["selection_requests"]) != 3:
+            raise AssertionError(
+                f"选择快照重试请求次数异常: {records_state['selection_requests']}"
+            )
+        last_request = records_state["selection_requests"][-1]
+        if not set(last_request["keys"]).issubset(allowed_selection_params):
+            raise AssertionError(
+                f"重试快照携带非法参数: {last_request['keys']}"
+            )
+
+        # 620 条已选时任务 record_ids 500 上限：默认当前域名全部，已选作用域禁用并提示。
+        sel_page.locator("[data-bulk-tools-trigger]").click()
+        sel_page.wait_for_selector(".bulk-tools-menu", timeout=5_000)
+        sel_page.locator('[data-bulk-action="update"]').click()
+        sel_page.wait_for_selector(
+            "#zone-detail-action-drawer .zd-drawer-shell", timeout=10_000
+        )
+        if (
+            sel_page.locator(".zd-scope-option.active").inner_text().strip()
+            != "当前域名全部记录"
+        ):
+            raise AssertionError("超过 500 条时任务默认作用域应回退当前域名全部记录")
+        selected_scope_option = sel_page.locator(".zd-scope-option").first
+        if selected_scope_option.get_attribute("aria-disabled") != "true":
+            raise AssertionError("超过 500 条时已选作用域应禁用")
+        if selected_scope_option.get_attribute("title"):
+            raise AssertionError("已选作用域禁用原因不应使用原生 title")
+        selected_scope_option.hover()
+        scope_tip = sel_page.locator(".popover-panel.action-reason-tooltip")
+        scope_tip.wait_for(state="visible", timeout=3_000)
+        if "500" not in scope_tip.inner_text():
+            raise AssertionError(f"任务已选作用域上限提示异常: {scope_tip.inner_text()}")
+        sel_page.locator("[data-action-drawer-close]").click()
+        sel_page.locator("#zone-detail-action-drawer").wait_for(
+            state="hidden", timeout=5_000
+        )
+    finally:
+        records_state["mode"] = "default"
+        records_state["selection_requests"].clear()
+        records_state["selection_fail_remaining"] = 0
+        sel_page.close()
+    if sel_errors:
+        errors.extend(sel_errors[:3])
+
+    timer.mark("域名管理 1001 条选择作用域：在线导出 1000 与刷新所选上限原因气泡。")
+    zones_limit_snapshot = {
+        "items": list(ZONES["items"]),
+        "total": ZONES["total"],
+    }
+    ZONES["items"] = [
+        {
+            "name": f"bulk-{i:04d}.example.com",
+            "status": "active",
+            "id": f"zb{i:04d}",
+            "name_servers": [f"ns1.bulk-{i:04d}.example.com", f"ns2.bulk-{i:04d}.example.com"],
+        }
+        for i in range(1001)
+    ]
+    ZONES["total"] = len(ZONES["items"])
+    limit_page = browser.new_page(viewport={"width": 1440, "height": 1000})
+    limit_errors: list[str] = []
+    limit_page.on(
+        "pageerror",
+        lambda exc: limit_errors.append(f"zones limit pageerror: {exc}"),
+    )
+    limit_page.route("**/api/v1/**", api)
+    try:
+        limit_page.goto(base + "/zones", wait_until="domcontentloaded")
+        limit_page.wait_for_selector("[data-zones-page]", timeout=10_000)
+        limit_page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 50",
+            timeout=10_000,
+        )
+        if "共 1001 条" not in limit_page.locator(".zones-pagination").inner_text():
+            raise AssertionError("1001 条域名目录总分页统计异常")
+        limit_page.locator("[data-selection-scope-trigger]").click()
+        limit_menu = limit_page.locator(".selection-scope-popover")
+        limit_menu.wait_for(state="visible", timeout=5_000)
+        if "全选当前筛选结果（1001）" not in limit_menu.inner_text():
+            raise AssertionError(
+                f"1001 条目录选择范围菜单计数异常: {limit_menu.inner_text()}"
+            )
+        limit_menu.locator(
+            '[data-selection-scope-action="toggle-filtered"]'
+        ).click()
+        limit_menu.wait_for(state="detached", timeout=5_000)
+        limit_bulk = limit_page.locator(".zones-bulk-bar")
+        limit_bulk.wait_for(timeout=5_000)
+        if "已选 1001 个域名" not in limit_bulk.inner_text():
+            raise AssertionError(
+                f"1001 条全选当前筛选结果计数异常: {limit_bulk.inner_text()}"
+            )
+        limit_split = limit_bulk.locator(
+            '[data-split-button="zones-export-selected"]'
+        )
+        limit_export = limit_split.locator(".split-button-main")
+        if limit_export.get_attribute("aria-disabled") != "true":
+            raise AssertionError("在线导出超过 1000 条时应为 aria-disabled")
+        if limit_export.get_attribute("title"):
+            raise AssertionError("在线导出超限不应保留同内容原生 title")
+        limit_export.hover()
+        export_tip = limit_page.locator(".popover-panel.action-reason-tooltip")
+        export_tip.wait_for(state="visible", timeout=3_000)
+        if (
+            "1000" not in export_tip.inner_text()
+            or "1001" not in export_tip.inner_text()
+        ):
+            raise AssertionError(f"在线导出超限原因气泡异常: {export_tip.inner_text()}")
+        if limit_page.locator(".popover-panel.action-reason-tooltip").count() != 1:
+            raise AssertionError("在线导出超限原因气泡应保持唯一")
+        wait_for_animations(limit_page, ".action-reason-tooltip")
+        limit_page.screenshot(
+            path=os.path.join(
+                shots, "zones_export_limit_reason_tooltip_1440.png"
+            )
+        )
+        limit_page.mouse.move(0, 0)
+        export_tip.wait_for(state="detached", timeout=3_000)
+        limit_refresh = limit_page.locator("[data-zone-refresh-selected]")
+        if limit_refresh.get_attribute("aria-disabled") != "true":
+            raise AssertionError("刷新所选超过 1000 条时应为 aria-disabled")
+        if limit_refresh.get_attribute("title"):
+            raise AssertionError("刷新所选超限不应保留同内容原生 title")
+        limit_refresh.hover()
+        refresh_tip = limit_page.locator(".popover-panel.action-reason-tooltip")
+        refresh_tip.wait_for(state="visible", timeout=3_000)
+        if (
+            "1000" not in refresh_tip.inner_text()
+            or "1001" not in refresh_tip.inner_text()
+        ):
+            raise AssertionError(f"刷新所选超限原因气泡异常: {refresh_tip.inner_text()}")
+        limit_page.mouse.move(0, 0)
+        refresh_tip.wait_for(state="detached", timeout=3_000)
+        if limit_split.locator(".split-button-toggle").is_disabled():
+            raise AssertionError("离线导出所选不应因在线导出超限被一并禁用")
+        limit_split.locator(".split-button-toggle").click()
+        offline_item = limit_split.locator(
+            '[data-split-item="offline-selected"]'
+        )
+        offline_item.wait_for(state="visible", timeout=3_000)
+        if offline_item.is_disabled():
+            raise AssertionError("5000 条上限内离线导出所选应保持可用")
+        limit_page.keyboard.press("Escape")
+    finally:
+        limit_page.close()
+        ZONES["items"] = zones_limit_snapshot["items"]
+        ZONES["total"] = zones_limit_snapshot["total"]
+    if limit_errors:
+        errors.extend(limit_errors[:3])

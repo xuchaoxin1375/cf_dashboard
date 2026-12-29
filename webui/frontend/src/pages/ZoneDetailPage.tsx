@@ -13,6 +13,7 @@ import type {
 } from "../types";
 import {
   downloadRecordsJson,
+  fetchRecordSelectionSnapshot,
   refreshRecordsCache,
   useBulkDeleteRecords,
   useBulkUpdateRecords,
@@ -28,7 +29,19 @@ import {
   normalizeFilterConditionState,
   serializeFilterCondition,
 } from "../components/table/filter-condition-model";
-import { RECORD_CONDITION_SPEC } from "../shared/recordFilterSpec";
+import {
+  RECORD_CONDITION_SPEC,
+  matchesRecordConditions,
+} from "../shared/recordFilterSpec";
+import {
+  type SelectionSummary,
+  buildSelectionScopeActions,
+  formatSelectionBreakdown,
+  invert as invertSelection,
+  replace as replaceSelection,
+  summarize as summarizeSelection,
+  toggle as toggleSelection,
+} from "../components/table/selection";
 import { zoneStatusInfo } from "../shared/zoneStatus";
 import type { ZoneDetailRouteState } from "../shared/zoneDetail";
 import RecordsTable from "../components/RecordsTable";
@@ -52,8 +65,68 @@ function focusableItems(root: HTMLElement): HTMLElement[] {
   );
 }
 
+const MAX_RECORD_BULK = 200;
+const MAX_RECORD_EXPORT = 5000;
+
 function isProxiable(record: DnsRecord): boolean {
   return PROXIABLE.has(record.type.toUpperCase());
+}
+
+function recordFilterSignature(filters: RecordFilters): string {
+  const normalized = normalizeFilterConditionState(
+    filters.conditions ?? { match: "all", conditions: [] },
+    RECORD_CONDITION_SPEC,
+  );
+  return JSON.stringify({
+    type: filters.type.trim().toUpperCase(),
+    search: filters.search.trim(),
+    proxied: filters.proxied.trim().toLowerCase(),
+    conditions: normalized.conditions.map(serializeFilterCondition),
+    match: normalized.match,
+  });
+}
+
+/** 与服务端 `_filtered_records` 同口径，用于服务端模式计算已选记录中的筛选内数量。 */
+function matchesServerRecordFilters(
+  record: DnsRecord,
+  filters: RecordFilters,
+): boolean {
+  const wanted = filters.type.trim().toUpperCase();
+  if (wanted && wanted !== "ALL" && record.type.toUpperCase() !== wanted) {
+    return false;
+  }
+  const proxyWant = filters.proxied.trim().toLowerCase();
+  if (
+    ["true", "1", "proxied", "on"].includes(proxyWant) &&
+    !record.proxied
+  ) {
+    return false;
+  }
+  if (
+    ["false", "0", "dns", "off"].includes(proxyWant) &&
+    record.proxied
+  ) {
+    return false;
+  }
+  const keyword = filters.search.trim().toLowerCase();
+  if (
+    keyword &&
+    !record.name.toLowerCase().includes(keyword) &&
+    !record.content.toLowerCase().includes(keyword)
+  ) {
+    return false;
+  }
+  const normalized = normalizeFilterConditionState(
+    filters.conditions ?? { match: "all", conditions: [] },
+    RECORD_CONDITION_SPEC,
+  );
+  if (
+    normalized.conditions.length > 0 &&
+    !matchesRecordConditions(record, normalized)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export default function ZoneDetailPage({
@@ -107,6 +180,13 @@ export default function ZoneDetailPage({
   } | null>(null);
   const [emailOpen, setEmailOpen] = useState(Boolean(routeState?.openEmail));
   const [refreshError, setRefreshError] = useState("");
+  const [selectionSnapshotBusy, setSelectionSnapshotBusy] = useState(false);
+  const [selectionSnapshotError, setSelectionSnapshotError] = useState<
+    string | null
+  >(null);
+  const selectionRequestRef = useRef(0);
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
 
   const bootstrapQuery = useRecordsBootstrap(account, zone, true);
   const recordsMode = bootstrapQuery.data?.mode ?? "local";
@@ -119,13 +199,14 @@ export default function ZoneDetailPage({
   const zonesQuery = useZones(account, Boolean(account && zone));
   const allRecords =
     bootstrapQuery.data?.mode === "local" ? bootstrapQuery.data.items : [];
-  const { bootstrapPage, pageCount, recordPage } = useRecordPage({
-    allRecords,
-    filters,
-    recordsMode,
-    bootstrapData: bootstrapQuery.data,
-    serverData: serverRecordsQuery.data,
-  });
+  const { bootstrapPage, pageCount, recordPage, filteredRecords } =
+    useRecordPage({
+      allRecords,
+      filters,
+      recordsMode,
+      bootstrapData: bootstrapQuery.data,
+      serverData: serverRecordsQuery.data,
+    });
   const bulkUpdateRecords = useBulkUpdateRecords();
   const bulkDeleteRecords = useBulkDeleteRecords();
   const patchRecord = usePatchRecord();
@@ -158,6 +239,93 @@ export default function ZoneDetailPage({
   const backState = routeState?.zonesView
     ? { zonesView: routeState.zonesView }
     : undefined;
+  const currentFilterSignature = recordFilterSignature(filters);
+  const normalizedFilterConditions = useMemo(
+    () =>
+      normalizeFilterConditionState(
+        filters.conditions ?? { match: "all", conditions: [] },
+        RECORD_CONDITION_SPEC,
+      ),
+    [filters.conditions],
+  );
+  const hasQueryFilters =
+    filters.search.trim() !== "" ||
+    filters.type !== "ALL" ||
+    filters.proxied !== "all" ||
+    normalizedFilterConditions.conditions.length > 0;
+  const serverFilterTransition =
+    recordsMode === "server" &&
+    serverRecordsQuery.isFetching &&
+    serverRecordsQuery.isPlaceholderData;
+  const selectionLockedReason = loading
+    ? "正在读取记录…"
+    : recordsError && records.length === 0
+      ? "记录读取失败，请重试"
+      : drawerOpen
+        ? "右侧面板打开中，请先关闭"
+        : bulkProxyBusy
+          ? "批量操作进行中，暂不能调整选择"
+          : selectionSnapshotBusy
+            ? "正在读取当前筛选结果…"
+            : serverFilterTransition
+              ? "正在读取当前筛选结果…"
+              : null;
+  const localFilteredIds = useMemo(
+    () => filteredRecords.map((record) => record.id),
+    [filteredRecords],
+  );
+  const selectionSummary = useMemo<SelectionSummary>(() => {
+    if (recordsMode === "local") {
+      return summarizeSelection(selectedIds, localFilteredIds);
+    }
+    const filteredSelected = selectedRecords.filter((record) =>
+      matchesServerRecordFilters(record, filters),
+    ).length;
+    const total = selectedRecords.length;
+    const filteredCount = recordPage.total;
+    return {
+      total,
+      filteredSelected,
+      outsideSelected: total - filteredSelected,
+      filteredCount,
+      allFilteredSelected:
+        filteredCount > 0 && filteredSelected === filteredCount,
+    };
+  }, [
+    recordsMode,
+    selectedIds,
+    localFilteredIds,
+    selectedRecords,
+    filters,
+    recordPage.total,
+  ]);
+  const showSelectionBreakdown =
+    hasQueryFilters || selectionSummary.outsideSelected > 0;
+  const selectionScopeActions = buildSelectionScopeActions({
+    summary: selectionSummary,
+    pageCount: records.length,
+    lockedReason: selectionLockedReason,
+    emptyFilteredReason: "当前筛选结果为 0 条记录",
+    emptyPageReason: "当前页没有可选择记录",
+    onToggleFiltered: toggleFilteredRecords,
+    onInvertPage: invertPageSelection,
+    onInvertFiltered: invertFilteredRecords,
+    onOnlyFiltered: onlyFilteredRecords,
+  });
+  const pageSelectionDisabledReason =
+    selectionLockedReason ??
+    (records.length === 0 ? "当前页没有可选择记录" : null);
+
+  useEffect(() => {
+    setSelectionSnapshotError(null);
+  }, [currentFilterSignature]);
+
+  useEffect(
+    () => () => {
+      selectionRequestRef.current += 1;
+    },
+    [],
+  );
 
   const onScopeRef = useRef(onScope);
   onScopeRef.current = onScope;
@@ -176,8 +344,44 @@ export default function ZoneDetailPage({
     }));
   }, []);
 
+  function applySelectionOperation(
+    mode: "toggle" | "invert" | "replace",
+    items: DnsRecord[],
+  ) {
+    setSelected((current) => {
+      const itemIds = items.map((item) => item.id);
+      if (mode === "replace") {
+        const nextIds = replaceSelection(itemIds);
+        const byId = new Map(items.map((item) => [item.id, item]));
+        const next = new Map<string, DnsRecord>();
+        for (const id of nextIds) {
+          const record = byId.get(id);
+          if (record) next.set(id, record);
+        }
+        return next;
+      }
+      const currentIds = new Set(current.keys());
+      const nextIds =
+        mode === "toggle"
+          ? toggleSelection(currentIds, itemIds)
+          : invertSelection(currentIds, itemIds);
+      const byId = new Map(items.map((item) => [item.id, item]));
+      const next = new Map<string, DnsRecord>();
+      for (const id of nextIds) {
+        const existing = current.get(id);
+        if (existing) next.set(id, existing);
+        else {
+          const record = byId.get(id);
+          if (record) next.set(id, record);
+        }
+      }
+      return next;
+    });
+  }
+
   function clearSelection() {
     setSelected(new Map());
+    setSelectionSnapshotError(null);
   }
 
   function toggleRecord(record: DnsRecord) {
@@ -190,17 +394,78 @@ export default function ZoneDetailPage({
   }
 
   function toggleAll(items: DnsRecord[]) {
-    setSelected((current) => {
-      const next = new Map(current);
-      const allSelected =
-        items.length > 0 && items.every((item) => current.has(item.id));
-      if (allSelected) {
-        items.forEach((item) => next.delete(item.id));
-      } else {
-        items.forEach((item) => next.set(item.id, item));
+    applySelectionOperation("toggle", items);
+  }
+
+  function invertPageSelection() {
+    if (selectionLockedReason) return;
+    applySelectionOperation("invert", records);
+  }
+
+  async function runSelectionSnapshotAction(
+    mode: "toggle" | "invert" | "replace",
+  ) {
+    if (selectionSnapshotBusy || selectionLockedReason) return;
+    const requestId = selectionRequestRef.current + 1;
+    selectionRequestRef.current = requestId;
+    const requestFilters = filtersRef.current;
+    const requestSignature = recordFilterSignature(requestFilters);
+    setSelectionSnapshotBusy(true);
+    setSelectionSnapshotError(null);
+    try {
+      const snapshot = await fetchRecordSelectionSnapshot(
+        account,
+        zone,
+        requestFilters,
+      );
+      if (requestId !== selectionRequestRef.current) return;
+      if (recordFilterSignature(filtersRef.current) !== requestSignature) {
+        setSelectionSnapshotError(
+          "筛选条件已变化，已取消上次选择操作，请重试。",
+        );
+        onNotify("筛选条件已变化，已取消上次选择操作，请重新打开“选择范围”重试");
+        return;
       }
-      return next;
-    });
+      applySelectionOperation(mode, snapshot.items);
+    } catch (error) {
+      if (requestId !== selectionRequestRef.current) return;
+      const message = messageOf(error);
+      setSelectionSnapshotError(
+        `读取当前筛选结果失败：${message}，请再次点击选择范围重试。`,
+      );
+      onNotify(`读取当前筛选结果失败：${message}；请重新打开“选择范围”重试`);
+    } finally {
+      if (requestId === selectionRequestRef.current) {
+        setSelectionSnapshotBusy(false);
+      }
+    }
+  }
+
+  function toggleFilteredRecords() {
+    if (selectionLockedReason) return;
+    if (recordsMode === "local") {
+      applySelectionOperation("toggle", filteredRecords);
+    } else {
+      void runSelectionSnapshotAction("toggle");
+    }
+  }
+
+  function invertFilteredRecords() {
+    if (selectionLockedReason) return;
+    if (recordsMode === "local") {
+      applySelectionOperation("invert", filteredRecords);
+    } else {
+      void runSelectionSnapshotAction("invert");
+    }
+  }
+
+  function onlyFilteredRecords() {
+    if (selectionLockedReason) return;
+    if (recordsMode === "local") {
+      applySelectionOperation("replace", filteredRecords);
+    } else {
+      void runSelectionSnapshotAction("replace");
+    }
   }
 
   function openActionDrawer(mode: RecordActionMode) {
@@ -251,8 +516,8 @@ export default function ZoneDetailPage({
       onNotify("所选记录没有可代理类型（仅 A / AAAA / CNAME 支持代理）");
       return;
     }
-    if (eligible.length > 200) {
-      onNotify("单次批量更新至多 200 条，请减少选择");
+    if (eligible.length > MAX_RECORD_BULK) {
+      onNotify(`单次批量更新至多 ${MAX_RECORD_BULK} 条，请减少选择`);
       return;
     }
     const skipped = items.length - eligible.length;
@@ -286,8 +551,8 @@ export default function ZoneDetailPage({
     content: string,
   ): Promise<boolean> {
     if (!ids.length) return false;
-    if (ids.length > 200) {
-      onNotify("单次批量更新至多 200 条，请减少选择");
+    if (ids.length > MAX_RECORD_BULK) {
+      onNotify(`单次批量更新至多 ${MAX_RECORD_BULK} 条，请减少选择`);
       return false;
     }
     try {
@@ -313,8 +578,8 @@ export default function ZoneDetailPage({
 
   async function handleBulkDelete(ids: string[]): Promise<boolean> {
     if (!ids.length) return false;
-    if (ids.length > 200) {
-      onNotify("单次批量删除至多 200 条，请减少选择");
+    if (ids.length > MAX_RECORD_BULK) {
+      onNotify(`单次批量删除至多 ${MAX_RECORD_BULK} 条，请减少选择`);
       return false;
     }
     try {
@@ -387,6 +652,12 @@ export default function ZoneDetailPage({
 
   function handleExportRecords() {
     const ids = [...selectedIds];
+    if (ids.length > MAX_RECORD_EXPORT) {
+      onNotify(
+        `单次最多导出 ${MAX_RECORD_EXPORT} 条记录，当前已选 ${ids.length} 条；请缩小选择范围`,
+      );
+      return;
+    }
     const conditions = ids.length
       ? { match: "all" as const, conditions: [] }
       : normalizeFilterConditionState(
@@ -556,7 +827,12 @@ export default function ZoneDetailPage({
   const bulkSlot = showBulk ? (
     <BulkMode
       selectedRecords={selectedRecords}
+      selectionSummary={selectionSummary}
+      showSelectionBreakdown={showSelectionBreakdown}
+      pageRecords={records}
+      pageSelectionDisabledReason={pageSelectionDisabledReason}
       proxyBusy={bulkProxyBusy}
+      onInvertPage={invertPageSelection}
       onProxy={(proxied) => void handleBulkProxy(proxied)}
       onContent={openContentDialog}
       onDelete={() => setDeletingRecords(selectedRecords)}
@@ -707,6 +983,11 @@ export default function ZoneDetailPage({
               error={recordsError}
               filters={filters}
               selectedIds={selectedIds}
+              selectionSummary={selectionSummary}
+              selectionScopeActions={selectionScopeActions}
+              selectionScopeBusy={selectionSnapshotBusy}
+              selectionScopeError={selectionSnapshotError}
+              selectionPageDisabledReason={pageSelectionDisabledReason}
               onFilters={updateFilters}
               onPage={(page) => updateFilters({ page })}
               onToggle={toggleRecord}

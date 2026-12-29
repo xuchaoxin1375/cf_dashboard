@@ -264,7 +264,7 @@ def run(ctx) -> None:
     )
     # 390 域名管理批量工具菜单与动作弹窗：无页面横滚、预览正文内滚、关闭回焦。
     mobile.locator(".zones-bulk-bar").get_by_role(
-        "button", name="清除", exact=True
+        "button", name="清除选择", exact=True
     ).click()
     mobile.wait_for_selector(".zones-bulk-bar", state="detached", timeout=5_000)
     mobile.locator("[data-bulk-tools-trigger]").click()

@@ -72,22 +72,13 @@ export function recordsPageKey(account: string, zone: string) {
   return ["records-page", account, zone] as const;
 }
 
-export function recordsQueryString(
-  account: string,
-  zone: string,
+function appendRecordFilterParams(
+  params: URLSearchParams,
   filters: RecordFilters,
-  all: boolean,
-): string {
-  const params = new URLSearchParams({
-    account,
-    zone,
-    type: filters.type,
-    search: filters.search,
-    proxied: filters.proxied,
-    page: String(filters.page),
-    per_page: String(filters.perPage),
-  });
-  if (filters.sort) params.set("sort", filters.sort);
+) {
+  params.set("type", filters.type);
+  params.set("search", filters.search);
+  params.set("proxied", filters.proxied);
   const normalized = normalizeFilterConditionState(
     filters.conditions ?? { match: "all", conditions: [] },
     RECORD_CONDITION_SPEC,
@@ -98,7 +89,34 @@ export function recordsQueryString(
   if (normalized.match === "any" && normalized.conditions.length >= 2) {
     params.set("match", "any");
   }
+}
+
+export function recordsQueryString(
+  account: string,
+  zone: string,
+  filters: RecordFilters,
+  all: boolean,
+): string {
+  const params = new URLSearchParams({
+    account,
+    zone,
+    page: String(filters.page),
+    per_page: String(filters.perPage),
+  });
+  appendRecordFilterParams(params, filters);
+  if (filters.sort) params.set("sort", filters.sort);
   if (all) params.set("all", "true");
+  return params.toString();
+}
+
+/** 选择快照只带筛选参数，不带 page/per_page/sort/order。 */
+export function recordSelectionQueryString(
+  account: string,
+  zone: string,
+  filters: RecordFilters,
+): string {
+  const params = new URLSearchParams({ account, zone });
+  appendRecordFilterParams(params, filters);
   return params.toString();
 }
 

@@ -9,6 +9,8 @@ import type {
   ApiImportResult,
   ApiPage,
   ApiRecord,
+  ApiRecordSelectionResponse,
+  DnsRecord,
   RecordFilters,
   RecordsBootstrap,
   RecordsPageData,
@@ -19,11 +21,52 @@ import {
   LOCAL_RECORDS_LIMIT,
   mapRecord,
   mapRecordPage,
+  recordSelectionQueryString,
   recordsBootstrapKey,
   recordsPageKey,
   recordsQueryString,
   updateCachedRecords,
 } from "./shared";
+
+export type RecordSelectionSnapshot = {
+  account: string;
+  zone: string;
+  total: number;
+  items: DnsRecord[];
+};
+
+/** 服务端分页记录表的选择快照：只读、只带筛选参数、不截断。 */
+export async function fetchRecordSelectionSnapshot(
+  account: string,
+  zone: string,
+  filters: RecordFilters,
+  signal?: AbortSignal,
+): Promise<RecordSelectionSnapshot> {
+  const data = await apiGet<ApiRecordSelectionResponse>(
+    `/api/v1/records/selection?${recordSelectionQueryString(
+      account,
+      zone,
+      filters,
+    )}`,
+    { signal },
+  );
+  if (
+    !data ||
+    data.account !== account ||
+    data.zone !== zone ||
+    !Array.isArray(data.items) ||
+    typeof data.total !== "number" ||
+    data.total !== data.items.length
+  ) {
+    throw new Error("选择快照响应无效，请重试");
+  }
+  return {
+    account: data.account,
+    zone: data.zone,
+    total: data.total,
+    items: data.items.map(mapRecord),
+  };
+}
 
 const PROBE_FILTERS: RecordFilters = {
   search: "",

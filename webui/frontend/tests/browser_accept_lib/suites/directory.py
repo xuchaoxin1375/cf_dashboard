@@ -713,12 +713,27 @@ def run(ctx) -> None:
             )
             if quick_button.is_enabled():
                 raise AssertionError(f"仅选 TXT 时 {quick_key} 按钮应禁用")
-            if "没有可代理类型" not in (
-                quick_button.get_attribute("title") or ""
-            ):
+            if quick_button.get_attribute("aria-disabled") != "true":
                 raise AssertionError(
-                    f"仅选 TXT 时 {quick_key} 按钮缺少禁用说明"
+                    f"仅选 TXT 时 {quick_key} 按钮缺少 aria-disabled"
                 )
+            if quick_button.get_attribute("title"):
+                raise AssertionError(
+                    f"仅选 TXT 时 {quick_key} 按钮不应保留同内容 title"
+                )
+            quick_button.hover()
+            quick_tooltip = mixed_page.locator(
+                ".popover-panel.action-reason-tooltip"
+            )
+            quick_tooltip.wait_for(state="visible", timeout=3_000)
+            if "没有可代理类型" not in quick_tooltip.inner_text():
+                raise AssertionError(
+                    f"仅选 TXT 时 {quick_key} 按钮缺少禁用原因气泡"
+                )
+            if mixed_page.locator(".popover-panel.action-reason-tooltip").count() != 1:
+                raise AssertionError("禁用原因气泡应保持唯一")
+            mixed_page.mouse.move(0, 0)
+            quick_tooltip.wait_for(state="detached", timeout=3_000)
         # 再加选 A：按钮可用，只提交 A 并提示跳过 TXT。
         a_row.locator("input[type=checkbox]").check()
         mixed_page.locator('[data-quick-bulk="proxied"]').click()
@@ -1975,7 +1990,7 @@ def run(ctx) -> None:
     ):
         raise AssertionError(f"跨账号离线导出所选 CSV 异常: {selected_rows}")
     cross_page.locator(".zones-bulk-bar").get_by_role(
-        "button", name="清除", exact=True
+        "button", name="清除选择", exact=True
     ).click()
 
     timer.mark('全部账号目录离线详细 CSV：响应头缺失账号提示。')
@@ -2059,10 +2074,10 @@ def run(ctx) -> None:
     if payload_pairs != set(activation_targets):
         raise AssertionError(f"跨账号催激活路由异常: {payload_pairs}")
     if cross_page.locator(".zones-bulk-bar").get_by_role(
-        "button", name="清除", exact=True
+        "button", name="清除选择", exact=True
     ).count():
         cross_page.locator(".zones-bulk-bar").get_by_role(
-            "button", name="清除", exact=True
+            "button", name="清除选择", exact=True
         ).click()
 
     timer.mark('跨账号移除：并发 4、成功淡出、502/409 保留并重试。')
@@ -3154,24 +3169,91 @@ def run(ctx) -> None:
             full_page=True,
         )
 
-        # 手动修改搜索清空选择并退出仅看已选。
+        # 手动修改搜索保留选择与仅看已选；筛选外已选可一步仅选当前筛选结果。
         match_page.locator('[aria-label="过滤域名"]').fill("gamma")
+        match_page.wait_for_function(
+            "document.querySelector('.zones-panel .empty-state')?.textContent?.includes('已选域名不在当前筛选结果中') === true",
+            timeout=5_000,
+        )
+        if match_page.locator(".zones-bulk-bar").count() != 1:
+            raise AssertionError("修改搜索后不应清空选择")
+        if "（当前筛选内 0 · 筛选外 3）" not in match_page.locator(
+            ".zones-bulk-bar"
+        ).inner_text():
+            raise AssertionError("修改搜索后批量条缺少筛选内外计数")
+        scope_trigger = match_page.locator("[data-selection-scope-trigger]")
+        scope_trigger.click()
+        scope_menu = match_page.locator(".selection-scope-popover")
+        scope_menu.wait_for(state="visible", timeout=5_000)
+        if (
+            scope_trigger.get_attribute("aria-haspopup") != "menu"
+            or scope_trigger.get_attribute("aria-expanded") != "true"
+            or scope_trigger.get_attribute("aria-controls")
+            != scope_menu.get_attribute("id")
+            or scope_menu.get_attribute("role") != "menu"
+        ):
+            raise AssertionError("选择范围菜单可访问属性异常")
+        if (
+            "已选 3 · 当前筛选内 0 · 筛选外 3" not in scope_menu.inner_text()
+            or scope_menu.locator(
+                '[data-selection-scope-action="only-filtered"]'
+            ).count() != 1
+        ):
+            raise AssertionError("选择范围菜单缺少筛选外摘要或仅选动作")
+        match_page.wait_for_function(
+            "document.activeElement?.getAttribute('data-selection-scope-action') === 'toggle-filtered'",
+            timeout=2_000,
+        )
+        match_page.keyboard.press("End")
+        match_page.wait_for_function(
+            "document.activeElement?.getAttribute('data-selection-scope-action') === 'only-filtered'",
+            timeout=2_000,
+        )
+        match_page.keyboard.press("Home")
+        match_page.wait_for_function(
+            "document.activeElement?.getAttribute('data-selection-scope-action') === 'toggle-filtered'",
+            timeout=2_000,
+        )
+        match_page.keyboard.press("Escape")
+        scope_menu.wait_for(state="detached", timeout=5_000)
+        if not match_page.evaluate(
+            "document.activeElement?.hasAttribute('data-selection-scope-trigger')"
+        ):
+            raise AssertionError("选择范围菜单 Esc 关闭后未回焦触发按钮")
+        scope_trigger.click()
+        scope_menu = match_page.locator(".selection-scope-popover")
+        scope_menu.wait_for(state="visible", timeout=5_000)
+        wait_for_animations(match_page, ".selection-scope-popover")
+        match_page.screenshot(
+            path=os.path.join(shots, "zones_selection_scope_filtered_1440.png")
+        )
+        scope_menu.locator(
+            '[data-selection-scope-action="only-filtered"]'
+        ).click()
+        scope_menu.wait_for(state="detached", timeout=5_000)
         match_page.wait_for_function(
             "document.querySelectorAll('[data-zone-row]').length === 1",
             timeout=5_000,
         )
-        if match_page.locator(".zones-bulk-bar").count() != 0:
-            raise AssertionError("修改搜索后未清空选择")
-        match_more = open_zones_more(match_page)
-        selected_only = match_more.locator("[data-zones-selected-only]")
+        match_bar_text = match_page.locator(".zones-bulk-bar").inner_text()
         if (
-            selected_only.get_attribute("aria-pressed") != "false"
-            or not selected_only.is_disabled()
+            "已选 1 个域名" not in match_bar_text
+            or "（当前筛选内 1 · 筛选外 0）" not in match_bar_text
         ):
-            raise AssertionError("清空选择后仅看已选未退出或仍可点击")
-        match_page.keyboard.press("Escape")
-        match_more.wait_for(state="detached", timeout=5_000)
+            raise AssertionError(
+                f"仅选当前筛选结果后选择集合或摘要异常: {match_bar_text}"
+            )
         match_page.locator('[aria-label="过滤域名"]').fill("")
+        match_page.wait_for_function(
+            "document.querySelectorAll('[data-zone-row]').length === 1",
+            timeout=5_000,
+        )
+        match_page.locator(".zones-bulk-bar").get_by_role(
+            "button", name="清除选择", exact=True
+        ).click()
+        match_page.wait_for_selector(
+            ".zones-bulk-bar", state="detached", timeout=5_000
+        )
         match_page.wait_for_function(
             "document.querySelectorAll('[data-zone-row]').length === 4",
             timeout=5_000,
