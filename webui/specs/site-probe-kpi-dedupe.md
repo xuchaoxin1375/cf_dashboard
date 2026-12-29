@@ -73,3 +73,4 @@
 - 未运行项与原因：真实实例上未发起拨测（只读走查，避免向真实站点发请求与写入结果/历史）；实时拨测轮次与取消/失败口径由 `probe` 组路由拦截覆盖；Firefox/Safari、真实触屏与读屏软件未实测。
 - 规格/AC/Oracle/测试/门禁变更记录与旧证据失效：新变更；`specs/site-probe-live-overview-kpi.md` 中“顶部摘要与结论 chips 带计数”的呈现描述由本记录取代，其有效结论实时派生与全链路一致要求继续有效；旧 `probe` 中断言顶部摘要数值与 chips 计数的部分已按新去重结构更新并随全量 `verify.ps1` 重跑，旧证据失效。
 - 反向检查：全部变更文件可追溯 AC-01 至 AC-04 或文档同步理由；未修改后端接口、数据库、实时结论派生、筛选/排序/导出/详情逻辑；未触碰工作区既有未跟踪原型 `webui/frontend/prototype/site-probes-redesign.html`。
+- 后续变更：[specs/site-probe-kpi-filter-cards.md](site-probe-kpi-filter-cards.md) 将独立结论 chips 行改为“概览 KPI 卡片即筛选”并合并两行、结论筛选并入条件单一状态源且复用共享 `ActiveFilterBar`；本记录 AC-02“结论 chips 纯标签无数字”由该记录取代，AC-01 的 KPI 唯一计数与主按钮无数量继续有效。

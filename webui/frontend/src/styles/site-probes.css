@@ -123,6 +123,37 @@
   line-height: 1.2;
 }
 
+button.site-probe-metric {
+  width: 100%;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+button.site-probe-metric:hover {
+  border-top-color: var(--line-strong);
+  border-right-color: var(--line-strong);
+  border-bottom-color: var(--line-strong);
+  background: color-mix(in srgb, var(--surface) 72%, var(--surface-2));
+}
+
+button.site-probe-metric:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+button.site-probe-metric[aria-pressed="true"] {
+  border-top-color: color-mix(in srgb, var(--accent) 46%, var(--line));
+  border-right-color: color-mix(in srgb, var(--accent) 46%, var(--line));
+  border-bottom-color: color-mix(in srgb, var(--accent) 46%, var(--line));
+  background: color-mix(in srgb, var(--accent-soft) 52%, var(--surface-2));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
 .site-probe-metric.is-ok {
   border-left-color: var(--success);
 }
@@ -1342,70 +1373,6 @@
 
 .site-probe-metric.is-issues strong {
   color: var(--warning);
-}
-
-.site-probe-verdict-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.site-probe-verdict-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--muted);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.site-probe-verdict-chip:hover {
-  border-color: var(--line-strong);
-  color: var(--ink);
-}
-
-.site-probe-verdict-chip.is-active {
-  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
-  background: var(--accent-soft);
-  color: var(--accent-strong);
-}
-
-.site-probe-verdict-chip:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.site-probe-chip-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--muted-2);
-}
-
-.site-probe-chip-dot.ok {
-  background: var(--success);
-}
-
-.site-probe-chip-dot.danger {
-  background: var(--danger);
-}
-
-.site-probe-chip-dot.warn {
-  background: var(--warning);
-}
-
-.site-probe-chip-dot.web {
-  background: var(--accent);
-}
-
-.site-probe-chip-dot.neutral {
-  background: var(--muted);
 }
 
 .site-probe-view-switch {

@@ -272,11 +272,35 @@ def run(ctx) -> None:
         probe_page.locator("[data-site-probe-metric]").count() != 9
         or probe_page.locator("[data-site-probe-summary]").count() != 0
         or probe_page.locator(".site-probe-summary-counts").count() != 0
-        or probe_page.locator(".site-probe-verdict-chip strong").count() != 0
+        or probe_page.locator(
+            ".site-probe-verdict-chips, [data-verdict-chip]"
+        ).count() != 0
         or probe_page.locator("[data-site-probe-run-all]").inner_text().strip()
         != "立即拨测全部启用"
     ):
-        raise AssertionError("拨测概览应只由 9 张 KPI 卡展示计数，chips 与主按钮不应重复数字")
+        raise AssertionError("拨测概览应由 9 张 KPI 卡唯一展示计数并移除独立状态按钮行")
+    filter_cards = probe_page.locator("button[data-site-probe-metric]").evaluate_all(
+        "(els) => els.map((el) => [el.getAttribute('data-site-probe-metric'), el.getAttribute('aria-pressed')])"
+    )
+    expected_filter_cards = {
+        "total",
+        "issues",
+        "untested",
+        "ok",
+        "suspected_suspended",
+        "dns_error",
+        "web_unreachable",
+        "probe_error",
+    }
+    if (
+        {key for key, _ in filter_cards} != expected_filter_cards
+        or any(pressed not in {"true", "false"} for _, pressed in filter_cards)
+        or probe_page.locator('[data-site-probe-metric="enabled"]').evaluate(
+            "(el) => el.tagName"
+        )
+        != "DIV"
+    ):
+        raise AssertionError(f"KPI 可筛选卡片集合或已启用只读状态异常: {filter_cards}")
     metric_tops = probe_page.locator("[data-site-probe-metric]").evaluate_all(
         "(els) => [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().top)))]"
     )
@@ -289,22 +313,62 @@ def run(ctx) -> None:
         raise AssertionError("站点行操作按钮缺少图标")
     probe_page.screenshot(path=os.path.join(shots, "site_probes_table_1440.png"))
 
-    # 搜索、结论 chips、条件筛选与列宽/显示选项
+    # 搜索、KPI 卡片结论筛选、生效筛选条、条件筛选与列宽/显示选项
     probe_page.get_by_label("搜索站点").fill("shop")
     probe_page.wait_for_function(
         "document.querySelectorAll('[data-site-row]').length === 1"
         " && !!document.querySelector('[data-site-row=\"shop.example.net\"]')",
         timeout=5_000,
     )
-    probe_page.get_by_role("button", name="清空搜索", exact=True).click()
+    probe_bar = probe_page.locator(".site-probes-panel [data-active-filter-bar]")
+    if (
+        "搜索：shop" not in probe_bar.inner_text()
+        or "筛选后 1 / 全部 6 个站点" not in probe_bar.inner_text()
+        or "筛选前 6 条" not in probe_page.locator(".site-probe-footer").inner_text()
+    ):
+        raise AssertionError(f"搜索生效筛选条或表尾筛选前计数异常: {probe_bar.inner_text()}")
+    probe_bar.get_by_role("button", name="移除筛选：搜索 shop", exact=True).click()
     probe_page.wait_for_function(
-        "document.querySelectorAll('[data-site-row]').length === 6", timeout=5_000
+        "document.querySelectorAll('[data-site-row]').length === 6"
+        " && document.querySelector('.site-probes-panel [data-active-filter-bar]') === null",
+        timeout=5_000,
     )
-    probe_page.locator('[data-verdict-chip="untested"]').click()
+    probe_page.locator('[data-site-probe-metric="untested"]').click()
     probe_page.wait_for_function(
-        "document.querySelectorAll('[data-site-row]').length === 6", timeout=5_000
+        "document.querySelectorAll('[data-site-row]').length === 6"
+        " && document.querySelector('[data-site-probe-metric=\"untested\"]')?.getAttribute('aria-pressed') === 'true'",
+        timeout=5_000,
     )
-    probe_page.locator('[data-verdict-chip="all"]').click()
+    if (
+        "结论 等于 未拨测" not in probe_bar.inner_text()
+        or "筛选后 6 / 全部 6 个站点" not in probe_bar.inner_text()
+        or probe_page.locator('[data-site-probe-metric="total"]').get_attribute(
+            "aria-pressed"
+        )
+        != "false"
+    ):
+        raise AssertionError(f"结论卡片筛选回显异常: {probe_bar.inner_text()}")
+    probe_bar.get_by_role(
+        "button", name="移除筛选：结论 等于 未拨测", exact=True
+    ).click()
+    probe_page.wait_for_function(
+        "document.querySelectorAll('[data-site-row]').length === 6"
+        " && document.querySelector('[data-site-probe-metric=\"total\"]')?.getAttribute('aria-pressed') === 'true'"
+        " && document.querySelector('.site-probes-panel [data-active-filter-bar]') === null",
+        timeout=5_000,
+    )
+    probe_page.get_by_label("搜索站点").fill("no-such-probe-host")
+    probe_page.wait_for_selector(".site-probes-panel .empty-state", timeout=5_000)
+    probe_empty = probe_page.locator(".site-probes-panel .empty-state")
+    if "清除全部筛选" not in probe_empty.inner_text():
+        raise AssertionError("筛选空态缺少清除全部筛选按钮")
+    probe_empty.get_by_role("button", name="清除全部筛选", exact=True).click()
+    probe_page.wait_for_function(
+        "document.querySelectorAll('[data-site-row]').length === 6"
+        " && document.querySelector('.site-probes-panel [data-active-filter-bar]') === null"
+        " && document.querySelector('input[aria-label=\"搜索站点\"]')?.value === ''",
+        timeout=5_000,
+    )
 
     probe_condition_trigger = probe_page.locator(".site-probe-toolbar .filter-trigger")
     probe_condition_trigger.click()
@@ -1199,22 +1263,71 @@ def run(ctx) -> None:
         raise AssertionError("轮次并发未冻结")
     probe_page.screenshot(path=os.path.join(shots, "site_probes_run_done_1440.png"))
 
-    # 结论 chips 与仅看异常
-    probe_page.locator('[data-verdict-chip="suspected_suspended"]').click()
+    # 结论卡片筛选、单一结论条件源、生效筛选条与仅看异常
+    probe_page.locator('[data-site-probe-metric="suspected_suspended"]').click()
     probe_page.wait_for_function(
         "document.querySelectorAll('[data-site-row]').length === 1"
-        " && !!document.querySelector('[data-site-row=\"shop.example.net\"]')",
+        " && !!document.querySelector('[data-site-row=\"shop.example.net\"]')"
+        " && document.querySelector('[data-site-probe-metric=\"suspected_suspended\"]')?.getAttribute('aria-pressed') === 'true'",
         timeout=5_000,
     )
-    probe_page.locator('[data-verdict-chip="all"]').click()
-    probe_page.get_by_label("仅看异常").check()
+    probe_bar = probe_page.locator(".site-probes-panel [data-active-filter-bar]")
+    if (
+        "结论 等于 疑似停止解析" not in probe_bar.inner_text()
+        or "筛选后 1 / 全部 6 个站点" not in probe_bar.inner_text()
+        or "筛选前 6 条" not in probe_page.locator(".site-probe-footer").inner_text()
+        or probe_page.locator('[data-site-probe-metric="total"]').get_attribute(
+            "aria-pressed"
+        )
+        != "false"
+    ):
+        raise AssertionError(f"结论卡片筛选回显异常: {probe_bar.inner_text()}")
+    probe_page.locator(".site-probe-toolbar .filter-trigger").click()
+    probe_panel = probe_page.locator(".popover-panel.filter-conditions-panel")
+    probe_panel.wait_for(state="visible", timeout=5_000)
+    probe_verdict_row = probe_panel.locator(".filter-condition-row").first
+    if (
+        probe_verdict_row.locator(".filter-condition-field").input_value()
+        != "verdict"
+        or probe_verdict_row.locator(".filter-condition-value").input_value()
+        != "suspected_suspended"
+    ):
+        raise AssertionError("条件面板结论行未与 KPI 卡片结论筛选同步")
+    probe_panel.get_by_role("button", name="添加条件", exact=True).click()
+    probe_verdict_dup = probe_panel.locator(".filter-condition-row").nth(1)
+    if not probe_verdict_dup.locator(
+        '.filter-condition-field option[value="verdict"]'
+    ).evaluate("(el) => el.disabled"):
+        raise AssertionError("条件面板应限制只保留一条结论条件行")
+    probe_panel.get_by_role("button", name="关闭筛选", exact=True).click()
+    probe_panel.wait_for(state="detached", timeout=5_000)
+    probe_page.locator('[data-site-probe-metric="total"]').click()
     probe_page.wait_for_function(
-        "document.querySelectorAll('[data-site-row]').length === 4", timeout=5_000
+        "document.querySelectorAll('[data-site-row]').length === 6"
+        " && document.querySelector('[data-site-probe-metric=\"total\"]')?.getAttribute('aria-pressed') === 'true'"
+        " && document.querySelector('.site-probes-panel [data-active-filter-bar]') === null",
+        timeout=5_000,
     )
-    probe_page.get_by_label("仅看异常").uncheck()
+    probe_page.get_by_role("checkbox", name="仅看异常", exact=True).check()
     probe_page.wait_for_function(
-        "document.querySelectorAll('[data-site-row]').length === 6", timeout=5_000
+        "document.querySelectorAll('[data-site-row]').length === 4"
+        " && document.querySelector('[data-site-probe-metric=\"issues\"]')?.getAttribute('aria-pressed') === 'true'",
+        timeout=5_000,
     )
+    if (
+        "仅看异常" not in probe_bar.inner_text()
+        or "筛选后 4 / 全部 6 个站点" not in probe_bar.inner_text()
+    ):
+        raise AssertionError(f"仅看异常筛选条异常: {probe_bar.inner_text()}")
+    probe_page.locator('[data-site-probe-metric="issues"]').click()
+    probe_page.wait_for_function(
+        "document.querySelectorAll('[data-site-row]').length === 6"
+        " && document.querySelector('[data-site-probe-metric=\"issues\"]')?.getAttribute('aria-pressed') === 'false'"
+        " && document.querySelector('.site-probe-only-issues input[type=\"checkbox\"]')?.checked === false",
+        timeout=5_000,
+    )
+    if probe_page.get_by_role("checkbox", name="仅看异常", exact=True).is_checked():
+        raise AssertionError("需要关注卡片与仅看异常复选框状态未同步")
 
     # 表头排序与重置
     site_header_button = probe_page.locator(
@@ -1942,15 +2055,15 @@ def run(ctx) -> None:
             }"""
         )
 
-    def read_live_chips() -> dict:
+    def read_live_filter_cards() -> dict:
         return probe_page.evaluate(
             """() => Object.fromEntries(
-              [...document.querySelectorAll('[data-verdict-chip]')].map((el) => [
-                el.getAttribute('data-verdict-chip'),
+              [...document.querySelectorAll('button[data-site-probe-metric]')].map((el) => [
+                el.getAttribute('data-site-probe-metric'),
                 {
-                  label: el.innerText.trim(),
+                  label: el.querySelector('span')?.textContent?.trim() || '',
                   hasCount: Boolean(el.querySelector('strong')),
-                  hasDigit: /\\d/.test(el.innerText),
+                  count: Number(el.querySelector('strong')?.textContent?.trim() || 'NaN'),
                   pressed: el.getAttribute('aria-pressed'),
                 },
               ])
@@ -2041,9 +2154,14 @@ def run(ctx) -> None:
         or "未完成 %d" % (enabled_live_total - 2) not in run_counts_text
     ):
         raise AssertionError(f"运行面板本轮结果计数异常: {run_counts_text}")
-    live_chips = read_live_chips()
-    expected_live_chip_labels = {
-        "all": "全部",
+    if probe_page.locator(
+        ".site-probe-verdict-chips, [data-verdict-chip]"
+    ).count() != 0:
+        raise AssertionError("拨测概览不应再渲染独立结论筛选按钮行")
+    live_cards = read_live_filter_cards()
+    expected_live_card_labels = {
+        "total": "全部站点",
+        "issues": "需要关注",
         "ok": "正常",
         "suspected_suspended": "疑似停止解析",
         "dns_error": "解析异常",
@@ -2051,17 +2169,24 @@ def run(ctx) -> None:
         "probe_error": "探测失败",
         "untested": "未拨测",
     }
-    if set(live_chips) != set(expected_live_chip_labels):
-        raise AssertionError(f"结论 chips 集合异常: {live_chips}")
-    for key, label in expected_live_chip_labels.items():
-        chip_info = live_chips[key]
+    if set(live_cards) != set(expected_live_card_labels):
+        raise AssertionError(f"KPI 可筛选卡片集合异常: {live_cards}")
+    for key, label in expected_live_card_labels.items():
+        card_info = live_cards[key]
         if (
-            chip_info["label"] != label
-            or chip_info["hasCount"]
-            or chip_info["hasDigit"]
-            or chip_info["pressed"] not in {"true", "false"}
+            card_info["label"] != label
+            or not card_info["hasCount"]
+            or card_info["pressed"] not in {"true", "false"}
         ):
-            raise AssertionError(f"结论 chips 应仅显示纯标签筛选: {live_chips}")
+            raise AssertionError(f"KPI 筛选卡片标签/计数/激活属性异常: {live_cards}")
+    if (
+        live_cards["total"]["count"] != during_live["total"]
+        or live_cards["issues"]["count"] != during_live["issues"]
+        or live_cards["ok"]["count"] != during_live["ok"]
+        or live_cards["suspected_suspended"]["count"] != during_live["suspected"]
+        or live_cards["untested"]["count"] != during_live["untested"]
+    ):
+        raise AssertionError(f"KPI 卡片计数未按实时有效结论同步: {live_cards}")
     probe_page.screenshot(path=os.path.join(shots, "site_probes_live_kpi_1440.png"))
     probe_page.get_by_role("button", name="卡片视图", exact=True).click()
     probe_page.wait_for_selector(".site-probe-cards .zone-card", timeout=5_000)
@@ -2084,27 +2209,35 @@ def run(ctx) -> None:
     probe_page.get_by_role("button", name="表格视图", exact=True).click()
     probe_page.wait_for_selector('[data-site-row="live-a.example.test"]', timeout=5_000)
     # 结论筛选、仅看异常、导出与详情均使用实时有效结论
-    probe_page.locator('[data-verdict-chip="suspected_suspended"]').click()
+    probe_page.locator('[data-site-probe-metric="suspected_suspended"]').click()
     probe_page.wait_for_function(
         """() => document.querySelectorAll('[data-site-row]').length === %d
           && !!document.querySelector('[data-site-row="live-a.example.test"]')
-          && !document.querySelector('[data-site-row="live-b.example.test"]')"""
+          && !document.querySelector('[data-site-row="live-b.example.test"]')
+          && document.querySelector('[data-site-probe-metric="suspected_suspended"]')?.getAttribute('aria-pressed') === 'true'"""
         % during_live["suspected"],
         timeout=5_000,
     )
-    probe_page.locator('[data-verdict-chip="all"]').click()
+    live_bar = probe_page.locator(".site-probes-panel [data-active-filter-bar]")
+    if (
+        "结论 等于 疑似停止解析" not in live_bar.inner_text()
+        or f"筛选后 {during_live['suspected']} / 全部 {during_live['total']} 个站点"
+        not in live_bar.inner_text()
+    ):
+        raise AssertionError(f"实时结论筛选回显异常: {live_bar.inner_text()}")
+    probe_page.locator('[data-site-probe-metric="total"]').click()
     probe_page.wait_for_function(
         "document.querySelectorAll('[data-site-row]').length === %d"
         % during_live["total"],
         timeout=5_000,
     )
-    probe_page.get_by_label("仅看异常").check()
+    probe_page.get_by_role("checkbox", name="仅看异常", exact=True).check()
     probe_page.wait_for_function(
         """() => !!document.querySelector('[data-site-row="live-a.example.test"]')
           && !document.querySelector('[data-site-row="live-b.example.test"]')""",
         timeout=5_000,
     )
-    probe_page.get_by_label("仅看异常").uncheck()
+    probe_page.get_by_role("checkbox", name="仅看异常", exact=True).uncheck()
     probe_page.wait_for_function(
         "document.querySelectorAll('[data-site-row]').length === %d"
         % during_live["total"],

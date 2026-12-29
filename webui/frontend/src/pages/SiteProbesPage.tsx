@@ -80,6 +80,10 @@ import { TableDisplayControl } from "../components/table/TableDisplayControl";
 import { TableFooter } from "../components/table/TableFooter";
 import { TablePagination } from "../components/table/TablePagination";
 import { TABLE_PAGE_SIZES } from "../components/table/pagination";
+import {
+  ActiveFilterBar,
+  type ActiveFilterChipItem,
+} from "../components/table/ActiveFilterBar";
 import { FilterConditionChips } from "../components/table/FilterConditionChips";
 import { FilterConditionsPanel } from "../components/table/FilterConditionsPanel";
 import { FilterConditionsTrigger } from "../components/table/FilterConditionsTrigger";
@@ -148,7 +152,10 @@ import {
   EMPTY_SITE_PROBE_CONDITION_STATE,
   SITE_PROBE_CONDITION_SPEC,
   matchesSiteProbeConditions,
+  siteProbeVerdictOfConditions,
+  withSiteProbeVerdictCondition,
   type SiteProbeConditionState,
+  type SiteProbeVerdictFilterValue,
 } from "../shared/siteProbeFilterSpec";
 import {
   SITE_PROBE_TABS,
@@ -801,7 +808,6 @@ export default function SiteProbesPage({
   }
 
   const [search, setSearch] = useState("");
-  const [verdictFilter, setVerdictFilter] = useState<string>("all");
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [conditions, setConditions] = useState<SiteProbeConditionState>(
     EMPTY_SITE_PROBE_CONDITION_STATE,
@@ -1034,6 +1040,7 @@ export default function SiteProbesPage({
     [conditions],
   );
   const conditionCount = normalizedConditions.conditions.length;
+  const verdictFilter = siteProbeVerdictOfConditions(normalizedConditions);
   const conditionFilter = useFilterConditions({
     spec: SITE_PROBE_CONDITION_SPEC,
     applied: conditions,
@@ -1042,13 +1049,6 @@ export default function SiteProbesPage({
       setPage(1);
     },
   });
-  const conditionOverlapNotice =
-    verdictFilter !== "all" &&
-    normalizedConditions.conditions.some(
-      (condition) => condition.field === "verdict",
-    )
-      ? "快捷结论筛选中已有结论条件，结果需同时满足快捷筛选与条件筛选。"
-      : undefined;
 
   // 运行中的批量/无行可观察的单站轮次跟随面板快照；终态落库后刷新总览与记录。
   useEffect(() => {
@@ -1107,7 +1107,7 @@ export default function SiteProbesPage({
 
   useEffect(() => {
     setPage(1);
-  }, [search, verdictFilter, onlyIssues, conditions, sortKey, sortDesc, perPage]);
+  }, [search, onlyIssues, conditions, sortKey, sortDesc, perPage]);
 
   const filtered = useMemo(() => {
     const keyword = search.trim().toLowerCase();
@@ -1121,18 +1121,16 @@ export default function SiteProbesPage({
       ) {
         return false;
       }
-      const verdict = site.latest_result?.verdict ?? "untested";
-      if (verdictFilter !== "all" && verdict !== verdictFilter) return false;
       if (onlyIssues && (!site.latest_result || site.latest_result.verdict === "ok")) {
         return false;
       }
-      if (!matchesSiteProbeConditions(site, conditions)) return false;
+      if (!matchesSiteProbeConditions(site, normalizedConditions)) return false;
       return true;
     });
     if (!sortKey) return rows;
     const sorted = [...rows].sort((a, b) => compareProbeSites(a, b, sortKey));
     return sortDesc ? sorted.reverse() : sorted;
-  }, [displaySites, search, verdictFilter, onlyIssues, conditions, sortKey, sortDesc]);
+  }, [displaySites, search, onlyIssues, normalizedConditions, sortKey, sortDesc]);
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / perPage));
   const currentPage = Math.min(page, pageCount);
@@ -1164,9 +1162,33 @@ export default function SiteProbesPage({
   );
   const hasActiveFilters =
     search.trim() !== "" ||
-    verdictFilter !== "all" ||
     onlyIssues ||
     conditionCount > 0;
+  const activeFilterChips: ActiveFilterChipItem[] = [
+    ...(search.trim()
+      ? [
+          {
+            key: "search",
+            layer: "search" as const,
+            summary: `搜索 ${search.trim()}`,
+            display: `搜索：${search.trim()}`,
+            onRemove: () => setSearch(""),
+          },
+        ]
+      : []),
+    ...(onlyIssues
+      ? [
+          {
+            key: "issues",
+            layer: "status" as const,
+            summary: "仅看异常",
+            onRemove: () => setOnlyIssues(false),
+          },
+        ]
+      : []),
+  ];
+  const showActiveFilterBar =
+    hasActiveFilters && displaySites.length > 0;
   const showSelectionBreakdown =
     hasActiveFilters || selectionSummary.outsideSelected > 0;
   const pageSelectionLabel = allPagedSelected
@@ -1294,19 +1316,6 @@ export default function SiteProbesPage({
     counts.verdicts.dns_error +
     counts.verdicts.web_unreachable +
     counts.verdicts.probe_error;
-  const verdictChips = [
-    { key: "all", label: "全部", tone: "" },
-    { key: "ok", label: "正常", tone: "ok" },
-    {
-      key: "suspected_suspended",
-      label: "疑似停止解析",
-      tone: "danger",
-    },
-    { key: "dns_error", label: "解析异常", tone: "warn" },
-    { key: "web_unreachable", label: "无法访问", tone: "web" },
-    { key: "probe_error", label: "探测失败", tone: "neutral" },
-    { key: "untested", label: "未拨测", tone: "muted" },
-  ];
 
   const launchRun = useCallback(
     async (
@@ -1579,13 +1588,40 @@ export default function SiteProbesPage({
     }
   }
 
+  function handleOverviewTotalClick() {
+    if (verdictFilter !== "all") {
+      setConditions(withSiteProbeVerdictCondition(normalizedConditions, "all"));
+    }
+    if (onlyIssues) setOnlyIssues(false);
+    if (verdictFilter !== "all" || onlyIssues) setPage(1);
+  }
+
+  function handleOverviewIssuesClick() {
+    if (onlyIssues) {
+      setOnlyIssues(false);
+      setPage(1);
+      return;
+    }
+    if (verdictFilter !== "all") {
+      setConditions(withSiteProbeVerdictCondition(normalizedConditions, "all"));
+    }
+    setOnlyIssues(true);
+    setPage(1);
+  }
+
+  function handleOverviewVerdictClick(value: SiteProbeVerdictFilterValue) {
+    if (verdictFilter !== value) {
+      setConditions(withSiteProbeVerdictCondition(normalizedConditions, value));
+    }
+    if (onlyIssues) setOnlyIssues(false);
+    if (verdictFilter !== value || onlyIssues) setPage(1);
+  }
+
   function clearFilters() {
     setSearch("");
-    setVerdictFilter("all");
     setOnlyIssues(false);
     setConditions(EMPTY_SITE_PROBE_CONDITION_STATE);
-    setSortKey(null);
-    setSortDesc(false);
+    setPage(1);
   }
 
   function exportCsv() {
@@ -1998,10 +2034,17 @@ export default function SiteProbesPage({
                 title={LIVE_OVERVIEW_HINT}
                 data-site-probe-metrics
               >
-                <div className="site-probe-metric" data-site-probe-metric="total">
+                <button
+                  type="button"
+                  className="site-probe-metric is-filter"
+                  aria-pressed={verdictFilter === "all" && !onlyIssues}
+                  title="显示全部站点"
+                  onClick={handleOverviewTotalClick}
+                  data-site-probe-metric="total"
+                >
                   <span>全部站点</span>
                   <strong>{displayCounts.total}</strong>
-                </div>
+                </button>
                 <div
                   className="site-probe-metric"
                   data-site-probe-metric="enabled"
@@ -2009,55 +2052,85 @@ export default function SiteProbesPage({
                   <span>已启用</span>
                   <strong>{displayCounts.enabled}</strong>
                 </div>
-                <div
-                  className="site-probe-metric is-issues"
+                <button
+                  type="button"
+                  className="site-probe-metric is-issues is-filter"
+                  aria-pressed={onlyIssues}
+                  title={onlyIssues ? "取消仅看异常站点" : "仅看异常站点"}
+                  onClick={handleOverviewIssuesClick}
                   data-site-probe-metric="issues"
                 >
                   <span>需要关注</span>
                   <strong>{issueCount}</strong>
-                </div>
-                <div
-                  className="site-probe-metric"
+                </button>
+                <button
+                  type="button"
+                  className="site-probe-metric is-filter"
+                  aria-pressed={verdictFilter === "untested"}
+                  title="筛选未拨测站点"
+                  onClick={() => handleOverviewVerdictClick("untested")}
                   data-site-probe-metric="untested"
                 >
                   <span>未拨测</span>
                   <strong>{displayCounts.untested}</strong>
-                </div>
-                <div
-                  className="site-probe-metric is-ok"
+                </button>
+                <button
+                  type="button"
+                  className="site-probe-metric is-ok is-filter"
+                  aria-pressed={verdictFilter === "ok"}
+                  title="筛选正常站点"
+                  onClick={() => handleOverviewVerdictClick("ok")}
                   data-site-probe-metric="ok"
                 >
                   <span>正常</span>
                   <strong>{displayCounts.verdicts.ok}</strong>
-                </div>
-                <div
-                  className="site-probe-metric is-suspected"
+                </button>
+                <button
+                  type="button"
+                  className="site-probe-metric is-suspected is-filter"
+                  aria-pressed={verdictFilter === "suspected_suspended"}
+                  title="筛选疑似停止解析站点"
+                  onClick={() =>
+                    handleOverviewVerdictClick("suspected_suspended")
+                  }
                   data-site-probe-metric="suspected_suspended"
                 >
                   <span>疑似停止解析</span>
                   <strong>{displayCounts.verdicts.suspected_suspended}</strong>
-                </div>
-                <div
-                  className="site-probe-metric is-dns-error"
+                </button>
+                <button
+                  type="button"
+                  className="site-probe-metric is-dns-error is-filter"
+                  aria-pressed={verdictFilter === "dns_error"}
+                  title="筛选解析异常站点"
+                  onClick={() => handleOverviewVerdictClick("dns_error")}
                   data-site-probe-metric="dns_error"
                 >
                   <span>解析异常</span>
                   <strong>{displayCounts.verdicts.dns_error}</strong>
-                </div>
-                <div
-                  className="site-probe-metric is-web-unreachable"
+                </button>
+                <button
+                  type="button"
+                  className="site-probe-metric is-web-unreachable is-filter"
+                  aria-pressed={verdictFilter === "web_unreachable"}
+                  title="筛选无法访问站点"
+                  onClick={() => handleOverviewVerdictClick("web_unreachable")}
                   data-site-probe-metric="web_unreachable"
                 >
                   <span>无法访问</span>
                   <strong>{displayCounts.verdicts.web_unreachable}</strong>
-                </div>
-                <div
-                  className="site-probe-metric is-probe-error"
+                </button>
+                <button
+                  type="button"
+                  className="site-probe-metric is-probe-error is-filter"
+                  aria-pressed={verdictFilter === "probe_error"}
+                  title="筛选探测失败站点"
+                  onClick={() => handleOverviewVerdictClick("probe_error")}
                   data-site-probe-metric="probe_error"
                 >
                   <span>探测失败</span>
                   <strong>{displayCounts.verdicts.probe_error}</strong>
-                </div>
+                </button>
               </div>
               <div className="site-probe-status-lines">
                 <span
@@ -2108,35 +2181,6 @@ export default function SiteProbesPage({
                 )}
               </div>
             </section>
-          )}
-
-          {overview && (
-            <div
-              className="site-probe-verdict-chips"
-              role="group"
-              aria-label="按结论筛选"
-            >
-              {verdictChips.map((chip) => (
-                <button
-                  type="button"
-                  key={chip.key}
-                  className={`site-probe-verdict-chip ${
-                    verdictFilter === chip.key ? "is-active" : ""
-                  }`}
-                  aria-pressed={verdictFilter === chip.key}
-                  onClick={() => setVerdictFilter(chip.key)}
-                  data-verdict-chip={chip.key}
-                >
-                  {chip.tone && (
-                    <span
-                      className={`site-probe-chip-dot ${chip.tone}`}
-                      aria-hidden="true"
-                    />
-                  )}
-                  {chip.label}
-                </button>
-              ))}
-            </div>
           )}
 
           <section
@@ -2295,16 +2339,23 @@ export default function SiteProbesPage({
               </div>
             </div>
 
-            {conditionCount > 0 && (
-              <div className="table-chips-row" aria-label="生效筛选">
-                <FilterConditionChips
-                  state={conditions}
-                  spec={SITE_PROBE_CONDITION_SPEC}
-                  onEdit={(index) => conditionFilter.openPanel(index)}
-                  onRemove={conditionFilter.removeAt}
-                  onClearAll={conditionFilter.clearAll}
-                />
-              </div>
+            {showActiveFilterBar && (
+              <ActiveFilterBar
+                chips={activeFilterChips}
+                summary={`筛选后 ${filtered.length} / 全部 ${displaySites.length} 个站点`}
+                onClearAll={clearFilters}
+              >
+                {conditionCount > 0 && (
+                  <FilterConditionChips
+                    state={normalizedConditions}
+                    spec={SITE_PROBE_CONDITION_SPEC}
+                    onEdit={(index) => conditionFilter.openPanel(index)}
+                    onRemove={conditionFilter.removeAt}
+                    onClearAll={conditionFilter.clearAll}
+                    showClearAll={false}
+                  />
+                )}
+              </ActiveFilterBar>
             )}
 
             {conditionFilter.open && (
@@ -2314,7 +2365,6 @@ export default function SiteProbesPage({
                 draft={conditionFilter.draft}
                 appliedCount={conditionCount}
                 focusConditionId={conditionFilter.focusConditionId}
-                notice={conditionOverlapNotice}
                 onChange={conditionFilter.setDraft}
                 onApply={conditionFilter.apply}
                 onClearAll={conditionFilter.clearAll}
@@ -2365,7 +2415,7 @@ export default function SiteProbesPage({
                   onClick={clearFilters}
                 >
                   <RotateCcw size={14} aria-hidden="true" />
-                  清除筛选
+                  清除全部筛选
                 </button>
               </div>
             ) : viewMode === "table" ? (
@@ -2942,8 +2992,8 @@ export default function SiteProbesPage({
                 summary={
                   <>
                     第 {pageStart}–{pageEnd} 条，共 {filtered.length} 条
-                    {filtered.length !== displaySites.length
-                      ? `（全部 ${displaySites.length} 个站点）`
+                    {hasActiveFilters
+                      ? `（筛选前 ${displaySites.length} 条）`
                       : ""}
                     {" · "}站点结果保留 30 天，轮次快照独立保留
                   </>
