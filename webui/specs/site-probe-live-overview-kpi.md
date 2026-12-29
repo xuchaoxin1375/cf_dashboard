@@ -112,3 +112,4 @@ flowchart LR
   - 新建本记录；旧 `site-probe-live-status-table` 记录的摘要计数口径（仍来自落库结果）与旧 `probe` 截图/证据已不覆盖本轮实时 KPI，相关 `probe` 组按本记录重跑通过；后端接口、数据库、CSV 列与门禁配置未变。
   - 用户验收已确认（2026-12-29 会话选择“确认验收并提交”），本记录状态更新为 VERIFIED；实现与全量门禁均在当前工作区通过。
 - 反向检查：`webui/frontend/src/shared/siteProbeLive.ts`、`webui/frontend/src/pages/SiteProbesPage.tsx`、`webui/frontend/src/components/site-probes/SiteProbeSiteDetailDialog.tsx`、`webui/frontend/src/styles/site-probes.css` → AC-01..AC-04；`webui/frontend/tests/browser_accept_lib/fixtures.py`、`webui/frontend/tests/browser_accept_lib/suites/probe.py` → AC-01..AC-05；文档正本（`SITE_PROBE_DESIGN.md`、`FEATURES.md`、`USAGE.md`、`DECISIONS.md`、`webui/frontend/README.md`）与本记录 → AC-06。
+- 后续变更：[specs/site-probe-kpi-dedupe.md](site-probe-kpi-dedupe.md) 将 9 张 KPI 卡片收敛为唯一计数来源、移除顶部纯文本计数行并让结论 chips 仅作纯标签筛选、主按钮不带数量；本记录中“顶部摘要/chips 带计数”的呈现描述由该记录取代，实时有效结论与全链路一致规则继续有效。

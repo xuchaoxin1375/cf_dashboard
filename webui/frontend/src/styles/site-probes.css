@@ -92,7 +92,7 @@
 
 .site-probe-metrics {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
   gap: 6px;
 }
 
@@ -1316,34 +1316,12 @@
   gap: 8px 14px;
 }
 
-.site-probe-summary-counts {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 14px;
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.site-probe-summary-counts strong {
-  color: var(--ink);
-  font-size: 16px;
-  font-variant-numeric: tabular-nums;
-}
-
-.site-probe-summary-counts .is-issues strong {
-  color: var(--warning);
-}
-
-.site-probe-summary-counts .is-ok strong {
-  color: var(--success);
-}
-
 .site-probe-summary-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  margin-left: auto;
 }
 
 .site-probe-schedule-line {
@@ -1385,11 +1363,6 @@
   font: inherit;
   font-size: 11px;
   cursor: pointer;
-}
-
-.site-probe-verdict-chip strong {
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
 }
 
 .site-probe-verdict-chip:hover {

@@ -1295,43 +1295,17 @@ export default function SiteProbesPage({
     counts.verdicts.web_unreachable +
     counts.verdicts.probe_error;
   const verdictChips = [
-    { key: "all", label: "全部", count: counts.total, tone: "" },
-    {
-      key: "ok",
-      label: "正常",
-      count: counts.verdicts.ok,
-      tone: "ok",
-    },
+    { key: "all", label: "全部", tone: "" },
+    { key: "ok", label: "正常", tone: "ok" },
     {
       key: "suspected_suspended",
       label: "疑似停止解析",
-      count: counts.verdicts.suspected_suspended,
       tone: "danger",
     },
-    {
-      key: "dns_error",
-      label: "解析异常",
-      count: counts.verdicts.dns_error,
-      tone: "warn",
-    },
-    {
-      key: "web_unreachable",
-      label: "无法访问",
-      count: counts.verdicts.web_unreachable,
-      tone: "web",
-    },
-    {
-      key: "probe_error",
-      label: "探测失败",
-      count: counts.verdicts.probe_error,
-      tone: "neutral",
-    },
-    {
-      key: "untested",
-      label: "未拨测",
-      count: counts.untested,
-      tone: "muted",
-    },
+    { key: "dns_error", label: "解析异常", tone: "warn" },
+    { key: "web_unreachable", label: "无法访问", tone: "web" },
+    { key: "probe_error", label: "探测失败", tone: "neutral" },
+    { key: "untested", label: "未拨测", tone: "muted" },
   ];
 
   const launchRun = useCallback(
@@ -1971,28 +1945,8 @@ export default function SiteProbesPage({
               data-overview-live-status={liveOverviewState?.status}
             >
               <div className="site-probe-overview-top">
-                <div className="site-probe-overview-summary">
-                  <div className="site-probe-summary-counts">
-                    <span data-site-probe-summary="total">
-                      <strong>{displayCounts.total}</strong> 站点
-                    </span>
-                    <span data-site-probe-summary="enabled">
-                      <strong>{displayCounts.enabled}</strong> 启用
-                    </span>
-                    <span
-                      className="is-issues"
-                      data-site-probe-summary="issues"
-                    >
-                      <strong>{issueCount}</strong> 需要关注
-                    </span>
-                    <span className="is-ok" data-site-probe-summary="ok">
-                      <strong>{displayCounts.verdicts.ok}</strong> 正常
-                    </span>
-                    <span data-site-probe-summary="untested">
-                      <strong>{displayCounts.untested}</strong> 未拨测
-                    </span>
-                  </div>
-                  {liveOverviewState && (
+                {liveOverviewState && (
+                  <div className="site-probe-overview-summary">
                     <span
                       className={`site-probe-live-badge is-${liveOverviewState.mode}`}
                       data-site-probe-live={liveOverviewState.mode}
@@ -2005,8 +1959,8 @@ export default function SiteProbesPage({
                       />
                       {liveOverviewState.label}
                     </span>
-                  )}
-                </div>
+                  </div>
+                )}
                 <div className="site-probe-summary-actions">
                   <span className="site-probe-schedule-line">
                     <Clock size={14} aria-hidden="true" />
@@ -2035,9 +1989,7 @@ export default function SiteProbesPage({
                     ) : (
                       <Play size={14} aria-hidden="true" />
                     )}
-                    {startRun.isPending
-                      ? "启动中…"
-                      : `立即拨测全部启用（${enabledTotal}）`}
+                    {startRun.isPending ? "启动中…" : "立即拨测全部启用"}
                   </button>
                 </div>
               </div>
@@ -2182,7 +2134,6 @@ export default function SiteProbesPage({
                     />
                   )}
                   {chip.label}
-                  <strong>{chip.count}</strong>
                 </button>
               ))}
             </div>

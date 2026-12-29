@@ -269,6 +269,20 @@ def run(ctx) -> None:
     if probe_page.locator(".site-probe-metric.is-issues strong").inner_text() != "0":
         raise AssertionError("初始需要关注计数应为 0")
     if (
+        probe_page.locator("[data-site-probe-metric]").count() != 9
+        or probe_page.locator("[data-site-probe-summary]").count() != 0
+        or probe_page.locator(".site-probe-summary-counts").count() != 0
+        or probe_page.locator(".site-probe-verdict-chip strong").count() != 0
+        or probe_page.locator("[data-site-probe-run-all]").inner_text().strip()
+        != "立即拨测全部启用"
+    ):
+        raise AssertionError("拨测概览应只由 9 张 KPI 卡展示计数，chips 与主按钮不应重复数字")
+    metric_tops = probe_page.locator("[data-site-probe-metric]").evaluate_all(
+        "(els) => [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().top)))]"
+    )
+    if len(metric_tops) != 1:
+        raise AssertionError(f"1440 下 9 张 KPI 卡应单行展示: {metric_tops}")
+    if (
         probe_page.locator(".site-probe-table [data-run-site] svg").count() == 0
         or probe_page.locator(".site-probe-table [data-open-site] svg").count() == 0
     ):
@@ -1933,7 +1947,12 @@ def run(ctx) -> None:
             """() => Object.fromEntries(
               [...document.querySelectorAll('[data-verdict-chip]')].map((el) => [
                 el.getAttribute('data-verdict-chip'),
-                Number(el.querySelector('strong')?.textContent?.trim() || 'NaN'),
+                {
+                  label: el.innerText.trim(),
+                  hasCount: Boolean(el.querySelector('strong')),
+                  hasDigit: /\\d/.test(el.innerText),
+                  pressed: el.getAttribute('aria-pressed'),
+                },
               ])
             )"""
         )
@@ -2002,22 +2021,18 @@ def run(ctx) -> None:
         raise AssertionError(f"批量实时状态标识异常: {live_badge_text!r}")
     if live_badge.get_attribute("data-live-status") != "running":
         raise AssertionError("批量实时状态标识缺少 running 状态属性")
-    summary_values = probe_page.evaluate(
-        """() => Object.fromEntries(
-          [...document.querySelectorAll('[data-site-probe-summary]')].map((el) => [
-            el.getAttribute('data-site-probe-summary'),
-            Number(el.querySelector('strong')?.textContent?.trim() || 'NaN'),
-          ])
-        )"""
-    )
-    if summary_values != {
-        "total": during_live["total"],
-        "enabled": during_live["enabled"],
-        "issues": during_live["issues"],
-        "ok": during_live["ok"],
-        "untested": during_live["untested"],
-    }:
-        raise AssertionError(f"顶部摘要计数与 KPI 不一致: {summary_values}")
+    if (
+        probe_page.locator(
+            "[data-site-probe-summary], .site-probe-summary-counts"
+        ).count()
+        != 0
+    ):
+        raise AssertionError("概览顶部不应重复渲染纯文本计数行")
+    if (
+        probe_page.locator("[data-site-probe-run-all]").inner_text().strip()
+        != "立即拨测全部启用"
+    ):
+        raise AssertionError("立即拨测按钮不应重复显示启用数量")
     run_counts_text = probe_page.locator(".site-probe-run-counts").inner_text()
     if (
         "本轮结果" not in run_counts_text
@@ -2027,13 +2042,26 @@ def run(ctx) -> None:
     ):
         raise AssertionError(f"运行面板本轮结果计数异常: {run_counts_text}")
     live_chips = read_live_chips()
-    if (
-        live_chips["all"] != during_live["total"]
-        or live_chips["ok"] != during_live["ok"]
-        or live_chips["suspected_suspended"] != during_live["suspected"]
-        or live_chips["untested"] != during_live["untested"]
-    ):
-        raise AssertionError(f"结论 chips 计数未随 KPI 实时同步: {live_chips}")
+    expected_live_chip_labels = {
+        "all": "全部",
+        "ok": "正常",
+        "suspected_suspended": "疑似停止解析",
+        "dns_error": "解析异常",
+        "web_unreachable": "无法访问",
+        "probe_error": "探测失败",
+        "untested": "未拨测",
+    }
+    if set(live_chips) != set(expected_live_chip_labels):
+        raise AssertionError(f"结论 chips 集合异常: {live_chips}")
+    for key, label in expected_live_chip_labels.items():
+        chip_info = live_chips[key]
+        if (
+            chip_info["label"] != label
+            or chip_info["hasCount"]
+            or chip_info["hasDigit"]
+            or chip_info["pressed"] not in {"true", "false"}
+        ):
+            raise AssertionError(f"结论 chips 应仅显示纯标签筛选: {live_chips}")
     probe_page.screenshot(path=os.path.join(shots, "site_probes_live_kpi_1440.png"))
     probe_page.get_by_role("button", name="卡片视图", exact=True).click()
     probe_page.wait_for_selector(".site-probe-cards .zone-card", timeout=5_000)
@@ -2252,6 +2280,12 @@ def run(ctx) -> None:
     for width, height in ((1280, 900), (1024, 900), (768, 900), (390, 900)):
         probe_page.set_viewport_size({"width": width, "height": height})
         wait_for_layout(probe_page)
+        if width >= 1280:
+            metric_tops = probe_page.locator("[data-site-probe-metric]").evaluate_all(
+                "(els) => [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().top)))]"
+            )
+            if len(metric_tops) != 1:
+                raise AssertionError(f"{width} 下 9 张 KPI 卡应单行展示: {metric_tops}")
         overflow = probe_page.evaluate(
             "document.documentElement.scrollWidth - window.innerWidth"
         )
