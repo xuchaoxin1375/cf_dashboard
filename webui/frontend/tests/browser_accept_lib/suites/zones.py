@@ -29,6 +29,8 @@ def run(ctx) -> None:
     account_scope_display = ctx.account_scope_display
     account_scope_options = ctx.account_scope_options
     select_account_scope = ctx.select_account_scope
+    hold_paths = ctx.hold_paths
+    release_held = ctx.release_held
 
     timer.mark("域名表同步时间列、排序与重置。")
     saved_items = [dict(item) for item in ZONES["items"]]
@@ -446,6 +448,31 @@ def run(ctx) -> None:
             != "fresh"
         ):
             raise AssertionError("默认缓存卡片状态应为 fresh")
+        cache_card = page.locator('[data-zones-kpi-card="cache"]')
+        cache_sync = cache_card.locator("[data-zones-cache-sync]")
+        if (
+            cache_card.evaluate("(el) => el.tagName") != "DIV"
+            or cache_sync.count() != 1
+            or cache_sync.evaluate("(el) => el.tagName") != "BUTTON"
+            or cache_sync.get_attribute("aria-label") != "同步全部"
+            or cache_sync.get_attribute("title") != "同步全部"
+            or cache_sync.is_disabled()
+            or cache_sync.get_attribute("aria-busy") is not None
+        ):
+            raise AssertionError("缓存卡应保持只读卡片且刷新图标为可用同步按钮")
+        for filter_key in ("all", "pending", "moved"):
+            if (
+                page.locator(f'[data-zones-kpi-card="{filter_key}"]').evaluate(
+                    "(el) => el.tagName"
+                )
+                != "BUTTON"
+            ):
+                raise AssertionError(f"状态筛选卡 {filter_key} 应保持按钮语义")
+        cache_sync.focus()
+        if not page.evaluate(
+            "document.activeElement?.hasAttribute('data-zones-cache-sync')"
+        ):
+            raise AssertionError("缓存卡同步按钮不可键盘聚焦")
         if page.locator(".zones-overview .zones-count").count() != 0:
             raise AssertionError("未筛选时概览不应常驻显示筛选计数")
         if "自动拉取已关闭" in page.locator(".zones-head").inner_text():
@@ -1492,6 +1519,274 @@ def run(ctx) -> None:
             directory_state["account_state"] = {}
             directory_state["sync"] = None
             stale_page.close()
+
+        # 缓存卡刷新图标：同步中禁用/减少动效、提交忙态、范围载荷、筛选保留与失败提示。
+        timer.mark("缓存卡同步按钮：忙态、范围载荷与失败提示。")
+        saved_directory_state = {
+            "revision": directory_state["revision"],
+            "sync": directory_state["sync"],
+            "counter": directory_state["counter"],
+            "zone_map": directory_state["zone_map"],
+            "mode": directory_state["mode"],
+            "account_state": directory_state["account_state"],
+        }
+        sync_path = "/api/v1/zones/directory/sync"
+        running_sync = {
+            "sync_id": "zs-card-running",
+            "status": "running",
+            "stale_only": False,
+            "params": {
+                "account_workers": 4,
+                "interval": 0.5,
+                "max_retries": 5,
+            },
+            "accounts_total": 1,
+            "accounts_finished": 0,
+            "accounts_done": 0,
+            "accounts_failed": 0,
+            "accounts_cancelled": 0,
+            "zones_total": 0,
+            "retryable_failed": 0,
+            "in_flight": ["t1"],
+            "can_cancel": True,
+            "can_retry": False,
+            "accounts": [
+                {
+                    "account": "t1",
+                    "status": "syncing",
+                    "zones_total": 0,
+                    "error": "",
+                    "error_kind": "",
+                    "retryable": False,
+                    "attempts": 0,
+                    "retry_delay": 0.0,
+                    "retry_until": "",
+                    "retry_kind": "",
+                    "started_at": "2026-11-15T17:00:01+08:00",
+                    "finished_at": "",
+                    "elapsed_ms": 100,
+                }
+            ],
+            "events": [
+                {
+                    "ts": "2026-11-15T17:00:00+08:00",
+                    "level": "info",
+                    "account": "",
+                    "message": "同步任务已创建，目标 1 个账号",
+                }
+            ],
+            "error": "",
+            "started_at": "2026-11-15T17:00:01+08:00",
+            "finished_at": "",
+            "elapsed_ms": 100,
+            "revision": directory_state["revision"],
+        }
+        busy_page = new_page(1440)
+        try:
+            directory_state["account_state"] = {
+                "t1": {"stale": True, "needs_sync": True}
+            }
+            directory_state["sync"] = running_sync
+            directory_requests.clear()
+            busy_page.goto(base + "/zones", wait_until="domcontentloaded")
+            busy_page.wait_for_selector("[data-zones-page]", timeout=10_000)
+            busy_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 3",
+                timeout=10_000,
+            )
+            busy_page.wait_for_function(
+                "document.querySelector('[data-zones-kpi-card=\"cache\"]')?.getAttribute('data-zones-cache-state') === 'syncing'",
+                timeout=10_000,
+            )
+            busy_button = busy_page.locator(
+                '[data-zones-kpi-card="cache"] [data-zones-cache-sync]'
+            )
+            if (
+                busy_button.count() != 1
+                or not busy_button.is_disabled()
+                or busy_button.get_attribute("aria-busy") != "true"
+                or busy_button.get_attribute("aria-label") != "同步全部"
+                or busy_button.get_attribute("title") != "正在同步…"
+                or busy_button.locator("svg.spin").count() != 1
+            ):
+                raise AssertionError("同步中缓存卡按钮应禁用、旋转并标记 aria-busy")
+            normal_anim = busy_page.evaluate(
+                "getComputedStyle(document.querySelector('[data-zones-cache-sync] svg')).animationName"
+            )
+            if "spin" not in normal_anim:
+                raise AssertionError(f"常规动效下缓存卡同步图标应旋转: {normal_anim}")
+            busy_page.emulate_media(reduced_motion="reduce")
+            reduced_anim = busy_page.evaluate(
+                "getComputedStyle(document.querySelector('[data-zones-cache-sync] svg')).animationName"
+            )
+            if reduced_anim != "none":
+                raise AssertionError(f"减少动效下缓存卡同步图标不应旋转: {reduced_anim}")
+            busy_page.emulate_media(reduced_motion="no-preference")
+            auto_posts = [
+                payload
+                for method, path, payload in directory_requests
+                if method == "POST" and path.endswith("/zones/directory/sync")
+            ]
+            if auto_posts:
+                raise AssertionError(f"手动模式同步中不应自动发起同步: {auto_posts}")
+        finally:
+            busy_page.close()
+            directory_state["sync"] = None
+            directory_state["account_state"] = saved_directory_state["account_state"]
+
+        card_page = new_page(1440)
+        fail_attempts: list[str] = []
+        try:
+            directory_state["account_state"] = {
+                "t1": {"stale": True, "needs_sync": True}
+            }
+            directory_state["sync"] = None
+            directory_requests.clear()
+            card_page.goto(base + "/zones", wait_until="domcontentloaded")
+            card_page.wait_for_selector("[data-zones-page]", timeout=10_000)
+            card_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 3",
+                timeout=10_000,
+            )
+            card_page.wait_for_function(
+                "document.querySelector('[data-zones-kpi-card=\"cache\"]')?.getAttribute('data-zones-cache-state') === 'stale'",
+                timeout=10_000,
+            )
+            sync_button = card_page.locator(
+                '[data-zones-kpi-card="cache"] [data-zones-cache-sync]'
+            )
+            if (
+                sync_button.count() != 1
+                or sync_button.get_attribute("aria-label") != "同步全部"
+                or sync_button.get_attribute("title") != "同步全部"
+                or sync_button.is_disabled()
+            ):
+                raise AssertionError("缓存卡刷新图标未绑定可用同步按钮")
+
+            # 提交中：请求挂起时禁用并旋转，保留旧数据。
+            hold_paths.add(sync_path)
+            sync_button.click()
+            card_page.wait_for_function(
+                "(() => { const btn = document.querySelector('[data-zones-cache-sync]'); return Boolean(btn && btn.disabled && btn.getAttribute('aria-busy') === 'true' && btn.getAttribute('title') === '正在同步…' && btn.querySelector('svg.spin')); })()",
+                timeout=5_000,
+            )
+            if card_page.locator("[data-zone-row]").count() != 3:
+                raise AssertionError("缓存卡提交同步中不应清空旧数据")
+            release_held(sync_path, ctx.directory_sync_snapshot())
+            card_page.wait_for_function(
+                "(() => { const btn = document.querySelector('[data-zones-cache-sync]'); return Boolean(btn && !btn.disabled && btn.getAttribute('aria-busy') !== 'true' && !btn.querySelector('svg.spin')); })()",
+                timeout=10_000,
+            )
+
+            # 全部账号范围：点击保留当前筛选并发起 manual 同步。
+            filter_input = card_page.get_by_label("过滤域名", exact=True)
+            filter_input.fill("shop")
+            card_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 1",
+                timeout=5_000,
+            )
+            directory_requests.clear()
+            sync_button.click()
+            card_page.wait_for_function(
+                "(() => { const btn = document.querySelector('[data-zones-cache-sync]'); const card = document.querySelector('[data-zones-kpi-card=\"cache\"]'); return Boolean(btn && !btn.disabled && btn.getAttribute('aria-busy') !== 'true' && card?.getAttribute('data-zones-cache-state') === 'fresh'); })()",
+                timeout=10_000,
+            )
+            all_posts = [
+                payload
+                for method, path, payload in directory_requests
+                if method == "POST" and path.endswith("/zones/directory/sync")
+            ]
+            if all_posts != [{"accounts": [], "stale_only": False}]:
+                raise AssertionError(f"全部账号缓存卡同步载荷异常: {all_posts}")
+            if (
+                filter_input.input_value() != "shop"
+                or card_page.locator("[data-zone-row]").count() != 1
+                or card_page.locator('[data-zones-kpi-card="all"]').get_attribute(
+                    "aria-pressed"
+                )
+                != "true"
+            ):
+                raise AssertionError("缓存卡同步不应重置当前搜索或状态筛选")
+            filter_input.fill("")
+            card_page.wait_for_function(
+                "document.querySelectorAll('[data-zone-row]').length === 3",
+                timeout=5_000,
+            )
+
+            # 单账号范围：文案与载荷切换到当前账号，支持键盘触发。
+            directory_requests.clear()
+            select_account_scope(card_page, "t1")
+            card_page.wait_for_function(
+                "document.querySelector('[data-zones-cache-sync]')?.getAttribute('aria-label') === '同步当前账号'",
+                timeout=5_000,
+            )
+            if (
+                sync_button.get_attribute("title") != "同步当前账号"
+                or [
+                    payload
+                    for method, path, payload in directory_requests
+                    if method == "POST"
+                    and path.endswith("/zones/directory/sync")
+                ]
+            ):
+                raise AssertionError("切换单账号范围后缓存卡同步文案异常或自动触发同步")
+            sync_button.focus()
+            card_page.keyboard.press("Enter")
+            card_page.wait_for_function(
+                "(() => { const btn = document.querySelector('[data-zones-cache-sync]'); return Boolean(btn && !btn.disabled && btn.getAttribute('aria-busy') !== 'true'); })()",
+                timeout=10_000,
+            )
+            scoped_posts = [
+                payload
+                for method, path, payload in directory_requests
+                if method == "POST" and path.endswith("/zones/directory/sync")
+            ]
+            if scoped_posts != [{"accounts": ["t1"], "stale_only": False}]:
+                raise AssertionError(f"单账号缓存卡同步载荷异常: {scoped_posts}")
+
+            # 提交失败：沿用“同步失败：…”提示，保留旧数据并恢复按钮可用。
+            def fail_sync(route):
+                if route.request.method == "POST" and route.request.url.endswith(
+                    "/api/v1/zones/directory/sync"
+                ):
+                    fail_attempts.append(route.request.url)
+                    route.fulfill(
+                        status=502,
+                        content_type="application/json",
+                        body='{"detail":"模拟同步失败"}',
+                    )
+                    return
+                route.fallback()
+
+            card_page.route("**/api/v1/**", fail_sync)
+            try:
+                sync_button.click()
+                card_page.wait_for_function(
+                    "document.querySelector('.toast')?.textContent.includes('同步失败：模拟同步失败')",
+                    timeout=10_000,
+                )
+            finally:
+                card_page.unroute("**/api/v1/**", fail_sync)
+            if len(fail_attempts) != 1:
+                raise AssertionError(f"缓存卡失败场景应只提交一次同步: {fail_attempts}")
+            card_page.wait_for_function(
+                "!document.querySelector('[data-zones-cache-sync]')?.disabled",
+                timeout=5_000,
+            )
+            if (
+                card_page.locator("[data-zone-row]").count() != 3
+                or card_page.locator('[data-zones-kpi-card="cache"]').get_attribute(
+                    "data-zones-cache-state"
+                )
+                != "fresh"
+            ):
+                raise AssertionError("缓存卡同步失败后应保留旧数据并恢复按钮")
+        finally:
+            if sync_path in hold_paths:
+                release_held(sync_path, ctx.directory_sync_snapshot())
+            card_page.close()
+            directory_state.update(saved_directory_state)
+            directory_requests.clear()
 
         # ---------------- 2. 390 窄屏：搜索弹窗、卡片单列、模态抽屉与显式视图 ----------------
         timer.mark("390 窄屏卡片、搜索弹窗、模态摘要与显式视图。")

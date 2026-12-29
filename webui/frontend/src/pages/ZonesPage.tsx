@@ -2885,6 +2885,13 @@ export default function ZonesPage({
   const canSyncManually =
     hasScopeReady && !scopeSyncing && !startSync.isPending;
   const manualSyncLabel = allScope ? "同步全部" : "同步当前账号";
+  const cacheSyncBusy = scopeSyncing || startSync.isPending;
+  const cacheSyncDisabled = !hasScopeReady || refreshing;
+  const cacheSyncTitle = cacheSyncBusy
+    ? "正在同步…"
+    : cacheSyncDisabled
+      ? "正在读取目录…"
+      : manualSyncLabel;
   if (missingCount > 0) {
     zoneNotices.push({
       id: "accounts-missing",
@@ -3280,17 +3287,22 @@ export default function ZonesPage({
             >
               <span className="zones-kpi-card-head">
                 <span className="zones-kpi-card-label">缓存与同步</span>
-                <span
-                  className={`zones-kpi-card-icon is-accent${
-                    scopeSyncing ? " is-spinning" : ""
-                  }`}
+                <button
+                  type="button"
+                  className="zones-kpi-card-icon is-accent zones-kpi-sync-trigger"
+                  onClick={() => void refreshScope()}
+                  disabled={cacheSyncDisabled}
+                  aria-label={manualSyncLabel}
+                  aria-busy={cacheSyncBusy || undefined}
+                  title={cacheSyncTitle}
+                  data-zones-cache-sync
                 >
                   <RefreshCw
                     size={15}
-                    className={scopeSyncing ? "spin" : undefined}
+                    className={cacheSyncBusy ? "spin" : undefined}
                     aria-hidden="true"
                   />
-                </span>
+                </button>
               </span>
               <span className="zones-kpi-card-value">
                 <strong data-zones-kpi-value="cache">

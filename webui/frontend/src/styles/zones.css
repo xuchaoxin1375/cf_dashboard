@@ -160,6 +160,37 @@ button.zones-kpi-card[aria-pressed="true"] {
   color: var(--accent-strong);
 }
 
+button.zones-kpi-card-icon.zones-kpi-sync-trigger {
+  position: relative;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+button.zones-kpi-card-icon.zones-kpi-sync-trigger::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+}
+
+button.zones-kpi-card-icon.zones-kpi-sync-trigger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 20%, var(--surface));
+  color: var(--accent-strong);
+}
+
+button.zones-kpi-card-icon.zones-kpi-sync-trigger:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+button.zones-kpi-card-icon.zones-kpi-sync-trigger[aria-busy="true"]:disabled {
+  cursor: progress;
+  opacity: 1;
+}
+
 .zones-kpi-card-value {
   display: flex;
   align-items: baseline;

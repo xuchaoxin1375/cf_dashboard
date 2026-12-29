@@ -1805,6 +1805,17 @@ def run(ctx) -> None:
     ).evaluate_all("(els) => els.map((el) => el.getAttribute('aria-label'))")
     if sorted(slot_labels) != ["t1", "t2"]:
         raise AssertionError(f"并发槽位账号标签异常: {slot_labels}")
+    card_sync = cross_page.locator(
+        '[data-zones-kpi-card="cache"] [data-zones-cache-sync]'
+    )
+    if (
+        card_sync.count() != 1
+        or not card_sync.is_disabled()
+        or card_sync.get_attribute("aria-busy") != "true"
+        or card_sync.get_attribute("aria-label") != "同步全部"
+        or card_sync.locator("svg.spin").count() != 1
+    ):
+        raise AssertionError("同步运行中缓存卡按钮应禁用、旋转并标记 aria-busy")
 
     timer.mark('轮询返回部分失败：保留旧数据，展示失败与重试入口。')
     # 轮询返回部分失败：保留旧数据，展示失败与重试入口。
@@ -1822,6 +1833,12 @@ def run(ctx) -> None:
         or "模拟读取失败" not in sync_panel.inner_text()
     ):
         raise AssertionError(f"部分失败账号明细异常: {sync_panel.inner_text()[:500]}")
+    if (
+        card_sync.is_disabled()
+        or card_sync.get_attribute("aria-busy") is not None
+        or card_sync.locator("svg.spin").count() != 0
+    ):
+        raise AssertionError("同步部分失败后缓存卡按钮应恢复可用并停止旋转")
     notice_trigger = cross_page.locator("[data-zones-notice-trigger]")
     if cross_page.locator("[data-zones-notice-trigger]").get_attribute("aria-expanded") != "false":
         raise AssertionError("通知铃铛应默认收起")
