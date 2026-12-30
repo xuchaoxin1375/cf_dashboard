@@ -273,6 +273,16 @@ body.col-reordering * {
   background: var(--surface-2);
 }
 
+.records-table th.align-right,
+.records-table td.align-right {
+  text-align: right;
+}
+
+.records-table th.align-center,
+.records-table td.align-center {
+  text-align: center;
+}
+
 .records-table tbody tr.selected td {
   background: var(--accent-soft);
 }

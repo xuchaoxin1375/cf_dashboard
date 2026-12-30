@@ -1,8 +1,22 @@
-## 主数据表表头与交互规范
+## 页内数据表表头与交互规范
 
-本文定义 DNS 记录、域名管理、网站拨测三张主数据表的表头、列宽、列顺序、显示列、排序与验收标准。弹窗与任务进度内的紧凑表格仍按 [TASK_PROGRESS_DESIGN.md](TASK_PROGRESS_DESIGN.md) 执行；接口字段以 [API_CONTRACT.md](API_CONTRACT.md) 为正本。
+本文定义项目页内数据表的档位选择、共享原语、表头、列宽、列顺序、显示列、排序与验收标准，覆盖 DNS 记录、域名管理、网站拨测站点清单三张主数据表，以及拨测记录、历史分析、轮次详情、出口配置等页内列表与弹窗紧凑表格；接口字段以 [API_CONTRACT.md](API_CONTRACT.md) 为正本。
 
 视觉与交互基线参考 `admin-console-design` 的表格工作台基线与 `domain-dashboard` 的前端表格设计规范，共享原语位于 [webui/frontend/src/components/table/](frontend/src/components/table/)。
+
+**基础配置口径**：表头排序、表头字段分隔线与可拖动列宽属于所有带表头数据表的基础配置，不是查找表或工作台表专属。基础/紧凑表与表格式列表同样默认复用共享表头、排序与列宽原语；按列语义配置可排序列，无排序语义的列保持普通表头，不渲染假排序按钮。只有固定只读摘要、以固定流程顺序展示且不可重排的只读过程表（如 [TASK_PROGRESS_DESIGN.md](TASK_PROGRESS_DESIGN.md) 定义的进度类表）等确实不需要时，才在设计说明/盘点清单中写明理由后关闭；关闭列宽时不留拖动提示，关闭排序时不留假排序图标。服务端分页表的排序必须作用于全量结果并回第 1 页，不只排当前页。
+
+### 页内数据表盘点与档位接入清单
+
+新增或改版任何页内数据表（包括记录列表、历史分析表、详情逐项表与弹窗紧凑表）前，必须先在本清单登记档位、参照实现、复用原语、启用能力与显式差异；未登记不得直接写表格结构或私有样式。档位与能力分层沿用 `admin-console-design` 的 `table-baseline.md`/`table-capability-layers.md`，弹窗与任务进度内的紧凑表格协议仍按 [TASK_PROGRESS_DESIGN.md](TASK_PROGRESS_DESIGN.md) 执行。
+
+| 页内表 | 档位 | 参照实现与共享原语 | 启用能力 | 未启用与差异 | 状态 |
+| --- | --- | --- | --- | --- | --- |
+| DNS 记录 / 域名管理 / 网站拨测站点清单（三张主数据表） | 按页面任务组合工作台/操作/查找能力 | `RecordsTable`、`ZonesPage`、`SiteProbesPage`；`DataTableHead`、`ResizableColgroup`+填充列、`TableDisplayControl`、`useTablePreferences`、`FilterConditions*`/`ActiveFilterBar`、`TableFooter` 等 | 排序、列宽/列序/显示选项、条件筛选与回显、选择/批量或卡片切换（按各表要求） | 见下文各表条款 | 已实现并验收 |
+| 拨测记录表（`SiteProbeRunsPanel`，`/probes?tab=runs`） | 查找表 + 行操作列 | 参照 `ZonesPage`/`SiteProbesPage` 主表接线；共享 `records-table` 原生表、`DataTableHead`（含列 `align` 数值右对齐）、`ResizableColgroup`+填充列+196px 粘性操作列、`useTablePreferences`（`cf-site-probe-runs-cols`）、`TableDisplayControl`/`useColumnAutoFit`/`useColumnWidthPreview`/`useColumnOrderDrag`、`FilterConditionsTrigger/Panel`（唯一 `status` 条件）、`FilterConditionChips`、`ActiveFilterBar`、`ReasonTooltipButton`、`TableFooter`/`TablePagination`、结构化加载骨架 | 全部 21 个数据列表头排序（经 `GET /runs` 白名单 `sort`/`order`，含开始/结束时间、触发、重试来源、状态、范围、目标数、六项结论计数、出口、出口覆盖、探测方式、判定标准、并发、DoH、耗时、可重试）、列宽拖动与键盘恢复/双击/最适合、列序拖动、显示列/列顺序/列宽三页签持久化、搜索与状态条件筛选回显/清除、筛选前总数、详情/重试行操作与粘性操作列、空/加载/错态 | 不启用批量勾选/批量导出、表格卡片视图、卡片显示密度、Excel 列头值筛与双入口筛选；单字段拆列但保留全部原字段，列较宽时仅表内横滚 | 已实现（规格 [site-probe-runs-table.md](specs/site-probe-runs-table.md)），后续按本清单复核其余拨测子表 |
+| 拨测轮次详情逐项表（`SiteProbeRunDetailDialog`） | 弹窗紧凑表 | `zone-result-table` 紧凑表格协议与连续序号/吸顶表头/容器限高滚动约定 | 逐项序号、勾选导出、类型筛选与单站详情 | **待复核**：当前手写部分表头，未接入共享表头/基础表头排序与基础列宽配置，也未记录“固定顺序只读过程表”关闭理由；不使用主表显示选项/列序拖动 | 已实现；按新基础配置口径待复核（本轮不改写） |
+| 拨测历史分析三表（`SiteProbeAnalyticsPanel` 的数据表/轮次列表/站点明细） | 待评估（紧凑表或查找表） | 当前仍为手写 `<thead>` + `records-table` + 页面私有列宽；后续参照拨测记录表试点与新共享原语迁移 | 现有导出/筛选/分页 | **未按清单接入共享表头/基础表头排序与基础列宽、列偏好或紧凑协议**；登记为后续阶段，启动条件：拨测记录表试点验收通过且共享层无回退 | 后续项（不随本次一并改写） |
+| 出口配置代理表（`ProxyTable`，弹窗与出口页签共用） | 弹窗/页内紧凑表 | `components/ProxyTable.tsx`、`shared/useProxyTable.ts`；`zone-result-table` 协议 | 选择/半选、批量测试/启停/删除、逐条检查、加载动画与迟到结果丢弃 | **待复核**：不提供显示选项/列宽拖动/列序拖动，但当前未按基础配置口径接入共享排序表头，也未记录关闭表头排序的理由；其余规范见 [SITE_PROBE_DESIGN.md](SITE_PROBE_DESIGN.md) 与 [API_CONTRACT.md](API_CONTRACT.md) | 已实现；按新基础配置口径待复核（本轮不改写） |
 
 ### 视觉几何
 
@@ -11,14 +25,14 @@
 - 表头文案通过 `.th-label` 单行省略并保留完整 `title`；表头右侧保留 `16px` 内边距，使文案、排序图标与列宽把手互不重叠。
 - 数据列默认单行主值；长域名、Zone ID、URL、中文说明与徽标在内容盒内省略或换行，完整值经 `title`、展开或详情取得。
 - 选择列固定 `44px` 并粘左；操作列粘右，两列背景不透明并跟随 hover 与选中态；数据列与操作列之间保留无宽度填充列吸收容器剩余宽度。
-- 操作列宽度：DNS 记录 `144px`、网站拨测 `196px` 仍保留带文字的行操作；域名管理收窄为 `76px` 的单 `⋯` 图标操作列（`32px` 按钮），行快捷操作气泡、卡片入口与右键上下文菜单见后文“域名管理行快捷操作气泡与右键菜单”。其余两表后续如收敛为图标操作，再同步调整列宽与布局验收。
+- 操作列宽度：DNS 记录 `144px`、网站拨测站点清单与拨测记录 `196px` 仍保留带文字的行操作；域名管理收窄为 `76px` 的单 `⋯` 图标操作列（`32px` 按钮），行快捷操作气泡、卡片入口与右键上下文菜单见后文“域名管理行快捷操作气泡与右键菜单”。其余两表后续如收敛为图标操作，再同步调整列宽与布局验收。
 - DNS 记录表在 `1023px` 及以下切卡片视图；网站拨测表未保存显式偏好时在 `1023px` 及以下默认卡片、宽屏默认表格，手动切换写入 `cf-site-probes-view-mode` 并跨断点保持；两者卡片视图同步应用显示列偏好且只挂载一种视图 DOM。域名管理列表改为断点默认 + 手动持久化：未保存显式偏好时 `≤800px` 默认卡片、`>800px` 默认表格，手动切换后写入 `cf-zones-view-mode` 并跨断点保持。表格视图只在自身 `.table-wrap` / `.zones-table-wrap` 内滚动，页面不横向溢出。
 
 ### 表头与交互能力
 
 | 能力 | 交互与边界 | 持久化与无障碍 |
 | --- | --- | --- |
-| 排序 | 可排序列的表头提供 `.th-sort` 按钮，两态切换（新列升序，同列升序/降序切换）；DNS 记录表与网站拨测表用工具栏“重置排序”/窄屏排序下拉，域名管理列表的表格视图在“更多操作”弹窗提供“重置排序”，卡片视图在“更多操作”弹窗“排序”分区选择升序/降序/默认顺序 | `aria-sort` 标在 `th`；按钮可访问名称为列名；排序状态不写入偏好存储 |
+| 排序 | 所有带表头数据表的基础配置：可排序列经共享表头原语渲染 `.th-sort` 并标 `aria-sort`，无排序语义列保持普通表头、不渲染假排序按钮；两态切换（新列升序，同列升序/降序切换）并提供显式重置入口；DNS 记录表/网站拨测站点表/拨测记录表用工具栏“重置排序”或窄屏排序下拉，域名管理列表的表格视图在“更多操作”弹窗提供“重置排序”，卡片视图在“更多操作”弹窗“排序”分区选择升序/降序/默认顺序；关闭排序的表必须在盘点清单写明固定只读摘要/固定顺序过程表理由 | `aria-sort` 标在 `th`；按钮可访问名称为列名；排序状态不写入偏好存储；服务端分页表排序请求携带白名单 `sort`/`order`、回第 1 页且不排当前页冒充全量；重置排序恢复默认并回第 1 页 |
 | 列宽调整 | 拖动通过 `onPreview` 直接改写 `<col>` 宽度与表格 `min-width` 即时预览，不触发整表重渲染或逐帧写入存储；松手才提交到偏好状态与存储；只修改目标列；每个可调列右缘为 `10px` 热区与常驻 `2×20px` 短分隔线，最后数据列常驻时隐藏短分隔线；触屏粗指针下热区扩到 `16px`；键盘 `←/→` 每次 `8px`、`Shift` 每次 `32px`、`Home/End` 到最小/最大、`Enter` 恢复默认、`Esc` 取消拖动；双击分隔线按表头和当前页已渲染行内容自适应为最适合列宽并夹取到列 `min/max`，保持焦点且不触发排序或列序拖动；指针取消、丢失捕获、窗口失焦或页面隐藏恢复起始宽度 | 按列 `key` 保存到 localStorage；最小值由 `headerSafeMinWidth` 保证表头文案、排序图标与把手安全区；把手 `role="separator"` 并提供 `aria-valuemin/max/now` |
 | 列顺序拖动 | 在数据列表头空白区域按下并横向移动 `≥5px` 进入拖动；排序按钮、列宽把手、表单控件与链接不参与拖动；拖动结束抑制一次误触 click；`Esc`、失焦或指针取消不提交；靠近滚动容器边缘自动横滚；触屏不启用表头拖动 | 更新 `columnOrder` 且不改变列宽；调整完成后 `aria-live` 播报移动结果；显示选项的列顺序页签提供上移/下移等价入口 |
 | 显示选项 | 工具栏“显示选项”按钮打开锚定气泡 `DisplayPanel`，按“显示列 / 列顺序 / 列宽”三页签组织；默认“显示列”；固定列只读，可选列复选框即时生效；隐藏列保留在顺序列表并标注“（隐藏）”；操作说明默认收起，点击标题右侧信息图标展开/收起，随当前页签显示对应说明；列宽页签列出各列当前宽度与允许范围，并提供每列“最适合”与顶部“全部自适应”：按表头和当前页已渲染数据行的自然宽度取最大值、向上取整并夹取到列 `min/max` 后即时保存；隐藏列标注“（隐藏）”且该列“最适合”禁用，顶部“全部自适应”只处理当前可见列并保留隐藏列原宽度；卡片视图与加载中所有自适应入口禁用并在面板内显示可见原因（当前为卡片视图，切换到表格视图后可用 / 正在读取，加载完成后可用），禁用态不测量不改宽；自适应结果更新面板宽度值、表格列宽与 `aria-live` 播报；底栏左侧为当前页签恢复按钮（显示列页签为“恢复默认显示列”），右侧“恢复全部默认”（全默认时禁用）与“完成”（主按钮），按钮均带图标 | 锚定触发按钮 `aria-haspopup="dialog"` 与 `aria-expanded`；操作说明按钮 `aria-expanded`/`aria-controls`；面板 `role="dialog"`，渲染到 `body` 以避免表卡裁切；点外/Esc/完成/再次点击触发按钮关闭；Esc 与完成回焦触发按钮，点外关闭不抢焦点；页签支持方向键、`Home/End` 与 roving tabindex |
@@ -100,7 +114,7 @@
 | [useColumnWidthPreview.ts](frontend/src/components/table/useColumnWidthPreview.ts) | 拖动期间直接改写 `<col>` 与表格 `min-width` 的 DOM 预览，松手由偏好控制器提交 |
 | [useColumnOrderDrag.ts](frontend/src/components/table/useColumnOrderDrag.ts) | 表头整格拖动列顺序、阈值、排除控件、边缘滚动、取消与播报 |
 | [TableParts.tsx](frontend/src/components/table/TableParts.tsx) | `ResizableColgroup`、`FillerHeaderCell`、`FillerBodyCell` |
-| [DataTableHead.tsx](frontend/src/components/table/DataTableHead.tsx) | 三表共用的表头：选择列、排序、列宽把手、列序拖动与操作列 |
+| [DataTableHead.tsx](frontend/src/components/table/DataTableHead.tsx) | 页内共享主表表头：选择列、排序、可配置列对齐（`TableColumnSpec.align`，数值列右对齐）、列宽把手、列序拖动与操作列 |
 | [TableFooter.tsx](frontend/src/components/table/TableFooter.tsx)、[TablePagination.tsx](frontend/src/components/table/TablePagination.tsx)、[pagination.ts](frontend/src/components/table/pagination.ts)、[useStickyFooterHeight.ts](frontend/src/components/table/useStickyFooterHeight.ts) | 共享吸底分页表尾、页码/跳页分页器、页码纯函数与表尾高度测量；表尾仅在进入可吸底区域后启用 sticky |
 | [FilterConditionsPanel.tsx](frontend/src/components/table/FilterConditionsPanel.tsx)、[FilterConditionChips.tsx](frontend/src/components/table/FilterConditionChips.tsx)、[ActiveFilterBar.tsx](frontend/src/components/table/ActiveFilterBar.tsx)、[FilterConditionsTrigger.tsx](frontend/src/components/table/FilterConditionsTrigger.tsx)、[useFilterConditions.ts](frontend/src/components/table/useFilterConditions.ts)、[filter-condition-model.ts](frontend/src/components/table/filter-condition-model.ts)、[filter-conditions.ts](frontend/src/components/table/filter-conditions.ts) | 条件筛选触发按钮、三段式条件面板（原生条件行与 `unique` 字段限制）、生效条件 chips、表格内生效筛选条（按层移除 chip/摘要/统一清除）与宿主草稿/应用 Hook；通用条件模型 |
 | [AnchoredPopover.tsx](frontend/src/components/table/AnchoredPopover.tsx)、[useAnchoredPopover.ts](frontend/src/components/table/useAnchoredPopover.ts)、[popover-position.ts](frontend/src/components/table/popover-position.ts) | 非模态锚定气泡外壳、定位、翻转、避免抽屉遮挡与关闭/回焦；默认 `z-index: 86` 高于应用外壳，`elevated` 可提升到 `z-index: 180` 供模态内场景使用；`popover-position` 同时提供推开抽屉右边界、指针定位夹取与行快捷气泡侧边/上下回退布局纯函数 |
@@ -112,19 +126,19 @@
 | [selection.ts](frontend/src/components/table/selection.ts)、[SelectionScopeControl.tsx](frontend/src/components/table/SelectionScopeControl.tsx)、[ReasonTooltipButton.tsx](frontend/src/components/table/ReasonTooltipButton.tsx) | 选择集合纯函数（`toggle`/`invert`/`replace`/`summarize`/`normalizeSelectionSummary`）、选择范围菜单条目构造（全选/取消、反选本页、反选当前筛选结果、全部反选、仅选）与受控锚定 `role="menu"` 控件（与更多操作弹窗衔接、键盘/回焦/禁用原因替换副文案）、可聚焦 `aria-disabled` 禁用按钮与共享锚定 `role="tooltip"` 原因气泡；`AnchoredPopover` 扩展支持 `dialog`/`menu`/`tooltip` 角色与键盘透传；`DataTableHead` 支持本页全选禁用原因与数量文案；`SplitButton` 主按钮支持禁用原因气泡 |
 | [records.css](frontend/src/styles/records.css)、[table-tools.css](frontend/src/styles/table-tools.css)、[table-sheets.css](frontend/src/styles/table-sheets.css)、[table-row-actions.css](frontend/src/styles/table-row-actions.css)、[table-footer.css](frontend/src/styles/table-footer.css)、[table-filters.css](frontend/src/styles/table-filters.css)、[table-selection.css](frontend/src/styles/table-selection.css) | 主数据表视觉基线、把手/列序拖动状态、显示选项气泡、视图切换/底部弹窗/摘要抽屉/域名卡片视图样式、行快捷操作气泡与 `⋯` 触发/行高亮样式、吸底分页表尾、条件筛选面板/ chips 样式、选择范围菜单与禁用原因气泡样式 |
 | [recordFilterSpec.ts](frontend/src/shared/recordFilterSpec.ts)、[zoneFilterSpec.ts](frontend/src/shared/zoneFilterSpec.ts)、[siteProbeFilterSpec.ts](frontend/src/shared/siteProbeFilterSpec.ts) | 三张主表的条件字段配置、取值映射与本地匹配辅助；字段新增时同步更新后端条件校验与验收 |
-| [SiteProbesPage.tsx](frontend/src/pages/SiteProbesPage.tsx)、[components/site-probes/](frontend/src/components/site-probes/) | 复用上述原语的三页签拨测工作区（站点清单 / 拨测记录 / 出口配置）；`SiteProbeSiteDetailDialog` 与 `SiteProbeRunDetailDialog` 为页内模态弹窗，`SiteProbeRunsPanel` 与 `SiteProbeEgressPanel` 复用共享按钮、开关、Toast 与紧凑表格协议；轮次详情逐项紧凑表格不使用显示选项与列序拖动 |
+| [SiteProbesPage.tsx](frontend/src/pages/SiteProbesPage.tsx)、[components/site-probes/](frontend/src/components/site-probes/) | 复用上述原语的四页签拨测工作区（站点清单 / 拨测记录 / 历史分析 / 出口配置）；`SiteProbeSiteDetailDialog` 与 `SiteProbeRunDetailDialog` 为页内模态弹窗，`SiteProbeRunsPanel` 按“查找表 + 行操作列”复用共享主表原语（`DataTableHead`/`ResizableColgroup`/`TableDisplayControl`/`useTablePreferences`/`FilterConditions*`/`ActiveFilterBar`/`TableFooter`/骨架与原因气泡），`SiteProbeEgressPanel` 经 `ProxyTable` 复用紧凑表格协议；轮次详情逐项紧凑表格不使用显示选项与列序拖动，历史分析三表已登记为后续盘点项 |
 
-- 弹窗与页内代理列表共用 `components/ProxyTable.tsx` 与 `shared/useProxyTable.ts`，复用 `zone-result-table` 紧凑表格协议（不提供显示选项、列宽拖动与列序拖动）；固定列为选择、代理、启用、可用性、操作，表头全选支持半选，常驻批量条提供测试所选/启用/停用/删除/清除选择且勾选不推动行；逐条检查仅当前条目显示加载动画，最多 4 并发按稳定 key 回填结果并丢弃已删除条目的迟到结果，规范见 [SITE_PROBE_DESIGN.md](SITE_PROBE_DESIGN.md) 与 [API_CONTRACT.md](API_CONTRACT.md)。
+- 弹窗与页内代理列表共用 `components/ProxyTable.tsx` 与 `shared/useProxyTable.ts`，复用 `zone-result-table` 紧凑表格协议（不提供显示选项、列宽拖动与列序拖动；基础排序表头/列宽口径为待复核项，见盘点清单）；固定列为选择、代理、启用、可用性、操作，表头全选支持半选，常驻批量条提供测试所选/启用/停用/删除/清除选择且勾选不推动行；逐条检查仅当前条目显示加载动画，最多 4 并发按稳定 key 回填结果并丢弃已删除条目的迟到结果，规范见 [SITE_PROBE_DESIGN.md](SITE_PROBE_DESIGN.md) 与 [API_CONTRACT.md](API_CONTRACT.md)。
 - `RecordsTable` 为详情页场景提供扩展：`bulkSlot` 在表格与底栏之间插入批量操作区；`locked` 由 `data-locked` 与禁用控件锁定记录表交互（仅保留滚动）；`footerSticky` 可关闭页面级吸底以使用面板固定底栏；`elevatedPopovers` 可提升显示选项与条件筛选气泡层级（详情页使用默认层级）。扩展只改变组合方式，不另写表头、列宽或显示选项实现。
-- 新增或修改主数据表时必须复用 `DataTableHead`、`ResizableColgroup`、`TableDisplayControl` 与 `useTablePreferences`，不手写近似表头、列宽把手或显示选项面板。
-- 需要扩展共享能力时先修改 `components/table/` 原语并同步更新本文与浏览器验收，不在单页复制私有实现。
-- 新增表格前按 `admin-console-design` 表格门禁选定最接近的参考实现并列出复用原语与差异；弹窗紧凑表格不使用本文的显示选项与列序拖动。
+- 新增或修改任何页内数据表时必须先在上方“页内数据表盘点与档位接入清单”登记档位、参照实现与复用原语；主表/查找/操作/工作台档必须复用 `DataTableHead`、`ResizableColgroup`、`TableDisplayControl` 与 `useTablePreferences`，弹窗/任务紧凑表按 [TASK_PROGRESS_DESIGN.md](TASK_PROGRESS_DESIGN.md) 复用 `zone-result-table`/`moved-removal-table` 协议；表头排序与基础列宽为所有带表头表默认配置（固定只读摘要/固定顺序过程表等须在盘点清单写明关闭理由），紧凑表可裁剪显示选项/列序/批量等增强，但仍不得手写近似表头、排序按钮、私有 `nth-child` 列宽或一次性单元格样式。
+- 需要扩展共享能力时先修改 `components/table/` 原语并同步更新本文与浏览器验收，不在单页复制私有实现；共享层已支持 `TableColumnSpec.align` 与 `records.css` 的 `.align-right`/`.align-center` 数值与对齐列。
+- 新增表格前按 `admin-console-design` 表格门禁选定最接近的参考实现并列出复用原语与差异；弹窗紧凑表格不使用本文的显示选项与列序拖动。浏览器验收须含共享原语真实挂载、表头/行几何、默认排序/方向切换/显式重置与 `aria-sort`、列偏好与粘性操作列的断言，不能用只检查表格存在/文案的用例替代。
 
 ### 验收清单
 
 - 表头高度 `40px`、字号 `14px`、字重 `500`；表体行高 `44px`、表格字号 `14px`；把手热区 `10px`、短分隔线 `2×20px`。
 - 默认与最小列宽下表头文案、排序图标、列宽把手矩形互不重叠；表体所有子元素不越过单元格边界，长值可通过 `title` 取得。
-- 排序两态切换与 `aria-sort` 正确，排序状态不触发数据请求（本地表）；表头列序拖动不误触排序。
+- 表头排序为基础配置：所有带表头表默认具备共享排序表头（固定只读摘要/固定顺序过程表等关闭理由可在盘点清单追溯）；默认排序、两态切换、显式重置与 `aria-sort` 正确；本地表排序不改发数据请求，服务端表排序携带白名单参数、回第 1 页且不排当前页冒充全量，非法参数有明确处理；无排序语义列不渲染假排序按钮；表头列序拖动不误触排序。
 - 列宽拖动只改目标列，其他数据列宽度不变；拖动预览阶段不写入存储，松手提交后界面宽度与存储一致；键盘步进、边界、恢复、Esc 取消、刷新持久化与旧平铺列宽迁移通过。
 - 表头整格拖动只改变 `columnOrder` 且刷新后保持；显示选项三页签默认值、隐藏/恢复列、隐藏列保留顺序、恢复范围、关闭与回焦矩阵、点外不抢焦点全部通过。
 - 显示选项操作说明默认收起，标题右侧信息按钮可展开/收起且 `aria-expanded` 同步；底栏按钮均有图标并保持当前页签恢复、恢复全部默认与完成三类动作；全默认时恢复按钮禁用。
@@ -133,6 +147,7 @@
 - 条件筛选草稿与应用隔离：修改字段/操作符/值/行/Match 不改变结果与 chips；应用后徽标、chips 与结果一致并回第 1 页；关闭/Esc/点外丢弃草稿；chip 编辑聚焦对应行、移除与清除全部只清条件层；条件面板 560px 锚定、窄屏条件行两行布局、390 不越出视口；快捷筛选与条件层同字段重叠显示说明（域名状态与拨测结论均已统一为单一条件行，不产生重叠）；记录/域名导出条件参数与后端过滤语义一致。
 - 域名管理筛选联动与单一状态源：点击概览状态卡、条件面板原生状态条件行或状态 chip 后，表格面板内立即出现 `ActiveFilterBar` 对应状态条件 chip 与 `筛选后 x / 全部 y 个域名`，卡片 `aria-pressed`、条件面板状态行、表内 chip 与行结果一致且不发请求；表格与卡片视图的“更多操作”弹窗均不出现状态下拉；状态单一源覆盖 6 种状态（表行状态文案本地化），条件面板不出现独立固定状态槽，状态行与其他条件共用 AND/OR，面板限制只保留一条状态条件行且无状态重叠提示；筛选结果等于全量时筛选条与 `筛选 x/y` 仍显示；单 chip 移除只清对应层，统一 `清除全部筛选` 清空搜索/仅看已选/条件，仅看已选 chip 移除保留已选；条件面板“清除全部”清空全部条件（含状态）并保持面板打开；筛选表尾显示 `（筛选前 y 条）`、未筛选省略，空态提供 `清除全部筛选`；390 筛选条与条件面板在视口内且无页面横向溢出。
 - 网站拨测 KPI 卡片即筛选：9 张可点击卡片（全部站点/需要关注/未拨测/正常/疑似停止解析/解析异常/无法访问/HTTP 状态异常/探测失败）带 `aria-pressed` 激活态与可见键盘焦点，“已启用”只读；无独立结论按钮行；结论卡片、条件面板原生“结论”行与表内条件 chip 共用单一 `verdict` 条件（只允许一条、无重叠提示），需要关注卡片与仅看异常复选框同步；任意筛选生效时显示共享 `ActiveFilterBar`（搜索/仅看异常/条件 chips、`筛选后 x / 全部 y 个站点`、清除全部筛选），单 chip 只清对应层，统一清除清空搜索/仅看异常/全部条件且不清空已选/不重置排序；表尾显示 `（筛选前 y 条）`，筛选空态提供“清除全部筛选”并恢复全量；1440/1280 十卡单行、1440/1280/1024/768/390 无页面横滚，实时有效结论计数与筛选连续。
+- 拨测记录表（查找表 + 行操作列；表头排序/列宽属基础配置）：21 个单字段数据列 + 无宽度填充列 + `196px` 粘性操作列，表头 `40px/14px/500`、行高 `44px`、单行省略与 `title` 完整值、数值列右对齐；`DataTableHead` 的 21 个数据列表头全部为可排序 `.th-sort` 并带 `aria-sort`（默认 `started_at` 降序，其余 `none`），同时有 21 个列宽把手，`ResizableColgroup` + `useTablePreferences`（`cf-site-probe-runs-cols`）在 1440/390/320 不撑宽页面且 390/320 横向滚动后粘性操作列左/右位置不变；排序请求携带白名单 `sort`/`order` 并同步 `aria-sort`，重置排序恢复 `started_at` 倒序；工具栏无平铺 select，单一条件筛选（唯一 `status` 条件）+ 搜索生成 `ActiveFilterBar` chips/`筛选后 x / 全部 y 条记录`，表尾显示筛选前总数，空态提供清除全部筛选；显示选项三页签（隐藏/恢复结束时间、列序上移下移、列宽键盘/最适合/恢复默认）、刷新与首次加载失败重试、同表头骨架行与 390/320 页面无横滚通过。
 - DNS 记录表与网站拨测表在 `1023px` 及以下默认切卡片、卡片同步列显隐；网站拨测手动切换写入 `cf-site-probes-view-mode` 并跨断点/刷新保持且只挂载一种视图，卡片视图表尾不吸底遮挡内容、表格视图操作列文字按钮不被裁切；`1280/1024/768/390` 无页面横向溢出；显示选项气泡不越出视口；深色主题与 `prefers-reduced-motion` 下可用。
 - 网站拨测的状态动画（`等待拨测中` 点状位移、`正在拨测` 旋转加载）在系统减弱动效偏好下停用动画但保留图标与文案；运行结束后状态回到站点最近结论。
 - 域名管理列表：无显式偏好时 `≤800px` 默认卡片、`>800px` 默认表格；手动切换写入 `cf-zones-view-mode` 并跨断点/刷新保持，只挂载一种视图；切换视图/密度不重置筛选、排序、分页、选择与列偏好且不发额外请求；卡片简洁遵循列偏好、详细固定顺序展示账号/状态/同步时间/Zone ID/Nameservers/原始状态并忽略列偏好且无展开按钮。

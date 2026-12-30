@@ -1044,6 +1044,69 @@ _SITE_PROBE_RUN_COLUMNS = (
     " doh_provider, probe_mode, ok_standard, concurrency, proxy_urls_json,"
     " total, counts_json, started_at, finished_at, elapsed_ms, error"
 )
+
+
+def _site_probe_run_count_sort_sql(field: str) -> str:
+    return (
+        "COALESCE(CAST(json_extract("
+        "CASE WHEN json_valid(counts_json) THEN counts_json ELSE '{}' END,"
+        f" '$.{field}') AS INTEGER), 0)"
+    )
+
+
+_SITE_PROBE_RUN_SORT_SQL: dict[str, str] = {
+    "started_at": "started_at",
+    "finished_at": "finished_at",
+    "trigger": (
+        "CASE trigger WHEN 'scheduled' THEN 0 WHEN 'manual' THEN 1 ELSE 2 END"
+    ),
+    "retry_of": "retry_of",
+    "status": (
+        "CASE status WHEN 'done' THEN 0 WHEN 'cancelled' THEN 1"
+        " WHEN 'interrupted' THEN 2 WHEN 'failed' THEN 3 ELSE 4 END"
+    ),
+    "scope": (
+        "CASE scope WHEN 'all' THEN 0 WHEN 'selected' THEN 1"
+        " WHEN 'hosts' THEN 2 ELSE 3 END"
+    ),
+    "total": "total",
+    "ok": _site_probe_run_count_sort_sql("ok"),
+    "suspected_suspended": _site_probe_run_count_sort_sql(
+        "suspected_suspended"
+    ),
+    "dns_error": _site_probe_run_count_sort_sql("dns_error"),
+    "web_unreachable": _site_probe_run_count_sort_sql("web_unreachable"),
+    "http_status_error": _site_probe_run_count_sort_sql(
+        "http_status_error"
+    ),
+    "probe_error": _site_probe_run_count_sort_sql("probe_error"),
+    "egress_mode": (
+        "CASE egress_mode WHEN 'direct' THEN 0"
+        " WHEN 'proxy' THEN 1 ELSE 2 END"
+    ),
+    "egress_override": (
+        "CASE egress_override WHEN 'inherit' THEN 0"
+        " WHEN 'direct' THEN 1 WHEN 'proxy' THEN 2 ELSE 3 END"
+    ),
+    "probe_mode": (
+        "CASE probe_mode WHEN 'minimal' THEN 0 WHEN 'head' THEN 1"
+        " WHEN 'standard' THEN 2 ELSE 3 END"
+    ),
+    "ok_standard": (
+        "CASE ok_standard WHEN 'any_http' THEN 0"
+        " WHEN 'http_200' THEN 1 ELSE 2 END"
+    ),
+    "concurrency": "concurrency",
+    "doh_provider": (
+        "CASE doh_provider WHEN 'cloudflare' THEN 0"
+        " WHEN 'google' THEN 1 ELSE 2 END"
+    ),
+    "elapsed_ms": "elapsed_ms",
+    "retryable_count": "retryable_count",
+}
+SITE_PROBE_RUN_SORT_FIELDS: frozenset[str] = frozenset(
+    _SITE_PROBE_RUN_SORT_SQL
+)
 _SITE_PROBE_RUN_ITEM_COLUMNS = (
     "run_id, position, site_id, host, status, verdict, result_json,"
     " egress_mode, probe_mode, probe_path, ok_standard, proxy_url,"
@@ -1454,9 +1517,25 @@ def list_site_probe_runs(
     q: str = "",
     limit: int = 20,
     offset: int = 0,
+    sort: str = "",
+    order: str = "",
 ) -> tuple[list[dict[str, Any]], int]:
     """分页列出终态/中断轮次并附带可重试项计数。"""
     _require_db()
+    sort_value = str(sort or "").strip() or "started_at"
+    order_value = str(order or "").strip() or "desc"
+    if sort_value not in _SITE_PROBE_RUN_SORT_SQL:
+        raise ValueError(f"不支持的轮次排序字段: {sort_value}")
+    if order_value not in {"asc", "desc"}:
+        raise ValueError(f"不支持的轮次排序方向: {order_value}")
+    direction = "ASC" if order_value == "asc" else "DESC"
+    sort_sql = _SITE_PROBE_RUN_SORT_SQL[sort_value]
+    if sort_value == "started_at":
+        order_sql = f"started_at {direction}, rowid {direction}"
+    else:
+        order_sql = (
+            f"{sort_sql} {direction}, started_at DESC, rowid DESC"
+        )
     where = [
         "status IN ('done', 'cancelled', 'failed', 'interrupted')"
     ]
@@ -1490,7 +1569,7 @@ def list_site_probe_runs(
                 "  (i.status != 'done' OR (i.status = 'done'"
                 "   AND i.verdict = 'probe_error'))) AS retryable_count"
                 f" FROM site_probe_runs WHERE {where_sql}"
-                " ORDER BY started_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                f" ORDER BY {order_sql} LIMIT ? OFFSET ?",
                 [*params, int(limit), int(offset)],
             ).fetchall()
             result: list[dict[str, Any]] = []

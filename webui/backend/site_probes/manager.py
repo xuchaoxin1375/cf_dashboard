@@ -1349,6 +1349,8 @@ class SiteProbeManager:
         q: str = "",
         limit: int = DEFAULT_RUN_LIST_LIMIT,
         offset: int = 0,
+        sort: str = "",
+        order: str = "",
     ) -> dict[str, Any]:
         status_value = str(status or "").strip()
         if status_value and status_value not in {
@@ -1358,6 +1360,12 @@ class SiteProbeManager:
             "interrupted",
         }:
             raise InvalidInputError(f"不支持的轮次状态筛选: {status_value}")
+        sort_value = str(sort or "").strip() or "started_at"
+        if sort_value not in db.SITE_PROBE_RUN_SORT_FIELDS:
+            raise InvalidInputError(f"不支持的轮次排序字段: {sort_value}")
+        order_value = str(order or "").strip() or "desc"
+        if order_value not in {"asc", "desc"}:
+            raise InvalidInputError(f"不支持的轮次排序方向: {order_value}")
         clamped_limit = max(1, min(MAX_RUN_LIST_LIMIT, int(limit)))
         clamped_offset = max(0, int(offset))
         with self._lock:
@@ -1366,6 +1374,8 @@ class SiteProbeManager:
                 q=str(q or "").strip(),
                 limit=clamped_limit,
                 offset=clamped_offset,
+                sort=sort_value,
+                order=order_value,
             )
 
     def retry_run(self, run_id: str) -> dict[str, Any]:

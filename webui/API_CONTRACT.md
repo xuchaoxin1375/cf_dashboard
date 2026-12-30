@@ -1768,9 +1768,9 @@ flowchart LR
 
 #### 查询轮次记录、取消与重试
 
-`GET /api/v1/site-probes/runs?status=<status>&q=<query>&limit=20&offset=0`
+`GET /api/v1/site-probes/runs?status=<status>&q=<query>&limit=20&offset=0&sort=started_at&order=desc`
 
-分页列出 SQLite 中的历史轮次（终态与中断，按 `started_at` 倒序、最新在前），响应 `200` 为 `RunListResponse`。`status` 可选，取值 `done`、`cancelled`、`failed`、`interrupted`，其他值返回 `400`；`q` 可选，按 `run_id` 或运行项主机名包含匹配（忽略大小写）；`limit` 默认 20、范围 1 至 100（超出按边界收敛）；`offset` 默认 0、负数按 0。
+分页列出 SQLite 中的历史轮次（终态与中断），响应 `200` 为 `RunListResponse`。`status` 可选，取值 `done`、`cancelled`、`failed`、`interrupted`，其他值返回 `400`；`q` 可选，按 `run_id` 或运行项主机名包含匹配（忽略大小写）；`limit` 默认 20、范围 1 至 100（超出按边界收敛）；`offset` 默认 0、负数按 0；`sort` 可选，默认 `started_at`，支持全部 21 个展示列：`started_at`（开始时间）、`finished_at`（结束时间）、`trigger`（触发）、`retry_of`（重试来源）、`status`（状态）、`scope`（范围）、`total`（目标数）、`ok`（正常）、`suspected_suspended`（疑似停止解析）、`dns_error`（解析异常）、`web_unreachable`（无法访问）、`http_status_error`（HTTP 状态异常）、`probe_error`（探测失败）、`egress_mode`（出口）、`egress_override`（出口覆盖）、`probe_mode`（探测方式）、`ok_standard`（判定标准）、`concurrency`（并发）、`doh_provider`（DoH）、`elapsed_ms`（耗时）与 `retryable_count`（可重试数量），其他值返回 `400` 且 `detail` 为中文可读字符串；`order` 可选，默认 `desc`，仅允许 `asc`、`desc`，其他值返回 `400` 且 `detail` 为中文可读字符串。默认按 `started_at` 倒序、最新在前，`started_at` 同值按写入顺序倒序；时间按 ISO 文本排序，数量与六项结论计数按数值排序，枚举按业务顺序（触发：定时→手动；状态：完成→已取消→已中断→失败；范围：全部→所选→指定主机；出口：直连→代理；出口覆盖：跟随→直连→代理；探测方式：快速→首页 HEAD→首页正文；判定标准：宽泛→严格；DoH：Cloudflare→Google），缺失结论计数按 0；其他字段同值稳定回退到 `started_at` 倒序与写入顺序倒序。
 
 `GET /api/v1/site-probes/runs/{run_id}`
 

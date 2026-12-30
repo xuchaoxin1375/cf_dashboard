@@ -5023,6 +5023,117 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertEqual(clamped.status_code, 200)
         self.assertEqual(clamped.json()["limit"], 100)
         self.assertEqual(clamped.json()["offset"], 0)
+        start_asc = self.client.get(
+            "/api/v1/site-probes/runs?sort=started_at&order=asc"
+        )
+        self.assertEqual(start_asc.status_code, 200, start_asc.text)
+        self.assertEqual(
+            [item["run_id"] for item in start_asc.json()["items"]], ids
+        )
+        retry_asc = self.client.get(
+            "/api/v1/site-probes/runs?sort=retryable_count&order=asc"
+        )
+        self.assertEqual(retry_asc.status_code, 200, retry_asc.text)
+        self.assertEqual(
+            [item["run_id"] for item in retry_asc.json()["items"]], ids
+        )
+        self.assertEqual(
+            [
+                item["retryable_count"]
+                for item in retry_asc.json()["items"]
+            ],
+            [0, 1],
+        )
+        retry_desc = self.client.get(
+            "/api/v1/site-probes/runs?sort=retryable_count&order=desc"
+        ).json()
+        self.assertEqual(
+            [item["run_id"] for item in retry_desc["items"]],
+            list(reversed(ids)),
+        )
+        elapsed_asc = self.client.get(
+            "/api/v1/site-probes/runs?sort=elapsed_ms&order=asc"
+        ).json()
+        elapsed_asc_values = [
+            item["elapsed_ms"] for item in elapsed_asc["items"]
+        ]
+        self.assertEqual(elapsed_asc_values, sorted(elapsed_asc_values))
+        elapsed_desc = self.client.get(
+            "/api/v1/site-probes/runs?sort=elapsed_ms&order=desc"
+        ).json()
+        elapsed_desc_values = [
+            item["elapsed_ms"] for item in elapsed_desc["items"]
+        ]
+        self.assertEqual(
+            elapsed_desc_values, sorted(elapsed_desc_values, reverse=True)
+        )
+        sort_fields = (
+            "started_at",
+            "finished_at",
+            "trigger",
+            "retry_of",
+            "status",
+            "scope",
+            "total",
+            "ok",
+            "suspected_suspended",
+            "dns_error",
+            "web_unreachable",
+            "http_status_error",
+            "probe_error",
+            "egress_mode",
+            "egress_override",
+            "probe_mode",
+            "ok_standard",
+            "concurrency",
+            "doh_provider",
+            "elapsed_ms",
+            "retryable_count",
+        )
+        for sort_field in sort_fields:
+            for order in ("asc", "desc"):
+                sorted_resp = self.client.get(
+                    f"/api/v1/site-probes/runs?sort={sort_field}&order={order}"
+                )
+                self.assertEqual(
+                    sorted_resp.status_code,
+                    200,
+                    f"{sort_field}/{order}: {sorted_resp.text}",
+                )
+                self.assertEqual(sorted_resp.json()["total"], 2)
+                self.assertEqual(len(sorted_resp.json()["items"]), 2)
+        ok_asc = self.client.get(
+            "/api/v1/site-probes/runs?sort=ok&order=asc"
+        ).json()
+        self.assertEqual(
+            [item["run_id"] for item in ok_asc["items"]],
+            [ids[1], ids[0]],
+        )
+        ok_desc = self.client.get(
+            "/api/v1/site-probes/runs?sort=ok&order=desc"
+        ).json()
+        self.assertEqual(
+            [item["run_id"] for item in ok_desc["items"]], ids
+        )
+        probe_error_desc = self.client.get(
+            "/api/v1/site-probes/runs?sort=probe_error&order=desc"
+        ).json()
+        self.assertEqual(
+            [item["run_id"] for item in probe_error_desc["items"]],
+            [ids[1], ids[0]],
+        )
+        bad_sort = self.client.get(
+            "/api/v1/site-probes/runs?sort=counts"
+        )
+        self.assertEqual(bad_sort.status_code, 400)
+        self.assertIsInstance(bad_sort.json()["detail"], str)
+        self.assertIn("排序字段", bad_sort.json()["detail"])
+        bad_order = self.client.get(
+            "/api/v1/site-probes/runs?order=sideways"
+        )
+        self.assertEqual(bad_order.status_code, 400)
+        self.assertIsInstance(bad_order.json()["detail"], str)
+        self.assertIn("排序方向", bad_order.json()["detail"])
 
         self.client.delete(f"/api/v1/site-probes/sites/{site['id']}")
         detail = self.client.get(f"/api/v1/site-probes/runs/{ids[0]}").json()

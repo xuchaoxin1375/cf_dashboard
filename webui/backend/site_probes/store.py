@@ -342,9 +342,16 @@ class SiteProbeStore:
         q: str = "",
         limit: int = 20,
         offset: int = 0,
+        sort: str = "",
+        order: str = "",
     ) -> dict[str, Any]:
         rows, total = db.list_site_probe_runs(
-            status=status, q=q, limit=limit, offset=offset
+            status=status,
+            q=q,
+            limit=limit,
+            offset=offset,
+            sort=sort,
+            order=order,
         )
         return {
             "items": [self._run_summary_from_row(row) for row in rows],

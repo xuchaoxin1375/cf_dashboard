@@ -84,6 +84,7 @@ export function DataTableHead<K extends string>({
             <th
               key={column.key}
               scope="col"
+              className={column.align ? `align-${column.align}` : undefined}
               aria-sort={
                 sortable
                   ? active

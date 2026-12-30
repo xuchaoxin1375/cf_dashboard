@@ -1838,89 +1838,17 @@ button.site-probe-metric[aria-pressed="true"] {
   min-width: 0;
 }
 
-.site-probe-runs-toolbar {
+/* 共享 .table-wrap 在 ≤1023px 默认为域名/记录卡片隐藏；记录表按查找表档保留表内横滚。 */
+.site-probe-runs-panel .table-wrap {
+  display: block;
+}
+
+.site-probe-runs-panel .site-probe-error-inline {
+  margin: 0;
+  padding: 9px 13px;
   border-bottom: 1px solid var(--line);
 }
 
-.site-probe-runs-scroll {
-  width: 100%;
-  overflow-x: auto;
-}
-
-.site-probe-runs-table {
-  width: 100%;
-  min-width: 980px;
-  table-layout: fixed;
-}
-
-.site-probe-runs-table th,
-.site-probe-runs-table td {
-  overflow-wrap: anywhere;
-  vertical-align: top;
-}
-
-.site-probe-runs-table th:nth-child(1),
-.site-probe-runs-table td:nth-child(1) {
-  width: 118px;
-}
-
-.site-probe-runs-table th:nth-child(2),
-.site-probe-runs-table td:nth-child(2) {
-  width: 138px;
-}
-
-.site-probe-runs-table th:nth-child(3),
-.site-probe-runs-table td:nth-child(3) {
-  width: 104px;
-}
-
-.site-probe-runs-table th:nth-child(4),
-.site-probe-runs-table td:nth-child(4) {
-  width: 170px;
-}
-
-.site-probe-runs-table th:nth-child(5),
-.site-probe-runs-table td:nth-child(5) {
-  width: 150px;
-}
-
-.site-probe-runs-table th:nth-child(6),
-.site-probe-runs-table td:nth-child(6) {
-  width: 84px;
-}
-
-.site-probe-runs-table th:nth-child(7),
-.site-probe-runs-table td:nth-child(7) {
-  width: 88px;
-}
-
-.site-probe-runs-table th:nth-child(8),
-.site-probe-runs-table td:nth-child(8) {
-  width: 158px;
-}
-
-.site-probe-runs-table .site-probe-actions {
-  flex-wrap: wrap;
-}
-
-.site-probe-run-sub {
-  margin-top: 3px;
-  color: var(--muted-2);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  overflow-wrap: anywhere;
-}
-
-.site-probe-run-counts.is-compact {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 8px;
-  font-size: 10px;
-}
-
-.site-probe-run-counts .is-warn {
-  color: var(--warning);
-}
 
 .site-probe-run-detail-modal {
   width: min(1040px, 100%);

@@ -5,6 +5,8 @@ export interface TableColumnSpec<K extends string = string> {
   min: number;
   max: number;
   required?: boolean;
+  /** 可选单元格/表头对齐；数值列使用 right，默认 left。 */
+  align?: "left" | "right" | "center";
 }
 
 export const COLUMN_MAX_WIDTH = 720;

@@ -2612,6 +2612,7 @@ def build_fixtures() -> SimpleNamespace:
         "requests": [],
         "discover_fail_remaining": 0,
         "schedule_fail_remaining": 0,
+        "runs_list_fail_remaining": 0,
         "next_run_at_override": None,
     }
 
@@ -3133,6 +3134,64 @@ def build_fixtures() -> SimpleNamespace:
             "elapsed_ms": snapshot["elapsed_ms"],
             "error": snapshot["error"],
         }
+
+    site_probe_run_sort_fields = {
+        "started_at",
+        "finished_at",
+        "trigger",
+        "retry_of",
+        "status",
+        "scope",
+        "total",
+        "ok",
+        "suspected_suspended",
+        "dns_error",
+        "web_unreachable",
+        "http_status_error",
+        "probe_error",
+        "egress_mode",
+        "egress_override",
+        "probe_mode",
+        "ok_standard",
+        "concurrency",
+        "doh_provider",
+        "elapsed_ms",
+        "retryable_count",
+    }
+    site_probe_run_count_fields = {
+        "ok",
+        "suspected_suspended",
+        "dns_error",
+        "web_unreachable",
+        "http_status_error",
+        "probe_error",
+    }
+    site_probe_run_enum_orders = {
+        "trigger": {"scheduled": 0, "manual": 1},
+        "status": {
+            "done": 0,
+            "cancelled": 1,
+            "interrupted": 2,
+            "failed": 3,
+        },
+        "scope": {"all": 0, "selected": 1, "hosts": 2},
+        "egress_mode": {"direct": 0, "proxy": 1},
+        "egress_override": {"inherit": 0, "direct": 1, "proxy": 2},
+        "probe_mode": {"minimal": 0, "head": 1, "standard": 2},
+        "ok_standard": {"any_http": 0, "http_200": 1},
+        "doh_provider": {"cloudflare": 0, "google": 1},
+    }
+
+    def site_probe_run_sort_value(summary: dict, field: str):
+        if field in site_probe_run_count_fields:
+            return int((summary.get("counts") or {}).get(field, 0))
+        if field in {"total", "concurrency", "elapsed_ms", "retryable_count"}:
+            return int(summary.get(field) or 0)
+        enum_order = site_probe_run_enum_orders.get(field)
+        if enum_order is not None:
+            value = str(summary.get(field) or "")
+            return enum_order.get(value, len(enum_order))
+        return str(summary.get(field) or "")
 
     def site_probe_normalize(raw: str) -> tuple[str, str]:
         text = str(raw or "").strip().strip("\"'")
@@ -4298,6 +4357,9 @@ def build_fixtures() -> SimpleNamespace:
             return conflicts
 
         if parts == ["runs"] and method == "GET":
+            if int(site_probe_state.get("runs_list_fail_remaining") or 0) > 0:
+                site_probe_state["runs_list_fail_remaining"] -= 1
+                return 400, {"detail": "模拟读取拨测记录失败"}
             status_filter = str((query.get("status") or [""])[0] or "")
             if status_filter and status_filter not in {
                 "done",
@@ -4306,6 +4368,12 @@ def build_fixtures() -> SimpleNamespace:
                 "interrupted",
             }:
                 return 400, {"detail": f"不支持的轮次状态筛选: {status_filter}"}
+            sort_field = str((query.get("sort") or [""])[0] or "").strip() or "started_at"
+            if sort_field not in site_probe_run_sort_fields:
+                return 400, {"detail": f"不支持的轮次排序字段: {sort_field}"}
+            order_value = str((query.get("order") or [""])[0] or "").strip() or "desc"
+            if order_value not in {"asc", "desc"}:
+                return 400, {"detail": f"不支持的轮次排序方向: {order_value}"}
             keyword = str((query.get("q") or [""])[0] or "").strip().lower()
             try:
                 limit_value = int((query.get("limit") or ["20"])[0])
@@ -4337,7 +4405,22 @@ def build_fixtures() -> SimpleNamespace:
                     ):
                         continue
                 summaries.append(summary)
-            summaries.sort(key=lambda item: item["started_at"], reverse=True)
+            summaries.sort(
+                key=lambda item: (item["started_at"], item["run_id"]),
+                reverse=True,
+            )
+            if sort_field == "started_at":
+                if order_value == "asc":
+                    summaries.sort(
+                        key=lambda item: (item["started_at"], item["run_id"])
+                    )
+            else:
+                summaries.sort(
+                    key=lambda item: site_probe_run_sort_value(
+                        item, sort_field
+                    ),
+                    reverse=order_value == "desc",
+                )
             total = len(summaries)
             return 200, {
                 "items": summaries[offset_value : offset_value + limit_value],

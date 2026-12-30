@@ -88,24 +88,31 @@ export function useSiteProbeRuns(params: {
   q?: string;
   limit?: number;
   offset?: number;
+  sort?: string;
+  order?: string;
 } = {}) {
   const status = params.status ?? "";
   const q = params.q ?? "";
   const limit = params.limit ?? 20;
   const offset = params.offset ?? 0;
+  const sort = params.sort ?? "";
+  const order = params.order ?? "";
   return useQuery({
-    queryKey: [...SITE_PROBE_RUNS_KEY, status, q, limit, offset],
+    queryKey: [...SITE_PROBE_RUNS_KEY, status, q, limit, offset, sort, order],
     queryFn: async ({ signal }): Promise<ApiSiteProbeRunListResponse> => {
       const search = new URLSearchParams();
       if (status) search.set("status", status);
       if (q.trim()) search.set("q", q.trim());
       search.set("limit", String(limit));
       search.set("offset", String(offset));
+      if (sort) search.set("sort", sort);
+      if (order) search.set("order", order);
       return apiGet<ApiSiteProbeRunListResponse>(
         `/api/v1/site-probes/runs?${search.toString()}`,
         { signal },
       );
     },
+    placeholderData: keepPreviousData,
     staleTime: 1_000,
     refetchOnWindowFocus: true,
   });

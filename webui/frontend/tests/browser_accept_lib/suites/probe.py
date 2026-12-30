@@ -20,6 +20,7 @@ def run(ctx) -> None:
     expected_resource_errors = ctx.expected_resource_errors
     held_routes = ctx.held_routes
     hold_paths = ctx.hold_paths
+    release_held = ctx.release_held
     shots = ctx.shots
     site_probe_state = ctx.site_probe_state
     timer = ctx.timer
@@ -77,6 +78,100 @@ def run(ctx) -> None:
     site_probe_state["analytics_runs"].clear()
     site_probe_state["analytics_failures"].clear()
     site_probe_state["requests"].clear()
+    site_probe_state["runs_list_fail_remaining"] = 0
+
+    def probe_run_summaries() -> list[dict]:
+        summaries: list[dict] = []
+        for entry in site_probe_state["runs"].values():
+            snapshot = entry["snapshot"]
+            if snapshot["status"] not in {"done", "cancelled", "failed", "interrupted"}:
+                continue
+            summaries.append(
+                {
+                    "run_id": snapshot["run_id"],
+                    "trigger": snapshot["trigger"],
+                    "status": snapshot["status"],
+                    "scope": snapshot["scope"],
+                    "lane": snapshot.get("lane", "batch"),
+                    "egress_mode": snapshot["egress_mode"],
+                    "egress_override": snapshot.get("egress_override", "inherit"),
+                    "retry_of": snapshot.get("retry_of", ""),
+                    "doh_provider": snapshot["doh_provider"],
+                    "probe_mode": snapshot["probe_mode"],
+                    "ok_standard": snapshot.get("ok_standard", "any_http"),
+                    "concurrency": snapshot.get("concurrency", 32),
+                    "total": snapshot["total"],
+                    "counts": dict(snapshot["counts"]),
+                    "retryable_count": int(snapshot.get("retryable_count", 0)),
+                    "started_at": snapshot["started_at"],
+                    "finished_at": snapshot["finished_at"],
+                    "elapsed_ms": snapshot["elapsed_ms"],
+                    "error": snapshot.get("error", ""),
+                }
+            )
+        summaries.sort(
+            key=lambda item: (item["started_at"], item["run_id"]),
+            reverse=True,
+        )
+        return summaries
+
+    probe_run_count_fields = {
+        "ok",
+        "suspected_suspended",
+        "dns_error",
+        "web_unreachable",
+        "http_status_error",
+        "probe_error",
+    }
+    probe_run_enum_orders = {
+        "trigger": {"scheduled": 0, "manual": 1},
+        "status": {
+            "done": 0,
+            "cancelled": 1,
+            "interrupted": 2,
+            "failed": 3,
+        },
+        "scope": {"all": 0, "selected": 1, "hosts": 2},
+        "egress_mode": {"direct": 0, "proxy": 1},
+        "egress_override": {"inherit": 0, "direct": 1, "proxy": 2},
+        "probe_mode": {"minimal": 0, "head": 1, "standard": 2},
+        "ok_standard": {"any_http": 0, "http_200": 1},
+        "doh_provider": {"cloudflare": 0, "google": 1},
+    }
+
+    def probe_run_sort_value(item: dict, field: str):
+        if field in probe_run_count_fields:
+            return int((item.get("counts") or {}).get(field, 0))
+        if field in {"total", "concurrency", "elapsed_ms", "retryable_count"}:
+            return int(item.get(field) or 0)
+        enum_order = probe_run_enum_orders.get(field)
+        if enum_order is not None:
+            value = str(item.get(field) or "")
+            return enum_order.get(value, len(enum_order))
+        return str(item.get(field) or "")
+
+    def sorted_probe_run_ids(sort_field: str, order: str) -> list[str]:
+        summaries = probe_run_summaries()
+        if sort_field == "started_at":
+            if order == "asc":
+                summaries.sort(
+                    key=lambda item: (item["started_at"], item["run_id"])
+                )
+        else:
+            summaries.sort(
+                key=lambda item: probe_run_sort_value(item, sort_field),
+                reverse=order == "desc",
+            )
+        return [item["run_id"] for item in summaries[:20]]
+
+    def probe_runs_payload() -> dict:
+        summaries = probe_run_summaries()
+        return {
+            "items": summaries[:20],
+            "total": len(summaries),
+            "limit": 20,
+            "offset": 0,
+        }
 
     probe_page.goto(f"{base}/probes", wait_until="domcontentloaded")
     probe_page.wait_for_selector("[data-site-probes-page]", timeout=10_000)
@@ -1805,35 +1900,496 @@ def run(ctx) -> None:
         probe_page.wait_for_timeout(30)
     if site_probe_state["settings"]["egress_mode"] != "direct":
         raise AssertionError("切换默认出口直连未保存")
+    # 新开页面首次进入记录页签并挂起列表请求，验证同表头同列宽的结构化加载骨架。
+    skeleton_page = browser.new_page(viewport={"width": 1440, "height": 900})
+    try:
+        skeleton_page.route("**/api/v1/**", api)
+        hold_paths.add("/api/v1/site-probes/runs")
+        skeleton_page.goto(base + "/probes?tab=runs", wait_until="domcontentloaded")
+        skeleton = skeleton_page.locator(
+            ".site-probe-runs-panel .site-probe-runs-table.zones-skeleton-table"
+        )
+        skeleton.wait_for(state="visible", timeout=10_000)
+        skeleton_labels = [
+            text.strip()
+            for text in skeleton.locator("thead th .th-label").all_text_contents()
+        ]
+        if (
+            "开始时间" not in skeleton_labels
+            or "状态" not in skeleton_labels
+            or skeleton.locator("thead .th-sort").count() != 0
+            or skeleton.locator("thead .col-resizer").count() != 0
+            or skeleton.locator("tbody tr").count() != 5
+            or skeleton.locator("tbody button").count() != 0
+        ):
+            raise AssertionError(f"拨测记录加载骨架异常: labels={skeleton_labels}")
+        deadline = time.time() + 5
+        while time.time() < deadline and not held_routes.get("/api/v1/site-probes/runs"):
+            skeleton_page.wait_for_timeout(30)
+        if not held_routes.get("/api/v1/site-probes/runs"):
+            raise AssertionError("拨测记录列表请求未挂起")
+        release_held("/api/v1/site-probes/runs", probe_runs_payload())
+        skeleton_page.locator(
+            f'.site-probe-runs-panel [data-run-row="{first_run_id}"]'
+        ).wait_for(timeout=10_000)
+    finally:
+        skeleton_page.close()
     probe_page.locator('[data-site-probe-tab="runs"]').click()
-    probe_page.wait_for_selector(".site-probe-runs-panel", timeout=10_000)
     runs_panel = probe_page.locator(".site-probe-runs-panel")
-    runs_panel.locator(f'[data-run-row="{first_run_id}"]').wait_for(timeout=5_000)
+    runs_table = runs_panel.locator(".site-probe-runs-table")
+    runs_panel.locator(f'[data-run-row="{first_run_id}"]').wait_for(timeout=10_000)
     if "可重试 1" not in runs_panel.locator(f'[data-run-row="{first_run_id}"]').inner_text():
         raise AssertionError("拨测记录未显示可重试数量")
     if "轮次记录" not in runs_panel.inner_text() and "拨测记录" not in runs_panel.inner_text():
         raise AssertionError("拨测记录页内容异常")
-    runs_panel.get_by_label("状态筛选").select_option("interrupted")
+    assert_table_baseline(probe_page, ".site-probe-runs-table")
+    shared_info = probe_page.evaluate(
+        """() => {
+          const table = document.querySelector('.site-probe-runs-panel table.site-probe-runs-table');
+          if (!table) return { error: 'missing-table' };
+          const ths = [...table.querySelectorAll('thead th')];
+          const dataThs = ths.filter((th) => th.hasAttribute('data-column-key'));
+          const rows = [...table.querySelectorAll('tbody tr')];
+          const firstRow = rows[0];
+          const firstDataTd = firstRow
+            ? [...firstRow.querySelectorAll('td')].find(
+                (td) => !td.classList.contains('filler-cell') && !td.classList.contains('sticky-action')
+              )
+            : null;
+          const actionHeader = ths[ths.length - 1];
+          const actionWidths = rows.map((row) => {
+            const cell = row.querySelector('td.sticky-action');
+            return cell ? Math.round(cell.getBoundingClientRect().width) : 0;
+          });
+          return {
+            tableClass: table.className,
+            labels: dataThs.map((th) => th.querySelector('.th-label')?.textContent?.trim() || th.textContent.trim()),
+            sortButtonCount: table.querySelectorAll('thead .th-sort').length,
+            sortHeaders: dataThs.map((th) => ({
+              key: th.dataset.columnKey,
+              hasSort: Boolean(th.querySelector('.th-sort')),
+              ariaSort: th.getAttribute('aria-sort'),
+            })),
+            resizerCount: table.querySelectorAll('thead .col-resizer').length,
+            columnKeyCount: table.querySelectorAll('colgroup col[data-column-key]').length,
+            fillerBodyCount: table.querySelectorAll('tbody td.filler-cell').length,
+            trailingColumnCount: table.querySelectorAll('colgroup col:not([data-column-key])').length,
+            actionHeaderText: actionHeader ? actionHeader.textContent.trim() : '',
+            actionHeaderPosition: actionHeader ? getComputedStyle(actionHeader).position : '',
+            actionCellPositions: rows.map((row) => getComputedStyle(row.querySelector('td.sticky-action')).position),
+            actionWidths,
+            rowHeights: rows.map((row) => Math.round(row.getBoundingClientRect().height)),
+            dataCellWhiteSpace: firstDataTd ? getComputedStyle(firstDataTd).whiteSpace : '',
+            dataCellTextOverflow: firstDataTd ? getComputedStyle(firstDataTd).textOverflow : '',
+            firstCellTitle: firstDataTd ? firstDataTd.getAttribute('title') : null,
+            startedSort: dataThs.find((th) => th.dataset.columnKey === 'started_at')?.getAttribute('aria-sort'),
+            toolbarSelectCount: document.querySelectorAll('.site-probe-runs-toolbar select').length,
+          };
+        }"""
+    )
+    expected_run_headers = [
+        "开始时间",
+        "结束时间",
+        "触发",
+        "重试来源",
+        "状态",
+        "范围",
+        "目标数",
+        "正常",
+        "疑似停止解析",
+        "解析异常",
+        "无法访问",
+        "HTTP 状态异常",
+        "探测失败",
+        "出口",
+        "出口覆盖",
+        "探测方式",
+        "判定标准",
+        "并发",
+        "DoH",
+        "耗时",
+        "可重试",
+    ]
+    sort_headers = shared_info.get("sortHeaders", [])
+    if (
+        shared_info.get("error")
+        or "records-table" not in shared_info.get("tableClass", "")
+        or shared_info.get("labels") != expected_run_headers
+        or shared_info.get("sortButtonCount") != len(expected_run_headers)
+        or any(not header.get("hasSort") for header in sort_headers)
+        or any(header.get("ariaSort") is None for header in sort_headers)
+        or any(
+            header.get("ariaSort") != "none"
+            for header in sort_headers
+            if header.get("key") != "started_at"
+        )
+        or not any(
+            header.get("key") == "started_at"
+            and header.get("ariaSort") == "descending"
+            for header in sort_headers
+        )
+        or shared_info.get("resizerCount") != len(expected_run_headers)
+        or shared_info.get("columnKeyCount") != len(expected_run_headers)
+        or shared_info.get("fillerBodyCount") != len(shared_info.get("rowHeights", []))
+        or shared_info.get("trailingColumnCount") != 2
+        or shared_info.get("actionHeaderText") != "操作"
+        or shared_info.get("actionHeaderPosition") != "sticky"
+        or any(position != "sticky" for position in shared_info.get("actionCellPositions", []))
+        or any(abs(width - 196) > 1.5 for width in shared_info.get("actionWidths", []))
+        or any(abs(height - 44) > 1.5 for height in shared_info.get("rowHeights", []))
+        or shared_info.get("dataCellWhiteSpace") != "nowrap"
+        or shared_info.get("dataCellTextOverflow") != "ellipsis"
+        or not shared_info.get("firstCellTitle")
+        or shared_info.get("startedSort") != "descending"
+        or shared_info.get("toolbarSelectCount") != 0
+    ):
+        raise AssertionError(f"拨测记录表共享基线与单字段列异常: {shared_info}")
+    first_run_buttons = [
+        text.strip()
+        for text in runs_panel.locator(
+            f'[data-run-row="{first_run_id}"] .site-probe-actions button'
+        ).all_text_contents()
+    ]
+    if first_run_buttons != ["详情", "重试"]:
+        raise AssertionError(f"拨测记录行操作按钮异常: {first_run_buttons}")
+
+    def sort_run_ids(sort_field: str, order: str) -> list[str]:
+        summaries = probe_run_summaries()
+        if sort_field == "started_at":
+            if order == "asc":
+                summaries.sort(
+                    key=lambda item: (item["started_at"], item["run_id"])
+                )
+        else:
+            summaries.sort(
+                key=lambda item: probe_run_sort_value(item, sort_field),
+                reverse=order == "desc",
+            )
+        return [item["run_id"] for item in summaries]
+
+    def wait_run_order(expected_ids: list[str]) -> None:
+        probe_page.wait_for_function(
+            "(ids) => JSON.stringify([...document.querySelectorAll('.site-probe-runs-panel [data-run-row]')].map((el) => el.dataset.runRow)) === JSON.stringify(ids)",
+            arg=expected_ids,
+            timeout=5_000,
+        )
+
+    with probe_page.expect_request(
+        lambda req: "/api/v1/site-probes/runs?" in req.url
+        and "sort=started_at" in req.url
+        and "order=asc" in req.url
+    ):
+        runs_table.locator(
+            'th[data-column-key="started_at"] .th-sort'
+        ).click()
+    probe_page.wait_for_function(
+        "document.querySelector('.site-probe-runs-panel th[data-column-key=\"started_at\"]')?.getAttribute('aria-sort') === 'ascending'",
+        timeout=5_000,
+    )
+    wait_run_order(sort_run_ids("started_at", "asc"))
+
+    elapsed_header = runs_table.locator('th[data-column-key="elapsed_ms"]')
+    with probe_page.expect_request(
+        lambda req: "/api/v1/site-probes/runs?" in req.url
+        and "sort=elapsed_ms" in req.url
+        and "order=asc" in req.url
+    ):
+        elapsed_header.locator(".th-sort").click()
+    probe_page.wait_for_function(
+        "document.querySelector('.site-probe-runs-panel th[data-column-key=\"elapsed_ms\"]')?.getAttribute('aria-sort') === 'ascending'",
+        timeout=5_000,
+    )
+    wait_run_order(sort_run_ids("elapsed_ms", "asc"))
+    with probe_page.expect_request(
+        lambda req: "/api/v1/site-probes/runs?" in req.url
+        and "sort=elapsed_ms" in req.url
+        and "order=desc" in req.url
+    ):
+        elapsed_header.locator(".th-sort").click()
+    probe_page.wait_for_function(
+        "document.querySelector('.site-probe-runs-panel th[data-column-key=\"elapsed_ms\"]')?.getAttribute('aria-sort') === 'descending'",
+        timeout=5_000,
+    )
+    wait_run_order(sort_run_ids("elapsed_ms", "desc"))
+
+    ok_header = runs_table.locator('th[data-column-key="ok"]')
+    with probe_page.expect_request(
+        lambda req: "/api/v1/site-probes/runs?" in req.url
+        and "sort=ok" in req.url
+        and "order=asc" in req.url
+    ):
+        ok_header.locator(".th-sort").click()
+    probe_page.wait_for_function(
+        "document.querySelector('.site-probe-runs-panel th[data-column-key=\"ok\"]')?.getAttribute('aria-sort') === 'ascending'",
+        timeout=5_000,
+    )
+    wait_run_order(sort_run_ids("ok", "asc"))
+    with probe_page.expect_request(
+        lambda req: "/api/v1/site-probes/runs?" in req.url
+        and "sort=ok" in req.url
+        and "order=desc" in req.url
+    ):
+        ok_header.locator(".th-sort").click()
+    probe_page.wait_for_function(
+        "document.querySelector('.site-probe-runs-panel th[data-column-key=\"ok\"]')?.getAttribute('aria-sort') === 'descending'",
+        timeout=5_000,
+    )
+    wait_run_order(sort_run_ids("ok", "desc"))
+
+    reset_sort_button = runs_panel.get_by_role("button", name="重置排序")
+    if reset_sort_button.count() != 1:
+        raise AssertionError("非默认排序时应显示重置排序按钮")
+    reset_sort_button.click()
+    probe_page.wait_for_function(
+        "document.querySelector('.site-probe-runs-panel th[data-column-key=\"started_at\"]')?.getAttribute('aria-sort') === 'descending'",
+        timeout=5_000,
+    )
+    wait_run_order(sort_run_ids("started_at", "desc"))
+    if runs_panel.get_by_role("button", name="重置排序").count() != 0:
+        raise AssertionError("恢复默认排序后重置排序按钮应隐藏")
+
+    started_resizer = runs_table.locator('.col-resizer[data-column="started_at"]')
+    started_resizer.focus()
+    probe_page.keyboard.press("ArrowRight")
+    wait_for_layout(probe_page)
+    probe_page.wait_for_function(
+        "JSON.parse(localStorage.getItem('cf-site-probe-runs-cols') || '{}').widths?.started_at === 140",
+        timeout=5_000,
+    )
+    resized_store = json.loads(
+        probe_page.evaluate("localStorage.getItem('cf-site-probe-runs-cols')")
+    )
+    if (
+        resized_store["widths"]["started_at"] != 140
+        or resized_store["widths"]["finished_at"] != 132
+    ):
+        raise AssertionError(f"拨测记录表列宽键盘调整异常: {resized_store}")
+    started_resizer.focus()
+    probe_page.keyboard.press("Enter")
+    wait_for_layout(probe_page)
+    probe_page.wait_for_function(
+        "JSON.parse(localStorage.getItem('cf-site-probe-runs-cols') || '{}').widths?.started_at === 132",
+        timeout=5_000,
+    )
+
+    display_trigger = runs_panel.locator("[data-table-display-trigger]")
+    display_trigger.click()
+    display_panel = probe_page.locator(".popover-panel.display-panel")
+    display_panel.wait_for(state="visible", timeout=5_000)
+    if [
+        text.strip() for text in display_panel.locator("[role=tab]").all_text_contents()
+    ] != ["显示列", "列顺序", "列宽"]:
+        raise AssertionError("拨测记录表显示选项页签异常")
+    end_checkbox = display_panel.locator(
+        ".display-item", has_text="结束时间"
+    ).locator("input[type=checkbox]")
+    end_checkbox.uncheck()
+    probe_page.wait_for_function(
+        "() => !Array.from(document.querySelectorAll('.site-probe-runs-panel thead th .th-label')).some((el) => el.textContent?.trim() === '结束时间')"
+        " && JSON.parse(localStorage.getItem('cf-site-probe-runs-cols') || '{}').columns?.finished_at === false",
+        timeout=5_000,
+    )
+    end_checkbox.check()
+    probe_page.wait_for_function(
+        "() => Array.from(document.querySelectorAll('.site-probe-runs-panel thead th .th-label')).some((el) => el.textContent?.trim() === '结束时间')",
+        timeout=5_000,
+    )
+    display_panel.get_by_role("tab", name="列宽", exact=True).click()
+    display_panel.locator('[data-display-fit-column="probe_mode"]').click()
+    wait_for_layout(probe_page)
+    probe_page.wait_for_function(
+        "document.querySelector('.display-panel [role=status]')?.textContent?.includes('探测方式')",
+        timeout=5_000,
+    )
+    fitted_store = json.loads(
+        probe_page.evaluate("localStorage.getItem('cf-site-probe-runs-cols')")
+    )
+    fitted_width = fitted_store["widths"]["probe_mode"]
+    fitted_header = runs_table.locator(
+        'thead th[data-column-key="probe_mode"]'
+    )
+    if (
+        abs(round(fitted_header.bounding_box()["width"]) - fitted_width) > 1
+        or not (120 <= fitted_width <= 340)
+        or f"{fitted_width}px"
+        not in display_panel.locator('[data-display-width-key="probe_mode"]').inner_text()
+        or "已按当前页内容将“探测方式”列宽设为"
+        not in display_panel.locator("[role=status]").inner_text()
+    ):
+        raise AssertionError(f"拨测记录表单列最适合列宽异常: {fitted_width}")
+    display_panel.get_by_role("button", name="恢复默认列宽", exact=True).click()
+    wait_for_layout(probe_page)
+    if (
+        abs(fitted_header.bounding_box()["width"] - 176) > 1
+        or not display_panel.get_by_role(
+            "button", name="恢复默认列宽", exact=True
+        ).is_disabled()
+    ):
+        raise AssertionError("拨测记录表恢复默认列宽失败")
+    display_panel.get_by_role("tab", name="列顺序", exact=True).click()
+    display_panel.get_by_role("button", name="下移开始时间", exact=True).click()
+    wait_for_layout(probe_page)
+    order_keys = runs_table.locator(
+        "thead th[data-column-key]"
+    ).evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
+    if order_keys[:2] != ["finished_at", "started_at"]:
+        raise AssertionError(f"拨测记录表列顺序调整异常: {order_keys}")
+    display_panel.get_by_role("button", name="恢复默认列顺序", exact=True).click()
+    wait_for_layout(probe_page)
+    default_order_keys = runs_table.locator(
+        "thead th[data-column-key]"
+    ).evaluate_all("(els) => els.map((el) => el.dataset.columnKey)")
+    if default_order_keys[:2] != ["started_at", "finished_at"]:
+        raise AssertionError(f"拨测记录表列顺序恢复异常: {default_order_keys}")
+    display_panel.get_by_role("button", name="完成", exact=True).click()
+    display_panel.wait_for(state="detached", timeout=5_000)
+
+    runs_panel.locator("[data-table-display-trigger]").click()
+    display_panel = probe_page.locator(".popover-panel.display-panel")
+    display_panel.wait_for(state="visible", timeout=5_000)
+    display_panel.locator(
+        ".display-item", has_text="结束时间"
+    ).locator("input[type=checkbox]").uncheck()
+    probe_page.wait_for_function(
+        "JSON.parse(localStorage.getItem('cf-site-probe-runs-cols') || '{}').columns?.finished_at === false",
+        timeout=5_000,
+    )
+    display_panel.get_by_role("button", name="完成", exact=True).click()
+    display_panel.wait_for(state="detached", timeout=5_000)
+    probe_page.reload(wait_until="domcontentloaded")
+    runs_panel = probe_page.locator(".site-probe-runs-panel")
+    runs_table = runs_panel.locator(".site-probe-runs-table")
+    runs_table.locator(f'[data-run-row="{first_run_id}"]').wait_for(timeout=10_000)
+    if runs_table.locator("thead th .th-label", has_text="结束时间").count() != 0:
+        raise AssertionError("隐藏列刷新后未保持")
+    runs_panel.locator("[data-table-display-trigger]").click()
+    display_panel = probe_page.locator(".popover-panel.display-panel")
+    display_panel.wait_for(state="visible", timeout=5_000)
+    restored_checkbox = display_panel.locator(
+        ".display-item", has_text="结束时间"
+    ).locator("input[type=checkbox]")
+    if restored_checkbox.is_checked():
+        raise AssertionError("隐藏列刷新后勾选状态未保持")
+    restored_checkbox.check()
+    probe_page.wait_for_function(
+        "() => Array.from(document.querySelectorAll('.site-probe-runs-panel thead th .th-label')).some((el) => el.textContent?.trim() === '结束时间')",
+        timeout=5_000,
+    )
+    display_panel.get_by_role("button", name="完成", exact=True).click()
+    display_panel.wait_for(state="detached", timeout=5_000)
+
+    run_total = len(probe_run_summaries())
+    runs_panel.get_by_label("搜索拨测记录").fill("shop.example.net")
+    probe_page.wait_for_function(
+        f"document.querySelectorAll('.site-probe-runs-panel [data-run-row]').length === 1 && !!document.querySelector('.site-probe-runs-panel [data-run-row=\"{first_run_id}\"]')",
+        timeout=5_000,
+    )
+    runs_bar = runs_panel.locator("[data-active-filter-bar]")
+    if (
+        "搜索：shop.example.net" not in runs_bar.inner_text()
+        or f"筛选后 1 / 全部 {run_total} 条记录" not in runs_bar.inner_text()
+        or f"筛选前 {run_total} 条"
+        not in runs_panel.locator(".site-probe-runs-footer").inner_text()
+    ):
+        raise AssertionError(
+            f"拨测记录搜索筛选条或表尾计数异常: {runs_bar.inner_text()}"
+        )
+    runs_bar.get_by_role(
+        "button", name="移除筛选：搜索 shop.example.net", exact=True
+    ).click()
+    probe_page.wait_for_function(
+        "document.querySelectorAll('.site-probe-runs-panel [data-run-row]').length >= 2 && !document.querySelector('.site-probe-runs-panel [data-active-filter-bar]')",
+        timeout=5_000,
+    )
+    runs_panel.locator(".site-probe-runs-toolbar .filter-trigger").click()
+    runs_filter_panel = probe_page.locator(".popover-panel.filter-conditions-panel")
+    runs_filter_panel.wait_for(state="visible", timeout=5_000)
+    condition_row = runs_filter_panel.locator(".filter-condition-row").first
+    if (
+        condition_row.locator(".filter-condition-field").input_value() != "status"
+        or condition_row.locator(".filter-condition-operator").input_value() != "equals"
+    ):
+        raise AssertionError("拨测记录条件筛选字段或操作符异常")
+    condition_row.locator(".filter-condition-value").select_option("interrupted")
+    runs_filter_panel.get_by_role("button", name="应用筛选", exact=True).click()
+    runs_filter_panel.wait_for(state="detached", timeout=5_000)
     probe_page.wait_for_function(
         "document.querySelector('.site-probe-runs-panel')?.textContent?.includes('没有匹配的拨测记录')",
         timeout=5_000,
     )
-    runs_panel.get_by_label("状态筛选").select_option("")
-    runs_panel.get_by_label("搜索拨测记录").fill("shop.example.net")
+    runs_bar = runs_panel.locator("[data-active-filter-bar]")
+    if (
+        "状态 等于 已中断" not in runs_bar.inner_text()
+        or f"筛选后 0 / 全部 {run_total} 条记录" not in runs_bar.inner_text()
+        or runs_panel.locator(".site-probe-runs-toolbar .filter-trigger-count")
+        .inner_text()
+        .strip()
+        != "1"
+    ):
+        raise AssertionError(f"拨测记录状态筛选筛选条异常: {runs_bar.inner_text()}")
+    runs_empty = runs_panel.locator(".empty-state")
+    if "清除全部筛选" not in runs_empty.inner_text():
+        raise AssertionError("拨测记录无匹配空态缺少清除全部筛选按钮")
+    runs_empty.get_by_role("button", name="清除全部筛选", exact=True).click()
     probe_page.wait_for_function(
-        f"document.querySelectorAll('[data-run-row]').length === 1 && !!document.querySelector('[data-run-row=\"{first_run_id}\"]')",
+        "document.querySelectorAll('.site-probe-runs-panel [data-run-row]').length >= 2 && !document.querySelector('.site-probe-runs-panel [data-active-filter-bar]')",
         timeout=5_000,
     )
-    runs_panel.get_by_role("button", name="清空记录搜索", exact=True).click()
-    probe_page.wait_for_function(
-        "document.querySelectorAll('[data-run-row]').length >= 2", timeout=5_000
-    )
+    if runs_panel.locator(".site-probe-runs-toolbar .filter-trigger-count").count() != 0:
+        raise AssertionError("清除筛选后条件计数不应残留")
+    runs_panel.locator(f'[data-run-open="{single_run_id}"]').wait_for(timeout=5_000)
+
     runs_panel.get_by_label("搜索拨测记录").fill(single_run_id)
     probe_page.wait_for_function(
-        f"document.querySelectorAll('[data-run-row]').length === 1 && !!document.querySelector('[data-run-row=\"{single_run_id}\"]')",
+        f"document.querySelectorAll('.site-probe-runs-panel [data-run-row]').length === 1 && !!document.querySelector('.site-probe-runs-panel [data-run-row=\"{single_run_id}\"]')",
         timeout=5_000,
     )
     runs_panel.get_by_role("button", name="清空记录搜索", exact=True).click()
+    probe_page.wait_for_function(
+        "document.querySelectorAll('.site-probe-runs-panel [data-run-row]').length >= 2",
+        timeout=5_000,
+    )
+
+    site_probe_state["runs_list_fail_remaining"] = 2
+    expected_resource_errors["remaining"] += 2
+    runs_panel.get_by_role("button", name="刷新拨测记录", exact=True).click()
+    refresh_error = runs_panel.locator(".error-inline")
+    refresh_error.wait_for(state="visible", timeout=5_000)
+    if (
+        "刷新拨测记录失败，显示上次结果" not in refresh_error.inner_text()
+        or "模拟读取拨测记录失败" not in refresh_error.inner_text()
+        or runs_panel.locator(f'[data-run-row="{first_run_id}"]').count() != 1
+    ):
+        raise AssertionError(
+            f"拨测记录刷新失败提示或旧结果保留异常: {refresh_error.inner_text()}"
+        )
+    refresh_error.get_by_role("button", name="重试", exact=True).click()
+    refresh_error.wait_for(state="detached", timeout=5_000)
+    if runs_panel.locator(f'[data-run-row="{first_run_id}"]').count() != 1:
+        raise AssertionError("拨测记录重试成功后记录丢失")
+
+    site_probe_state["runs_list_fail_remaining"] = 2
+    runs_error_page = browser.new_page(viewport={"width": 1440, "height": 900})
+    try:
+        runs_error_page.route("**/api/v1/**", api)
+        runs_error_page.goto(base + "/probes?tab=runs", wait_until="domcontentloaded")
+        runs_error_panel = runs_error_page.locator(".site-probe-runs-panel")
+        runs_error_panel.wait_for(timeout=10_000)
+        error_empty = runs_error_panel.locator(".empty-state")
+        error_empty.wait_for(timeout=10_000)
+        error_empty_text = error_empty.inner_text()
+        if (
+            "拨测记录加载失败" not in error_empty_text
+            or "模拟读取拨测记录失败" not in error_empty_text
+        ):
+            raise AssertionError(f"拨测记录首次加载失败空态异常: {error_empty_text}")
+        error_empty.get_by_role("button", name="重试", exact=True).click()
+        runs_error_panel.locator(f'[data-run-row="{first_run_id}"]').wait_for(
+            timeout=10_000
+        )
+    finally:
+        runs_error_page.close()
+    site_probe_state["runs_list_fail_remaining"] = 0
 
     # 删除站点后，单站轮次详情仍保留 file.example.com
     runs_panel.locator(f'[data-run-open="{single_run_id}"]').click()
@@ -1847,6 +2403,9 @@ def run(ctx) -> None:
     runs_panel.locator(f'[data-run-open="{first_run_id}"]').click()
     probe_page.wait_for_selector(".site-probe-run-detail-modal", timeout=10_000)
     run_detail = probe_page.locator(".site-probe-run-detail-modal")
+    run_detail.locator(".site-probe-dialog-loading").wait_for(
+        state="detached", timeout=10_000
+    )
     detail_text = run_detail.inner_text()
     if (
         "拨测记录详情" not in detail_text
@@ -1855,7 +2414,7 @@ def run(ctx) -> None:
         or "仅 HTTP 200（严格）" not in detail_text
         or "HTTP 状态异常 0" not in detail_text
     ):
-        raise AssertionError("轮次详情缺少元信息、判定标准或重试入口")
+        raise AssertionError(f"轮次详情缺少元信息、判定标准或重试入口: {detail_text[:300]}")
     if "判定标准" not in run_detail.locator(
         ".site-probe-run-items-table thead"
     ).inner_text():
@@ -2139,8 +2698,52 @@ def run(ctx) -> None:
     probe_page.locator('[data-site-probe-tab="runs"]').click()
     probe_page.wait_for_selector(".site-probe-runs-panel", timeout=10_000)
     runs_panel = probe_page.locator(".site-probe-runs-panel")
-    runs_panel.get_by_label("状态筛选").select_option("interrupted")
+    interrupted_total = len(probe_run_summaries())
+    runs_panel.get_by_role("button", name="刷新拨测记录", exact=True).click()
+    probe_page.wait_for_function(
+        "(count) => document.querySelector('.site-probe-runs-panel .zones-count')?.textContent?.trim() === `共 ${count} 条记录`",
+        arg=interrupted_total,
+        timeout=5_000,
+    )
+    runs_panel.locator(".site-probe-runs-toolbar .filter-trigger").click()
+    interrupted_filter = probe_page.locator(
+        ".popover-panel.filter-conditions-panel"
+    )
+    interrupted_filter.wait_for(state="visible", timeout=5_000)
+    interrupted_filter.locator(".filter-condition-value").select_option(
+        "interrupted"
+    )
+    interrupted_filter.get_by_role("button", name="应用筛选", exact=True).click()
+    interrupted_filter.wait_for(state="detached", timeout=5_000)
     runs_panel.locator('[data-run-row="sp-interrupted-001"]').wait_for(timeout=5_000)
+    interrupted_bar = runs_panel.locator("[data-active-filter-bar]")
+    try:
+        probe_page.wait_for_function(
+            "() => {"
+            " const panel = document.querySelector('.site-probe-runs-panel');"
+            " const bar = panel?.querySelector('[data-active-filter-bar]');"
+            " const footer = panel?.querySelector('.site-probe-runs-footer');"
+            " const rows = [...(panel?.querySelectorAll('[data-run-row]') || [])];"
+            " return rows.length === 1 && rows[0].dataset.runRow === 'sp-interrupted-001'"
+            " && !!bar && bar.innerText.includes('筛选后 1 / 全部 ')"
+            " && !!footer && footer.innerText.includes('筛选前 ');"
+            "}",
+            timeout=5_000,
+        )
+    except Exception as exc:
+        raise AssertionError(
+            f"已中断轮次筛选未稳定: total={interrupted_total} bar={interrupted_bar.inner_text()} footer={runs_panel.locator('.site-probe-runs-footer').inner_text()}"
+        ) from exc
+    if (
+        "状态 等于 已中断" not in interrupted_bar.inner_text()
+        or f"筛选后 1 / 全部 {interrupted_total} 条记录"
+        not in interrupted_bar.inner_text()
+        or f"筛选前 {interrupted_total} 条"
+        not in runs_panel.locator(".site-probe-runs-footer").inner_text()
+    ):
+        raise AssertionError(
+            f"已中断轮次筛选回显异常: total={interrupted_total} bar={interrupted_bar.inner_text()} footer={runs_panel.locator('.site-probe-runs-footer').inner_text()}"
+        )
     interrupted_row_text = runs_panel.locator('[data-run-row="sp-interrupted-001"]').inner_text()
     if "已中断" not in interrupted_row_text or "可重试 1" not in interrupted_row_text:
         raise AssertionError(f"已中断轮次列表行异常: {interrupted_row_text}")
@@ -2153,7 +2756,15 @@ def run(ctx) -> None:
         raise AssertionError("已中断轮次详情缺少原因")
     run_detail.locator("header button[aria-label='关闭']").click()
     probe_page.wait_for_selector(".site-probe-run-detail-modal", state="detached", timeout=5_000)
-    runs_panel.get_by_label("状态筛选").select_option("")
+    runs_panel.locator(
+        "[data-active-filter-bar]"
+    ).get_by_role(
+        "button", name="移除筛选：状态 等于 已中断", exact=True
+    ).click()
+    probe_page.wait_for_function(
+        "!document.querySelector('.site-probe-runs-panel [data-active-filter-bar]')",
+        timeout=5_000,
+    )
     runs_panel.locator('[data-run-list-retry="sp-interrupted-001"]').click()
     probe_page.wait_for_selector("[data-site-probe-run]", timeout=10_000)
     probe_page.wait_for_selector(
@@ -3869,6 +4480,82 @@ def run(ctx) -> None:
         )
         if overflow > 1:
             raise AssertionError(f"390 {tab_name} 页签页面横滚 {overflow}px")
+        if tab_name == "runs":
+            probe_page.locator(".site-probe-runs-panel [data-run-row]").first.wait_for(
+                timeout=5_000
+            )
+            for runs_width in (390, 320):
+                probe_page.set_viewport_size({"width": runs_width, "height": 900})
+                wait_for_layout(probe_page)
+                runs_page_overflow = probe_page.evaluate(
+                    "document.documentElement.scrollWidth - window.innerWidth"
+                )
+                if runs_page_overflow > 1:
+                    raise AssertionError(
+                        f"{runs_width} 拨测记录页签页面横滚 {runs_page_overflow}px"
+                    )
+                runs_scroll_before = probe_page.evaluate(
+                    """() => {
+                      const wrap = document.querySelector('.site-probe-runs-panel .table-wrap');
+                      const table = wrap?.querySelector('table.site-probe-runs-table');
+                      const cell = table?.querySelector('tbody td.sticky-action');
+                      if (!wrap || !table || !cell) return { error: 'missing' };
+                      const wrapBox = wrap.getBoundingClientRect();
+                      const cellBox = cell.getBoundingClientRect();
+                      return {
+                        wrapLeft: wrapBox.left,
+                        wrapRight: wrapBox.right,
+                        scrollRange: wrap.scrollWidth - wrap.clientWidth,
+                        cellLeft: cellBox.left,
+                        cellRight: cellBox.right,
+                      };
+                    }"""
+                )
+                if (
+                    runs_scroll_before.get("error")
+                    or runs_scroll_before["scrollRange"] <= 0
+                    or runs_scroll_before["cellLeft"] < runs_scroll_before["wrapLeft"] - 1
+                    or runs_scroll_before["cellRight"] > runs_scroll_before["wrapRight"] + 1
+                ):
+                    raise AssertionError(
+                        f"{runs_width} 拨测记录粘性操作列初始位置异常: {runs_scroll_before}"
+                    )
+                probe_page.evaluate(
+                    """() => {
+                      const wrap = document.querySelector('.site-probe-runs-panel .table-wrap');
+                      if (wrap) wrap.scrollLeft = Math.min(360, Math.max(0, wrap.scrollWidth - wrap.clientWidth));
+                    }"""
+                )
+                wait_for_layout(probe_page)
+                runs_scroll_after = probe_page.evaluate(
+                    """() => {
+                      const wrap = document.querySelector('.site-probe-runs-panel .table-wrap');
+                      const table = wrap?.querySelector('table.site-probe-runs-table');
+                      const cell = table?.querySelector('tbody td.sticky-action');
+                      if (!wrap || !table || !cell) return { error: 'missing' };
+                      const wrapBox = wrap.getBoundingClientRect();
+                      const cellBox = cell.getBoundingClientRect();
+                      return {
+                        wrapLeft: wrapBox.left,
+                        wrapRight: wrapBox.right,
+                        scrollLeft: wrap.scrollLeft,
+                        cellLeft: cellBox.left,
+                        cellRight: cellBox.right,
+                      };
+                    }"""
+                )
+                if (
+                    runs_scroll_after.get("error")
+                    or runs_scroll_after["scrollLeft"] <= 0
+                    or runs_scroll_after["cellLeft"] < runs_scroll_after["wrapLeft"] - 1
+                    or runs_scroll_after["cellRight"] > runs_scroll_after["wrapRight"] + 1
+                    or abs(runs_scroll_after["cellLeft"] - runs_scroll_before["cellLeft"]) > 2
+                ):
+                    raise AssertionError(
+                        f"{runs_width} 横向滚动后粘性操作列异常: before={runs_scroll_before} after={runs_scroll_after}"
+                    )
+            probe_page.set_viewport_size({"width": 390, "height": 900})
+            wait_for_layout(probe_page)
         if tab_name == "egress":
             collapsed_390 = probe_page.locator(
                 "[data-site-probe-proxy-collapsed]"
