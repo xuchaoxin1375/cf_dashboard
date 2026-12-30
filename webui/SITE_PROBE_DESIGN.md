@@ -127,6 +127,8 @@ flowchart TB
 | `http_status_error` | 探测路径收到 HTTP 响应且未命中停放/投诉特征，但最终状态码不满足冻结的 `ok_standard`（仅 `http_200`，即状态码不为 200）；原因码 `probe_path_status_error` | 站点侧状态异常，不自动重试；首页状态不参与判定 |
 | `ok` | 其余情况：探测路径收到 HTTP 响应且未命中停放/投诉特征，并满足冻结的 `ok_standard`（`any_http` 任意响应；`http_200` 仅 200；基础方式不要求先查 DNS；进阶方式 DNS 正常） | 首页慢/超时/5xx 仅作附加提示 |
 
+- **代理出口与 `any_http` 误判边界**：经代理出口探测时，代理可能对 `NXDOMAIN` 或无法解析的主机返回 HTTP 502 响应；`minimal` 模式收到 HTTP 响应后不再补查 DoH，`any_http` 标准会把该 502 判为 `ok` 并只写 `probe_path_http_error` 原因提示，可能掩盖域名委派或解析故障。需要严格识别解析与状态异常时，使用 `http_200` 标准或 `head`/`standard` 探测方式(先查 DoH)，并对 5xx 原因提示人工复核。
+
 **停放与投诉特征**：常见停放/出售服务域名（如 `sedoparking.com`、`parkingcrew.net`、`bodis.com`、`above.com`、`dan.com`）与响应正文关键词（`domain is parked`、`domain is for sale`、`domain suspended`、`account suspended`、`clientHold`、`serverHold`、`域名已过期`、`域名已停用`、`域名已停止解析` 等），集中在领域常量中维护。
 
 **HTTP 请求约束**：
