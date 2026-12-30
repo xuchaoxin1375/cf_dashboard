@@ -47,6 +47,7 @@ import type {
 } from "../../types";
 import { apiErrorText } from "../../shared/errors";
 import { formatElapsed } from "../../shared/format";
+import { recoverFromStaleChunkError } from "../../shared/staleChunkReload";
 import {
   SITE_PROBE_ANALYTICS_RANGES,
   SITE_PROBE_ANALYTICS_RANGE_LABELS,
@@ -172,6 +173,7 @@ class AnalyticsChartBoundary extends Component<
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error("历史分析图表渲染失败", error, info);
+    recoverFromStaleChunkError(error);
   }
 
   componentDidUpdate(previous: { resetKey: string }) {

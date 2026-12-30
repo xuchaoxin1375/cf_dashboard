@@ -34,6 +34,7 @@ npm --prefix webui/frontend run dev
 - 记录表按总量分档：首次请求 50 条；`total <= 50` 时第一页就是全部，直接本地；
   `51–500` 再请求一次 `all=true` 取回全量后本地处理；`>500` 保持服务端分页，
   排序/筛选/翻页走请求，并以当前数据占位避免闪骨架。
+- 懒加载 chunk 失败恢复：前端构建更新后旧标签页加载已下线的异步 chunk（动态导入/预加载失败）时，通过 `vite:preloadError` 与错误边界识别并自动刷新一次（`sessionStorage` 键 `cf-webui-chunk-reload-at`，15 秒冷却），刷新后仍失败则保留“页面渲染失败”与“重新加载”按钮且不循环刷新；普通渲染错误不自动刷新。
 - 本地模式下搜索 150ms 防抖，类型/代理/两态排序/分页全部即时完成，不请求后端。服务端分页（>500 条）下跨页/当前筛选选择动作调用只读 `GET /api/v1/records/selection`（仅筛选参数，返回当前筛选全部精简记录与 `total`，不截断），请求期间忙态防重复，失败或筛选变化保留原选择并提示重试；本地模式（≤500 条）直接使用本地筛选集合。
 - 编辑保存、批量改内容成功后直接更新本地缓存，不重新拉整表；批量删除更新本地并在
   服务端分页模式下后台刷新当前页；导入可能批量新增/更新，后台重拉一次且保留当前数据。
@@ -164,7 +165,7 @@ uv run --locked python -X utf8 -m unittest tests.test_webui_email_routing tests.
 `serve-webui.ps1 -Status` 会提示后端进程早于代码更新的情况。
 浏览器验收默认采集截图并保留临时目录；快速回归可加 `--no-shots` 跳过截图，`--cleanup-shots` 在成功后清理截图目录（失败时保留）。默认输出每个 suite 的启动行、每个业务分段完成耗时 `[section]`、分段运行超过 10 秒无新输出时的 `[heartbeat]` 心跳与总耗时/最慢 5 段；`--timing` 额外输出 startup/server-ready/browser-launch 等初始化阶段。多 suite 默认按 suite 多进程并行（`--jobs N`，0=自动按 CPU 上限 4，`--jobs 1` 回退串行），每个 worker 使用独立服务、浏览器与夹具；`verify.ps1` 默认传 `--no-shots`，需要截图时加 `-Shots`。所有 `/api/v1` 请求由路由拦截返回固定 JSON，不访问真实 Cloudflare 账号或外网。
 
-用例按业务域分层，可用 `--only core,export` 只跑本次改动触达的组，`--smoke` 跑约 3 秒的核心冒烟：`smoke`、`core`（详情页/记录/批量/查找/域名表）、`email`（邮箱设置与转发：行入口/详情右侧面板/互斥与回焦/启停与子地址回滚/catch-all/规则 CRUD 与只读/账号邮箱确保与阻断/高级页与配置向导/响应式主题）、`removal`（按清单与待迁移移除）、`responsive`（响应式/390/大列表）、`directory`（加载态/查找详情/跨账号目录/按清单勾选/跨域名批量工具）、`zones`（域名管理卡片视图、单行自适应工具栏与摘要抽屉、同步时间列、行快捷操作气泡与右键菜单）、`settings`、`export`、`probe`（网站拨测四页签与历史分析）、`link`、`auth`；默认不加 `--only` 运行除 `smoke` 外的全部组。改共享布局、路由、契约或测试基础设施时再跑 `all`。
+用例按业务域分层，可用 `--only core,export` 只跑本次改动触达的组，`--smoke` 跑约 3 秒的核心冒烟：`smoke`、`reload`（旧构建懒加载 chunk 自动刷新与冷却兜底）、`core`（详情页/记录/批量/查找/域名表）、`email`（邮箱设置与转发：行入口/详情右侧面板/互斥与回焦/启停与子地址回滚/catch-all/规则 CRUD 与只读/账号邮箱确保与阻断/高级页与配置向导/响应式主题）、`removal`（按清单与待迁移移除）、`responsive`（响应式/390/大列表）、`directory`（加载态/查找详情/跨账号目录/按清单勾选/跨域名批量工具）、`zones`（域名管理卡片视图、单行自适应工具栏与摘要抽屉、同步时间列、行快捷操作气泡与右键菜单）、`settings`、`export`、`probe`（网站拨测四页签与历史分析）、`link`、`auth`；默认不加 `--only` 运行除 `smoke` 外的全部组。改共享布局、路由、契约或测试基础设施时再跑 `all`。
 
 `browser_accept.py` 只负责参数、服务与浏览器生命周期；固定样本与 API 路由夹具在 `browser_accept_lib/fixtures_data.py`、`fixtures.py`，共享页面辅助在 `page_helpers.py`，按业务域拆分的用例在 `browser_accept_lib/suites/<组>.py`。新增或调整场景优先修改对应组模块，共享状态改动通过夹具上下文传递。
 

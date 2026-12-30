@@ -5,6 +5,7 @@ import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { ApiError } from "./api/client";
+import { installStaleChunkReloadHandler } from "./shared/staleChunkReload";
 import "./styles/index.css";
 
 // 将 #/ 形式的链接转换为路径路由：/advanced/history#/advanced/transfer -> /advanced/transfer
@@ -12,6 +13,8 @@ const hashRoute = window.location.hash;
 if (hashRoute.startsWith("#/")) {
   window.history.replaceState(null, "", hashRoute.slice(1));
 }
+
+installStaleChunkReloadHandler();
 
 const queryClient = new QueryClient({
   defaultOptions: {

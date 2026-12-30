@@ -121,6 +121,7 @@ class SectionTimer:
 
 SUITES = (
     "smoke",
+    "reload",
     "core",
     "email",
     "removal",
@@ -149,6 +150,7 @@ SUITE_COST_ORDER = (
     "auth",
     "link",
     "smoke",
+    "reload",
 )
 
 

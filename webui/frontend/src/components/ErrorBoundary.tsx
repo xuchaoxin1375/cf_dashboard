@@ -1,5 +1,6 @@
 import { Component } from "react";
 import type { ErrorInfo, ReactNode } from "react";
+import { recoverFromStaleChunkError } from "../shared/staleChunkReload";
 
 type Props = { children: ReactNode };
 type State = { error: Error | null };
@@ -13,6 +14,7 @@ export default class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
     console.error("WebUI render failed", error, info);
+    recoverFromStaleChunkError(error);
   }
 
   render() {
