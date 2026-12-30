@@ -17,6 +17,7 @@ import { apiErrorText } from "../../shared/errors";
 import { formatElapsed, timestamp } from "../../shared/format";
 import {
   formatSiteProbeTime,
+  SITE_PROBE_VERDICT_RANK,
   siteProbeDnsDetail,
   siteProbeDnsSummary,
   siteProbeDohLabel,
@@ -38,7 +39,56 @@ import {
 } from "../../shared/siteProbes";
 import { useDialogFocus } from "../../shared/useDialogFocus";
 import type { ApiSiteProbeRun, ApiSiteProbeRunItem } from "../../types";
+import { DataTableHead, type DataTableColumn } from "../table/DataTableHead";
+import { FillerBodyCell, ResizableColgroup } from "../table/TableParts";
+import { headerSafeMinWidth, tableMinWidth } from "../table/table-geometry";
+import { useTablePreferences } from "../table/table-preferences";
+import { useColumnAutoFit } from "../table/useColumnAutoFit";
+import { useColumnWidthPreview } from "../table/useColumnWidthPreview";
 import { SiteProbeStatusBadge } from "./SiteProbeStatusBadge";
+
+type RunItemColumnId =
+  | "seq"
+  | "host"
+  | "status"
+  | "reason"
+  | "elapsed_ms"
+  | "config";
+type RunItemSortKey = RunItemColumnId;
+
+const RUN_ITEM_CHECK_W = 44;
+const RUN_ITEM_FILLER_MIN = 24;
+const RUN_ITEM_COLS_STORAGE_KEY = "cf-site-probe-run-items-cols";
+
+function runItemColumn(
+  key: RunItemColumnId,
+  label: string,
+  width: number,
+  minBase: number,
+  max: number,
+  options: { align?: "left" | "right" | "center" } = {},
+): DataTableColumn<RunItemColumnId> {
+  const sortable = true;
+  const min = Math.max(minBase, headerSafeMinWidth(label, sortable));
+  return {
+    key,
+    label,
+    width: Math.min(max, Math.max(width, min)),
+    min,
+    max,
+    sortable,
+    align: options.align,
+  };
+}
+
+const RUN_ITEM_COLUMNS: Array<DataTableColumn<RunItemColumnId>> = [
+  runItemColumn("seq", "序号", 82, 60, 140, { align: "right" }),
+  runItemColumn("host", "站点", 168, 120, 420),
+  runItemColumn("status", "状态", 132, 116, 260),
+  runItemColumn("reason", "结论与原因", 212, 160, 520),
+  runItemColumn("elapsed_ms", "耗时", 92, 84, 180, { align: "right" }),
+  runItemColumn("config", "生效出口 / 方式 / 判定标准", 240, 180, 520),
+];
 
 function runItemStatusLabel(item: ApiSiteProbeRunItem): string {
   if (item.status === "done") return siteProbeVerdictLabel(item.verdict);
@@ -65,6 +115,90 @@ function runItemTone(item: ApiSiteProbeRunItem): string {
   if (item.status === "cancelled") return "cancelled";
   if (item.status === "running") return "running";
   return "pending";
+}
+
+function runItemConfigLabel(
+  item: ApiSiteProbeRunItem,
+  runOkStandard: string,
+): string {
+  return [
+    siteProbeEgressLabel(item.egress_mode),
+    siteProbeModeLabel(item.probe_mode),
+    siteProbeOkStandardLabel(item.ok_standard ?? runOkStandard),
+    item.probe_path || "/robots.txt",
+  ].join(" · ");
+}
+
+function runItemReasonTitle(item: ApiSiteProbeRunItem): string {
+  const reason = runItemReason(item);
+  if (item.status === "done" && item.result?.checked_at) {
+    return `${reason} · 检查时间 ${formatSiteProbeTime(item.result.checked_at)}`;
+  }
+  return reason;
+}
+
+function runItemStatusRank(item: ApiSiteProbeRunItem): number {
+  if (item.status === "pending") return 0;
+  if (item.status === "running") return 1;
+  if (item.status === "cancelled") return 2;
+  if (item.status === "done") {
+    return 3 + (SITE_PROBE_VERDICT_RANK[item.verdict] ?? 99);
+  }
+  return 9;
+}
+
+function compareRunItems(
+  a: { item: ApiSiteProbeRunItem; index: number },
+  b: { item: ApiSiteProbeRunItem; index: number },
+  sortKey: RunItemSortKey,
+  sortDesc: boolean,
+  runOkStandard: string,
+): number {
+  let comparison = 0;
+  switch (sortKey) {
+    case "seq":
+      comparison = a.index - b.index;
+      break;
+    case "host":
+      comparison = a.item.host
+        .toLowerCase()
+        .localeCompare(b.item.host.toLowerCase(), "zh-CN");
+      break;
+    case "status": {
+      comparison =
+        runItemStatusRank(a.item) - runItemStatusRank(b.item);
+      if (comparison === 0) {
+        comparison = runItemStatusLabel(a.item).localeCompare(
+          runItemStatusLabel(b.item),
+          "zh-CN",
+        );
+      }
+      break;
+    }
+    case "reason":
+      comparison = runItemReason(a.item).localeCompare(
+        runItemReason(b.item),
+        "zh-CN",
+      );
+      break;
+    case "elapsed_ms": {
+      const aMs = a.item.result ? siteProbeTotalElapsedMs(a.item.result) : null;
+      const bMs = b.item.result ? siteProbeTotalElapsedMs(b.item.result) : null;
+      if (aMs === null && bMs === null) comparison = 0;
+      else if (aMs === null) return 1;
+      else if (bMs === null) return -1;
+      else comparison = aMs - bMs;
+      break;
+    }
+    case "config":
+      comparison = runItemConfigLabel(a.item, runOkStandard).localeCompare(
+        runItemConfigLabel(b.item, runOkStandard),
+        "zh-CN",
+      );
+      break;
+  }
+  if (comparison !== 0) return sortDesc ? -comparison : comparison;
+  return a.index - b.index;
 }
 
 function matchesRunItemFilter(
@@ -115,6 +249,8 @@ export function SiteProbeRunDetailDialog({
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [sortKey, setSortKey] = useState<RunItemSortKey>("seq");
+  const [sortDesc, setSortDesc] = useState(false);
   const retryingRef = useRef(retrying);
   retryingRef.current = retrying;
 
@@ -122,6 +258,8 @@ export function SiteProbeRunDetailDialog({
     setSelected(new Set());
     setSearch("");
     setTypeFilter("all");
+    setSortKey("seq");
+    setSortDesc(false);
   }, [runId]);
 
   const requestClose = () => {
@@ -129,15 +267,40 @@ export function SiteProbeRunDetailDialog({
   };
   const dialogRef = useDialogFocus(requestClose);
 
+  const prefs = useTablePreferences({
+    storageKey: RUN_ITEM_COLS_STORAGE_KEY,
+    columns: RUN_ITEM_COLUMNS,
+    optionalColumns: [],
+  });
+  const fixedWidth = RUN_ITEM_CHECK_W + RUN_ITEM_FILLER_MIN;
+  const { tableRef, preview: previewWidth } = useColumnWidthPreview({
+    columns: RUN_ITEM_COLUMNS,
+    widths: prefs.prefs.widths,
+    fixedWidth,
+  });
+  const fit = useColumnAutoFit({
+    tableRef,
+    columns: RUN_ITEM_COLUMNS,
+    setWidth: prefs.setWidth,
+  });
+  const tableWidth = tableMinWidth(
+    RUN_ITEM_COLUMNS,
+    prefs.prefs.widths,
+    fixedWidth,
+  );
+
   const items = useMemo(() => {
+    const runOkStandard = run?.ok_standard ?? "any_http";
     const indexed = (run?.items ?? []).map((item, index) => ({
       item,
       index,
     }));
-    return indexed.filter(({ item }) =>
-      matchesRunItemFilter(item, search, typeFilter),
-    );
-  }, [run?.items, search, typeFilter]);
+    return indexed
+      .filter(({ item }) => matchesRunItemFilter(item, search, typeFilter))
+      .sort((a, b) =>
+        compareRunItems(a, b, sortKey, sortDesc, runOkStandard),
+      );
+  }, [run?.items, run?.ok_standard, search, typeFilter, sortKey, sortDesc]);
 
   const allVisibleSelected =
     items.length > 0 && items.every(({ index }) => selected.has(index));
@@ -148,6 +311,21 @@ export function SiteProbeRunDetailDialog({
     Boolean(run) &&
     !runActive &&
     (run?.retryable_count ?? 0) > 0;
+  const sortIsDefault = sortKey === "seq" && !sortDesc;
+
+  function changeSort(key: RunItemSortKey) {
+    if (sortKey !== key) {
+      setSortKey(key);
+      setSortDesc(false);
+    } else {
+      setSortDesc((value) => !value);
+    }
+  }
+
+  function resetSort() {
+    setSortKey("seq");
+    setSortDesc(false);
+  }
 
   function toggleAllVisible() {
     setSelected((current) => {
@@ -490,7 +668,19 @@ export function SiteProbeRunDetailDialog({
                 <span className="site-probe-run-filter-count">
                   显示 {items.length}/{run.total} 项
                 </span>
-                <span className="site-probe-toolbar-spacer" />
+                {!sortIsDefault && (
+                  <button
+                    type="button"
+                    className="button ghost"
+                    onClick={resetSort}
+                    aria-label="重置排序"
+                    data-run-sort-reset
+                  >
+                    <RotateCcw size={14} aria-hidden="true" />
+                    重置排序
+                  </button>
+                )}
+                <span className="zones-toolbar-spacer" />
                 <button
                   type="button"
                   className="button ghost"
@@ -522,45 +712,47 @@ export function SiteProbeRunDetailDialog({
                 </div>
               ) : (
                 <div
-                  className="zone-result-scroll site-probe-run-items-wrap"
+                  className="table-wrap site-probe-run-items-wrap"
                   role="region"
                   aria-label="轮次逐项结果"
                   tabIndex={0}
                 >
-                  <table className="zone-result-table site-probe-run-items-table">
+                  <table
+                    ref={tableRef}
+                    className="records-table site-probe-run-items-table"
+                    style={{ minWidth: tableWidth }}
+                  >
                     <caption className="sr-only">
-                      轮次逐项结果，按运行项顺序编号
+                      轮次逐项结果；序号保持运行项原始顺序；表头可排序与调整列宽，列宽偏好保存在本机浏览器。
                     </caption>
-                    <thead>
-                      <tr>
-                        <th scope="col" className="site-probe-run-idx">
-                          #
-                        </th>
-                        <th scope="col" className="check-cell">
-                          <label className="checkbox-hit">
-                            <input
-                              type="checkbox"
-                              checked={allVisibleSelected}
-                              ref={(element) => {
-                                if (element) {
-                                  element.indeterminate = someVisibleSelected;
-                                }
-                              }}
-                              onChange={toggleAllVisible}
-                              aria-label="全选当前筛选轮次项"
-                            />
-                          </label>
-                        </th>
-                        <th scope="col">站点</th>
-                        <th scope="col">状态</th>
-                        <th scope="col">结论与原因</th>
-                        <th scope="col">耗时</th>
-                        <th scope="col">生效出口 / 方式 / 判定标准</th>
-                      </tr>
-                    </thead>
+                    <ResizableColgroup
+                      columns={RUN_ITEM_COLUMNS}
+                      widths={prefs.prefs.widths}
+                      leadingWidth={RUN_ITEM_CHECK_W}
+                    />
+                    <DataTableHead
+                      columns={RUN_ITEM_COLUMNS}
+                      sortKey={sortKey}
+                      sortDesc={sortDesc}
+                      onSort={(key) => changeSort(key)}
+                      prefs={prefs}
+                      onPreviewWidth={previewWidth}
+                      onAutoFitColumn={fit.fitColumn}
+                      selection={{
+                        allSelected: allVisibleSelected,
+                        partiallySelected: someVisibleSelected,
+                        onToggleAll: toggleAllVisible,
+                        label: "全选当前筛选轮次项",
+                      }}
+                      showActionColumn={false}
+                    />
                     <tbody>
                       {items.map(({ item, index }) => {
                         const detail = runItemReason(item);
+                        const configLabel = runItemConfigLabel(
+                          item,
+                          run.ok_standard,
+                        );
                         return (
                           <tr
                             key={`${index}-${item.host}`}
@@ -569,7 +761,6 @@ export function SiteProbeRunDetailDialog({
                             data-run-item-status={item.status}
                             data-run-item-verdict={item.verdict}
                           >
-                            <td className="site-probe-run-idx">{index + 1}</td>
                             <td className="check-cell">
                               <label className="checkbox-hit">
                                 <input
@@ -579,6 +770,9 @@ export function SiteProbeRunDetailDialog({
                                   aria-label={`选择轮次项 ${item.host}`}
                                 />
                               </label>
+                            </td>
+                            <td className="align-right site-probe-run-seq">
+                              {index + 1}
                             </td>
                             <td>
                               <div className="site-probe-host-cell">
@@ -600,20 +794,9 @@ export function SiteProbeRunDetailDialog({
                                 }
                               />
                             </td>
-                            <td>
-                              <div className="site-probe-run-item-detail">
-                                <span title={detail}>{detail}</span>
-                                {item.status === "done" &&
-                                  item.result?.checked_at && (
-                                    <small>
-                                      {formatSiteProbeTime(
-                                        item.result.checked_at,
-                                      )}
-                                    </small>
-                                  )}
-                              </div>
-                            </td>
+                            <td title={runItemReasonTitle(item)}>{detail}</td>
                             <td
+                              className="align-right"
                               title={
                                 item.result
                                   ? siteProbeTimingBreakdown(item.result)
@@ -624,14 +807,8 @@ export function SiteProbeRunDetailDialog({
                                 ? siteProbeTotalElapsedLabel(item.result)
                                 : "—"}
                             </td>
-                            <td>
-                              {siteProbeEgressLabel(item.egress_mode)} ·{" "}
-                              {siteProbeModeLabel(item.probe_mode)} ·{" "}
-                              {siteProbeOkStandardLabel(
-                                item.ok_standard ?? run.ok_standard,
-                              )}{" "}
-                              · {item.probe_path || "/robots.txt"}
-                            </td>
+                            <td title={configLabel}>{configLabel}</td>
+                            <FillerBodyCell />
                           </tr>
                         );
                       })}

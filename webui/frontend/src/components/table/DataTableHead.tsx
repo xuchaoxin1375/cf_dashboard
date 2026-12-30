@@ -37,6 +37,7 @@ export function DataTableHead<K extends string>({
   drag,
   selection,
   actionLabel = "操作",
+  showActionColumn = true,
   interactive = true,
 }: {
   columns: readonly DataTableColumn<K>[];
@@ -49,6 +50,8 @@ export function DataTableHead<K extends string>({
   drag?: ColumnOrderDragController<K>;
   selection?: TableSelectionHead;
   actionLabel?: ReactNode;
+  /** 是否渲染粘性操作列；弹窗内无行操作的表格可关闭，填充列仍保留。 */
+  showActionColumn?: boolean;
   interactive?: boolean;
 }) {
   return (
@@ -153,9 +156,11 @@ export function DataTableHead<K extends string>({
           );
         })}
         <FillerHeaderCell />
-        <th scope="col" className="sticky-action zones-actions-head">
-          {actionLabel}
-        </th>
+        {showActionColumn && (
+          <th scope="col" className="sticky-action zones-actions-head">
+            {actionLabel}
+          </th>
+        )}
       </tr>
     </thead>
   );

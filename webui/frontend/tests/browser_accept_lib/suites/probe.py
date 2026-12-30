@@ -166,6 +166,201 @@ def run(ctx) -> None:
             )
         return info
 
+    def assert_run_detail_table_baseline(
+        dialog, *, label: str = "轮次详情逐项表"
+    ) -> dict:
+        assert_table_baseline(
+            probe_page, ".site-probe-run-detail-modal .site-probe-run-items-table"
+        )
+        info = probe_page.evaluate(
+            """() => {
+              const table = document.querySelector(
+                '.site-probe-run-detail-modal .site-probe-run-items-table'
+              );
+              if (!table) return { error: 'missing-table' };
+              const headers = [...table.querySelectorAll('thead th')];
+              const dataHeaders = headers.filter((th) => th.querySelector('.th-sort'));
+              const labels = dataHeaders.map(
+                (th) => th.querySelector('.th-label')?.textContent?.trim() || ''
+              );
+              const sortStates = Object.fromEntries(
+                dataHeaders.map((th) => [
+                  th.querySelector('.th-label')?.textContent?.trim() || '',
+                  th.getAttribute('aria-sort'),
+                ])
+              );
+              const missingTitle = dataHeaders
+                .filter((th) => {
+                  const labelEl = th.querySelector('.th-label');
+                  return !labelEl || labelEl.getAttribute('title') !== labelEl.textContent?.trim();
+                })
+                .map((th) => th.textContent?.trim() || '');
+              const resizers = [...table.querySelectorAll('thead .col-resizer')];
+              const dataCols = [...table.querySelectorAll('colgroup col[data-column-key]')];
+              const allCols = [...table.querySelectorAll('colgroup col')];
+              const headerOverflow = [];
+              headers.forEach((th, index) => {
+                const res = th.querySelector('.col-resizer');
+                if (!res) return;
+                const resBox = res.getBoundingClientRect();
+                const thBox = th.getBoundingClientRect();
+                const sort = th.querySelector('.th-sort');
+                const labelEl = th.querySelector('.th-label');
+                if (
+                  resBox.right > thBox.right + 1
+                  || resBox.bottom > thBox.bottom + 1
+                  || resBox.top < thBox.top - 1
+                ) {
+                  headerOverflow.push({ index, reason: 'resizer-bounds' });
+                }
+                if (sort && resBox.left + 0.5 < sort.getBoundingClientRect().right) {
+                  headerOverflow.push({
+                    index,
+                    reason: 'sort-resizer-overlap',
+                    sortRight: sort.getBoundingClientRect().right,
+                    resizerLeft: resBox.left,
+                  });
+                }
+                if (labelEl && resBox.left + 0.5 < labelEl.getBoundingClientRect().right) {
+                  headerOverflow.push({
+                    index,
+                    reason: 'label-resizer-overlap',
+                    labelRight: labelEl.getBoundingClientRect().right,
+                    resizerLeft: resBox.left,
+                  });
+                }
+              });
+              const cellOverflow = [];
+              table.querySelectorAll('tbody td').forEach((td, index) => {
+                if (
+                  td.classList.contains('check-cell')
+                  || td.classList.contains('filler-cell')
+                ) {
+                  return;
+                }
+                const box = td.getBoundingClientRect();
+                td.querySelectorAll('*').forEach((child) => {
+                  const childBox = child.getBoundingClientRect();
+                  if (
+                    childBox.left < box.left - 1
+                    || childBox.right > box.right + 1
+                    || childBox.top < box.top - 1
+                    || childBox.bottom > box.bottom + 1
+                  ) {
+                    cellOverflow.push({
+                      index,
+                      reason: 'child-bounds',
+                      tag: child.tagName,
+                      className: String(child.className || ''),
+                    });
+                  }
+                });
+                if (td.scrollWidth > td.clientWidth + 1) {
+                  const hasTitle = Boolean(td.getAttribute('title'))
+                    || Boolean(td.querySelector('[title]'));
+                  if (!hasTitle) {
+                    cellOverflow.push({
+                      index,
+                      reason: 'truncated-without-title',
+                      text: (td.textContent || '').trim().slice(0, 60),
+                    });
+                  }
+                }
+              });
+              return {
+                labels,
+                sortStates,
+                missingTitle,
+                resizerCount: resizers.length,
+                dataColCount: dataCols.length,
+                colCount: allCols.length,
+                leadingColStyle: (allCols[0]?.getAttribute('style') || '').replace(/\\s+/g, ''),
+                hasActionHead: Boolean(table.querySelector('thead .sticky-action')),
+                caption: table.querySelector('caption')?.textContent?.trim() || '',
+                headerOverflow,
+                cellOverflow,
+              };
+            }"""
+        )
+        if info.get("error"):
+            raise AssertionError(f"{label}基线检查失败: {info}")
+        expected_labels = [
+            "序号",
+            "站点",
+            "状态",
+            "结论与原因",
+            "耗时",
+            "生效出口 / 方式 / 判定标准",
+        ]
+        if info["labels"] != expected_labels:
+            raise AssertionError(f"{label}表头列异常: {info['labels']}")
+        expected_sorts = {
+            "序号": "ascending",
+            "站点": "none",
+            "状态": "none",
+            "结论与原因": "none",
+            "耗时": "none",
+            "生效出口 / 方式 / 判定标准": "none",
+        }
+        if info["sortStates"] != expected_sorts:
+            raise AssertionError(f"{label}默认排序/anchor 状态异常: {info['sortStates']}")
+        if info["missingTitle"]:
+            raise AssertionError(f"{label}表头缺少完整 title: {info['missingTitle']}")
+        if info["resizerCount"] != 6 or info["dataColCount"] != 6 or info["colCount"] != 8:
+            raise AssertionError(
+                f"{label}共享列组/把手数量异常: {info['resizerCount']}/{info['dataColCount']}/{info['colCount']}"
+            )
+        if "44px" not in info["leadingColStyle"]:
+            raise AssertionError(f"{label}选择列宽异常: {info['leadingColStyle']}")
+        if info["hasActionHead"]:
+            raise AssertionError(f"{label}不应渲染操作列表头")
+        if (
+            "原始顺序" not in info["caption"]
+            or "排序" not in info["caption"]
+            or "列宽" not in info["caption"]
+        ):
+            raise AssertionError(f"{label} caption 未说明排序/列宽/原始序号: {info['caption']}")
+        if info["headerOverflow"]:
+            raise AssertionError(f"{label}表头文案与把手重叠/越界: {info['headerOverflow']}")
+        if info["cellOverflow"]:
+            raise AssertionError(f"{label}单元格内容越界或缺完整值入口: {info['cellOverflow'][:6]}")
+        return info
+
+    def wait_run_detail_host_order(expected: list[str]) -> None:
+        probe_page.wait_for_function(
+            """(expected) => {
+              const rows = [...document.querySelectorAll(
+                '.site-probe-run-detail-modal .site-probe-run-items-table tbody tr[data-run-item]'
+              )];
+              return JSON.stringify(
+                rows.map((row) => row.getAttribute('data-run-item'))
+              ) === JSON.stringify(expected);
+            }""",
+            arg=expected,
+            timeout=5_000,
+        )
+
+    def run_detail_host_order() -> list[str]:
+        return probe_page.evaluate(
+            """() => [...document.querySelectorAll(
+              '.site-probe-run-detail-modal .site-probe-run-items-table tbody tr[data-run-item]'
+            )].map((row) => row.getAttribute('data-run-item'))"""
+        )
+
+    def run_detail_aria_sort() -> dict[str, str]:
+        return probe_page.evaluate(
+            """() => Object.fromEntries(
+              [...document.querySelectorAll(
+                '.site-probe-run-detail-modal .site-probe-run-items-table thead th'
+              )]
+                .filter((th) => th.querySelector('.th-label'))
+                .map((th) => [
+                  th.querySelector('.th-label').textContent.trim(),
+                  th.getAttribute('aria-sort'),
+                ])
+            )"""
+        )
+
     site_probe_state["items"].clear()
     site_probe_state["histories"].clear()
     site_probe_state["runs"].clear()
@@ -2535,6 +2730,8 @@ def run(ctx) -> None:
     probe_page.wait_for_selector(".site-probe-run-detail-modal", state="detached", timeout=5_000)
 
     # 打开首轮详情：元信息、筛选、导出全部/所选、重试
+    run_detail_host_default_width = None
+    run_detail_host_persisted_width = None
     runs_panel.locator(f'[data-run-open="{first_run_id}"]').click()
     probe_page.wait_for_selector(".site-probe-run-detail-modal", timeout=10_000)
     run_detail = probe_page.locator(".site-probe-run-detail-modal")
@@ -2556,6 +2753,235 @@ def run(ctx) -> None:
         raise AssertionError("轮次详情逐项表缺少判定标准列")
     if run_detail.locator("[data-run-item]").count() != 5:
         raise AssertionError("轮次详情项数量异常")
+    assert_run_detail_table_baseline(run_detail)
+
+    # 最小列宽下表头文案/排序图标与把手仍不重叠、单元格不越界
+    run_detail_resizers = run_detail.locator(
+        ".site-probe-run-items-table thead .col-resizer"
+    )
+    if run_detail_resizers.count() != 6:
+        raise AssertionError("轮次详情表缺少 6 个共享列宽把手")
+    for index in range(run_detail_resizers.count()):
+        run_detail_resizers.nth(index).focus()
+        probe_page.keyboard.press("Home")
+    wait_for_layout(probe_page)
+    assert_run_detail_table_baseline(
+        run_detail, label="轮次详情逐项表（最小列宽）"
+    )
+    for index in range(run_detail_resizers.count()):
+        run_detail_resizers.nth(index).focus()
+        probe_page.keyboard.press("Enter")
+    wait_for_layout(probe_page)
+
+    def run_detail_col_widths() -> dict[str, float]:
+        return probe_page.evaluate(
+            """() => Object.fromEntries(
+              [...document.querySelectorAll(
+                '.site-probe-run-detail-modal .site-probe-run-items-table colgroup col[data-column-key]'
+              )].map((col) => [col.dataset.columnKey, parseFloat(col.style.width)])
+            )"""
+        )
+
+    def run_detail_stored_widths() -> dict[str, float]:
+        raw = probe_page.evaluate(
+            "JSON.parse(localStorage.getItem('cf-site-probe-run-items-cols') || '{}')"
+        )
+        return (raw or {}).get("widths") or {}
+
+    base_widths = run_detail_col_widths()
+    run_detail_host_default_width = base_widths.get("host")
+    host_resizer = run_detail.locator(
+        '.site-probe-run-items-table .col-resizer[data-column="host"]'
+    )
+    host_resizer.focus()
+    probe_page.keyboard.press("ArrowRight")
+    wait_for_layout(probe_page)
+    widened_widths = run_detail_col_widths()
+    if abs(widened_widths["host"] - base_widths["host"] - 8) > 0.5:
+        raise AssertionError(
+            f"轮次详情列宽键盘调整异常: {base_widths} -> {widened_widths}"
+        )
+    changed_cols = [
+        key
+        for key, value in widened_widths.items()
+        if key != "host" and abs(value - base_widths[key]) > 0.1
+    ]
+    if changed_cols:
+        raise AssertionError(f"轮次详情列宽调整改动了非目标列: {changed_cols}")
+    stored_widened = run_detail_stored_widths()
+    if abs(stored_widened.get("host", 0) - widened_widths["host"]) > 0.5:
+        raise AssertionError(
+            f"轮次详情列宽未写入 localStorage: {stored_widened} / {widened_widths}"
+        )
+    host_resizer.focus()
+    probe_page.keyboard.press("Enter")
+    wait_for_layout(probe_page)
+    restored_widths = run_detail_col_widths()
+    if abs(restored_widths["host"] - base_widths["host"]) > 0.5:
+        raise AssertionError(
+            f"轮次详情 Enter 恢复默认列宽失败: {restored_widths} / {base_widths}"
+        )
+    host_resizer.dblclick()
+    wait_for_layout(probe_page)
+    fitted_widths = run_detail_col_widths()
+    fitted_host_width = fitted_widths["host"]
+    if not (120 <= fitted_host_width <= 420):
+        raise AssertionError(f"轮次详情列宽自适应结果超出范围: {fitted_host_width}")
+    stored_fitted = run_detail_stored_widths()
+    if abs(stored_fitted.get("host", 0) - fitted_host_width) > 0.5:
+        raise AssertionError(
+            f"轮次详情列宽自适应未写入 localStorage: {stored_fitted} / {fitted_widths}"
+        )
+    if run_detail_aria_sort()["序号"] != "ascending":
+        raise AssertionError("轮次详情列宽双击自适应误触了排序")
+    run_detail_host_persisted_width = fitted_host_width
+
+    # 表头排序：默认序号升序、两态切换、重置与勾选/序号稳定
+    initial_hosts = [item["host"] for item in first_run["items"]]
+    if run_detail_host_order() != initial_hosts:
+        raise AssertionError("轮次详情默认顺序未按原始运行项排列")
+    original_index_by_host = {
+        item["host"]: index for index, item in enumerate(first_run["items"])
+    }
+    initial_seqs = probe_page.evaluate(
+        """() => Object.fromEntries(
+          [...document.querySelectorAll(
+            '.site-probe-run-detail-modal .site-probe-run-items-table tbody tr[data-run-item]'
+          )].map((row) => [
+            row.getAttribute('data-run-item'),
+            Number(row.children[1]?.textContent?.trim()),
+          ])
+        )"""
+    )
+    if any(
+        initial_seqs.get(host) != index + 1
+        for host, index in original_index_by_host.items()
+    ):
+        raise AssertionError(f"轮次详情逐项序号异常: {initial_seqs}")
+
+    def click_run_detail_sort(label_text: str) -> None:
+        button = run_detail.locator(
+            ".site-probe-run-items-table thead .th-sort", has_text=label_text
+        ).first
+        button.click()
+
+    selected_host = "probe.example.org"
+    run_detail.locator(
+        f'input[aria-label="选择轮次项 {selected_host}"]'
+    ).check()
+    click_run_detail_sort("站点")
+    hosts_asc = sorted(initial_hosts, key=str.lower)
+    wait_run_detail_host_order(hosts_asc)
+    aria = run_detail_aria_sort()
+    if aria["站点"] != "ascending" or aria["序号"] != "none":
+        raise AssertionError(f"轮次详情站点升序 aria-sort 异常: {aria}")
+    if run_detail.locator("[data-run-sort-reset]").count() != 1:
+        raise AssertionError("轮次详情非默认排序未显示重置排序按钮")
+    assert_table_toolbar_polish(
+        ".site-probe-run-toolbar",
+        "轮次详情工具栏（排序中）",
+        expected_search_label="搜索轮次项",
+        expect_result_count=True,
+    )
+    if not run_detail.locator(
+        f'input[aria-label="选择轮次项 {selected_host}"]'
+    ).is_checked():
+        raise AssertionError("轮次详情排序后勾选状态丢失")
+    sorted_seqs = probe_page.evaluate(
+        """() => Object.fromEntries(
+          [...document.querySelectorAll(
+            '.site-probe-run-detail-modal .site-probe-run-items-table tbody tr[data-run-item]'
+          )].map((row) => [
+            row.getAttribute('data-run-item'),
+            Number(row.children[1]?.textContent?.trim()),
+          ])
+        )"""
+    )
+    if any(
+        sorted_seqs.get(host) != index + 1
+        for host, index in original_index_by_host.items()
+    ):
+        raise AssertionError(f"轮次详情排序后序号被改写: {sorted_seqs}")
+    click_run_detail_sort("站点")
+    hosts_desc = list(reversed(hosts_asc))
+    wait_run_detail_host_order(hosts_desc)
+    aria = run_detail_aria_sort()
+    if aria["站点"] != "descending":
+        raise AssertionError(f"轮次详情站点降序 aria-sort 异常: {aria}")
+    run_detail.locator("[data-run-sort-reset]").click()
+    wait_run_detail_host_order(initial_hosts)
+    aria = run_detail_aria_sort()
+    if aria["序号"] != "ascending" or aria["站点"] != "none":
+        raise AssertionError(f"轮次详情重置排序后 aria-sort 异常: {aria}")
+    if run_detail.locator("[data-run-sort-reset]").count() != 0:
+        raise AssertionError("轮次详情重置排序后仍显示重置排序按钮")
+    run_detail.locator(
+        f'input[aria-label="选择轮次项 {selected_host}"]'
+    ).uncheck()
+
+    for label_text in ("状态", "结论与原因", "生效出口 / 方式 / 判定标准"):
+        click_run_detail_sort(label_text)
+        aria = run_detail_aria_sort()
+        if aria[label_text] != "ascending" or aria["序号"] != "none":
+            raise AssertionError(f"轮次详情 {label_text} 升序 aria-sort 异常: {aria}")
+        run_detail.locator("[data-run-sort-reset]").click()
+        wait_run_detail_host_order(initial_hosts)
+    click_run_detail_sort("序号")
+    if run_detail_aria_sort()["序号"] != "descending":
+        raise AssertionError("轮次详情序号列无法切换降序")
+    run_detail.locator("[data-run-sort-reset]").click()
+    wait_run_detail_host_order(initial_hosts)
+
+    def run_item_elapsed_ms(item: dict) -> float | None:
+        result = item.get("result")
+        if not result:
+            return None
+        elapsed = result.get("elapsed_ms")
+        if isinstance(elapsed, (int, float)):
+            return float(elapsed)
+        total = 0.0
+        dns = result.get("dns") or {}
+        if dns.get("status") != "skipped":
+            total += float(dns.get("elapsed_ms") or 0)
+        robots = result.get("robots") or {}
+        if not robots.get("skipped"):
+            total += float(robots.get("elapsed_ms") or 0)
+        home = result.get("home") or {}
+        if not home.get("skipped"):
+            total += float(home.get("elapsed_ms") or 0)
+        return total
+
+    elapsed_defined = [
+        (index, item["host"], run_item_elapsed_ms(item))
+        for index, item in enumerate(first_run["items"])
+        if run_item_elapsed_ms(item) is not None
+    ]
+    elapsed_missing = [
+        item["host"]
+        for item in first_run["items"]
+        if run_item_elapsed_ms(item) is None
+    ]
+    elapsed_asc_hosts = [
+        host
+        for _, host, _ in sorted(elapsed_defined, key=lambda row: (row[2], row[0]))
+    ] + elapsed_missing
+    elapsed_desc_hosts = [
+        host
+        for _, host, _ in sorted(
+            elapsed_defined, key=lambda row: (-row[2], row[0])
+        )
+    ] + elapsed_missing
+    click_run_detail_sort("耗时")
+    wait_run_detail_host_order(elapsed_asc_hosts)
+    if run_detail_aria_sort()["耗时"] != "ascending":
+        raise AssertionError("轮次详情耗时升序 aria-sort 异常")
+    click_run_detail_sort("耗时")
+    wait_run_detail_host_order(elapsed_desc_hosts)
+    if run_detail_aria_sort()["耗时"] != "descending":
+        raise AssertionError("轮次详情耗时降序 aria-sort 异常")
+    run_detail.locator("[data-run-sort-reset]").click()
+    wait_run_detail_host_order(initial_hosts)
+
     run_detail.get_by_label("搜索轮次项").fill("probe")
     probe_page.wait_for_function(
         "document.querySelectorAll('[data-run-item]').length === 1", timeout=5_000
@@ -2599,6 +3025,66 @@ def run(ctx) -> None:
         all_rows = list(csv.DictReader(fh))
     if len(all_rows) != 5:
         raise AssertionError(f"轮次全部导出条数异常: {len(all_rows)}")
+
+    # 弹窗窄屏：弹窗不超视口、表格仅容器内横滚、页面无横向溢出且表头仍吸顶
+    for mobile_width in (390, 320):
+        probe_page.set_viewport_size({"width": mobile_width, "height": 900})
+        wait_for_layout(probe_page)
+        mobile_overflow = probe_page.evaluate(
+            "document.documentElement.scrollWidth - window.innerWidth"
+        )
+        if mobile_overflow > 1:
+            raise AssertionError(
+                f"{mobile_width} 轮次详情弹窗页面横向溢出 {mobile_overflow}px"
+            )
+        mobile_layout = probe_page.evaluate(
+            """() => {
+              const modal = document.querySelector('.site-probe-run-detail-modal');
+              const wrap = document.querySelector(
+                '.site-probe-run-detail-modal .site-probe-run-items-wrap'
+              );
+              const table = wrap?.querySelector('table.site-probe-run-items-table');
+              if (!modal || !wrap || !table) return { error: 'missing' };
+              const modalBox = modal.getBoundingClientRect();
+              wrap.scrollTop = 40;
+              const wrapBox = wrap.getBoundingClientRect();
+              const header = table.querySelector('thead th');
+              const headerBox = header?.getBoundingClientRect();
+              return {
+                modalLeft: modalBox.left,
+                modalRight: modalBox.right,
+                wrapClientWidth: wrap.clientWidth,
+                wrapScrollWidth: wrap.scrollWidth,
+                tableWidth: table.getBoundingClientRect().width,
+                headerTop: headerBox?.top,
+                wrapTop: wrapBox.top,
+                headerVisible: Boolean(headerBox && headerBox.height > 0),
+              };
+            }"""
+        )
+        if mobile_layout.get("error"):
+            raise AssertionError(f"{mobile_width} 轮次详情布局缺失: {mobile_layout}")
+        if (
+            mobile_layout["modalLeft"] < -1
+            or mobile_layout["modalRight"] > mobile_width + 1
+            or mobile_layout["wrapScrollWidth"] <= mobile_layout["wrapClientWidth"]
+            or mobile_layout["tableWidth"] <= mobile_layout["wrapClientWidth"]
+            or not mobile_layout["headerVisible"]
+            or abs(mobile_layout["headerTop"] - mobile_layout["wrapTop"]) > 3
+        ):
+            raise AssertionError(
+                f"{mobile_width} 轮次详情弹窗/表格横滚/吸顶异常: {mobile_layout}"
+            )
+        probe_page.evaluate(
+            """() => {
+              const wrap = document.querySelector(
+                '.site-probe-run-detail-modal .site-probe-run-items-wrap'
+              );
+              if (wrap) wrap.scrollTop = 0;
+            }"""
+        )
+    probe_page.set_viewport_size({"width": 1440, "height": 1000})
+    wait_for_layout(probe_page)
 
     run_detail.locator("[data-run-retry]").click()
     probe_page.wait_for_selector(".site-probe-run-detail-modal", state="detached", timeout=5_000)
@@ -2742,6 +3228,33 @@ def run(ctx) -> None:
     run_detail.locator('[data-run-item-status="cancelled"]').first.wait_for(timeout=5_000)
     if "已取消，未执行" not in run_detail.inner_text():
         raise AssertionError("取消轮次详情缺少未完成原因")
+    wait_for_layout(probe_page)
+    assert_run_detail_table_baseline(run_detail, label="取消轮次详情逐项表")
+    if (
+        run_detail_host_persisted_width is not None
+        and run_detail_host_default_width is not None
+    ):
+        reopened_widths = run_detail_col_widths()
+        if abs(reopened_widths.get("host", 0) - run_detail_host_persisted_width) > 0.5:
+            raise AssertionError(
+                f"轮次详情重开后列宽未保持: {reopened_widths} / {run_detail_host_persisted_width}"
+            )
+        stored_reopened = run_detail_stored_widths()
+        if abs(stored_reopened.get("host", 0) - run_detail_host_persisted_width) > 0.5:
+            raise AssertionError(
+                f"轮次详情重开后存储列宽异常: {stored_reopened}"
+            )
+        reopened_host_resizer = run_detail.locator(
+            '.site-probe-run-items-table .col-resizer[data-column="host"]'
+        )
+        reopened_host_resizer.focus()
+        probe_page.keyboard.press("Enter")
+        wait_for_layout(probe_page)
+        restored_reopened = run_detail_col_widths()
+        if abs(restored_reopened.get("host", 0) - run_detail_host_default_width) > 0.5:
+            raise AssertionError(
+                f"轮次详情 Enter 恢复默认列宽失败: {restored_reopened} / {run_detail_host_default_width}"
+            )
     assert_table_toolbar_polish(
         ".site-probe-run-toolbar",
         "轮次详情工具栏",
