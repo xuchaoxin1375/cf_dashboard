@@ -2605,6 +2605,8 @@ def build_fixtures() -> SimpleNamespace:
         "run_polls": 0,
         "stale_runs": set(),
         "histories": {},
+        "analytics_runs": [],
+        "analytics_failures": {},
         "requests": [],
         "discover_fail_remaining": 0,
     }
@@ -2681,6 +2683,377 @@ def build_fixtures() -> SimpleNamespace:
                 if verdict in counts:
                     counts[verdict] += 1
         return counts
+
+    site_probe_analytics_ranges = {"24h": 86400, "7d": 604800, "30d": 2592000}
+    site_probe_analytics_bucket_seconds = (900, 3600, 21600, 86400)
+
+    def site_probe_analytics_parse_iso(value) -> datetime | None:
+        text = str(value or "").strip()
+        if not text:
+            return None
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
+    def site_probe_analytics_iso(value: datetime) -> str:
+        return value.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+
+    def site_probe_analytics_availability(counts: dict) -> float | None:
+        completed = sum(max(0, int(counts.get(key) or 0)) for key in site_probe_verdicts)
+        if completed <= 0:
+            return None
+        return round((counts["ok"] or 0) / completed, 4)
+
+    def site_probe_analytics_counts(entry: dict) -> dict:
+        raw = entry.get("counts")
+        if isinstance(raw, dict):
+            return {
+                key: max(0, int(raw.get(key) or 0))
+                for key in site_probe_verdicts
+            }
+        counts = site_probe_empty_counts()
+        for item in entry.get("items") or []:
+            if item.get("status") == "done":
+                verdict = item.get("verdict")
+                if verdict in counts:
+                    counts[verdict] += 1
+        return counts
+
+    def site_probe_analytics_public_run(entry: dict) -> dict:
+        counts = site_probe_analytics_counts(entry)
+        started_at = str(entry.get("started_at") or "")
+        finished_at = str(entry.get("finished_at") or started_at)
+        site_abnormal = (
+            counts["suspected_suspended"]
+            + counts["dns_error"]
+            + counts["web_unreachable"]
+        )
+        total_raw = entry.get("total")
+        if total_raw is None:
+            total_raw = len(entry.get("items") or [])
+        return {
+            "run_id": str(entry.get("run_id") or ""),
+            "trigger": str(entry.get("trigger") or "scheduled"),
+            "started_at": started_at,
+            "finished_at": finished_at,
+            "elapsed_ms": max(0, int(entry.get("elapsed_ms") or 0)),
+            "total": max(0, int(total_raw or 0)),
+            "completed": sum(counts.values()),
+            "counts": counts,
+            "site_abnormal": site_abnormal,
+            "availability": site_probe_analytics_availability(counts),
+        }
+
+    def site_probe_analytics_window(
+        range_key: str, trigger_key: str
+    ) -> tuple[datetime, datetime, list[dict]]:
+        now = datetime.now(timezone.utc)
+        window_start = now - timedelta(
+            seconds=site_probe_analytics_ranges[range_key]
+        )
+        entries: list[tuple[datetime, str, dict]] = []
+        for entry in site_probe_state.get("analytics_runs") or []:
+            public = site_probe_analytics_public_run(entry)
+            if trigger_key != "all" and public["trigger"] != trigger_key:
+                continue
+            started = site_probe_analytics_parse_iso(public["started_at"])
+            if started is None or started < window_start or started > now:
+                continue
+            entries.append((started, public["run_id"], public))
+        entries.sort(key=lambda triple: (triple[0], triple[1]))
+        return window_start, now, [triple[2] for triple in entries]
+
+    def site_probe_analytics_summary(runs: list[dict]) -> dict:
+        counts = site_probe_empty_counts()
+        total = 0
+        valid_run_count = 0
+        for run in runs:
+            for key in site_probe_verdicts:
+                counts[key] += run["counts"][key]
+            total += run["total"]
+            if run["availability"] is not None:
+                valid_run_count += 1
+        site_abnormal = (
+            counts["suspected_suspended"]
+            + counts["dns_error"]
+            + counts["web_unreachable"]
+        )
+        latest = runs[-1] if runs else None
+        return {
+            "run_count": len(runs),
+            "valid_run_count": valid_run_count,
+            "total": total,
+            "completed": sum(counts.values()),
+            "counts": counts,
+            "site_abnormal": site_abnormal,
+            "availability": site_probe_analytics_availability(counts),
+            "latest_run_id": latest["run_id"] if latest else "",
+            "latest_run_at": latest["started_at"] if latest else "",
+            "latest_availability": (
+                latest["availability"] if latest else None
+            ),
+        }
+
+    def site_probe_analytics_tz_offset(query: dict) -> tuple[bool, int]:
+        raw = str((query.get("tz_offset_minutes") or [""])[0]).strip()
+        if not raw:
+            return True, 0
+        if not re.match(r"^[+-]?\d+$", raw):
+            return False, 0
+        value = int(raw)
+        if value < -720 or value > 840:
+            return False, 0
+        return True, value
+
+    def site_probe_analytics_bucket_points(
+        runs: list[dict],
+        *,
+        window_start: datetime,
+        window_end: datetime,
+        range_key: str,
+        tz_offset_minutes: int,
+    ) -> tuple[int, list[dict]]:
+        window_seconds = site_probe_analytics_ranges[range_key]
+        bucket_seconds = site_probe_analytics_bucket_seconds[-1]
+        for candidate in site_probe_analytics_bucket_seconds:
+            if candidate * 240 >= window_seconds:
+                bucket_seconds = candidate
+                break
+
+        def bucket_floor(value: datetime) -> int:
+            offset_seconds = tz_offset_minutes * 60
+            local = int(value.timestamp()) + offset_seconds
+            return (local // bucket_seconds) * bucket_seconds - offset_seconds
+
+        first = bucket_floor(window_start)
+        last = bucket_floor(window_end)
+        buckets: dict[int, dict] = {}
+        cursor = first
+        while cursor <= last:
+            buckets[cursor] = {
+                "run_count": 0,
+                "total": 0,
+                "counts": site_probe_empty_counts(),
+            }
+            cursor += bucket_seconds
+        for run in runs:
+            started = site_probe_analytics_parse_iso(run["started_at"])
+            if started is None:
+                continue
+            bucket = buckets.get(bucket_floor(started))
+            if bucket is None:
+                continue
+            bucket["run_count"] += 1
+            bucket["total"] += run["total"]
+            for key in site_probe_verdicts:
+                bucket["counts"][key] += run["counts"][key]
+        points: list[dict] = []
+        for bucket_start in sorted(buckets):
+            bucket = buckets[bucket_start]
+            counts = bucket["counts"]
+            points.append(
+                {
+                    "start": site_probe_analytics_iso(
+                        datetime.fromtimestamp(bucket_start, tz=timezone.utc)
+                    ),
+                    "end": site_probe_analytics_iso(
+                        datetime.fromtimestamp(
+                            bucket_start + bucket_seconds, tz=timezone.utc
+                        )
+                    ),
+                    "run_id": "",
+                    "trigger": "",
+                    "run_count": bucket["run_count"],
+                    "total": bucket["total"],
+                    "completed": sum(counts.values()),
+                    "counts": counts,
+                    "site_abnormal": counts["suspected_suspended"]
+                    + counts["dns_error"]
+                    + counts["web_unreachable"],
+                    "availability": site_probe_analytics_availability(counts),
+                }
+            )
+        return bucket_seconds, points
+
+    def site_probe_analytics_fails(kind: str) -> bool:
+        failures = site_probe_state.setdefault("analytics_failures", {})
+        remaining = int(failures.get(kind) or 0)
+        if remaining <= 0:
+            return False
+        failures[kind] = remaining - 1
+        return True
+
+    def site_probe_analytics_api(
+        parts: list[str], query: dict, method: str
+    ) -> tuple[int, dict] | None:
+        if not parts or parts[0] != "analytics" or method != "GET":
+            return None
+        if (
+            parts == ["analytics", "availability"]
+            or parts == ["analytics", "runs"]
+            or (
+                len(parts) == 4
+                and parts[1] == "runs"
+                and parts[3] == "sites"
+            )
+        ):
+            kind = (
+                "availability"
+                if parts[-1] == "availability"
+                else "sites"
+                if parts[-1] == "sites"
+                else "runs"
+            )
+            if site_probe_analytics_fails(kind):
+                return 503, {"detail": "模拟历史分析接口失败"}
+        if parts == ["analytics", "availability"]:
+            range_key = (
+                str((query.get("range") or ["24h"])[0]).strip().lower()
+                or "24h"
+            )
+            if range_key not in site_probe_analytics_ranges:
+                return 400, {"detail": "统计范围仅支持 24h、7d 或 30d"}
+            trigger_key = (
+                str((query.get("trigger") or ["all"])[0]).strip().lower()
+                or "all"
+            )
+            if trigger_key not in {"all", "scheduled", "manual"}:
+                return 400, {"detail": "触发筛选仅支持 all、scheduled 或 manual"}
+            tz_ok, tz_offset = site_probe_analytics_tz_offset(query)
+            if not tz_ok:
+                return 400, {"detail": "时区偏移必须为 -720 到 840 的整数分钟"}
+            window_start, window_end, runs = site_probe_analytics_window(
+                range_key, trigger_key
+            )
+            summary = site_probe_analytics_summary(runs)
+            if len(runs) <= 240:
+                granularity = "run"
+                bucket_seconds = 0
+                points = [
+                    {
+                        "start": run["started_at"],
+                        "end": run["finished_at"],
+                        "run_id": run["run_id"],
+                        "trigger": run["trigger"],
+                        "run_count": 1,
+                        "total": run["total"],
+                        "completed": run["completed"],
+                        "counts": dict(run["counts"]),
+                        "site_abnormal": run["site_abnormal"],
+                        "availability": run["availability"],
+                    }
+                    for run in runs
+                ]
+            else:
+                granularity = "bucket"
+                bucket_seconds, points = site_probe_analytics_bucket_points(
+                    runs,
+                    window_start=window_start,
+                    window_end=window_end,
+                    range_key=range_key,
+                    tz_offset_minutes=tz_offset,
+                )
+            return 200, {
+                "range": range_key,
+                "trigger": trigger_key,
+                "window_start": site_probe_analytics_iso(window_start),
+                "window_end": site_probe_analytics_iso(window_end),
+                "generated_at": site_probe_analytics_iso(window_end),
+                "timezone_offset_minutes": tz_offset,
+                "granularity": granularity,
+                "bucket_seconds": bucket_seconds,
+                "retention_days": 30,
+                "points": points,
+                "summary": summary,
+            }
+        if parts == ["analytics", "runs"]:
+            range_key = (
+                str((query.get("range") or ["24h"])[0]).strip().lower()
+                or "24h"
+            )
+            if range_key not in site_probe_analytics_ranges:
+                return 400, {"detail": "统计范围仅支持 24h、7d 或 30d"}
+            trigger_key = (
+                str((query.get("trigger") or ["all"])[0]).strip().lower()
+                or "all"
+            )
+            if trigger_key not in {"all", "scheduled", "manual"}:
+                return 400, {"detail": "触发筛选仅支持 all、scheduled 或 manual"}
+            try:
+                limit = int((query.get("limit") or ["20"])[0])
+            except (TypeError, ValueError):
+                limit = 20
+            try:
+                offset = int((query.get("offset") or ["0"])[0])
+            except (TypeError, ValueError):
+                offset = 0
+            limit = max(1, min(100, limit))
+            offset = max(0, offset)
+            window_start, window_end, runs = site_probe_analytics_window(
+                range_key, trigger_key
+            )
+            ordered = sorted(
+                runs,
+                key=lambda run: (run["started_at"], run["run_id"]),
+                reverse=True,
+            )
+            return 200, {
+                "items": ordered[offset : offset + limit],
+                "total": len(ordered),
+                "limit": limit,
+                "offset": offset,
+                "window_start": site_probe_analytics_iso(window_start),
+                "window_end": site_probe_analytics_iso(window_end),
+            }
+        if len(parts) == 4 and parts[1] == "runs" and parts[3] == "sites":
+            run_id = parts[2]
+            entry = next(
+                (
+                    candidate
+                    for candidate in site_probe_state.get("analytics_runs") or []
+                    if str(candidate.get("run_id") or "") == run_id
+                ),
+                None,
+            )
+            if entry is None:
+                return 404, {"detail": f"拨测轮次不存在: {run_id}"}
+            public = site_probe_analytics_public_run(entry)
+            current_hosts = {
+                str(site.get("host") or "").lower()
+                for site in site_probe_state["items"]
+            }
+            items: list[dict] = []
+            for raw in entry.get("items") or []:
+                host = str(raw.get("host") or "")
+                status = str(raw.get("status") or "done")
+                verdict = str(raw.get("verdict") or "") if status == "done" else ""
+                items.append(
+                    {
+                        "site_id": raw.get("site_id"),
+                        "host": host,
+                        "in_sites": host.lower() in current_hosts,
+                        "status": status,
+                        "verdict": verdict,
+                        "reasons": [
+                            {
+                                "code": str(reason.get("code") or ""),
+                                "message": str(reason.get("message") or ""),
+                            }
+                            for reason in (raw.get("reasons") or [])
+                        ],
+                        "elapsed_ms": (
+                            max(0, int(raw.get("elapsed_ms") or 0))
+                            if status == "done"
+                            else 0
+                        ),
+                    }
+                )
+            return 200, {"run": public, "items": items}
+        return None
 
     def site_probe_overview() -> dict:
         items = site_probe_state["items"]
@@ -3378,6 +3751,9 @@ def build_fixtures() -> SimpleNamespace:
             except Exception:
                 payload = {}
         site_probe_state["requests"].append((method, path, payload))
+        analytics_response = site_probe_analytics_api(parts, query, method)
+        if analytics_response is not None:
+            return analytics_response
         if parts == ["sites"] and method == "GET":
             return 200, site_probe_overview()
         if parts == ["sites"] and method == "POST":

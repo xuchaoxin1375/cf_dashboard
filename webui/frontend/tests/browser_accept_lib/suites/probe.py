@@ -72,13 +72,21 @@ def run(ctx) -> None:
     site_probe_state["proxies"] = []
     site_probe_state["proxy_seq"] = 0
     site_probe_state["discover_fail_remaining"] = 0
+    site_probe_state["analytics_runs"].clear()
+    site_probe_state["analytics_failures"].clear()
     site_probe_state["requests"].clear()
 
     probe_page.goto(f"{base}/probes", wait_until="domcontentloaded")
     probe_page.wait_for_selector("[data-site-probes-page]", timeout=10_000)
-    for tab in ("站点清单", "拨测记录", "出口配置"):
+    for tab in ("站点清单", "拨测记录", "历史分析", "出口配置"):
         if not probe_page.get_by_role("tab", name=tab).count():
             raise AssertionError(f"缺少拨测页签: {tab}")
+    probe_tab_names = [
+        text.strip()
+        for text in probe_page.locator("[data-site-probe-tab]").all_inner_texts()
+    ]
+    if probe_tab_names != ["站点清单", "拨测记录", "历史分析", "出口配置"]:
+        raise AssertionError(f"拨测页签顺序异常: {probe_tab_names}")
     if not probe_page.get_by_text("还没有拨测站点", exact=True).is_visible():
         raise AssertionError("网站拨测空态文案缺失")
     if not probe_page.locator(
@@ -125,6 +133,20 @@ def run(ctx) -> None:
     keyboard_runs = probe_tab_state()
     if keyboard_runs["selected"] != ["runs"] or keyboard_runs["path"] != "/probes":
         raise AssertionError(f"方向键切换拨测页签异常: {keyboard_runs}")
+    probe_page.keyboard.press("ArrowRight")
+    probe_page.wait_for_selector("[data-site-probe-analytics]", timeout=10_000)
+    probe_page.wait_for_function(
+        "() => window.location.search === '?tab=analytics'"
+        " && localStorage.getItem('cf-site-probes-tab') === 'analytics'"
+        " && document.activeElement?.id === 'site-probe-tab-analytics'",
+        timeout=5_000,
+    )
+    keyboard_analytics = probe_tab_state()
+    if (
+        keyboard_analytics["selected"] != ["analytics"]
+        or keyboard_analytics["path"] != "/probes"
+    ):
+        raise AssertionError(f"方向键切换历史分析页签异常: {keyboard_analytics}")
     probe_page.keyboard.press("End")
     probe_page.wait_for_selector(".site-probe-egress-panel", timeout=10_000)
     probe_page.wait_for_function(
@@ -805,6 +827,13 @@ def run(ctx) -> None:
     collapsed_box = egress_panel.locator("[data-site-probe-proxy-collapsed]")
     if not collapsed_box.is_visible() or "当前使用直连" not in collapsed_box.inner_text():
         raise AssertionError("直连且无单站覆盖时未折叠代理配置")
+    probe_page.wait_for_function(
+        """() => {
+          const panel = document.querySelector('.site-probe-egress-panel');
+          return panel && panel.innerText.includes('当前直连，不经过代理池');
+        }""",
+        timeout=8_000,
+    )
     if "当前直连，不经过代理池" not in egress_panel.inner_text():
         raise AssertionError("直连时默认出口提示仍暗示启用代理")
     if egress_panel.locator("[data-site-probe-proxy-discover]").count() != 0:
@@ -2466,6 +2495,850 @@ def run(ctx) -> None:
         "[data-site-probe-run] .site-probe-run-actions button", has_text="关闭"
     ).last.click()
     probe_page.wait_for_selector("[data-site-probe-run]", state="detached", timeout=5_000)
+
+    # 历史分析：口径、图表、筛选、站点明细、URL、空/错状态与响应式
+    timer.mark("历史分析：口径、图表、筛选、站点明细、URL 与空错状态。")
+    site_probe_state["analytics_runs"].clear()
+    site_probe_state["analytics_failures"].clear()
+    analytics_now = datetime.now(timezone.utc)
+
+    def analytics_ts(seconds_ago: int) -> str:
+        return (analytics_now - timedelta(seconds=seconds_ago)).isoformat(
+            timespec="milliseconds"
+        )
+
+    analytics_reasons = {
+        "suspected_suspended": [
+            {"code": "suspected_suspended", "message": "页面命中停止解析特征"}
+        ],
+        "dns_error": [{"code": "dns_error", "message": "DNS 解析失败"}],
+        "web_unreachable": [
+            {"code": "web_unreachable", "message": "Web 探测不可达"}
+        ],
+        "probe_error": [{"code": "probe_error", "message": "探测请求超时"}],
+    }
+
+    def analytics_item(
+        host: str,
+        verdict: str,
+        elapsed_ms: int = 120,
+        *,
+        status: str = "done",
+    ) -> dict:
+        return {
+            "host": host,
+            "site_id": None,
+            "status": status,
+            "verdict": verdict if status == "done" else "",
+            "reasons": [
+                dict(reason)
+                for reason in analytics_reasons.get(verdict, [])
+            ],
+            "elapsed_ms": elapsed_ms if status == "done" else 0,
+        }
+
+    def seed_analytics_run(
+        run_id: str,
+        seconds_ago: int,
+        trigger: str,
+        items: list[dict],
+        elapsed_ms: int,
+    ) -> None:
+        started = analytics_now - timedelta(seconds=seconds_ago)
+        finished = started + timedelta(milliseconds=elapsed_ms)
+        started_iso = started.isoformat(timespec="milliseconds")
+        finished_iso = finished.isoformat(timespec="milliseconds")
+        counts = {
+            "ok": 0,
+            "suspected_suspended": 0,
+            "dns_error": 0,
+            "web_unreachable": 0,
+            "probe_error": 0,
+        }
+        for item in items:
+            if item["status"] == "done":
+                counts[item["verdict"]] += 1
+        site_probe_state["analytics_runs"].append(
+            {
+                "run_id": run_id,
+                "trigger": trigger,
+                "started_at": started_iso,
+                "finished_at": finished_iso,
+                "elapsed_ms": elapsed_ms,
+                "total": len(items),
+                "counts": counts,
+                "items": [
+                    {
+                        **item,
+                        "reasons": [dict(r) for r in item["reasons"]],
+                    }
+                    for item in items
+                ],
+            }
+        )
+        snapshot_items: list[dict] = []
+        for item in items:
+            status = item["status"]
+            verdict = item["verdict"]
+            result = None
+            if status == "done":
+                result = {
+                    "verdict": verdict,
+                    "checked_at": finished_iso,
+                    "reasons": [dict(r) for r in item["reasons"]],
+                    "elapsed_ms": item["elapsed_ms"],
+                    "dns": {
+                        "status": (
+                            "failed" if verdict == "dns_error" else "resolved"
+                        ),
+                        "elapsed_ms": 12,
+                        "resolver": "cloudflare",
+                        "addresses": (
+                            [] if verdict == "dns_error" else ["93.184.216.34"]
+                        ),
+                        "error": "DNS 解析失败" if verdict == "dns_error" else "",
+                        "skipped": False,
+                    },
+                    "robots": {
+                        "skipped": False,
+                        "elapsed_ms": max(0, item["elapsed_ms"] - 24),
+                        "probe_path": "/robots.txt",
+                        "reachable": verdict
+                        not in {
+                            "web_unreachable",
+                            "probe_error",
+                            "suspected_suspended",
+                        },
+                        "status_code": 200 if verdict == "ok" else None,
+                    },
+                    "home": {"skipped": True, "elapsed_ms": 0},
+                }
+            snapshot_items.append(
+                {
+                    "site_id": item["site_id"],
+                    "host": item["host"],
+                    "status": status,
+                    "verdict": verdict,
+                    "result": result,
+                    "egress_mode": "direct",
+                    "probe_mode": "minimal",
+                    "probe_path": "/robots.txt",
+                    "incomplete_reason": "",
+                    "retryable": status == "done" and verdict == "probe_error",
+                }
+            )
+        snapshot = {
+            "run_id": run_id,
+            "trigger": trigger,
+            "status": "done",
+            "scope": "all",
+            "lane": "batch",
+            "egress_mode": "direct",
+            "egress_override": "inherit",
+            "retry_of": "",
+            "doh_provider": "cloudflare",
+            "probe_mode": "minimal",
+            "concurrency": 32,
+            "total": len(snapshot_items),
+            "processed": len(snapshot_items),
+            "counts": counts,
+            "retryable_count": sum(
+                1 for item in snapshot_items if item["retryable"]
+            ),
+            "current_hosts": [],
+            "items": snapshot_items,
+            "started_at": started_iso,
+            "finished_at": finished_iso,
+            "elapsed_ms": elapsed_ms,
+            "error": "",
+            "can_cancel": False,
+        }
+        site_probe_state["runs"][run_id] = {
+            "snapshot": snapshot,
+            "polls": 999,
+            "scenario": "normal",
+            "finalized": True,
+            "run_id": run_id,
+            "trigger": trigger,
+            "egress_mode": "direct",
+            "egress_override": "inherit",
+            "retry_of": "",
+            "doh_provider": "cloudflare",
+            "probe_mode": "minimal",
+            "concurrency": 32,
+            "scope": "all",
+            "lane": "batch",
+        }
+
+    run_a_items = [analytics_item("example.com", "ok", 88)]
+    run_a_items.insert(1, analytics_item("removed.example.test", "ok", 95))
+    run_a_items.extend(
+        analytics_item(f"ok-{index:02d}.example.test", "ok", 90 + index)
+        for index in range(1, 49)
+    )
+    run_a_items.extend(
+        [
+            analytics_item("sus-01.example.test", "suspected_suspended", 120),
+            analytics_item("sus-02.example.test", "suspected_suspended", 130),
+            analytics_item("dns-01.example.test", "dns_error", 140),
+            analytics_item("web-01.example.test", "web_unreachable", 150),
+            analytics_item("probe-01.example.test", "probe_error", 160),
+        ]
+    )
+    seed_analytics_run("sp-analytics-03", 600, "scheduled", run_a_items, 8400)
+    seed_analytics_run(
+        "sp-analytics-02",
+        7200,
+        "manual",
+        [
+            analytics_item("example.com", "ok", 70),
+            analytics_item("b-ok-1.example.test", "ok", 80),
+            analytics_item("b-ok-2.example.test", "ok", 90),
+            analytics_item("b-sus.example.test", "suspected_suspended", 210),
+            analytics_item("b-dns.example.test", "dns_error", 180),
+            analytics_item("b-probe.example.test", "probe_error", 300),
+        ],
+        3100,
+    )
+    seed_analytics_run(
+        "sp-analytics-01",
+        18000,
+        "scheduled",
+        [
+            analytics_item("c-ok-1.example.test", "ok", 60),
+            analytics_item("c-ok-2.example.test", "ok", 65),
+            analytics_item("c-web.example.test", "web_unreachable", 400),
+            analytics_item("c-probe.example.test", "probe_error", 500),
+        ],
+        2200,
+    )
+    seed_analytics_run(
+        "sp-analytics-00",
+        90000,
+        "scheduled",
+        [
+            analytics_item("d-probe-1.example.test", "probe_error", 500),
+            analytics_item("d-probe-2.example.test", "probe_error", 520),
+        ],
+        1900,
+    )
+    saved_analytics_runs = copy.deepcopy(site_probe_state["analytics_runs"])
+
+    def analytics_metric(key: str, expected: str) -> None:
+        probe_page.wait_for_function(
+            """([key, expected]) => {
+              const el = document.querySelector(
+                '[data-analytics-metric="' + key + '"] strong'
+              );
+              return el && el.textContent.trim() === expected;
+            }""",
+            arg=[key, expected],
+            timeout=10_000,
+        )
+
+    def analytics_wait_rows(count: int) -> None:
+        probe_page.wait_for_function(
+            "(expected) => document.querySelectorAll("
+            "'[data-analytics-site-row]').length === expected",
+            arg=count,
+            timeout=10_000,
+        )
+
+    def analytics_url_param(name: str):
+        return probe_page.evaluate(
+            "(name) => new URLSearchParams(window.location.search).get(name)",
+            arg=name,
+        )
+
+    def analytics_assert_controls_aligned(label: str, *, check_refresh: bool = True) -> None:
+        boxes = probe_page.evaluate(
+            """() => {
+              const rect = (sel) => {
+                const el = document.querySelector(sel);
+                if (!el) return null;
+                const r = el.getBoundingClientRect();
+                return {
+                  top: r.top,
+                  bottom: r.bottom,
+                  height: r.height,
+                  left: r.left,
+                  width: r.width,
+                };
+              };
+              return {
+                rangeLabel: rect('.site-probe-analytics-range .field-label'),
+                triggerLabel: rect('.site-probe-analytics-trigger .field-label'),
+                segmented: rect('.site-probe-analytics-range .site-probe-segmented'),
+                select: rect('.site-probe-analytics-trigger select'),
+                refresh: rect('[data-analytics-refresh]'),
+              };
+            }"""
+        )
+        for key in ("rangeLabel", "triggerLabel", "segmented", "select", "refresh"):
+            if not boxes.get(key):
+                raise AssertionError(f"{label} 筛选控件缺少 {key}")
+        if abs(boxes["rangeLabel"]["top"] - boxes["triggerLabel"]["top"]) > 1:
+            raise AssertionError(f"{label} 筛选标签未横向对齐: {boxes}")
+        if abs(boxes["segmented"]["top"] - boxes["select"]["top"]) > 1:
+            raise AssertionError(f"{label} 时间范围与触发下拉顶部未对齐: {boxes}")
+        if abs(boxes["segmented"]["height"] - boxes["select"]["height"]) > 1:
+            raise AssertionError(f"{label} 时间范围与触发下拉高度不一致: {boxes}")
+        if check_refresh:
+            if abs(boxes["refresh"]["top"] - boxes["segmented"]["top"]) > 1:
+                raise AssertionError(f"{label} 刷新按钮与筛选控件顶部未对齐: {boxes}")
+            if abs(boxes["refresh"]["height"] - boxes["segmented"]["height"]) > 1:
+                raise AssertionError(f"{label} 刷新按钮与筛选控件高度不一致: {boxes}")
+        elif abs(boxes["refresh"]["height"] - boxes["segmented"]["height"]) > 1:
+            raise AssertionError(f"{label} 刷新按钮与筛选控件高度不一致: {boxes}")
+        if abs(boxes["segmented"]["bottom"] - boxes["select"]["bottom"]) > 1:
+            raise AssertionError(f"{label} 时间范围与触发下拉底部未对齐: {boxes}")
+
+    def analytics_tooltip(view: str) -> str:
+        chart = probe_page.locator(f'[data-analytics-chart="{view}"]')
+        chart.wait_for(timeout=10_000)
+        canvas = chart.locator("canvas").first
+        canvas.wait_for(timeout=10_000)
+        box = canvas.bounding_box()
+        if not box:
+            raise AssertionError(f"{view} 图表无尺寸")
+        for fraction in (0.62, 0.9, 0.35, 0.78, 0.5, 0.2):
+            probe_page.mouse.move(
+                box["x"] + box["width"] * fraction,
+                box["y"] + box["height"] * 0.45,
+            )
+            probe_page.wait_for_timeout(120)
+            tooltips = probe_page.locator(".site-probe-analytics-tooltip")
+            if tooltips.count() and tooltips.first.is_visible():
+                text = tooltips.first.inner_text()
+                probe_page.mouse.move(4, 4)
+                return text
+        raise AssertionError(f"{view} 图表悬停未出现 tooltip")
+
+    probe_page.goto(f"{base}/probes?tab=analytics", wait_until="domcontentloaded")
+    probe_page.wait_for_selector("[data-site-probe-analytics]", timeout=10_000)
+    probe_page.wait_for_function(
+        "() => localStorage.getItem('cf-site-probes-tab') === 'analytics'",
+        timeout=5_000,
+    )
+    analytics_metric("availability", "84.6%")
+    analytics_metric("valid-runs", "3 / 3")
+    analytics_metric("latest", "90.9%")
+    probe_page.wait_for_selector('[data-analytics-chart="trend"] canvas', timeout=10_000)
+    probe_page.wait_for_selector('[data-analytics-run-row="sp-analytics-03"]', timeout=10_000)
+
+    if analytics_url_param("tab") != "analytics" or analytics_url_param("range") is not None:
+        raise AssertionError("历史分析默认 URL 不应写入 range")
+    analytics_assert_controls_aligned("1440")
+    if "正常 55 / 完成样本 65" not in probe_page.locator(
+        '[data-analytics-metric="availability"]'
+    ).inner_text():
+        raise AssertionError("区间可用率副文案样本数异常")
+    if "逐轮" not in probe_page.locator(
+        '.site-probe-analytics-chart-meta [data-analytics-granularity="run"]'
+    ).inner_text():
+        raise AssertionError("逐轮粒度标注缺失")
+    summary_text = probe_page.locator("[data-analytics-chart-summary]").inner_text()
+    if (
+        "84.6%" not in summary_text
+        or "正常 55 / 完成样本 65" not in summary_text
+        or "探测失败 3" not in summary_text
+    ):
+        raise AssertionError(f"历史分析文字摘要异常: {summary_text}")
+    run_rows = probe_page.locator("[data-analytics-run-row]").evaluate_all(
+        "(els) => els.map((el) => el.getAttribute('data-analytics-run-row'))"
+    )
+    if run_rows != ["sp-analytics-03", "sp-analytics-02", "sp-analytics-01"]:
+        raise AssertionError(f"历史分析轮次列表排序或口径异常: {run_rows}")
+    row_a_text = probe_page.locator('[data-analytics-run-row="sp-analytics-03"]').inner_text()
+    row_b_text = probe_page.locator('[data-analytics-run-row="sp-analytics-02"]').inner_text()
+    if "90.9%" not in row_a_text or "50.0%" not in row_b_text:
+        raise AssertionError(f"历史分析轮次可用率文本异常: {row_a_text} / {row_b_text}")
+    trend_tooltip = analytics_tooltip("trend")
+    if (
+        "可用率" not in trend_tooltip
+        or "正常 / 完成样本" not in trend_tooltip
+        or "探测失败" not in trend_tooltip
+    ):
+        raise AssertionError(f"趋势图 tooltip 内容异常: {trend_tooltip}")
+
+    # 轮次行 -> 站点明细：筛选、搜索、空态清除、轮次详情弹窗与返回
+    probe_page.locator('[data-analytics-run-row="sp-analytics-02"]').click()
+    probe_page.wait_for_selector('[data-analytics-run-detail="sp-analytics-02"]', timeout=10_000)
+    probe_page.wait_for_function(
+        "() => new URLSearchParams(window.location.search).get('run') === 'sp-analytics-02'",
+        timeout=5_000,
+    )
+    analytics_wait_rows(6)
+    detail_hosts = probe_page.locator("[data-analytics-site-row]").evaluate_all(
+        "(els) => els.map((el) => el.getAttribute('data-analytics-site-row'))"
+    )
+    if detail_hosts != [
+        "example.com",
+        "b-ok-1.example.test",
+        "b-ok-2.example.test",
+        "b-sus.example.test",
+        "b-dns.example.test",
+        "b-probe.example.test",
+    ]:
+        raise AssertionError(f"站点明细顺序异常: {detail_hosts}")
+    if probe_page.locator("[data-analytics-run-availability]").inner_text().strip() != "50.0%":
+        raise AssertionError("轮次明细可用率异常")
+    run_counts_text = probe_page.locator("[data-analytics-run-counts]").inner_text()
+    for fragment in ("正常 3", "疑似停止解析 1", "解析异常 1", "无法访问 0", "探测失败 1"):
+        if fragment not in run_counts_text:
+            raise AssertionError(f"轮次明细计数缺失 {fragment}: {run_counts_text}")
+    sus_row_text = probe_page.locator(
+        '[data-analytics-site-row="b-sus.example.test"]'
+    ).inner_text()
+    if "页面命中停止解析特征" not in sus_row_text:
+        raise AssertionError(f"站点明细原因未显示: {sus_row_text}")
+
+    probe_page.locator("[data-analytics-verdict-filter-trigger]").click()
+    probe_page.wait_for_selector('[data-analytics-verdict-option="abnormal"]', timeout=5_000)
+    probe_page.locator('[data-analytics-verdict-option="abnormal"]').click()
+    analytics_wait_rows(2)
+    filter_bar_text = probe_page.locator("[data-active-filter-bar]").inner_text()
+    if "筛选后 2 / 全部 6" not in filter_bar_text or "站点异常" not in filter_bar_text:
+        raise AssertionError(f"结论筛选生效条异常: {filter_bar_text}")
+    probe_page.locator('input[aria-label="搜索站点主机"]').fill("sus")
+    analytics_wait_rows(1)
+    if not probe_page.locator('[data-analytics-site-row="b-sus.example.test"]').is_visible():
+        raise AssertionError("站点搜索与结论筛选取交集结果异常")
+    probe_page.locator('input[aria-label="搜索站点主机"]').fill("no-such-site")
+    probe_page.wait_for_selector("[data-analytics-site-empty]", timeout=5_000)
+    probe_page.locator("[data-analytics-clear-filters]").click()
+    analytics_wait_rows(6)
+    if probe_page.locator('input[aria-label="搜索站点主机"]').input_value() != "":
+        raise AssertionError("清除站点筛选未清空搜索框")
+    if "全部结论" not in probe_page.locator(
+        "[data-analytics-verdict-filter-trigger]"
+    ).inner_text():
+        raise AssertionError("清除站点筛选未恢复结论筛选")
+    probe_page.locator("[data-analytics-verdict-filter-trigger]").click()
+    probe_page.wait_for_selector('[data-analytics-verdict-option="probe_error"]', timeout=5_000)
+    probe_page.locator('[data-analytics-verdict-option="probe_error"]').click()
+    analytics_wait_rows(1)
+    probe_page.locator("[data-active-filter-bar] .chip-remove").first.click()
+    analytics_wait_rows(6)
+
+    probe_page.locator("[data-analytics-open-run-detail]").click()
+    probe_page.wait_for_selector(".site-probe-run-detail-modal", timeout=10_000)
+    probe_page.wait_for_selector('[data-run-detail-status="done"]', timeout=10_000)
+    detail_dialog = probe_page.locator(".site-probe-run-detail-modal")
+    detail_dialog.locator('[data-run-item="example.com"]').wait_for(timeout=5_000)
+    if detail_dialog.locator("[data-run-item]").count() != 6:
+        raise AssertionError("历史分析打开的轮次详情项数量异常")
+    detail_dialog.locator("header button[aria-label='关闭']").click()
+    probe_page.wait_for_selector(
+        ".site-probe-run-detail-modal", state="detached", timeout=5_000
+    )
+    probe_page.locator("[data-analytics-back]").click()
+    probe_page.wait_for_selector('[data-analytics-run-row="sp-analytics-03"]', timeout=10_000)
+    if analytics_url_param("run") is not None:
+        raise AssertionError("返回轮次列表后 URL 仍保留 run 参数")
+
+    # 最新轮 55 项：本地分页、已移出清单标注与搜索
+    probe_page.locator('[data-analytics-run-open="sp-analytics-03"]').click()
+    probe_page.wait_for_selector('[data-analytics-run-detail="sp-analytics-03"]', timeout=10_000)
+    analytics_wait_rows(50)
+    example_host_text = probe_page.locator(
+        '[data-analytics-site-row="example.com"]'
+    ).inner_text()
+    removed_host_text = probe_page.locator(
+        '[data-analytics-site-row="removed.example.test"]'
+    ).inner_text()
+    if "已移出清单" in example_host_text or "已移出清单" not in removed_host_text:
+        raise AssertionError(
+            f"已移出清单标注异常: {example_host_text} / {removed_host_text}"
+        )
+    footer = probe_page.locator(".site-probe-analytics-detail-footer")
+    if "第 1–50 条，共 55 条" not in footer.inner_text():
+        raise AssertionError(f"站点明细分页首屏摘要异常: {footer.inner_text()}")
+    detail_card = probe_page.locator('[data-analytics-run-detail="sp-analytics-03"]')
+    detail_card.scroll_into_view_if_needed()
+    probe_page.screenshot(
+        path=os.path.join(shots, "site_probes_analytics_run_detail_1440.png")
+    )
+    probe_page.locator(
+        'nav[aria-label="站点明细分页"] button[aria-label="下一页"]'
+    ).click()
+    analytics_wait_rows(5)
+    if "第 51–55 条，共 55 条" not in footer.inner_text():
+        raise AssertionError(f"站点明细第二页摘要异常: {footer.inner_text()}")
+    probe_page.locator('input[aria-label="搜索站点主机"]').fill("removed")
+    analytics_wait_rows(1)
+    if "筛选前 55 条" not in footer.inner_text():
+        raise AssertionError(f"站点明细筛选后页脚未保留筛选前总数: {footer.inner_text()}")
+    probe_page.locator("[data-active-filter-bar] .chip-remove").first.click()
+    analytics_wait_rows(50)
+    probe_page.locator("[data-analytics-verdict-filter-trigger]").click()
+    probe_page.wait_for_selector('[data-analytics-verdict-option="abnormal"]', timeout=5_000)
+    probe_page.locator('[data-analytics-verdict-option="abnormal"]').click()
+    analytics_wait_rows(4)
+    verdicts = probe_page.locator("[data-analytics-site-row]").evaluate_all(
+        "(els) => els.map((el) => el.getAttribute('data-site-verdict'))"
+    )
+    if verdicts != [
+        "suspected_suspended",
+        "suspected_suspended",
+        "dns_error",
+        "web_unreachable",
+    ]:
+        raise AssertionError(f"站点异常筛选结果异常: {verdicts}")
+    probe_page.locator("[data-active-filter-bar] button.filter-chips-clear").click()
+    analytics_wait_rows(50)
+    probe_page.locator("[data-analytics-back]").click()
+    probe_page.wait_for_selector('[data-analytics-run-row="sp-analytics-03"]', timeout=10_000)
+
+    # 结论构成、图例显隐、tooltip 与数据表替代
+    probe_page.locator('[data-analytics-view="composition"]').click()
+    probe_page.wait_for_selector('[data-analytics-chart="composition"] canvas', timeout=10_000)
+    if probe_page.locator("[data-analytics-legend]").count() != 5:
+        raise AssertionError("结论构成图例按钮数量异常")
+    composition_tooltip = analytics_tooltip("composition")
+    if (
+        "正常" not in composition_tooltip
+        or "疑似停止解析" not in composition_tooltip
+        or "合计 / 目标站点" not in composition_tooltip
+    ):
+        raise AssertionError(f"结论构成 tooltip 内容异常: {composition_tooltip}")
+    probe_page.screenshot(
+        path=os.path.join(shots, "site_probes_analytics_composition_1440.png")
+    )
+    legend_probe = probe_page.locator('[data-analytics-legend="probe_error"]')
+    legend_probe.click()
+    if legend_probe.get_attribute("aria-pressed") != "false":
+        raise AssertionError("图例隐藏后 aria-pressed 未变为 false")
+    probe_page.wait_for_function(
+        "() => !document.querySelector('[data-analytics-chart=\"composition\"]')"
+        ".getAttribute('aria-label').includes('探测失败')",
+        timeout=5_000,
+    )
+    legend_probe.click()
+    probe_page.wait_for_function(
+        "() => document.querySelector('[data-analytics-chart=\"composition\"]')"
+        ".getAttribute('aria-label').includes('探测失败')",
+        timeout=5_000,
+    )
+    probe_page.locator('[data-analytics-view="table"]').click()
+    probe_page.wait_for_selector("[data-analytics-points-table]", timeout=5_000)
+    point_rows = probe_page.locator("[data-analytics-point-row]").evaluate_all(
+        "(els) => els.map((el) => el.getAttribute('data-analytics-point-row'))"
+    )
+    if point_rows != ["sp-analytics-01", "sp-analytics-02", "sp-analytics-03"]:
+        raise AssertionError(f"数据表行顺序异常: {point_rows}")
+    table_row_a = probe_page.locator('[data-analytics-point-row="sp-analytics-03"]').inner_text()
+    if "90.9%" not in table_row_a or "55 / 55" not in table_row_a:
+        raise AssertionError(f"数据表最新轮数值异常: {table_row_a}")
+    probe_page.locator('[data-analytics-view="trend"]').click()
+    probe_page.wait_for_selector('[data-analytics-chart="trend"] canvas', timeout=10_000)
+
+    # 范围与触发筛选：URL 同步、旧数据保留、默认值省略与 run 清理
+    probe_page.locator('[data-analytics-range="7d"]').click()
+    analytics_metric("valid-runs", "4 / 4")
+    analytics_metric("availability", "82.1%")
+    probe_page.wait_for_selector('[data-analytics-run-row="sp-analytics-00"]', timeout=10_000)
+    if analytics_url_param("range") != "7d":
+        raise AssertionError("切换 7 天后 URL 未写入 range=7d")
+    if "0.0%" not in probe_page.locator('[data-analytics-run-row="sp-analytics-00"]').inner_text():
+        raise AssertionError("仅探测失败轮次可用率应显示 0.0%")
+    probe_page.locator("[data-analytics-trigger]").select_option("scheduled")
+    analytics_metric("availability", "85.3%")
+    analytics_metric("valid-runs", "3 / 3")
+    probe_page.wait_for_function(
+        "() => !document.querySelector('[data-analytics-run-row=\"sp-analytics-02\"]')",
+        timeout=10_000,
+    )
+    if analytics_url_param("trigger") != "scheduled":
+        raise AssertionError("切换触发筛选后 URL 未写入 trigger=scheduled")
+    probe_page.locator('[data-analytics-range="24h"]').click()
+    analytics_metric("valid-runs", "2 / 2")
+    if analytics_url_param("range") is not None:
+        raise AssertionError("24 小时默认值不应留在 URL")
+    probe_page.locator("[data-analytics-trigger]").select_option("manual")
+    analytics_metric("availability", "50.0%")
+    analytics_metric("valid-runs", "1 / 1")
+    if analytics_url_param("trigger") != "manual":
+        raise AssertionError("手动筛选 URL 未写入 trigger=manual")
+    probe_page.locator("[data-analytics-trigger]").select_option("all")
+    analytics_metric("availability", "84.6%")
+    analytics_metric("valid-runs", "3 / 3")
+    if probe_page.evaluate("() => window.location.search") != "?tab=analytics":
+        raise AssertionError(
+            "恢复默认筛选后 URL 未规范化为 ?tab=analytics: "
+            + str(probe_page.evaluate("() => window.location.search"))
+        )
+
+    # 选中的轮次在切换范围/触发后被清除
+    probe_page.locator('[data-analytics-run-row="sp-analytics-02"]').click()
+    probe_page.wait_for_selector('[data-analytics-run-detail="sp-analytics-02"]', timeout=10_000)
+    probe_page.locator("[data-analytics-trigger]").select_option("scheduled")
+    probe_page.wait_for_function(
+        "() => document.querySelector('[data-analytics-run-detail]') === null"
+        " && new URLSearchParams(window.location.search).get('run') === null",
+        timeout=5_000,
+    )
+    if analytics_url_param("trigger") != "scheduled":
+        raise AssertionError("切换触发筛选后 URL 未保留 trigger=scheduled")
+    probe_page.locator("[data-analytics-trigger]").select_option("all")
+    analytics_metric("availability", "84.6%")
+
+    # 深链：非法值规范化、默认值省略但保留 run、非法 run 返回 404 提示
+    probe_page.goto(
+        f"{base}/probes?tab=analytics&range=bad&trigger=nope&run=",
+        wait_until="domcontentloaded",
+    )
+    probe_page.wait_for_function(
+        "() => window.location.search === '?tab=analytics'", timeout=5_000
+    )
+    analytics_metric("availability", "84.6%")
+    probe_page.goto(
+        f"{base}/probes?tab=analytics&range=24h&trigger=all&run=sp-analytics-02",
+        wait_until="domcontentloaded",
+    )
+    probe_page.wait_for_function(
+        "() => window.location.search === '?tab=analytics&run=sp-analytics-02'",
+        timeout=5_000,
+    )
+    probe_page.wait_for_selector('[data-analytics-run-detail="sp-analytics-02"]', timeout=10_000)
+    analytics_wait_rows(6)
+    probe_page.locator("[data-analytics-back]").click()
+    probe_page.wait_for_selector('[data-analytics-run-row="sp-analytics-03"]', timeout=10_000)
+    if probe_page.evaluate("() => window.location.search") != "?tab=analytics":
+        raise AssertionError("轮次明细返回后 URL 异常")
+
+    expected_resource_errors["remaining"] += 1
+    probe_page.goto(
+        f"{base}/probes?tab=analytics&run=missing-run",
+        wait_until="domcontentloaded",
+    )
+    probe_page.wait_for_selector("[data-analytics-run-detail] .empty-title", timeout=10_000)
+    if "轮次不可查看" not in probe_page.locator(
+        "[data-analytics-run-detail] .empty-title"
+    ).inner_text():
+        raise AssertionError("非法 run 深链未显示 404 提示")
+    probe_page.locator("[data-analytics-back]").click()
+    probe_page.wait_for_selector('[data-analytics-run-row="sp-analytics-03"]', timeout=10_000)
+    probe_page.wait_for_function(
+        "() => window.location.search === '?tab=analytics'", timeout=5_000
+    )
+
+    # 无完成样本、空范围、30 天切换与刷新保留旧数据
+    no_sample_run = copy.deepcopy(
+        next(
+            entry
+            for entry in saved_analytics_runs
+            if entry["run_id"] == "sp-analytics-00"
+        )
+    )
+    no_sample_run["run_id"] = "sp-analytics-ns"
+    no_sample_run["started_at"] = analytics_ts(1800)
+    no_sample_run["finished_at"] = analytics_ts(1798)
+    no_sample_run["items"] = []
+    no_sample_run["counts"] = {
+        key: 0
+        for key in (
+            "ok",
+            "suspected_suspended",
+            "dns_error",
+            "web_unreachable",
+            "probe_error",
+        )
+    }
+    no_sample_run["total"] = 0
+    site_probe_state["analytics_runs"] = [no_sample_run]
+    probe_page.locator("[data-analytics-refresh]").click()
+    probe_page.wait_for_selector("[data-analytics-no-samples]", timeout=10_000)
+    analytics_metric("availability", "—")
+    analytics_metric("valid-runs", "0 / 1")
+    if probe_page.locator('[data-analytics-chart="trend"]').count() != 0:
+        raise AssertionError("无完成样本时不应绘制趋势图")
+    if "—" not in probe_page.locator('[data-analytics-run-row="sp-analytics-ns"]').inner_text():
+        raise AssertionError("无完成样本提示时轮次表仍应显示可用率 —")
+
+    site_probe_state["analytics_runs"] = []
+    probe_page.locator("[data-analytics-refresh]").click()
+    probe_page.wait_for_selector("[data-analytics-empty]", timeout=10_000)
+    probe_page.wait_for_selector("[data-analytics-runs-empty]", timeout=10_000)
+    empty_text = probe_page.locator("[data-analytics-empty]").inner_text()
+    if "仅纳入已完成的全量批量轮次" not in empty_text:
+        raise AssertionError(f"历史分析空态口径说明缺失: {empty_text}")
+    probe_page.locator("[data-analytics-switch-30d]").first.click()
+    probe_page.wait_for_function(
+        "() => new URLSearchParams(window.location.search).get('range') === '30d'",
+        timeout=5_000,
+    )
+    site_probe_state["analytics_runs"] = copy.deepcopy(saved_analytics_runs)
+    probe_page.locator("[data-analytics-refresh]").click()
+    analytics_metric("valid-runs", "4 / 4")
+    probe_page.locator('[data-analytics-range="24h"]').click()
+    probe_page.wait_for_function(
+        "() => !new URLSearchParams(window.location.search).has('range')",
+        timeout=5_000,
+    )
+    # 同一查询键在模拟状态切换前缓存过空结果，手动刷新读取恢复后的数据。
+    probe_page.locator("[data-analytics-refresh]").click()
+    analytics_metric("valid-runs", "3 / 3")
+    if probe_page.evaluate("() => window.location.search") != "?tab=analytics":
+        raise AssertionError("从 30 天切回 24 小时未省略默认参数")
+
+    # 首次加载失败 -> 重试恢复；刷新失败保留旧数据与内联重试
+    site_probe_state["analytics_failures"] = {"availability": 2, "runs": 2}
+    expected_resource_errors["remaining"] += 4
+    probe_page.goto(f"{base}/probes?tab=analytics", wait_until="domcontentloaded")
+    probe_page.wait_for_function(
+        """() => {
+          const titles = [...document.querySelectorAll(
+            '.site-probe-analytics-chart-card .empty-title, .site-probe-analytics-runs-card .empty-title'
+          )].map((el) => el.textContent.trim());
+          return titles.includes('历史分析读取失败') && titles.includes('轮次列表读取失败');
+        }""",
+        timeout=10_000,
+    )
+    if "模拟历史分析接口失败" not in probe_page.locator(
+        ".site-probe-analytics-chart-card"
+    ).inner_text():
+        raise AssertionError("历史分析首次加载失败未显示服务端错误")
+    probe_page.locator(
+        ".site-probe-analytics-chart-card button",
+        has_text="重试",
+    ).first.click()
+    probe_page.locator(
+        ".site-probe-analytics-runs-card button",
+        has_text="重试",
+    ).first.click()
+    analytics_metric("availability", "84.6%")
+    probe_page.wait_for_selector('[data-analytics-run-row="sp-analytics-03"]', timeout=10_000)
+    probe_page.wait_for_selector('[data-analytics-chart="trend"] canvas', timeout=10_000)
+
+    site_probe_state["analytics_failures"] = {"availability": 2}
+    expected_resource_errors["remaining"] += 2
+    probe_page.locator("[data-analytics-refresh]").click()
+    probe_page.wait_for_selector(
+        ".site-probe-analytics-chart-card .error-inline", timeout=10_000
+    )
+    refresh_error = probe_page.locator(
+        ".site-probe-analytics-chart-card .error-inline"
+    ).inner_text()
+    if "刷新历史分析失败，显示上次结果" not in refresh_error:
+        raise AssertionError(f"刷新失败内联提示异常: {refresh_error}")
+    analytics_metric("availability", "84.6%")
+    if probe_page.locator('[data-analytics-chart="trend"] canvas').count() != 1:
+        raise AssertionError("刷新失败后应保留旧图表")
+    probe_page.locator(
+        ".site-probe-analytics-chart-card .error-inline button"
+    ).click()
+    probe_page.wait_for_function(
+        "() => document.querySelector('.site-probe-analytics-chart-card .error-inline') === null",
+        timeout=10_000,
+    )
+
+    # 超过 240 轮：时间桶聚合标注与列表分页
+    bucket_runs = []
+    for index in range(241):
+        bucket_runs.append(
+            {
+                "run_id": f"sp-bucket-{index:03d}",
+                "trigger": "scheduled",
+                "started_at": analytics_ts(60 + (index % 240) * 2),
+                "finished_at": analytics_ts(59 + (index % 240) * 2),
+                "elapsed_ms": 1000,
+                "total": 1,
+                "counts": {
+                    "ok": 1,
+                    "suspected_suspended": 0,
+                    "dns_error": 0,
+                    "web_unreachable": 0,
+                    "probe_error": 0,
+                },
+                "items": [],
+            }
+        )
+    site_probe_state["analytics_runs"] = bucket_runs
+    probe_page.locator("[data-analytics-refresh]").click()
+    probe_page.wait_for_selector(
+        '.site-probe-analytics-chart[data-analytics-granularity="bucket"]',
+        timeout=10_000,
+    )
+    granularity_text = probe_page.locator(
+        '.site-probe-analytics-chart-meta [data-analytics-granularity="bucket"]'
+    ).inner_text()
+    if "每 15 分钟聚合" not in granularity_text:
+        raise AssertionError(f"桶聚合粒度标注异常: {granularity_text}")
+    analytics_metric("availability", "100.0%")
+    analytics_metric("valid-runs", "241 / 241")
+    if "共 241 轮" not in probe_page.locator("[data-analytics-runs-count]").inner_text():
+        raise AssertionError("桶聚合模式轮次列表总数未按全部轮次显示")
+    runs_footer = probe_page.locator(".site-probe-analytics-runs-footer")
+    if "第 1–20 条，共 241 条轮次" not in runs_footer.inner_text():
+        raise AssertionError(f"轮次列表分页摘要异常: {runs_footer.inner_text()}")
+    if probe_page.locator("[data-analytics-run-row]").count() != 20:
+        raise AssertionError("轮次列表默认每页 20 条异常")
+
+    site_probe_state["analytics_runs"] = copy.deepcopy(saved_analytics_runs)
+    probe_page.locator("[data-analytics-refresh]").click()
+    analytics_metric("valid-runs", "3 / 3")
+    probe_page.wait_for_selector('[data-analytics-chart="trend"] canvas', timeout=10_000)
+    if probe_page.locator('.site-probe-analytics-chart[data-analytics-granularity="run"]').count() != 1:
+        raise AssertionError("恢复逐轮数据后图表粒度未回到 run")
+
+    # 历史分析响应式：1440/1280/1024/768/390 无页面级横滚，内部表格可横向滚动
+    for width, height in ((1440, 1000), (1280, 900), (1024, 900), (768, 900), (390, 900)):
+        probe_page.set_viewport_size({"width": width, "height": height})
+        wait_for_layout(probe_page)
+        overflow = probe_page.evaluate(
+            "document.documentElement.scrollWidth - window.innerWidth"
+        )
+        if overflow > 1:
+            raise AssertionError(f"{width} 历史分析页面横滚 {overflow}px")
+        panel_overflow = probe_page.evaluate(
+            """() => {
+              const panel = document.querySelector('.site-probe-analytics-panel');
+              return panel ? panel.scrollWidth - panel.clientWidth : 0;
+            }"""
+        )
+        if panel_overflow > 1:
+            raise AssertionError(f"{width} 历史分析面板横滚 {panel_overflow}px")
+        if width == 1440:
+            probe_page.screenshot(
+                path=os.path.join(shots, "site_probes_analytics_1440.png")
+            )
+        if width == 390:
+            analytics_assert_controls_aligned("390", check_refresh=False)
+            probe_page.screenshot(
+                path=os.path.join(shots, "site_probes_analytics_390.png"),
+                full_page=True,
+            )
+            scroller = probe_page.locator(".site-probe-analytics-runs-card .site-probe-analytics-table-scroll")
+            scroller.evaluate("(el) => { el.scrollLeft = 120; }")
+            if scroller.evaluate("(el) => el.scrollLeft") <= 0:
+                raise AssertionError("390 轮次表未在自身容器内横向滚动")
+            probe_page.locator('[data-analytics-run-open="sp-analytics-02"]').click()
+            probe_page.wait_for_selector('[data-analytics-run-detail="sp-analytics-02"]', timeout=10_000)
+            analytics_wait_rows(6)
+            if (
+                probe_page.evaluate(
+                    "document.documentElement.scrollWidth - window.innerWidth"
+                )
+                > 1
+            ):
+                raise AssertionError("390 轮次站点明细页面横滚")
+            probe_page.locator("[data-analytics-back]").click()
+            probe_page.wait_for_selector('[data-analytics-run-row="sp-analytics-03"]', timeout=10_000)
+            probe_page.locator('[data-analytics-view="composition"]').click()
+            probe_page.wait_for_selector('[data-analytics-chart="composition"] canvas', timeout=10_000)
+            if (
+                probe_page.evaluate(
+                    "document.documentElement.scrollWidth - window.innerWidth"
+                )
+                > 1
+            ):
+                raise AssertionError("390 结论构成图页面横滚")
+            probe_page.locator('[data-analytics-view="trend"]').click()
+            probe_page.wait_for_selector('[data-analytics-chart="trend"] canvas', timeout=10_000)
+    probe_page.set_viewport_size({"width": 1440, "height": 1000})
+    probe_page.locator('[data-site-probe-tab="sites"]').click()
+    probe_page.wait_for_selector(".site-probe-overview", timeout=10_000)
 
     # 响应式：390 卡片、页签与配置页签不横滚；多视口无页面级横滚
     timer.mark("响应式：390 卡片、各页签无横向溢出与设置弹窗。")

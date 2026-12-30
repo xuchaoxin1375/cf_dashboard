@@ -45,6 +45,10 @@ HttpMethod = Literal["", "GET", "HEAD"]
 RunItemStatus = Literal["pending", "running", "done", "cancelled"]
 SignatureSource = Literal["url", "body"]
 ProxyDiscoverySource = Literal["mihomo_api", "mihomo_config", "process"]
+AnalyticsRange = Literal["24h", "7d", "30d"]
+AnalyticsTrigger = Literal["all", "scheduled", "manual"]
+AnalyticsGranularity = Literal["run", "bucket"]
+AnalyticsPointTrigger = Literal["manual", "scheduled", ""]
 
 VERDICTS: tuple[Verdict, ...] = (
     "ok",
@@ -102,6 +106,17 @@ PROBE_PROXY_DISCOVERY_CONCURRENCY = 16
 PROBE_PROXY_DISCOVERY_TIMEOUT = (3.0, 5.0)
 DEFAULT_HISTORY_LIMIT = 50
 MAX_HISTORY_LIMIT = 200
+DEFAULT_ANALYTICS_RANGE: AnalyticsRange = "24h"
+ANALYTICS_RANGE_SECONDS: dict[str, int] = {
+    "24h": 24 * 60 * 60,
+    "7d": 7 * 24 * 60 * 60,
+    "30d": 30 * 24 * 60 * 60,
+}
+ANALYTICS_TRIGGERS: tuple[str, ...] = ("all", "scheduled", "manual")
+ANALYTICS_MAX_RUN_POINTS = 240
+ANALYTICS_BUCKET_SECONDS: tuple[int, ...] = (900, 3600, 21600, 86400)
+MIN_TZ_OFFSET_MINUTES = -720
+MAX_TZ_OFFSET_MINUTES = 840
 
 DOH_ENDPOINTS: dict[DoHProvider, str] = {
     "cloudflare": "https://cloudflare-dns.com/dns-query",
@@ -477,6 +492,83 @@ class SiteHistoryResponse(BaseModel):
     host: str
     limit: int
     items: list[ProbeResultView] = Field(default_factory=list)
+
+
+class SiteProbeAnalyticsPoint(BaseModel):
+    start: str
+    end: str
+    run_id: str = ""
+    trigger: AnalyticsPointTrigger = ""
+    run_count: int = 0
+    total: int = 0
+    completed: int = 0
+    counts: VerdictCounts
+    site_abnormal: int = 0
+    availability: Optional[float] = None
+
+
+class SiteProbeAnalyticsSummary(BaseModel):
+    run_count: int = 0
+    valid_run_count: int = 0
+    total: int = 0
+    completed: int = 0
+    counts: VerdictCounts
+    site_abnormal: int = 0
+    availability: Optional[float] = None
+    latest_run_id: str = ""
+    latest_run_at: str = ""
+    latest_availability: Optional[float] = None
+
+
+class SiteProbeAnalyticsResponse(BaseModel):
+    range: AnalyticsRange
+    trigger: AnalyticsTrigger
+    window_start: str
+    window_end: str
+    generated_at: str
+    timezone_offset_minutes: int
+    granularity: AnalyticsGranularity
+    bucket_seconds: int = 0
+    retention_days: int = HISTORY_RETENTION_DAYS
+    points: list[SiteProbeAnalyticsPoint] = Field(default_factory=list)
+    summary: SiteProbeAnalyticsSummary
+
+
+class SiteProbeAnalyticsRunItem(BaseModel):
+    run_id: str
+    trigger: Trigger
+    started_at: str
+    finished_at: str = ""
+    elapsed_ms: int = 0
+    total: int = 0
+    completed: int = 0
+    counts: VerdictCounts
+    site_abnormal: int = 0
+    availability: Optional[float] = None
+
+
+class SiteProbeAnalyticsRunListResponse(BaseModel):
+    items: list[SiteProbeAnalyticsRunItem] = Field(default_factory=list)
+    total: int = 0
+    limit: int = DEFAULT_RUN_LIST_LIMIT
+    offset: int = 0
+    window_start: str
+    window_end: str
+
+
+class SiteProbeAnalyticsSiteItem(BaseModel):
+    site_id: Optional[int] = None
+    host: str
+    in_sites: bool = False
+    status: RunItemStatus
+    verdict: str = ""
+    reasons: list[ReasonView] = Field(default_factory=list)
+    elapsed_ms: int = 0
+
+
+class SiteProbeAnalyticsRunSitesResponse(BaseModel):
+    run: SiteProbeAnalyticsRunItem
+    items: list[SiteProbeAnalyticsSiteItem] = Field(default_factory=list)
 
 
 class SiteProbeSettingsUpdate(BaseModel):

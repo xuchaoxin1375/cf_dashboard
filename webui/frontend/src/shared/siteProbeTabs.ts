@@ -1,8 +1,9 @@
-export type SiteProbeTab = "sites" | "runs" | "egress";
+export type SiteProbeTab = "sites" | "runs" | "analytics" | "egress";
 
 export const SITE_PROBE_TABS: readonly SiteProbeTab[] = [
   "sites",
   "runs",
+  "analytics",
   "egress",
 ];
 
@@ -10,7 +11,12 @@ export const SITE_PROBE_TAB_STORAGE_KEY = "cf-site-probes-tab";
 export const SITE_PROBE_TAB_QUERY_KEY = "tab";
 
 export function isSiteProbeTab(value: unknown): value is SiteProbeTab {
-  return value === "sites" || value === "runs" || value === "egress";
+  return (
+    value === "sites" ||
+    value === "runs" ||
+    value === "analytics" ||
+    value === "egress"
+  );
 }
 
 /** 读取 URL 查询参数中的页签；缺失或非法时返回 null，由调用方回退。 */

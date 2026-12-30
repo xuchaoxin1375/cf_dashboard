@@ -1660,6 +1660,20 @@ flowchart LR
 
 `RunListResponse`：`items: RunSummary[]`、`total: integer`、`limit: integer`、`offset: integer`。
 
+`SiteProbeAnalyticsPoint`：`start: string`（UTC ISO；逐轮模式为轮次开始时间，桶模式为桶起点）、`end: string`（桶终点；逐轮模式为轮次结束时间）、`run_id: string`（仅 `granularity=run` 时为轮次 ID，桶模式为空）、`trigger: string`（仅逐轮模式为 `manual` 或 `scheduled`，桶模式为空）、`run_count: integer`（逐轮为 `1`，桶内为轮次数）、`total`、`completed`（五项计数之和）、`counts: VerdictCounts`、`site_abnormal: integer`（`suspected_suspended + dns_error + web_unreachable`）、`availability: number | null`（`ok / completed`，0–1 保留 4 位小数；`completed` 为 `0` 时为 `null`；所有非正常结论包括 `probe_error` 均计入分母）。
+
+`SiteProbeAnalyticsSummary`：`run_count: integer`（窗口内符合口径的轮次数）、`valid_run_count: integer`（`completed > 0`、存在有效可用率分母的轮次数）、`total`、`completed`、`counts: VerdictCounts`、`site_abnormal`、`availability: number | null`（按窗口内站点观测汇总）、`latest_run_id: string`、`latest_run_at: string`（窗口内最近一轮开始时间）、`latest_availability: number | null`（最近一轮的可用率，无轮次或 `completed=0` 时为 `null`）。
+
+`SiteProbeAnalyticsResponse`：`range`（`24h`、`7d` 或 `30d`）、`trigger`（`all`、`scheduled` 或 `manual`）、`window_start`、`window_end`、`generated_at`（均为 UTC ISO 字符串）、`timezone_offset_minutes: integer`（分桶使用的浏览器时区偏移分钟数，东八区为 `480`）、`granularity`（`run` 或 `bucket`）、`bucket_seconds: integer`（逐轮为 `0`；桶模式为标准桶宽秒数）、`retention_days: integer`（固定 `30`）、`points: SiteProbeAnalyticsPoint[]`（按时间升序）、`summary: SiteProbeAnalyticsSummary`。
+
+`SiteProbeAnalyticsRunItem`：`run_id`、`trigger`、`started_at`、`finished_at`、`elapsed_ms`、`total`、`completed`、`counts: VerdictCounts`、`site_abnormal: integer`、`availability: number | null`。
+
+`SiteProbeAnalyticsRunListResponse`：`items: SiteProbeAnalyticsRunItem[]`（按 `started_at` 倒序，最新在前）、`total: integer`、`limit: integer`、`offset: integer`、`window_start`、`window_end`。
+
+`SiteProbeAnalyticsSiteItem`：`site_id: integer | null`、`host: string`、`in_sites: boolean`（该站点当前是否仍在站点清单）、`status`（`pending`、`running`、`done`、`cancelled`）、`verdict: string`（非完成项或旧数据为空字符串）、`reasons: ReasonView[]`、`elapsed_ms: integer`（从逐项结果提取的单站合计耗时，缺失按阶段求和，无结果为 `0`）。
+
+`SiteProbeAnalyticsRunSitesResponse`：`run: SiteProbeAnalyticsRunItem`、`items: SiteProbeAnalyticsSiteItem[]`（按运行项 `position` 升序）。
+
 `ProbeProxyAvailability`：`active: boolean`（至少存在一个启用的拨测代理）、`enabled_count: integer`、`total: integer`；不包含代理地址与凭据。
 
 `ProbeProxyEntryView`：`id: string`、`url: string`（脱敏地址，去掉 userinfo）、`enabled: boolean`。
@@ -1775,6 +1789,22 @@ flowchart LR
 `GET /api/v1/site-probes/sites/{site_id}/history?limit=50`
 
 `limit` 默认 50、最大 200（超出范围按边界收敛）。响应 `200` 为 `SiteHistoryResponse`：`site_id`、`host`、`limit`、`items: ProbeResultView[]`（按 `checked_at` 倒序，最新在前），数据来自 SQLite，含关联轮次的 `trigger` 与 `egress_mode`。站点不存在返回 `404`。
+
+#### 拨测历史分析
+
+统一口径：仅统计已完成的全量批量轮次，条件为 `status='done'`、`lane='batch'`、`scope='all'`、`retry_of=''`，且 `started_at` 位于所选窗口；`trigger` 为 `scheduled` 或 `manual`。单站轮次、`scope=selected`、`scope=hosts`、重试轮次、活动轮次与 `cancelled`/`failed`/`interrupted` 轮次不进入分析，继续在 `GET /runs` 与站点清单查看。每轮计数取 `site_probe_runs.total` 与 `counts_json`（缺失键按 `0`），`completed` 为五项计数之和；`site_abnormal = suspected_suspended + dns_error + web_unreachable`；`availability = ok / completed`（完成样本包含正常、三类站点异常与 `probe_error`，所有非正常结论均计入分母；`probe_error` 仍单独以计数展示）；`completed` 为 `0` 时 `availability=null`。分析接口只读，不写数据库与审计，不发起探测。
+
+`GET /api/v1/site-probes/analytics/availability?range=24h&trigger=all&tz_offset_minutes=480`
+
+查询参数：`range` 默认 `24h`，取值 `24h`、`7d`、`30d`；`trigger` 默认 `all`，取值 `all`、`scheduled`、`manual`；`tz_offset_minutes` 可省略（省略时取服务端本地时区偏移），取值整数 `-720` 到 `840`（东八区 `480`），非整数或越界返回 `400`。窗口为 `generated_at - range` 到 `generated_at`。窗口内符合口径的轮次数不超过 `240` 时逐轮返回（`granularity=run`、`bucket_seconds=0`，每点带 `run_id` 与 `trigger`）；超过 `240` 时按时间桶聚合（`granularity=bucket`），`bucket_seconds` 取 `900`、`3600`、`21600`、`86400` 中满足 `range 秒数 / 240` 的最小标准档，桶边界按 `tz_offset_minutes` 对齐后以 UTC ISO 输出。桶内 `counts`、`total`、`completed` 为轮次累加，`availability = Σok / Σcompleted`（按站点观测汇总，所有非正常结论包括探测失败均计入分母，不是每轮比率的简单平均）；`run_id` 与 `trigger` 桶模式为空字符串；`run_count` 为桶内轮次数。响应 `200` 为 `SiteProbeAnalyticsResponse`。`range` 或 `trigger` 非法返回 `400` 与字符串 `detail`；`401` 鉴权错误。
+
+`GET /api/v1/site-probes/analytics/runs?range=24h&trigger=all&limit=20&offset=0`
+
+查询参数：`range`、`trigger` 同 `availability`；`limit` 默认 20、范围 1 至 100（超出按边界收敛）；`offset` 默认 0、负数按 0。响应 `200` 为 `SiteProbeAnalyticsRunListResponse`，列出窗口内符合口径的轮次摘要（按 `started_at` 倒序，最新在前），用于分析页轮次列表与选择；`limit`/`offset` 非法语义与既有 `GET /runs` 一致（`limit` 越界收敛、`offset` 负数归零）。`range` 或 `trigger` 非法返回 `400`。
+
+`GET /api/v1/site-probes/analytics/runs/{run_id}/sites`
+
+返回指定分析轮次的站点明细。仅接受符合分析口径的轮次（`status=done`、`lane=batch`、`scope=all`、`retry_of` 为空）；轮次不存在或不符合口径统一返回 `404`（字符串 `detail` 说明轮次不存在或不在分析口径内）。响应 `200` 为 `SiteProbeAnalyticsRunSitesResponse`：`run` 为该轮 `SiteProbeAnalyticsRunItem`，`items` 按 `site_probe_run_items.position` 升序，逐项返回 `host`、`site_id`、`in_sites`、`status`、`verdict`、`reasons` 与 `elapsed_ms`；不返回结果中的 DNS/HTTP 阶段明细、代理地址、响应正文等完整字段。单轮站点数上限沿用 2000；`401` 鉴权错误。
 
 #### 读取与保存设置
 

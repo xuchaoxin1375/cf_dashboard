@@ -1590,3 +1590,84 @@ export type ApiSiteProbeSettingsUpdate = {
   probe_concurrency: number;
   single_probe_concurrency: number;
 };
+
+export type ApiSiteProbeAnalyticsRange = "24h" | "7d" | "30d";
+export type ApiSiteProbeAnalyticsTrigger = "all" | "scheduled" | "manual";
+export type ApiSiteProbeAnalyticsGranularity = "run" | "bucket";
+
+export type ApiSiteProbeAnalyticsPoint = {
+  start: string;
+  end: string;
+  run_id: string;
+  trigger: ApiSiteProbeTrigger | "";
+  run_count: number;
+  total: number;
+  completed: number;
+  counts: ApiSiteProbeVerdictCounts;
+  site_abnormal: number;
+  availability: number | null;
+};
+
+export type ApiSiteProbeAnalyticsSummary = {
+  run_count: number;
+  valid_run_count: number;
+  total: number;
+  completed: number;
+  counts: ApiSiteProbeVerdictCounts;
+  site_abnormal: number;
+  availability: number | null;
+  latest_run_id: string;
+  latest_run_at: string;
+  latest_availability: number | null;
+};
+
+export type ApiSiteProbeAnalyticsResponse = {
+  range: ApiSiteProbeAnalyticsRange;
+  trigger: ApiSiteProbeAnalyticsTrigger;
+  window_start: string;
+  window_end: string;
+  generated_at: string;
+  timezone_offset_minutes: number;
+  granularity: ApiSiteProbeAnalyticsGranularity;
+  bucket_seconds: number;
+  retention_days: number;
+  points: ApiSiteProbeAnalyticsPoint[];
+  summary: ApiSiteProbeAnalyticsSummary;
+};
+
+export type ApiSiteProbeAnalyticsRunItem = {
+  run_id: string;
+  trigger: ApiSiteProbeTrigger;
+  started_at: string;
+  finished_at: string;
+  elapsed_ms: number;
+  total: number;
+  completed: number;
+  counts: ApiSiteProbeVerdictCounts;
+  site_abnormal: number;
+  availability: number | null;
+};
+
+export type ApiSiteProbeAnalyticsRunListResponse = {
+  items: ApiSiteProbeAnalyticsRunItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  window_start: string;
+  window_end: string;
+};
+
+export type ApiSiteProbeAnalyticsSiteItem = {
+  site_id: number | null;
+  host: string;
+  in_sites: boolean;
+  status: "pending" | "running" | "done" | "cancelled";
+  verdict: string;
+  reasons: ApiSiteProbeReason[];
+  elapsed_ms: number;
+};
+
+export type ApiSiteProbeAnalyticsRunSitesResponse = {
+  run: ApiSiteProbeAnalyticsRunItem;
+  items: ApiSiteProbeAnalyticsSiteItem[];
+};

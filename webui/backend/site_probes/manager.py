@@ -48,6 +48,7 @@ from .contracts import (
     RunScope,
     Trigger,
 )
+from . import analytics as site_probe_analytics
 from .checker import test_proxy_connectivity
 from .discovery import discover_proxy_entries
 from .egress import (
@@ -445,6 +446,39 @@ class SiteProbeManager:
             "limit": clamped,
             "items": self._store.history(int(site["id"]), clamped),
         }
+
+    def analytics_availability(
+        self,
+        *,
+        range_value: str = "24h",
+        trigger: str = "all",
+        tz_offset_minutes: Optional[str] = None,
+    ) -> dict[str, Any]:
+        return site_probe_analytics.availability(
+            range_value=range_value,
+            trigger=trigger,
+            tz_offset_minutes=tz_offset_minutes,
+            now=self._now_dt(),
+        )
+
+    def analytics_runs(
+        self,
+        *,
+        range_value: str = "24h",
+        trigger: str = "all",
+        limit: int = DEFAULT_RUN_LIST_LIMIT,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        return site_probe_analytics.runs(
+            range_value=range_value,
+            trigger=trigger,
+            limit=limit,
+            offset=offset,
+            now=self._now_dt(),
+        )
+
+    def analytics_run_sites(self, run_id: str) -> dict[str, Any]:
+        return site_probe_analytics.run_sites(run_id)
 
     # ---- 总览与设置 ----
 

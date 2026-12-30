@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from .. import deps
 from ..auth import require_auth
@@ -31,6 +31,9 @@ from ..site_probes.contracts import (
     SiteDeleteResponse,
     SiteHistoryResponse,
     SiteListResponse,
+    SiteProbeAnalyticsResponse,
+    SiteProbeAnalyticsRunListResponse,
+    SiteProbeAnalyticsRunSitesResponse,
     SiteProbeSettingsUpdate,
     SiteProbeSettingsView,
     SiteUpdateRequest,
@@ -151,6 +154,48 @@ def cancel_site_probe_run(run_id: str) -> dict[str, Any]:
 )
 def retry_site_probe_run(run_id: str) -> dict[str, Any]:
     return deps.get_site_probe_manager().retry_run(run_id)
+
+
+@router.get(
+    "/api/v1/site-probes/analytics/availability",
+    response_model=SiteProbeAnalyticsResponse,
+)
+def get_site_probe_analytics_availability(
+    range_value: str = Query("24h", alias="range"),
+    trigger: str = "all",
+    tz_offset_minutes: str = "",
+) -> dict[str, Any]:
+    return deps.get_site_probe_manager().analytics_availability(
+        range_value=range_value,
+        trigger=trigger,
+        tz_offset_minutes=tz_offset_minutes,
+    )
+
+
+@router.get(
+    "/api/v1/site-probes/analytics/runs",
+    response_model=SiteProbeAnalyticsRunListResponse,
+)
+def list_site_probe_analytics_runs(
+    range_value: str = Query("24h", alias="range"),
+    trigger: str = "all",
+    limit: int = 20,
+    offset: int = 0,
+) -> dict[str, Any]:
+    return deps.get_site_probe_manager().analytics_runs(
+        range_value=range_value,
+        trigger=trigger,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get(
+    "/api/v1/site-probes/analytics/runs/{run_id}/sites",
+    response_model=SiteProbeAnalyticsRunSitesResponse,
+)
+def get_site_probe_analytics_run_sites(run_id: str) -> dict[str, Any]:
+    return deps.get_site_probe_manager().analytics_run_sites(run_id)
 
 
 @router.get(

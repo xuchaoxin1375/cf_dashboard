@@ -1,5 +1,15 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import type {
+  ApiSiteProbeAnalyticsRange,
+  ApiSiteProbeAnalyticsResponse,
+  ApiSiteProbeAnalyticsRunListResponse,
+  ApiSiteProbeAnalyticsRunSitesResponse,
+  ApiSiteProbeAnalyticsTrigger,
   ApiSiteProbeBulkCreate,
   ApiSiteProbeBulkDeleteResponse,
   ApiSiteProbeBulkResponse,
@@ -26,6 +36,11 @@ import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut } from "../clien
 export const SITE_PROBES_KEY = ["site-probes"] as const;
 export const SITE_PROBE_PROXY_KEY = ["site-probe-proxy"] as const;
 export const SITE_PROBE_RUNS_KEY = ["site-probe-runs"] as const;
+export const SITE_PROBE_ANALYTICS_KEY = ["site-probe-analytics"] as const;
+
+export function siteProbeAnalyticsRunSitesKey(runId: string) {
+  return ["site-probe-analytics-run-sites", runId] as const;
+}
 
 export function siteProbeRunKey(runId: string) {
   return ["site-probe-run", runId] as const;
@@ -91,6 +106,93 @@ export function useSiteProbeRuns(params: {
       );
     },
     staleTime: 1_000,
+    refetchOnWindowFocus: true,
+  });
+}
+
+export function useSiteProbeAnalytics(params: {
+  range: ApiSiteProbeAnalyticsRange;
+  trigger: ApiSiteProbeAnalyticsTrigger;
+}) {
+  const tzOffset = -new Date().getTimezoneOffset();
+  return useQuery({
+    queryKey: [
+      ...SITE_PROBE_ANALYTICS_KEY,
+      "availability",
+      params.range,
+      params.trigger,
+      tzOffset,
+    ],
+    queryFn: async ({ signal }): Promise<ApiSiteProbeAnalyticsResponse> => {
+      const search = new URLSearchParams({
+        range: params.range,
+        trigger: params.trigger,
+        tz_offset_minutes: String(tzOffset),
+      });
+      return apiGet<ApiSiteProbeAnalyticsResponse>(
+        `/api/v1/site-probes/analytics/availability?${search.toString()}`,
+        { signal },
+      );
+    },
+    placeholderData: keepPreviousData,
+    staleTime: 5_000,
+    refetchOnWindowFocus: true,
+  });
+}
+
+export function useSiteProbeAnalyticsRuns(params: {
+  range: ApiSiteProbeAnalyticsRange;
+  trigger: ApiSiteProbeAnalyticsTrigger;
+  limit?: number;
+  offset?: number;
+}) {
+  const limit = params.limit ?? 20;
+  const offset = params.offset ?? 0;
+  return useQuery({
+    queryKey: [
+      ...SITE_PROBE_ANALYTICS_KEY,
+      "runs",
+      params.range,
+      params.trigger,
+      limit,
+      offset,
+    ],
+    queryFn: async ({ signal }): Promise<ApiSiteProbeAnalyticsRunListResponse> => {
+      const search = new URLSearchParams({
+        range: params.range,
+        trigger: params.trigger,
+        limit: String(limit),
+        offset: String(offset),
+      });
+      return apiGet<ApiSiteProbeAnalyticsRunListResponse>(
+        `/api/v1/site-probes/analytics/runs?${search.toString()}`,
+        { signal },
+      );
+    },
+    placeholderData: keepPreviousData,
+    staleTime: 5_000,
+    refetchOnWindowFocus: true,
+  });
+}
+
+export function useSiteProbeAnalyticsRunSites(runId: string | null) {
+  return useQuery({
+    queryKey: runId
+      ? siteProbeAnalyticsRunSitesKey(runId)
+      : ["site-probe-analytics-run-sites", "idle"],
+    queryFn: async ({ signal }): Promise<ApiSiteProbeAnalyticsRunSitesResponse> => {
+      if (!runId) throw new Error("缺少轮次标识");
+      return apiGet<ApiSiteProbeAnalyticsRunSitesResponse>(
+        `/api/v1/site-probes/analytics/runs/${encodeURIComponent(runId)}/sites`,
+        { signal },
+      );
+    },
+    enabled: Boolean(runId),
+    retry: (failureCount, error) => {
+      if (error instanceof ApiError && error.status === 404) return false;
+      return failureCount < 1;
+    },
+    staleTime: 5_000,
     refetchOnWindowFocus: true,
   });
 }

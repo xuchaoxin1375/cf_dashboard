@@ -174,6 +174,10 @@ def _ensure_site_probe_tables(conn: sqlite3.Connection) -> None:
             " INTEGER NOT NULL DEFAULT 4"
         )
     conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_site_probe_runs_started_at"
+        " ON site_probe_runs(started_at)"
+    )
+    conn.execute(
         "CREATE TABLE IF NOT EXISTS site_probe_run_items ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL,"
         " position INTEGER NOT NULL, site_id INTEGER, host TEXT NOT NULL,"
@@ -1448,6 +1452,41 @@ def list_site_probe_runs(
                 data["retryable_count"] = int(row["retryable_count"] or 0)
                 result.append(data)
             return result, total
+        finally:
+            conn.close()
+
+
+def list_site_probe_analytics_run_rows(
+    window_start: str,
+    window_end: str,
+    trigger: str = "",
+) -> list[dict[str, Any]]:
+    """只读查询历史分析口径内的轮次（已完成的全量批量轮次）。"""
+    _require_db()
+    where = [
+        "status = 'done'",
+        "lane = 'batch'",
+        "scope = 'all'",
+        "retry_of = ''",
+        "started_at >= ?",
+        "started_at <= ?",
+    ]
+    params: list[Any] = [str(window_start), str(window_end)]
+    trigger_value = str(trigger or "").strip()
+    if trigger_value:
+        where.append("trigger = ?")
+        params.append(trigger_value)
+    where_sql = " AND ".join(where)
+    with _lock:
+        conn = _connect()
+        try:
+            _ensure_site_probe_tables(conn)
+            rows = conn.execute(
+                f"SELECT {_SITE_PROBE_RUN_COLUMNS} FROM site_probe_runs"
+                f" WHERE {where_sql} ORDER BY started_at ASC, rowid ASC",
+                params,
+            ).fetchall()
+            return [_site_probe_run_row(row) for row in rows]
         finally:
             conn.close()
 

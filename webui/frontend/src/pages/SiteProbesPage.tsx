@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   ArrowRightLeft,
+  ChartLine,
   CheckCircle2,
   Clock,
   Download,
@@ -24,6 +25,8 @@ import {
 import {
   type CSSProperties,
   type KeyboardEvent,
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useMemo,
@@ -74,6 +77,10 @@ import { SiteProbeRunDetailDialog } from "../components/site-probes/SiteProbeRun
 import { SiteProbeRunsPanel } from "../components/site-probes/SiteProbeRunsPanel";
 import { SiteProbeEgressPanel } from "../components/site-probes/SiteProbeEgressPanel";
 import { SiteProbeStatusBadge } from "../components/site-probes/SiteProbeStatusBadge";
+
+const SiteProbeAnalyticsPanel = lazy(
+  () => import("../components/site-probes/SiteProbeAnalyticsPanel"),
+);
 import { DataTableHead, type DataTableColumn } from "../components/table/DataTableHead";
 import { ResizableColgroup } from "../components/table/TableParts";
 import { TableDisplayControl } from "../components/table/TableDisplayControl";
@@ -1926,6 +1933,21 @@ export default function SiteProbesPage({
         <button
           type="button"
           role="tab"
+          id="site-probe-tab-analytics"
+          aria-selected={activeTab === "analytics"}
+          aria-controls="site-probe-panel-analytics"
+          tabIndex={activeTab === "analytics" ? 0 : -1}
+          className={`site-probe-tab ${activeTab === "analytics" ? "active" : ""}`}
+          onClick={() => selectTab("analytics")}
+          onKeyDown={(event) => handleTabKeyDown(event, "analytics")}
+          data-site-probe-tab="analytics"
+        >
+          <ChartLine size={15} aria-hidden="true" />
+          历史分析
+        </button>
+        <button
+          type="button"
+          role="tab"
           id="site-probe-tab-egress"
           aria-selected={activeTab === "egress"}
           aria-controls="site-probe-panel-egress"
@@ -3048,6 +3070,33 @@ export default function SiteProbesPage({
             }
             onRetry={(run) => handleRetryRun(run)}
           />
+        </div>
+      )}
+
+      {activeTab === "analytics" && (
+        <div
+          id="site-probe-panel-analytics"
+          role="tabpanel"
+          aria-labelledby="site-probe-tab-analytics"
+          className="site-probe-tab-panel"
+        >
+          <Suspense
+            fallback={
+              <div className="site-probe-loading" aria-busy="true">
+                <div className="site-probe-dialog-loading" role="status">
+                  <Loader2 size={16} className="spin" aria-hidden="true" />
+                  正在加载历史分析…
+                </div>
+              </div>
+            }
+          >
+            <SiteProbeAnalyticsPanel
+              onOpenRun={(targetRunId) =>
+                setRunDialog({ runId: targetRunId, initialRun: null })
+              }
+              onGoSites={() => selectTab("sites")}
+            />
+          </Suspense>
         </div>
       )}
 
