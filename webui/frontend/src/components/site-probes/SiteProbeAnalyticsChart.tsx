@@ -54,6 +54,7 @@ const VERDICT_KEYS: ApiSiteProbeVerdict[] = [
   "suspected_suspended",
   "dns_error",
   "web_unreachable",
+  "http_status_error",
   "probe_error",
 ];
 
@@ -85,6 +86,7 @@ function readPalette(): Palette {
     suspected_suspended: readCssVar(styles, "--danger", "#b42318"),
     dns_error: readCssVar(styles, "--warning", "#946200"),
     web_unreachable: readCssVar(styles, "--accent", "#0f6e8c"),
+    http_status_error: readCssVar(styles, "--danger", "#b42318"),
     probe_error: readCssVar(styles, "--muted", "#5d6977"),
   };
 }
@@ -189,7 +191,7 @@ function buildTrendTooltip(
     `<div class="site-probe-analytics-tooltip-row"><span>可用率</span><strong>${escapeHtml(availabilityText)}</strong></div>` +
     `<div class="site-probe-analytics-tooltip-row"><span>正常 / 完成样本</span><strong>${point.counts.ok} / ${completed}</strong></div>` +
     `<div class="site-probe-analytics-tooltip-breakdown">` +
-    `站点异常 ${point.site_abnormal}（疑似停止解析 ${point.counts.suspected_suspended} · 解析异常 ${point.counts.dns_error} · 无法访问 ${point.counts.web_unreachable}）` +
+    `站点异常 ${point.site_abnormal}（疑似停止解析 ${point.counts.suspected_suspended} · 解析异常 ${point.counts.dns_error} · 无法访问 ${point.counts.web_unreachable} · HTTP 状态异常 ${point.counts.http_status_error}）` +
     ` · 探测失败 ${point.counts.probe_error}` +
     `</div>` +
     `<div class="site-probe-analytics-tooltip-row"><span>样本量（完成 / 目标）</span><strong>${point.completed} / ${point.total}</strong></div>` +
@@ -240,6 +242,15 @@ function decalFor(
       symbol: "circle",
       dashArrayX: [1, 0],
       dashArrayY: [2, 3],
+      rotation: 0,
+      color: "rgba(255,255,255,0.32)",
+    };
+  }
+  if (key === "http_status_error") {
+    return {
+      symbol: "rect",
+      dashArrayX: [0, 2],
+      dashArrayY: [1, 0],
       rotation: 0,
       color: "rgba(255,255,255,0.32)",
     };

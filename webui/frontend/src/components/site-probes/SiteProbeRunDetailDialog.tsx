@@ -25,6 +25,7 @@ import {
   siteProbeHttpDetail,
   siteProbeHttpSummary,
   siteProbeModeLabel,
+  siteProbeOkStandardLabel,
   siteProbeResultReason,
   siteProbeRunStatusLabel,
   siteProbeScopeLabel,
@@ -190,6 +191,7 @@ export function SiteProbeRunDetailDialog({
       "retryable",
       "egress_mode",
       "probe_mode",
+      "ok_standard",
       "probe_path",
       "trigger",
       "checked_at",
@@ -222,6 +224,7 @@ export function SiteProbeRunDetailDialog({
         item.retryable ? "true" : "false",
         item.egress_mode,
         item.probe_mode,
+        result?.ok_standard ?? item.ok_standard ?? run.ok_standard ?? "",
         item.probe_path || "/robots.txt",
         run.trigger,
         result?.checked_at ?? "",
@@ -386,6 +389,10 @@ export function SiteProbeRunDetailDialog({
                     </dd>
                   </div>
                   <div>
+                    <dt>基准判定标准</dt>
+                    <dd>{siteProbeOkStandardLabel(run.ok_standard)}</dd>
+                  </div>
+                  <div>
                     <dt>每轮并发</dt>
                     <dd>{run.concurrency ?? 4}</dd>
                   </div>
@@ -416,6 +423,10 @@ export function SiteProbeRunDetailDialog({
                     </span>
                     <span>
                       无法访问 <strong>{counts.web_unreachable}</strong>
+                    </span>
+                    <span>
+                      HTTP 状态异常{" "}
+                      <strong>{counts.http_status_error}</strong>
                     </span>
                     <span>
                       探测失败 <strong>{counts.probe_error}</strong>
@@ -544,7 +555,7 @@ export function SiteProbeRunDetailDialog({
                         <th scope="col">状态</th>
                         <th scope="col">结论与原因</th>
                         <th scope="col">耗时</th>
-                        <th scope="col">生效出口 / 方式</th>
+                        <th scope="col">生效出口 / 方式 / 判定标准</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -616,7 +627,10 @@ export function SiteProbeRunDetailDialog({
                             <td>
                               {siteProbeEgressLabel(item.egress_mode)} ·{" "}
                               {siteProbeModeLabel(item.probe_mode)} ·{" "}
-                              {item.probe_path || "/robots.txt"}
+                              {siteProbeOkStandardLabel(
+                                item.ok_standard ?? run.ok_standard,
+                              )}{" "}
+                              · {item.probe_path || "/robots.txt"}
                             </td>
                           </tr>
                         );

@@ -20,11 +20,13 @@ from .contracts import (
     ANALYTICS_MAX_RUN_POINTS,
     ANALYTICS_RANGE_SECONDS,
     ANALYTICS_TRIGGERS,
+    DEFAULT_OK_STANDARD,
     DEFAULT_RUN_LIST_LIMIT,
     HISTORY_RETENTION_DAYS,
     MAX_RUN_LIST_LIMIT,
     MAX_TZ_OFFSET_MINUTES,
     MIN_TZ_OFFSET_MINUTES,
+    OK_STANDARDS,
     VERDICTS,
 )
 
@@ -124,11 +126,17 @@ def _aggregate_counts(target: dict[str, int], counts: dict[str, int]) -> None:
         target[key] += counts.get(key, 0)
 
 
+def _ok_standard(value: Any) -> str:
+    text = str(value or "")
+    return text if text in OK_STANDARDS else DEFAULT_OK_STANDARD
+
+
 def _site_abnormal(counts: dict[str, int]) -> int:
     return (
         counts.get("suspected_suspended", 0)
         + counts.get("dns_error", 0)
         + counts.get("web_unreachable", 0)
+        + counts.get("http_status_error", 0)
     )
 
 
@@ -149,6 +157,7 @@ def _run_metrics(row: dict[str, Any]) -> dict[str, Any]:
         "trigger": str(row.get("trigger") or "manual"),
         "started_at": started_at,
         "finished_at": finished_at,
+        "ok_standard": _ok_standard(row.get("ok_standard")),
         "elapsed_ms": max(0, _int_value(row.get("elapsed_ms"), 0)),
         "total": max(0, _int_value(row.get("total"), 0)),
         "completed": sum(counts.values()),
@@ -165,6 +174,7 @@ def _public_run_item(metrics: dict[str, Any]) -> dict[str, Any]:
         "trigger": metrics["trigger"],
         "started_at": metrics["started_at"],
         "finished_at": metrics["finished_at"],
+        "ok_standard": metrics["ok_standard"],
         "elapsed_ms": metrics["elapsed_ms"],
         "total": metrics["total"],
         "completed": metrics["completed"],
@@ -458,12 +468,16 @@ def run_sites(run_id: str) -> dict[str, Any]:
         status = str(item_row.get("status") or "pending")
         host = str(item_row.get("host") or "")
         verdict = str(item_row.get("verdict") or "")
+        item_standard = _ok_standard(item_row.get("ok_standard"))
         reasons: list[dict[str, str]] = []
         elapsed_ms = 0
         if status == "done":
             result = _parse_result(item_row.get("result_json"))
             if result is not None:
                 verdict = str(result.get("verdict") or verdict)
+                item_standard = _ok_standard(
+                    result.get("ok_standard") or item_standard
+                )
                 reasons = _reasons(result.get("reasons"))
                 elapsed_ms = _result_elapsed_ms(result)
         else:
@@ -479,6 +493,7 @@ def run_sites(run_id: str) -> dict[str, Any]:
                 "in_sites": host.lower() in current_hosts,
                 "status": status,
                 "verdict": verdict,
+                "ok_standard": item_standard,
                 "reasons": reasons,
                 "elapsed_ms": elapsed_ms,
             }

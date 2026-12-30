@@ -291,7 +291,7 @@ def run(ctx) -> None:
     if probe_page.locator(".site-probe-metric.is-issues strong").inner_text() != "0":
         raise AssertionError("初始需要关注计数应为 0")
     if (
-        probe_page.locator("[data-site-probe-metric]").count() != 9
+        probe_page.locator("[data-site-probe-metric]").count() != 10
         or probe_page.locator("[data-site-probe-summary]").count() != 0
         or probe_page.locator(".site-probe-summary-counts").count() != 0
         or probe_page.locator(
@@ -300,7 +300,7 @@ def run(ctx) -> None:
         or probe_page.locator("[data-site-probe-run-all]").inner_text().strip()
         != "立即拨测全部启用"
     ):
-        raise AssertionError("拨测概览应由 9 张 KPI 卡唯一展示计数并移除独立状态按钮行")
+        raise AssertionError("拨测概览应由 10 张 KPI 卡唯一展示计数并移除独立状态按钮行")
     filter_cards = probe_page.locator("button[data-site-probe-metric]").evaluate_all(
         "(els) => els.map((el) => [el.getAttribute('data-site-probe-metric'), el.getAttribute('aria-pressed')])"
     )
@@ -312,6 +312,7 @@ def run(ctx) -> None:
         "suspected_suspended",
         "dns_error",
         "web_unreachable",
+        "http_status_error",
         "probe_error",
     }
     if (
@@ -327,7 +328,11 @@ def run(ctx) -> None:
         "(els) => [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().top)))]"
     )
     if len(metric_tops) != 1:
-        raise AssertionError(f"1440 下 9 张 KPI 卡应单行展示: {metric_tops}")
+        raise AssertionError(f"1440 下 10 张 KPI 卡应单行展示: {metric_tops}")
+    if probe_page.locator(
+        '.site-probe-metric.is-http-status-error span'
+    ).inner_text().strip() != "HTTP 状态异常":
+        raise AssertionError("HTTP 状态异常 KPI 卡片文案异常")
     if (
         probe_page.locator(".site-probe-table [data-run-site] svg").count() == 0
         or probe_page.locator(".site-probe-table [data-open-site] svg").count() == 0
@@ -593,6 +598,10 @@ def run(ctx) -> None:
     )
     if egress_header.count() != 1:
         raise AssertionError("缺少生效出口列")
+    if probe_page.locator(
+        ".site-probe-table thead th .th-label", has_text="判定标准"
+    ).count() != 1:
+        raise AssertionError("缺少判定标准列")
     home_checkbox = probe_panel.locator(".display-item", has_text="首页").locator(
         "input[type=checkbox]"
     )
@@ -708,6 +717,7 @@ def run(ctx) -> None:
         "elapsed",
         "egress",
         "mode",
+        "standard",
         "failures",
         "enabled",
         "source",
@@ -766,8 +776,18 @@ def run(ctx) -> None:
         or table_open_link.get_attribute("target") != "_blank"
     ):
         raise AssertionError("站点清单缺少新标签打开网站外链")
+    if (
+        detail_modal.locator("#site-probe-detail-standard").input_value()
+        != "inherit"
+        or "判定标准：任意 HTTP 响应（宽泛）" not in detail_text
+        or "结果判定标准：—" not in detail_text
+    ):
+        raise AssertionError("站点详情默认判定标准或测量条件展示异常")
     detail_modal.locator("#site-probe-detail-note").fill("=1+1 主站")
     detail_modal.locator("#site-probe-detail-mode").select_option("minimal")
+    detail_modal.locator("#site-probe-detail-standard").select_option(
+        "http_200"
+    )
     detail_modal.locator("#site-probe-detail-path").fill("healthz")
     detail_modal.get_by_role("button", name="保存修改", exact=True).click()
     detail_modal.locator(".inline-warning").wait_for(timeout=5_000)
@@ -785,8 +805,15 @@ def run(ctx) -> None:
         example_site["note"] != "=1+1 主站"
         or example_site["probe_mode_override"] != "minimal"
         or example_site["probe_path_override"] != "/healthz"
+        or example_site["ok_standard_override"] != "http_200"
     ):
         raise AssertionError(f"单站设置未保存: {example_site}")
+    detail_saved_text = detail_modal.inner_text()
+    if (
+        "判定标准：仅 HTTP 200（严格）" not in detail_saved_text
+        or "仅 HTTP 200（严格）" not in detail_saved_text
+    ):
+        raise AssertionError("站点详情未回显判定标准覆盖")
     # 无启用代理时单站代理覆盖被拒绝
     detail_modal.locator("#site-probe-detail-egress").select_option("proxy")
     detail_modal.get_by_role("button", name="保存修改", exact=True).click()
@@ -1175,6 +1202,8 @@ def run(ctx) -> None:
         raise AssertionError("定时间隔默认应为 60")
     if settings_modal.get_by_label("默认探测方式").input_value() != "minimal":
         raise AssertionError("默认探测方式应为快速 minimal")
+    if settings_modal.get_by_label("默认正常判定标准").input_value() != "any_http":
+        raise AssertionError("默认判定标准应为 any_http")
     if settings_modal.get_by_label("每轮并发数").input_value() != "32":
         raise AssertionError("每轮并发默认应为 32")
     if settings_modal.get_by_label("单站手动并发数").input_value() != "4":
@@ -1203,6 +1232,7 @@ def run(ctx) -> None:
     )
     settings_modal.get_by_label("单站手动并发数").fill("6")
     settings_modal.get_by_label("默认探测方式").select_option("standard")
+    settings_modal.get_by_label("默认正常判定标准").select_option("http_200")
     settings_modal.get_by_label("DoH 主解析器").select_option("google")
     settings_modal.locator(".switch-row .switch").click()
     settings_modal.get_by_role("button", name="保存设置", exact=True).click()
@@ -1215,11 +1245,12 @@ def run(ctx) -> None:
     status_text = probe_page.locator(".site-probe-overview").inner_text()
     if (
         "含首页正文（GET 前 64KB）" not in status_text
+        or "默认判定标准：仅 HTTP 200（严格）" not in status_text
         or "走拨测代理池（2/2 启用）" not in status_text
         or "每轮并发：48" not in status_text
         or "单站并发：6" not in status_text
     ):
-        raise AssertionError(f"拨测摘要未显示探测方式、并发或代理状态: {status_text}")
+        raise AssertionError(f"拨测摘要未显示探测方式、标准、并发或代理状态: {status_text}")
     if "secret" in status_text:
         raise AssertionError("拨测摘要泄露代理凭据")
     saved_settings = site_probe_state["settings"]
@@ -1228,6 +1259,7 @@ def run(ctx) -> None:
         or saved_settings["schedule_interval_minutes"] != 15
         or saved_settings["doh_provider"] != "google"
         or saved_settings["probe_mode"] != "standard"
+        or saved_settings["ok_standard"] != "http_200"
         or saved_settings["probe_concurrency"] != 48
         or saved_settings["single_probe_concurrency"] != 6
         or saved_settings["egress_mode"] != "proxy"
@@ -1272,6 +1304,7 @@ def run(ctx) -> None:
         "首页（可选）",
         "生效出口",
         "探测方式",
+        "判定标准",
         "连续异常",
         "自动拨测",
         "来源",
@@ -1312,6 +1345,7 @@ def run(ctx) -> None:
         or example_cells.get("备注") != "=1+1 主站"
         or example_cells.get("来源") != "手动"
         or example_cells.get("自动拨测") != "启用"
+        or example_cells.get("判定标准") != "仅 HTTP 200（严格）"
         or example_cells.get("最近拨测") not in {"刚刚", "1 分钟前"}
     ):
         raise AssertionError(f"站点行独立字段展示异常: {example_cells}")
@@ -1335,6 +1369,7 @@ def run(ctx) -> None:
         raise AssertionError("轮次完成态文案缺失")
     if (
         "方式：进阶：含首页正文（GET 前 64KB）" not in run_panel_text
+        or "标准：仅 HTTP 200（严格）" not in run_panel_text
         or "出口：走拨测代理" not in run_panel_text
         or "并发：48" not in run_panel_text
     ):
@@ -1354,6 +1389,12 @@ def run(ctx) -> None:
         raise AssertionError("单站探测路径覆盖未在轮次生效")
     if first_run.get("concurrency") != 48:
         raise AssertionError("轮次并发未冻结")
+    if (
+        first_run.get("ok_standard") != "http_200"
+        or by_host["example.com"]["ok_standard"] != "http_200"
+        or by_host["shop.example.net"]["ok_standard"] != "http_200"
+    ):
+        raise AssertionError("轮次判定标准未冻结")
     probe_page.screenshot(path=os.path.join(shots, "site_probes_run_done_1440.png"))
 
     # 结论卡片筛选、单一结论条件源、生效筛选条与仅看异常
@@ -1464,8 +1505,11 @@ def run(ctx) -> None:
         exported_example["effective_probe_mode"] != "minimal"
         or exported_example["probe_path_override"] != "/healthz"
         or exported_example["effective_probe_path"] != "/healthz"
+        or exported_example["ok_standard"] != "http_200"
+        or exported_example["ok_standard_override"] != "http_200"
+        or exported_example["effective_ok_standard"] != "http_200"
     ):
-        raise AssertionError("最新导出缺少站点路径或探测方式生效值")
+        raise AssertionError("最新导出缺少站点路径、探测方式或判定标准字段")
     if exported_example["source"] != "manual":
         raise AssertionError("最新导出缺少来源字段")
     if (
@@ -1615,8 +1659,18 @@ def run(ctx) -> None:
     probe_page.wait_for_selector(".site-probe-run-detail-modal", timeout=10_000)
     run_detail = probe_page.locator(".site-probe-run-detail-modal")
     detail_text = run_detail.inner_text()
-    if "拨测记录详情" not in detail_text or "重试失败/未完成（1）" not in detail_text:
-        raise AssertionError("轮次详情缺少元信息或重试入口")
+    if (
+        "拨测记录详情" not in detail_text
+        or "重试失败/未完成（1）" not in detail_text
+        or "基准判定标准" not in detail_text
+        or "仅 HTTP 200（严格）" not in detail_text
+        or "HTTP 状态异常 0" not in detail_text
+    ):
+        raise AssertionError("轮次详情缺少元信息、判定标准或重试入口")
+    if "判定标准" not in run_detail.locator(
+        ".site-probe-run-items-table thead"
+    ).inner_text():
+        raise AssertionError("轮次详情逐项表缺少判定标准列")
     if run_detail.locator("[data-run-item]").count() != 5:
         raise AssertionError("轮次详情项数量异常")
     run_detail.get_by_label("搜索轮次项").fill("probe")
@@ -1644,8 +1698,9 @@ def run(ctx) -> None:
         "total_elapsed_ms" not in selected_rows[0]
         or "timing_summary" not in selected_rows[0]
         or selected_rows[0]["total_elapsed_ms"] != "42"
+        or selected_rows[0].get("ok_standard") != "http_200"
     ):
-        raise AssertionError(f"轮次导出缺少耗时字段: {selected_rows[0]}")
+        raise AssertionError(f"轮次导出缺少耗时或判定标准字段: {selected_rows[0]}")
     if "耗时" not in run_detail.locator(
         ".site-probe-run-items-table thead"
     ).inner_text():
@@ -2143,6 +2198,7 @@ def run(ctx) -> None:
                 suspected: read('suspected_suspended'),
                 dns: read('dns_error'),
                 web: read('web_unreachable'),
+                status: read('http_status_error'),
                 probe: read('probe_error'),
               };
             }"""
@@ -2169,11 +2225,16 @@ def run(ctx) -> None:
             + values["suspected"]
             + values["dns"]
             + values["web"]
+            + values["status"]
             + values["probe"]
             + values["untested"]
         )
         issue_sum = (
-            values["suspected"] + values["dns"] + values["web"] + values["probe"]
+            values["suspected"]
+            + values["dns"]
+            + values["web"]
+            + values["status"]
+            + values["probe"]
         )
         if values["total"] != verdict_sum or values["issues"] != issue_sum:
             raise AssertionError(f"实时 KPI 计数不变量异常: {values}")
@@ -2259,6 +2320,7 @@ def run(ctx) -> None:
         "suspected_suspended": "疑似停止解析",
         "dns_error": "解析异常",
         "web_unreachable": "无法访问",
+        "http_status_error": "HTTP 状态异常",
         "probe_error": "探测失败",
         "untested": "未拨测",
     }
@@ -2277,6 +2339,7 @@ def run(ctx) -> None:
         or live_cards["issues"]["count"] != during_live["issues"]
         or live_cards["ok"]["count"] != during_live["ok"]
         or live_cards["suspected_suspended"]["count"] != during_live["suspected"]
+        or live_cards["http_status_error"]["count"] != during_live["status"]
         or live_cards["untested"]["count"] != during_live["untested"]
     ):
         raise AssertionError(f"KPI 卡片计数未按实时有效结论同步: {live_cards}")
@@ -2496,6 +2559,118 @@ def run(ctx) -> None:
     ).last.click()
     probe_page.wait_for_selector("[data-site-probe-run]", state="detached", timeout=5_000)
 
+    # 严格判定标准与单站覆盖：http_200 下非 200 判 HTTP 状态异常，覆盖 any_http 后恢复正常
+    if site_probe_state["settings"].get("ok_standard") != "http_200":
+        raise AssertionError("前置条件：全局判定标准应为 http_200")
+    add_probe_site("status.example.test")
+    probe_page.wait_for_function(
+        """() => !!document.querySelector('[data-site-row="status.example.test"]')"""
+    )
+    before_status = read_live_metrics()
+    site_probe_state["run_scenario"] = "normal"
+    probe_page.locator('[data-run-site="status.example.test"]').click()
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-row=\"status.example.test\"]')?.getAttribute('data-site-verdict') === 'http_status_error'",
+        timeout=10_000,
+    )
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-probe-live]') === null", timeout=10_000
+    )
+    after_status = read_live_metrics()
+    expected_status = dict(before_status)
+    expected_status.update(
+        untested=before_status["untested"] - 1,
+        status=before_status["status"] + 1,
+        issues=before_status["issues"] + 1,
+    )
+    if after_status != expected_status:
+        raise AssertionError(
+            f"严格标准 HTTP 状态异常计数异常: {after_status} != {expected_status}"
+        )
+    assert_live_invariant(after_status)
+    if "HTTP 状态异常" not in probe_page.locator(
+        '[data-site-row="status.example.test"]'
+    ).inner_text():
+        raise AssertionError("严格标准非 200 行未显示 HTTP 状态异常")
+    probe_page.locator('[data-site-probe-metric="http_status_error"]').click()
+    probe_page.wait_for_function(
+        "document.querySelectorAll('[data-site-row]').length === 1"
+        " && !!document.querySelector('[data-site-row=\"status.example.test\"]')"
+        " && document.querySelector('[data-site-probe-metric=\"http_status_error\"]')?.getAttribute('aria-pressed') === 'true'",
+        timeout=5_000,
+    )
+    status_bar = probe_page.locator(".site-probes-panel [data-active-filter-bar]").inner_text()
+    if "结论 等于 HTTP 状态异常" not in status_bar:
+        raise AssertionError(f"HTTP 状态异常卡片筛选回显异常: {status_bar}")
+    probe_page.locator('[data-site-probe-metric="total"]').click()
+    probe_page.wait_for_function(
+        "document.querySelectorAll('[data-site-row]').length === %d"
+        % after_status["total"],
+        timeout=5_000,
+    )
+    status_history_fragment = "仅 HTTP 200（严格）"
+    probe_page.locator('[data-open-site="status.example.test"]').click()
+    probe_page.wait_for_selector(".site-probe-detail-modal", timeout=10_000)
+    status_detail = probe_page.locator(".site-probe-detail-modal")
+    if (
+        "结果判定标准：仅 HTTP 200（严格）" not in status_detail.inner_text()
+        or "HTTP 404" not in status_detail.inner_text()
+    ):
+        raise AssertionError("站点详情未显示严格标准结果与状态码原因")
+    status_detail.locator("#site-probe-detail-standard").select_option("any_http")
+    status_detail.get_by_role("button", name="保存修改", exact=True).click()
+    status_detail.locator(".inline-success").wait_for(timeout=5_000)
+    status_detail.locator("header button[aria-label='关闭']").click()
+    probe_page.wait_for_selector(
+        ".site-probe-detail-modal", state="detached", timeout=5_000
+    )
+    if (
+        next(
+            item
+            for item in site_probe_state["items"]
+            if item["host"] == "status.example.test"
+        )["ok_standard_override"]
+        != "any_http"
+    ):
+        raise AssertionError("单站 any_http 判定标准覆盖未保存")
+    site_probe_state["run_scenario"] = "normal"
+    probe_page.locator('[data-run-site="status.example.test"]').click()
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-row=\"status.example.test\"]')?.getAttribute('data-site-verdict') === 'ok'",
+        timeout=10_000,
+    )
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-probe-live]') === null", timeout=10_000
+    )
+    after_override = read_live_metrics()
+    expected_override = dict(after_status)
+    expected_override.update(
+        status=after_status["status"] - 1,
+        ok=after_status["ok"] + 1,
+        issues=after_status["issues"] - 1,
+    )
+    if after_override != expected_override:
+        raise AssertionError(
+            f"单站 any_http 覆盖后计数异常: {after_override} != {expected_override}"
+        )
+    assert_live_invariant(after_override)
+    probe_page.locator('[data-open-site="status.example.test"]').click()
+    probe_page.wait_for_selector(".site-probe-detail-modal", timeout=10_000)
+    status_detail = probe_page.locator(".site-probe-detail-modal")
+    status_detail.locator(".site-probe-history-table tbody tr").nth(1).wait_for(
+        timeout=5_000
+    )
+    status_history = status_detail.locator(".site-probe-history-table").inner_text()
+    if (
+        status_history_fragment not in status_history
+        or "任意 HTTP 响应（宽泛）" not in status_history
+    ):
+        raise AssertionError(f"站点历史未保留各自结果判定标准: {status_history}")
+    status_detail.locator("header button[aria-label='关闭']").click()
+    probe_page.wait_for_selector(
+        ".site-probe-detail-modal", state="detached", timeout=5_000
+    )
+
     # 历史分析：口径、图表、筛选、站点明细、URL、空/错状态与响应式
     timer.mark("历史分析：口径、图表、筛选、站点明细、URL 与空错状态。")
     site_probe_state["analytics_runs"].clear()
@@ -2543,6 +2718,8 @@ def run(ctx) -> None:
         trigger: str,
         items: list[dict],
         elapsed_ms: int,
+        *,
+        ok_standard: str = "any_http",
     ) -> None:
         started = analytics_now - timedelta(seconds=seconds_ago)
         finished = started + timedelta(milliseconds=elapsed_ms)
@@ -2553,6 +2730,7 @@ def run(ctx) -> None:
             "suspected_suspended": 0,
             "dns_error": 0,
             "web_unreachable": 0,
+            "http_status_error": 0,
             "probe_error": 0,
         }
         for item in items:
@@ -2564,6 +2742,7 @@ def run(ctx) -> None:
                 "trigger": trigger,
                 "started_at": started_iso,
                 "finished_at": finished_iso,
+                "ok_standard": ok_standard,
                 "elapsed_ms": elapsed_ms,
                 "total": len(items),
                 "counts": counts,
@@ -2584,6 +2763,7 @@ def run(ctx) -> None:
             if status == "done":
                 result = {
                     "verdict": verdict,
+                    "ok_standard": ok_standard,
                     "checked_at": finished_iso,
                     "reasons": [dict(r) for r in item["reasons"]],
                     "elapsed_ms": item["elapsed_ms"],
@@ -2623,6 +2803,7 @@ def run(ctx) -> None:
                     "egress_mode": "direct",
                     "probe_mode": "minimal",
                     "probe_path": "/robots.txt",
+                    "ok_standard": ok_standard,
                     "incomplete_reason": "",
                     "retryable": status == "done" and verdict == "probe_error",
                 }
@@ -2638,6 +2819,7 @@ def run(ctx) -> None:
             "retry_of": "",
             "doh_provider": "cloudflare",
             "probe_mode": "minimal",
+            "ok_standard": ok_standard,
             "concurrency": 32,
             "total": len(snapshot_items),
             "processed": len(snapshot_items),
@@ -2665,6 +2847,7 @@ def run(ctx) -> None:
             "retry_of": "",
             "doh_provider": "cloudflare",
             "probe_mode": "minimal",
+            "ok_standard": ok_standard,
             "concurrency": 32,
             "scope": "all",
             "lane": "batch",
@@ -2685,7 +2868,14 @@ def run(ctx) -> None:
             analytics_item("probe-01.example.test", "probe_error", 160),
         ]
     )
-    seed_analytics_run("sp-analytics-03", 600, "scheduled", run_a_items, 8400)
+    seed_analytics_run(
+        "sp-analytics-03",
+        600,
+        "scheduled",
+        run_a_items,
+        8400,
+        ok_standard="http_200",
+    )
     seed_analytics_run(
         "sp-analytics-02",
         7200,
@@ -2841,9 +3031,11 @@ def run(ctx) -> None:
     if (
         "84.6%" not in summary_text
         or "正常 55 / 完成样本 65" not in summary_text
+        or "HTTP 状态异常 0" not in summary_text
         or "探测失败 3" not in summary_text
     ):
         raise AssertionError(f"历史分析文字摘要异常: {summary_text}")
+
     run_rows = probe_page.locator("[data-analytics-run-row]").evaluate_all(
         "(els) => els.map((el) => el.getAttribute('data-analytics-run-row'))"
     )
@@ -2853,6 +3045,13 @@ def run(ctx) -> None:
     row_b_text = probe_page.locator('[data-analytics-run-row="sp-analytics-02"]').inner_text()
     if "90.9%" not in row_a_text or "50.0%" not in row_b_text:
         raise AssertionError(f"历史分析轮次可用率文本异常: {row_a_text} / {row_b_text}")
+    if (
+        "仅 HTTP 200（严格）" not in row_a_text
+        or "任意 HTTP 响应（宽泛）" not in row_b_text
+    ):
+        raise AssertionError(
+            f"历史分析轮次列表未显示判定标准: {row_a_text} / {row_b_text}"
+        )
     trend_tooltip = analytics_tooltip("trend")
     if (
         "可用率" not in trend_tooltip
@@ -2884,9 +3083,20 @@ def run(ctx) -> None:
     if probe_page.locator("[data-analytics-run-availability]").inner_text().strip() != "50.0%":
         raise AssertionError("轮次明细可用率异常")
     run_counts_text = probe_page.locator("[data-analytics-run-counts]").inner_text()
-    for fragment in ("正常 3", "疑似停止解析 1", "解析异常 1", "无法访问 0", "探测失败 1"):
+    for fragment in (
+        "正常 3",
+        "疑似停止解析 1",
+        "解析异常 1",
+        "无法访问 0",
+        "HTTP 状态异常 0",
+        "探测失败 1",
+    ):
         if fragment not in run_counts_text:
             raise AssertionError(f"轮次明细计数缺失 {fragment}: {run_counts_text}")
+    if "判定标准" not in probe_page.locator(
+        ".site-probe-analytics-sites-table thead"
+    ).inner_text():
+        raise AssertionError("历史分析站点明细缺少判定标准列")
     sus_row_text = probe_page.locator(
         '[data-analytics-site-row="b-sus.example.test"]'
     ).inner_text()
@@ -2920,6 +3130,16 @@ def run(ctx) -> None:
     analytics_wait_rows(1)
     probe_page.locator("[data-active-filter-bar] .chip-remove").first.click()
     analytics_wait_rows(6)
+    probe_page.locator("[data-analytics-verdict-filter-trigger]").click()
+    probe_page.wait_for_selector(
+        '[data-analytics-verdict-option="http_status_error"]', timeout=5_000
+    )
+    probe_page.locator(
+        '[data-analytics-verdict-option="http_status_error"]'
+    ).click()
+    probe_page.wait_for_selector("[data-analytics-site-empty]", timeout=5_000)
+    probe_page.locator("[data-analytics-clear-filters]").click()
+    analytics_wait_rows(6)
 
     probe_page.locator("[data-analytics-open-run-detail]").click()
     probe_page.wait_for_selector(".site-probe-run-detail-modal", timeout=10_000)
@@ -2950,6 +3170,10 @@ def run(ctx) -> None:
     if "已移出清单" in example_host_text or "已移出清单" not in removed_host_text:
         raise AssertionError(
             f"已移出清单标注异常: {example_host_text} / {removed_host_text}"
+        )
+    if "仅 HTTP 200（严格）" not in example_host_text:
+        raise AssertionError(
+            f"站点明细未显示轮次冻结判定标准: {example_host_text}"
         )
     footer = probe_page.locator(".site-probe-analytics-detail-footer")
     if "第 1–50 条，共 55 条" not in footer.inner_text():
@@ -2993,12 +3217,15 @@ def run(ctx) -> None:
     # 结论构成、图例显隐、tooltip 与数据表替代
     probe_page.locator('[data-analytics-view="composition"]').click()
     probe_page.wait_for_selector('[data-analytics-chart="composition"] canvas', timeout=10_000)
-    if probe_page.locator("[data-analytics-legend]").count() != 5:
+    if probe_page.locator("[data-analytics-legend]").count() != 6:
         raise AssertionError("结论构成图例按钮数量异常")
+    if probe_page.locator('[data-analytics-legend="http_status_error"]').count() != 1:
+        raise AssertionError("结论构成图例缺少 HTTP 状态异常")
     composition_tooltip = analytics_tooltip("composition")
     if (
         "正常" not in composition_tooltip
         or "疑似停止解析" not in composition_tooltip
+        or "HTTP 状态异常" not in composition_tooltip
         or "合计 / 目标站点" not in composition_tooltip
     ):
         raise AssertionError(f"结论构成 tooltip 内容异常: {composition_tooltip}")
@@ -3027,6 +3254,10 @@ def run(ctx) -> None:
     )
     if point_rows != ["sp-analytics-01", "sp-analytics-02", "sp-analytics-03"]:
         raise AssertionError(f"数据表行顺序异常: {point_rows}")
+    if "HTTP 状态异常" not in probe_page.locator(
+        "[data-analytics-points-table] thead"
+    ).inner_text():
+        raise AssertionError("历史分析数据表缺少 HTTP 状态异常列")
     table_row_a = probe_page.locator('[data-analytics-point-row="sp-analytics-03"]').inner_text()
     if "90.9%" not in table_row_a or "55 / 55" not in table_row_a:
         raise AssertionError(f"数据表最新轮数值异常: {table_row_a}")
@@ -3142,6 +3373,7 @@ def run(ctx) -> None:
             "suspected_suspended",
             "dns_error",
             "web_unreachable",
+            "http_status_error",
             "probe_error",
         )
     }
@@ -3249,6 +3481,7 @@ def run(ctx) -> None:
                     "suspected_suspended": 0,
                     "dns_error": 0,
                     "web_unreachable": 0,
+                    "http_status_error": 0,
                     "probe_error": 0,
                 },
                 "items": [],
@@ -3355,7 +3588,7 @@ def run(ctx) -> None:
                 "(els) => [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().top)))]"
             )
             if len(metric_tops) != 1:
-                raise AssertionError(f"{width} 下 9 张 KPI 卡应单行展示: {metric_tops}")
+                raise AssertionError(f"{width} 下 10 张 KPI 卡应单行展示: {metric_tops}")
         overflow = probe_page.evaluate(
             "document.documentElement.scrollWidth - window.innerWidth"
         )

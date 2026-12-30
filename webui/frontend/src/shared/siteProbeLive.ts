@@ -72,6 +72,7 @@ export function emptySiteProbeVerdictCounts(): ApiSiteProbeVerdictCounts {
     suspected_suspended: 0,
     dns_error: 0,
     web_unreachable: 0,
+    http_status_error: 0,
     probe_error: 0,
   };
 }

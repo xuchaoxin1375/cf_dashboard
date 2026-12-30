@@ -521,6 +521,7 @@ class SiteProbeAnalyticsTest(unittest.TestCase):
                 "trigger",
                 "started_at",
                 "finished_at",
+                "ok_standard",
                 "elapsed_ms",
                 "total",
                 "completed",
@@ -529,6 +530,7 @@ class SiteProbeAnalyticsTest(unittest.TestCase):
                 "availability",
             },
         )
+        self.assertEqual(item["ok_standard"], "any_http")
         self.assertEqual(item["trigger"], "manual")
         self.assertEqual(item["elapsed_ms"], 800)
         self.assertEqual(item["completed"], 5)
@@ -664,8 +666,18 @@ class SiteProbeAnalyticsTest(unittest.TestCase):
         )
         self.assertEqual(
             set(items[0].keys()),
-            {"site_id", "host", "in_sites", "status", "verdict", "reasons", "elapsed_ms"},
+            {
+                "site_id",
+                "host",
+                "in_sites",
+                "status",
+                "verdict",
+                "ok_standard",
+                "reasons",
+                "elapsed_ms",
+            },
         )
+        self.assertEqual(items[0]["ok_standard"], "any_http")
         self.assertEqual(items[0]["site_id"], sites["a.example.com"])
         self.assertTrue(items[0]["in_sites"])
         self.assertEqual(items[0]["status"], "done")

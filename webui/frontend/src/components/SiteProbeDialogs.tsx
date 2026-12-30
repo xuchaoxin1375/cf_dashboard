@@ -13,6 +13,7 @@ import type { ChangeEvent, FormEvent } from "react";
 import type {
   ApiSiteProbeBulkResponse,
   ApiSiteProbeDohProvider,
+  ApiSiteProbeOkStandard,
   ApiSiteProbeProbeMode,
   ApiSiteProbeSettings,
   ApiSiteProbeSettingsUpdate,
@@ -20,6 +21,7 @@ import type {
 import { apiErrorText } from "../shared/errors";
 import {
   SITE_PROBE_MODES,
+  SITE_PROBE_OK_STANDARDS,
   formatSiteProbeTime,
   siteProbeEgressLabel,
 } from "../shared/siteProbes";
@@ -385,6 +387,9 @@ export function SiteSettingsDialog({
   const [probeMode, setProbeMode] = useState<ApiSiteProbeProbeMode>(
     settings.probe_mode,
   );
+  const [okStandard, setOkStandard] = useState<ApiSiteProbeOkStandard>(
+    settings.ok_standard ?? "any_http",
+  );
   const [concurrency, setConcurrency] = useState(
     String(settings.probe_concurrency ?? 32),
   );
@@ -402,6 +407,9 @@ export function SiteSettingsDialog({
   const dialogRef = useDialogFocus(requestClose);
   const probeModeHint =
     SITE_PROBE_MODES.find((item) => item.value === probeMode)?.hint ?? "";
+  const okStandardHint =
+    SITE_PROBE_OK_STANDARDS.find((item) => item.value === okStandard)?.hint ??
+    "";
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -441,6 +449,7 @@ export function SiteSettingsDialog({
         egress_mode: settings.egress_mode,
         doh_provider: dohProvider,
         probe_mode: probeMode,
+        ok_standard: okStandard,
         probe_concurrency: workerCount,
         single_probe_concurrency: singleWorkerCount,
       });
@@ -467,7 +476,7 @@ export function SiteSettingsDialog({
               <Settings2 size={16} aria-hidden="true" /> 拨测设置
             </h2>
             <p className="modal-subtitle">
-              定时调度、默认探测方式、并发与 DNS 解析器 · 单站并发保存后立即生效
+              定时调度、默认探测方式与判定标准、并发与 DNS 解析器 · 单站并发保存后立即生效
             </p>
           </div>
           <button
@@ -548,6 +557,28 @@ export function SiteSettingsDialog({
               </select>
               <span className="field-hint" id="site-probe-mode-hint">
                 {probeModeHint}。单站可在站点详情覆盖探测方式与健康检查路径。
+              </span>
+            </label>
+            <label className="field" htmlFor="site-probe-standard">
+              <span>默认正常判定标准</span>
+              <select
+                id="site-probe-standard"
+                value={okStandard}
+                onChange={(event) =>
+                  setOkStandard(event.target.value as ApiSiteProbeOkStandard)
+                }
+                disabled={busy}
+                aria-describedby="site-probe-standard-hint"
+                data-site-probe-standard-select
+              >
+                {SITE_PROBE_OK_STANDARDS.map((item) => (
+                  <option key={item.value} value={item.value}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+              <span className="field-hint" id="site-probe-standard-hint">
+                {okStandardHint}。仅影响之后创建的轮次；单站可在站点详情覆盖判定标准。
               </span>
             </label>
             <label className="field" htmlFor="site-probe-concurrency">

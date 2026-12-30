@@ -20,6 +20,7 @@ import {
   siteProbeEgressLabel,
   siteProbeEgressOverrideLabel,
   siteProbeModeLabel,
+  siteProbeOkStandardLabel,
   siteProbeRunStatusLabel,
   siteProbeScopeLabel,
   siteProbeTriggerLabel,
@@ -322,6 +323,10 @@ export function SiteProbeRunsPanel({
                           <strong>{run.counts.web_unreachable}</strong>
                         </span>
                         <span>
+                          HTTP 状态异常{" "}
+                          <strong>{run.counts.http_status_error}</strong>
+                        </span>
+                        <span>
                           探测失败{" "}
                           <strong>{run.counts.probe_error}</strong>
                         </span>
@@ -331,7 +336,8 @@ export function SiteProbeRunsPanel({
                       <div className="site-probe-failure-cell">
                         <span>{siteProbeEgressLabel(run.egress_mode)}</span>
                         <span>
-                          {siteProbeModeLabel(run.probe_mode)} · 并发{" "}
+                          {siteProbeModeLabel(run.probe_mode)} ·{" "}
+                          {siteProbeOkStandardLabel(run.ok_standard)} · 并发{" "}
                           {run.concurrency ?? 4} ·{" "}
                           {siteProbeDohLabel(run.doh_provider)}
                         </span>

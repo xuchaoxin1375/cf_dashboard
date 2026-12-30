@@ -117,6 +117,7 @@ export function analyticsCompletedSample(
     counts.suspected_suspended +
     counts.dns_error +
     counts.web_unreachable +
+    counts.http_status_error +
     counts.probe_error
   );
 }

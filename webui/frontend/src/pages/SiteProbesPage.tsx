@@ -135,6 +135,7 @@ import {
   siteProbeDnsSummary,
   siteProbeDohLabel,
   siteProbeEffectiveEgress,
+  siteProbeEffectiveOkStandard,
   siteProbeEffectivePath,
   siteProbeEffectiveProbeMode,
   siteProbeEgressLabel,
@@ -144,6 +145,8 @@ import {
   siteProbeHttpSummary,
   siteProbeModeLabel,
   siteProbeModeOverrideLabel,
+  siteProbeOkStandardLabel,
+  siteProbeOkStandardOverrideLabel,
   siteProbePathError,
   siteProbeResultReason,
   siteProbeRunStatusLabel,
@@ -193,6 +196,7 @@ type ProbeColumnId =
   | "elapsed"
   | "egress"
   | "mode"
+  | "standard"
   | "failures"
   | "last_checked"
   | "enabled"
@@ -230,6 +234,7 @@ const PROBE_COLUMNS: Array<DataTableColumn<ProbeColumnId>> = [
   probeColumn("home", "首页（可选）", 112, 100, 280),
   probeColumn("egress", "生效出口", 104, 92, 260),
   probeColumn("mode", "探测方式", 136, 120, 320),
+  probeColumn("standard", "判定标准", 156, 120, 280),
   probeColumn("failures", "连续异常", 112, 112, 220, { sortable: true }),
   probeColumn("enabled", "自动拨测", 88, 88, 160),
   probeColumn("source", "来源", 100, 90, 260),
@@ -246,6 +251,7 @@ const OPTIONAL_PROBE_COLUMNS: ReadonlyArray<ProbeOptionalColumn> = [
   "home",
   "egress",
   "mode",
+  "standard",
   "failures",
   "enabled",
   "source",
@@ -257,6 +263,7 @@ const PROBE_COLUMN_INSERT_AFTER = {
   reason: "verdict",
   last_checked: "reason",
   mode: "egress",
+  standard: "mode",
   enabled: "failures",
   source: "enabled",
   note: "source",
@@ -557,6 +564,9 @@ function RunProgressPanel({
             方式：{siteProbeModeLabel(run.probe_mode)}
           </span>
           <span className="site-probe-run-tag">
+            标准：{siteProbeOkStandardLabel(run.ok_standard)}
+          </span>
+          <span className="site-probe-run-tag">
             并发：{run.concurrency ?? 4}
           </span>
           <span className="site-probe-run-tag">
@@ -646,6 +656,9 @@ function RunProgressPanel({
         </span>
         <span>
           无法访问 <strong>{run.counts.web_unreachable}</strong>
+        </span>
+        <span>
+          HTTP 状态异常 <strong>{run.counts.http_status_error}</strong>
         </span>
         <span>
           探测失败 <strong>{run.counts.probe_error}</strong>
@@ -1334,6 +1347,7 @@ export default function SiteProbesPage({
     counts.verdicts.suspected_suspended +
     counts.verdicts.dns_error +
     counts.verdicts.web_unreachable +
+    counts.verdicts.http_status_error +
     counts.verdicts.probe_error;
 
   const launchRun = useCallback(
@@ -1467,6 +1481,7 @@ export default function SiteProbesPage({
       enabled: payload.enabled,
       probe_mode_override: payload.probe_mode_override,
       probe_path_override: payload.probe_path_override,
+      ok_standard_override: payload.ok_standard_override,
       egress_override: payload.egress_override,
     });
     onNotify(`已保存站点 ${detailSite.host} 的设置`);
@@ -1478,6 +1493,7 @@ export default function SiteProbesPage({
     egress_mode: "direct" | "proxy";
     doh_provider: "cloudflare" | "google";
     probe_mode: "standard" | "head" | "minimal";
+    ok_standard?: "any_http" | "http_200";
     probe_concurrency: number;
     single_probe_concurrency: number;
   }) {
@@ -1652,6 +1668,10 @@ export default function SiteProbesPage({
         site,
         settings.probe_mode,
       );
+      const effectiveOkStandard = siteProbeEffectiveOkStandard(
+        site,
+        settings.ok_standard,
+      );
       return [
         site.host,
         site.source,
@@ -1684,6 +1704,9 @@ export default function SiteProbesPage({
         site.probe_mode_override,
         effectiveEgress,
         effectiveProbeMode,
+        latest ? latest.ok_standard : "",
+        site.ok_standard_override,
+        effectiveOkStandard,
         site.probe_path_override,
         siteProbeEffectivePath(site),
         latest ? latest.probe_path || DEFAULT_SITE_PROBE_PATH : "",
@@ -1723,6 +1746,9 @@ export default function SiteProbesPage({
         "probe_mode_override",
         "effective_egress_mode",
         "effective_probe_mode",
+        "ok_standard",
+        "ok_standard_override",
+        "effective_ok_standard",
         "probe_path_override",
         "effective_probe_path",
         "last_probe_path",
@@ -1793,6 +1819,9 @@ export default function SiteProbesPage({
     const effectiveProbeMode = settings
       ? siteProbeEffectiveProbeMode(site, settings.probe_mode)
       : "minimal";
+    const effectiveOkStandard = settings
+      ? siteProbeEffectiveOkStandard(site, settings.ok_standard)
+      : "any_http";
     const effectivePath = siteProbeEffectivePath(site);
     const checkedAt = result?.checked_at || latest?.checked_at || "";
     const checkedMode = result?.probe_mode || latest?.probe_mode;
@@ -1828,6 +1857,13 @@ export default function SiteProbesPage({
     )}（${siteProbeModeOverrideLabel(
       site.probe_mode_override,
     )}）；生效探测路径：${effectivePath}`;
+    const standardTitle = `生效判定标准：${siteProbeOkStandardLabel(
+      effectiveOkStandard,
+    )}（${siteProbeOkStandardOverrideLabel(
+      site.ok_standard_override,
+    )}）${
+      latest ? `；最近结果判定标准：${siteProbeOkStandardLabel(latest.ok_standard)}` : ""
+    }`;
     const sourceLabel = siteProbeSourceLabel(site);
     const resultVerdict = result?.verdict ?? latest?.verdict ?? "untested";
     return {
@@ -1837,6 +1873,7 @@ export default function SiteProbesPage({
       result,
       effectiveEgress,
       effectiveProbeMode,
+      effectiveOkStandard,
       effectivePath,
       lastCheckedLabel,
       lastCheckedTitle,
@@ -1845,6 +1882,7 @@ export default function SiteProbesPage({
       reasonTitle,
       egressTitle,
       modeTitle,
+      standardTitle,
       sourceLabel,
       resultVerdict,
     };
@@ -2156,6 +2194,17 @@ export default function SiteProbesPage({
                 </button>
                 <button
                   type="button"
+                  className="site-probe-metric is-http-status-error is-filter"
+                  aria-pressed={verdictFilter === "http_status_error"}
+                  title="筛选 HTTP 状态异常站点"
+                  onClick={() => handleOverviewVerdictClick("http_status_error")}
+                  data-site-probe-metric="http_status_error"
+                >
+                  <span>HTTP 状态异常</span>
+                  <strong>{displayCounts.verdicts.http_status_error}</strong>
+                </button>
+                <button
+                  type="button"
                   className="site-probe-metric is-probe-error is-filter"
                   aria-pressed={verdictFilter === "probe_error"}
                   title="筛选探测失败站点"
@@ -2185,6 +2234,10 @@ export default function SiteProbesPage({
                 <span>
                   默认探测方式：
                   {siteProbeModeLabel(overview.settings.probe_mode)}
+                </span>
+                <span>
+                  默认判定标准：
+                  {siteProbeOkStandardLabel(overview.settings.ok_standard)}
                 </span>
                 <span>
                   每轮并发：
@@ -2725,6 +2778,19 @@ export default function SiteProbesPage({
                                       </span>
                                     </td>
                                   );
+                                case "standard":
+                                  return (
+                                    <td
+                                      key={column.key}
+                                      title={row.standardTitle}
+                                    >
+                                      <span className="site-probe-value">
+                                        {siteProbeOkStandardLabel(
+                                          row.effectiveOkStandard,
+                                        )}
+                                      </span>
+                                    </td>
+                                  );
                                 case "failures":
                                   return (
                                     <td key={column.key}>
@@ -2959,6 +3025,19 @@ export default function SiteProbesPage({
                             <span className="zone-card-label">探测方式</span>
                             <span className="site-probe-value">
                               {siteProbeModeLabel(row.effectiveProbeMode)}
+                            </span>
+                          </div>
+                        )}
+                        {visibleColumnKeys.has("standard") && (
+                          <div>
+                            <span className="zone-card-label">判定标准</span>
+                            <span
+                              className="site-probe-value"
+                              title={row.standardTitle}
+                            >
+                              {siteProbeOkStandardLabel(
+                                row.effectiveOkStandard,
+                              )}
                             </span>
                           </div>
                         )}

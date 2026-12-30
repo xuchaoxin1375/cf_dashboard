@@ -27,6 +27,7 @@ from .contracts import (
     FALLBACK_DOH_PROVIDER,
     HOME_TIMEOUT,
     MAX_REDIRECTS,
+    OK_STANDARD_LABELS,
     PARKING_HOSTS,
     PARKING_KEYWORDS,
     ROBOTS_TIMEOUT,
@@ -321,6 +322,17 @@ def _merge_signatures(*stages: HttpStageView) -> list[SignatureHit]:
     return hits
 
 
+def status_meets_ok_standard(
+    status_code: Optional[int], ok_standard: str
+) -> bool:
+    """按正常判定标准检查探测路径最终状态码；只支持 any_http / http_200。"""
+    if status_code is None or int(status_code) <= 0:
+        return False
+    if ok_standard == "http_200":
+        return int(status_code) == 200
+    return True
+
+
 class ProbeChecker:
     """单站检查器：默认快速模式先探测路径，异常时再补查 DNS。"""
 
@@ -344,6 +356,9 @@ class ProbeChecker:
         proxies: Optional[dict[str, str]] = None,
     ) -> ProbeResultView:
         probe_path = self.egress.probe_path or DEFAULT_PROBE_PATH
+        ok_standard = (
+            "http_200" if self.egress.ok_standard == "http_200" else "any_http"
+        )
         result = self._check_impl(
             site_id=site_id,
             host=host,
@@ -351,7 +366,9 @@ class ProbeChecker:
             trigger=trigger,
             proxies=proxies,
         )
-        return result.model_copy(update={"probe_path": probe_path})
+        return result.model_copy(
+            update={"probe_path": probe_path, "ok_standard": ok_standard}
+        )
 
     def _check_impl(
         self,
@@ -498,6 +515,23 @@ class ProbeChecker:
                 aggregated=aggregated,
             )
 
+        if not status_meets_ok_standard(
+            robots.status_code, self.egress.ok_standard
+        ):
+            return self._status_error_result(
+                site_id=site_id,
+                host=host,
+                run_id=run_id,
+                trigger=trigger_value,
+                egress_mode=egress_mode,
+                probe_mode=probe_mode,
+                probe_path=probe_path,
+                checked_at=checked_at,
+                dns=dns,
+                robots=robots,
+                home=home,
+            )
+
         return ProbeResultView(
             site_id=site_id,
             host=host,
@@ -555,6 +589,22 @@ class ProbeChecker:
                     robots=robots,
                     home=home,
                     aggregated=aggregated,
+                )
+            if not status_meets_ok_standard(
+                robots.status_code, self.egress.ok_standard
+            ):
+                return self._status_error_result(
+                    site_id=site_id,
+                    host=host,
+                    run_id=run_id,
+                    trigger=trigger,
+                    egress_mode=egress_mode,
+                    probe_mode="minimal",
+                    probe_path=probe_path,
+                    checked_at=checked_at,
+                    dns=dns,
+                    robots=robots,
+                    home=home,
                 )
             return ProbeResultView(
                 site_id=site_id,
@@ -725,6 +775,64 @@ class ProbeChecker:
                 signatures=list(robots.signatures),
             )
         return None
+
+    def _status_error_result(
+        self,
+        *,
+        site_id: int,
+        host: str,
+        run_id: str,
+        trigger: Trigger,
+        egress_mode: EgressMode,
+        probe_mode: ProbeMode,
+        probe_path: str,
+        checked_at: str,
+        dns: DnsView,
+        robots: HttpStageView,
+        home: HttpStageView,
+    ) -> ProbeResultView:
+        standard = self.egress.ok_standard
+        standard_label = OK_STANDARD_LABELS.get(standard, standard)
+        status_text = (
+            f"HTTP {robots.status_code}"
+            if robots.status_code is not None
+            else "无状态码"
+        )
+        reasons = [
+            ReasonView(
+                code="probe_path_status_error",
+                message=(
+                    f"探测路径 {probe_path} 返回 {status_text}，"
+                    f"不符合正常判定标准“{standard_label}”"
+                ),
+            )
+        ]
+        if robots.challenge:
+            reasons.append(
+                ReasonView(
+                    code="http_challenge",
+                    message=(
+                        f"探测路径 {probe_path} 返回反爬/JavaScript 挑战响应"
+                        f"（{status_text}），未执行脚本，按状态码判定标准判为异常"
+                    ),
+                )
+            )
+        return ProbeResultView(
+            site_id=site_id,
+            host=host,
+            run_id=run_id,
+            trigger=trigger,
+            egress_mode=egress_mode,
+            probe_mode=probe_mode,
+            probe_path=probe_path,
+            checked_at=checked_at,
+            verdict="http_status_error",
+            reasons=reasons,
+            dns=dns,
+            robots=robots,
+            home=home,
+            signatures=_merge_signatures(robots, home),
+        )
 
     def _parking_result(
         self,

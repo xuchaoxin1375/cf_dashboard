@@ -18,6 +18,7 @@ import type {
   ApiSiteProbeEgressOverride,
   ApiSiteProbeHistoryResponse,
   ApiSiteProbeModeOverride,
+  ApiSiteProbeOkStandardOverride,
   ApiSiteProbeOverview,
   ApiSiteProbeProxyConfig,
   ApiSiteProbeProxyDiscoverResponse,
@@ -282,6 +283,7 @@ export function useUpdateSiteProbe() {
       enabled?: boolean;
       probe_mode_override?: ApiSiteProbeModeOverride;
       probe_path_override?: string;
+      ok_standard_override?: ApiSiteProbeOkStandardOverride;
       egress_override?: ApiSiteProbeEgressOverride;
     }): Promise<ApiSiteProbeSite> => {
       const { siteId, ...patch } = payload;

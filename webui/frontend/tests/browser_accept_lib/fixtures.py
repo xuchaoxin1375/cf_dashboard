@@ -2579,6 +2579,7 @@ def build_fixtures() -> SimpleNamespace:
         "suspected_suspended",
         "dns_error",
         "web_unreachable",
+        "http_status_error",
         "probe_error",
     )
     site_probe_state = {
@@ -2590,6 +2591,7 @@ def build_fixtures() -> SimpleNamespace:
             "egress_mode": "direct",
             "doh_provider": "cloudflare",
             "probe_mode": "minimal",
+            "ok_standard": "any_http",
             "probe_concurrency": 32,
             "single_probe_concurrency": 4,
             "updated_at": "2026-12-24T00:00:00.000+00:00",
@@ -2731,6 +2733,7 @@ def build_fixtures() -> SimpleNamespace:
             counts["suspected_suspended"]
             + counts["dns_error"]
             + counts["web_unreachable"]
+            + counts["http_status_error"]
         )
         total_raw = entry.get("total")
         if total_raw is None:
@@ -2740,6 +2743,7 @@ def build_fixtures() -> SimpleNamespace:
             "trigger": str(entry.get("trigger") or "scheduled"),
             "started_at": started_at,
             "finished_at": finished_at,
+            "ok_standard": str(entry.get("ok_standard") or "any_http"),
             "elapsed_ms": max(0, int(entry.get("elapsed_ms") or 0)),
             "total": max(0, int(total_raw or 0)),
             "completed": sum(counts.values()),
@@ -2781,6 +2785,7 @@ def build_fixtures() -> SimpleNamespace:
             counts["suspected_suspended"]
             + counts["dns_error"]
             + counts["web_unreachable"]
+            + counts["http_status_error"]
         )
         latest = runs[-1] if runs else None
         return {
@@ -2873,7 +2878,8 @@ def build_fixtures() -> SimpleNamespace:
                     "counts": counts,
                     "site_abnormal": counts["suspected_suspended"]
                     + counts["dns_error"]
-                    + counts["web_unreachable"],
+                    + counts["web_unreachable"]
+                    + counts["http_status_error"],
                     "availability": site_probe_analytics_availability(counts),
                 }
             )
@@ -3038,6 +3044,11 @@ def build_fixtures() -> SimpleNamespace:
                         "in_sites": host.lower() in current_hosts,
                         "status": status,
                         "verdict": verdict,
+                        "ok_standard": str(
+                            raw.get("ok_standard")
+                            or entry.get("ok_standard")
+                            or "any_http"
+                        ),
                         "reasons": [
                             {
                                 "code": str(reason.get("code") or ""),
@@ -3105,6 +3116,7 @@ def build_fixtures() -> SimpleNamespace:
             "retry_of": snapshot.get("retry_of", ""),
             "doh_provider": snapshot["doh_provider"],
             "probe_mode": snapshot["probe_mode"],
+            "ok_standard": snapshot.get("ok_standard", "any_http"),
             "concurrency": snapshot.get("concurrency", 32),
             "total": snapshot["total"],
             "counts": dict(snapshot["counts"]),
@@ -3154,6 +3166,7 @@ def build_fixtures() -> SimpleNamespace:
             "probe_mode_override": "inherit",
             "probe_path_override": "",
             "probe_path": "/robots.txt",
+            "ok_standard_override": "inherit",
             "egress_override": "inherit",
             "created_at": now,
             "updated_at": now,
@@ -3209,10 +3222,14 @@ def build_fixtures() -> SimpleNamespace:
         egress_mode: str | None = None,
         probe_mode: str | None = None,
         probe_path: str | None = None,
+        ok_standard: str | None = None,
     ) -> dict:
         host = site["host"]
         probe_mode = str(probe_mode or run.get("probe_mode") or "minimal")
         egress_mode = str(egress_mode or run.get("egress_mode") or "direct")
+        ok_standard = str(
+            ok_standard or run.get("ok_standard") or "any_http"
+        )
         probe_path = str(
             probe_path
             or site.get("probe_path_override")
@@ -3238,6 +3255,12 @@ def build_fixtures() -> SimpleNamespace:
                     "message": "robots.txt 在 HTTPS 与 HTTP 尝试后均无 HTTP 响应（连接失败）",
                 }
             ],
+            "http_status_error": [
+                {
+                    "code": "probe_path_status_error",
+                    "message": "探测路径 /robots.txt 返回 HTTP 404，不符合正常判定标准“仅 HTTP 200”",
+                }
+            ],
             "probe_error": [
                 {
                     "code": "doh_unavailable",
@@ -3245,11 +3268,20 @@ def build_fixtures() -> SimpleNamespace:
                 }
             ],
         }
-        dns_ok = verdict in {"ok", "suspected_suspended", "web_unreachable"}
-        dns_skipped = minimal and verdict == "ok"
+        dns_ok = verdict in {
+            "ok",
+            "suspected_suspended",
+            "web_unreachable",
+            "http_status_error",
+        }
+        dns_skipped = minimal and verdict in {"ok", "http_status_error"}
         if minimal:
             robots_skipped = False
-            robots_reachable = verdict in {"ok", "suspected_suspended"}
+            robots_reachable = verdict in {
+                "ok",
+                "suspected_suspended",
+                "http_status_error",
+            }
             robots_elapsed = 18 if robots_reachable else 180
         else:
             robots_skipped = not dns_ok
@@ -3302,7 +3334,11 @@ def build_fixtures() -> SimpleNamespace:
             "reachable": robots_reachable,
             "protocol": "https" if robots_reachable else "",
             "method": "" if robots_skipped else http_method,
-            "status_code": 200 if robots_reachable else None,
+            "status_code": (
+                404
+                if verdict == "http_status_error"
+                else (200 if robots_reachable else None)
+            ),
             "final_url": f"https://{host}{probe_path}" if robots_reachable else "",
             "path": probe_path,
             "elapsed_ms": 0 if robots_skipped else robots_elapsed,
@@ -3350,6 +3386,7 @@ def build_fixtures() -> SimpleNamespace:
             "egress_mode": egress_mode,
             "probe_mode": probe_mode,
             "probe_path": probe_path,
+            "ok_standard": ok_standard,
             "checked_at": checked_at,
             "verdict": verdict,
             "reasons": reason_map[verdict],
@@ -3364,7 +3401,11 @@ def build_fixtures() -> SimpleNamespace:
             ),
         }
 
-    def site_probe_verdict_for_host(host: str) -> str:
+    def site_probe_verdict_for_host(
+        host: str, ok_standard: str = "any_http"
+    ) -> str:
+        if "status" in host or "non200" in host:
+            return "http_status_error" if ok_standard == "http_200" else "ok"
         if "probe" in host:
             return "probe_error"
         if "dns" in host or "servfail" in host:
@@ -3509,6 +3550,7 @@ def build_fixtures() -> SimpleNamespace:
                     egress_mode=first.get("egress_mode"),
                     probe_mode=first.get("probe_mode"),
                     probe_path=first.get("probe_path"),
+                    ok_standard=first.get("ok_standard"),
                 )
                 first.update(
                     status="done",
@@ -3580,6 +3622,7 @@ def build_fixtures() -> SimpleNamespace:
                         egress_mode=item.get("egress_mode"),
                         probe_mode=item.get("probe_mode"),
                         probe_path=item.get("probe_path"),
+                        ok_standard=item.get("ok_standard"),
                     )
                     item.update(
                         status="done",
@@ -3635,6 +3678,7 @@ def build_fixtures() -> SimpleNamespace:
                     egress_mode=item.get("egress_mode"),
                     probe_mode=item.get("probe_mode"),
                     probe_path=item.get("probe_path"),
+                    ok_standard=item.get("ok_standard"),
                 )
                 item.update(
                     status="done",
@@ -3664,6 +3708,7 @@ def build_fixtures() -> SimpleNamespace:
                     egress_mode=first.get("egress_mode"),
                     probe_mode=first.get("probe_mode"),
                     probe_path=first.get("probe_path"),
+                    ok_standard=first.get("ok_standard"),
                 )
                 first.update(
                     status="done",
@@ -3713,7 +3758,8 @@ def build_fixtures() -> SimpleNamespace:
             site = (
                 site_probe_find(int(site_id)) if site_id is not None else None
             ) or {"id": site_id, "host": item["host"]}
-            verdict = site_probe_verdict_for_host(item["host"])
+            ok_standard = str(item.get("ok_standard") or "any_http")
+            verdict = site_probe_verdict_for_host(item["host"], ok_standard)
             result = site_probe_result(
                 site,
                 run=run,
@@ -3722,6 +3768,7 @@ def build_fixtures() -> SimpleNamespace:
                 egress_mode=item.get("egress_mode"),
                 probe_mode=item.get("probe_mode"),
                 probe_path=item.get("probe_path"),
+                ok_standard=ok_standard,
             )
             item.update(
                 status="done",
@@ -3999,6 +4046,13 @@ def build_fixtures() -> SimpleNamespace:
             probe_mode = str(payload.get("probe_mode") or "minimal")
             if probe_mode not in {"standard", "head", "minimal"}:
                 return 422, {"detail": "probe_mode 无效"}
+            ok_standard = payload.get("ok_standard")
+            if ok_standard is None:
+                ok_standard = str(
+                    site_probe_state["settings"].get("ok_standard") or "any_http"
+                )
+            if ok_standard not in {"any_http", "http_200"}:
+                return 422, {"detail": "ok_standard 无效"}
             probe_concurrency = payload.get("probe_concurrency", 32)
             if (
                 isinstance(probe_concurrency, bool)
@@ -4028,6 +4082,7 @@ def build_fixtures() -> SimpleNamespace:
                         payload.get("doh_provider") or "cloudflare"
                     ),
                     "probe_mode": probe_mode,
+                    "ok_standard": ok_standard,
                     "probe_concurrency": probe_concurrency,
                     "single_probe_concurrency": single_probe_concurrency,
                     "updated_at": site_probe_now(),
@@ -4050,6 +4105,11 @@ def build_fixtures() -> SimpleNamespace:
             now = site_probe_now()
             base_doh = str((frozen or {}).get("doh_provider") or settings["doh_provider"])
             base_probe = str((frozen or {}).get("probe_mode") or settings["probe_mode"])
+            base_ok_standard = str(
+                (frozen or {}).get("ok_standard")
+                or settings.get("ok_standard")
+                or "any_http"
+            )
             base_egress = str((frozen or {}).get("egress_mode") or settings["egress_mode"])
             base_concurrency = int(
                 (frozen or {}).get("concurrency")
@@ -4067,6 +4127,11 @@ def build_fixtures() -> SimpleNamespace:
                 if frozen is not None:
                     egress = str(entry.get("egress_mode") or "direct")
                     probe = str(entry.get("probe_mode") or base_probe)
+                    item_standard = str(
+                        entry.get("ok_standard") or base_ok_standard
+                    )
+                    if item_standard not in {"any_http", "http_200"}:
+                        item_standard = "any_http"
                     probe_path = str(
                         entry.get("probe_path")
                         or (site.get("probe_path_override") if site is not None else "")
@@ -4083,6 +4148,18 @@ def build_fixtures() -> SimpleNamespace:
                         if site is not None
                         else "inherit"
                     )
+                    site_standard = (
+                        str(site.get("ok_standard_override") or "inherit")
+                        if site is not None
+                        else "inherit"
+                    )
+                    item_standard = (
+                        site_standard
+                        if site_standard in {"any_http", "http_200"}
+                        else base_ok_standard
+                    )
+                    if item_standard not in {"any_http", "http_200"}:
+                        item_standard = "any_http"
                     if egress_override in {"direct", "proxy"}:
                         egress = egress_override
                     elif site_egress in {"direct", "proxy"}:
@@ -4112,6 +4189,7 @@ def build_fixtures() -> SimpleNamespace:
                         "egress_mode": egress,
                         "probe_mode": probe,
                         "probe_path": probe_path,
+                        "ok_standard": item_standard,
                         "incomplete_reason": "",
                         "retryable": False,
                     }
@@ -4127,6 +4205,7 @@ def build_fixtures() -> SimpleNamespace:
                 "retry_of": retry_of,
                 "doh_provider": base_doh,
                 "probe_mode": base_probe,
+                "ok_standard": base_ok_standard,
                 "concurrency": base_concurrency,
                 "total": len(items),
                 "processed": 0,
@@ -4152,6 +4231,7 @@ def build_fixtures() -> SimpleNamespace:
                 "retry_of": retry_of,
                 "doh_provider": base_doh,
                 "probe_mode": base_probe,
+                "ok_standard": base_ok_standard,
                 "concurrency": base_concurrency,
                 "scope": scope,
                 "lane": lane,
@@ -4406,6 +4486,7 @@ def build_fixtures() -> SimpleNamespace:
                 frozen = {
                     "doh_provider": snapshot["doh_provider"],
                     "probe_mode": snapshot["probe_mode"],
+                    "ok_standard": snapshot.get("ok_standard", "any_http"),
                     "egress_mode": snapshot["egress_mode"],
                     "concurrency": snapshot.get("concurrency", 32),
                 }
@@ -4425,6 +4506,8 @@ def build_fixtures() -> SimpleNamespace:
                             or snapshot["egress_mode"],
                             "probe_mode": item.get("probe_mode")
                             or snapshot["probe_mode"],
+                            "ok_standard": item.get("ok_standard")
+                            or snapshot.get("ok_standard", "any_http"),
                             "probe_path": item.get("probe_path")
                             or "/robots.txt",
                         }
@@ -4492,6 +4575,15 @@ def build_fixtures() -> SimpleNamespace:
                     }:
                         return 422, {"detail": "probe_mode_override 无效"}
                     site["probe_mode_override"] = mode_override
+                if payload.get("ok_standard_override") is not None:
+                    standard_override = str(payload["ok_standard_override"])
+                    if standard_override not in {
+                        "inherit",
+                        "any_http",
+                        "http_200",
+                    }:
+                        return 422, {"detail": "ok_standard_override 无效"}
+                    site["ok_standard_override"] = standard_override
                 if payload.get("probe_path_override") is not None:
                     path_value = str(payload["probe_path_override"]).strip()
                     if path_value:
@@ -4526,6 +4618,7 @@ def build_fixtures() -> SimpleNamespace:
                         "enabled",
                         "probe_mode_override",
                         "probe_path_override",
+                        "ok_standard_override",
                         "egress_override",
                     )
                 ):

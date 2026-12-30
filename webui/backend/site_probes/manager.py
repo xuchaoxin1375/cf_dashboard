@@ -14,6 +14,7 @@ from typing import Any, Callable, Optional, cast
 from .. import db
 from ..errors import InvalidInputError, NotFoundError, StateConflictError
 from .contracts import (
+    DEFAULT_OK_STANDARD,
     DEFAULT_PROBE_CONCURRENCY,
     DEFAULT_PROBE_MODE,
     DEFAULT_PROBE_PATH,
@@ -36,6 +37,8 @@ from .contracts import (
     MIN_PROBE_CONCURRENCY,
     MIN_SCHEDULE_INTERVAL_MINUTES,
     MIN_SINGLE_PROBE_CONCURRENCY,
+    OK_STANDARDS,
+    OK_STANDARD_OVERRIDES,
     PROBE_MODES,
     PROBE_MODE_OVERRIDES,
     PROBE_PROXY_TEST_CONCURRENCY,
@@ -43,6 +46,7 @@ from .contracts import (
     DoHProvider,
     EgressMode,
     EgressOverride,
+    OkStandard,
     ProbeMode,
     RunLane,
     RunScope,
@@ -55,6 +59,7 @@ from .egress import (
     EgressSnapshot,
     proxy_availability,
     resolve_effective_egress,
+    resolve_effective_ok_standard,
     resolve_effective_probe_mode,
     sanitize_probe_proxy_url,
     validate_probe_proxy_url,
@@ -333,6 +338,7 @@ class SiteProbeManager:
         enabled: Optional[bool] = None,
         probe_mode_override: Optional[str] = None,
         probe_path_override: Optional[str] = None,
+        ok_standard_override: Optional[str] = None,
         egress_override: Optional[str] = None,
     ) -> dict[str, Any]:
         if (
@@ -340,6 +346,7 @@ class SiteProbeManager:
             and enabled is None
             and probe_mode_override is None
             and probe_path_override is None
+            and ok_standard_override is None
             and egress_override is None
         ):
             raise InvalidInputError("请提供要修改的字段")
@@ -348,6 +355,13 @@ class SiteProbeManager:
             and probe_mode_override not in PROBE_MODE_OVERRIDES
         ):
             raise InvalidInputError(f"不支持的探测方式覆盖: {probe_mode_override}")
+        if (
+            ok_standard_override is not None
+            and ok_standard_override not in OK_STANDARD_OVERRIDES
+        ):
+            raise InvalidInputError(
+                f"不支持的判定标准覆盖: {ok_standard_override}"
+            )
         clean_probe_path: Optional[str] = None
         if probe_path_override is not None:
             try:
@@ -386,6 +400,7 @@ class SiteProbeManager:
             updated_at=self._iso_now(),
             probe_mode_override=probe_mode_override,
             probe_path_override=clean_probe_path,
+            ok_standard_override=ok_standard_override,
             egress_override=egress_override,
         )
         if updated is None:
@@ -504,6 +519,11 @@ class SiteProbeManager:
             "probe_mode": str(
                 data.get("probe_mode") or DEFAULT_PROBE_MODE
             ),
+            "ok_standard": (
+                str(data.get("ok_standard"))
+                if str(data.get("ok_standard") or "") in OK_STANDARDS
+                else DEFAULT_OK_STANDARD
+            ),
             "probe_concurrency": int(
                 data.get("probe_concurrency") or DEFAULT_PROBE_CONCURRENCY
             ),
@@ -528,6 +548,7 @@ class SiteProbeManager:
         egress_mode: str,
         doh_provider: str,
         probe_mode: str,
+        ok_standard: Optional[str] = None,
         probe_concurrency: int = DEFAULT_PROBE_CONCURRENCY,
         single_probe_concurrency: int = DEFAULT_SINGLE_PROBE_CONCURRENCY,
     ) -> dict[str, Any]:
@@ -575,21 +596,38 @@ class SiteProbeManager:
             raise InvalidInputError(f"不支持的 DoH 解析器: {doh_provider}")
         if probe_mode not in PROBE_MODES:
             raise InvalidInputError(f"不支持的探测方式: {probe_mode}")
+        if ok_standard is not None and ok_standard not in OK_STANDARDS:
+            raise InvalidInputError(f"不支持的正常判定标准: {ok_standard}")
         mode_value = cast(EgressMode, egress_mode)
         provider_value = cast(DoHProvider, doh_provider)
         probe_mode_value = cast(ProbeMode, probe_mode)
+        requested_standard = (
+            cast(OkStandard, ok_standard) if ok_standard is not None else None
+        )
         if self._proxy_required_by_config(mode_value):
             self._require_enabled_proxy(
                 "当前默认出口或单站覆盖使用拨测代理，至少需要一个启用的拨测代理，"
                 "请先在出口配置中添加并启用代理，或改为直连"
             )
         with self._lock:
+            if requested_standard is None:
+                current = str(
+                    self._store.get_settings().get("ok_standard") or ""
+                )
+                standard_value: OkStandard = (
+                    cast(OkStandard, current)
+                    if current in OK_STANDARDS
+                    else DEFAULT_OK_STANDARD
+                )
+            else:
+                standard_value = requested_standard
             saved = self._store.save_settings(
                 schedule_enabled=bool(schedule_enabled),
                 schedule_interval_minutes=int(schedule_interval_minutes),
                 egress_mode=mode_value,
                 doh_provider=provider_value,
                 probe_mode=probe_mode_value,
+                ok_standard=standard_value,
                 probe_concurrency=int(probe_concurrency),
                 single_probe_concurrency=int(single_probe_concurrency),
                 updated_at=self._iso_now(),
@@ -985,7 +1023,7 @@ class SiteProbeManager:
         by_id = {int(site["id"]): site for site in all_sites}
         by_host = {str(site["host"]): site for site in all_sites}
 
-        raw_targets: list[tuple[Optional[int], str, str, str, str]] = []
+        raw_targets: list[tuple[Optional[int], str, str, str, str, str]] = []
         run_lane: RunLane = "batch"
         if scope == "selected":
             requested = self._normalize_site_ids(site_ids)
@@ -1003,6 +1041,7 @@ class SiteProbeManager:
                         str(site.get("egress_override") or "inherit"),
                         str(site.get("probe_mode_override") or "inherit"),
                         str(site.get("probe_path_override") or ""),
+                        str(site.get("ok_standard_override") or "inherit"),
                     )
                 )
             if not raw_targets:
@@ -1014,7 +1053,9 @@ class SiteProbeManager:
             for host in normalized_hosts:
                 site = by_host.get(host)
                 if site is None:
-                    raw_targets.append((None, host, "inherit", "inherit", ""))
+                    raw_targets.append(
+                        (None, host, "inherit", "inherit", "", "inherit")
+                    )
                 else:
                     raw_targets.append(
                         (
@@ -1023,6 +1064,9 @@ class SiteProbeManager:
                             str(site.get("egress_override") or "inherit"),
                             str(site.get("probe_mode_override") or "inherit"),
                             str(site.get("probe_path_override") or ""),
+                            str(
+                                site.get("ok_standard_override") or "inherit"
+                            ),
                         )
                     )
             if trigger == "manual" and len(normalized_hosts) == 1:
@@ -1038,6 +1082,7 @@ class SiteProbeManager:
                         str(site.get("egress_override") or "inherit"),
                         str(site.get("probe_mode_override") or "inherit"),
                         str(site.get("probe_path_override") or ""),
+                        str(site.get("ok_standard_override") or "inherit"),
                     )
                 )
             if not raw_targets:
@@ -1054,6 +1099,9 @@ class SiteProbeManager:
 
         global_mode = str(settings["egress_mode"])
         global_probe = str(settings.get("probe_mode") or DEFAULT_PROBE_MODE)
+        global_ok_standard = str(
+            settings.get("ok_standard") or DEFAULT_OK_STANDARD
+        )
         doh_provider = str(settings["doh_provider"])
         if self._workers_override is not None:
             concurrency = self._workers_override
@@ -1076,6 +1124,7 @@ class SiteProbeManager:
             site_egress,
             site_probe,
             site_probe_path,
+            site_ok_standard,
         ) in enumerate(raw_targets):
             effective_mode = resolve_effective_egress(
                 global_mode,
@@ -1084,6 +1133,9 @@ class SiteProbeManager:
             )
             effective_probe = resolve_effective_probe_mode(
                 global_probe, site_probe
+            )
+            effective_standard = resolve_effective_ok_standard(
+                global_ok_standard, site_ok_standard
             )
             try:
                 effective_path = (
@@ -1107,6 +1159,7 @@ class SiteProbeManager:
                     "egress_mode": effective_mode,
                     "probe_mode": effective_probe,
                     "probe_path": effective_path,
+                    "ok_standard": effective_standard,
                     "proxy_url": proxy_url,
                 }
             )
@@ -1115,6 +1168,9 @@ class SiteProbeManager:
             global_mode, egress_override, "inherit"
         )
         base_probe = resolve_effective_probe_mode(global_probe, "inherit")
+        base_standard = resolve_effective_ok_standard(
+            global_ok_standard, "inherit"
+        )
         uses_proxy = base_mode == "proxy" or any(
             item["egress_mode"] == "proxy" for item in frozen_targets
         )
@@ -1123,6 +1179,7 @@ class SiteProbeManager:
             proxy_urls=tuple(enabled_proxy_urls) if uses_proxy else (),
             doh_provider=cast(DoHProvider, doh_provider),
             probe_mode=base_probe,
+            ok_standard=base_standard,
         )
         run_id = f"sp-{token_hex(8)}"
         run = ProbeRun(
@@ -1137,6 +1194,7 @@ class SiteProbeManager:
             retry_of=retry_of,
             concurrency=concurrency,
             lane=run_lane,
+            ok_standard=base_standard,
         )
         return self._launch_run_locked(run, now, settings)
 
@@ -1237,10 +1295,12 @@ class SiteProbeManager:
                 f"suspected_suspended={counts.get('suspected_suspended', 0)} "
                 f"dns_error={counts.get('dns_error', 0)} "
                 f"web_unreachable={counts.get('web_unreachable', 0)} "
+                f"http_status_error={counts.get('http_status_error', 0)} "
                 f"probe_error={counts.get('probe_error', 0)} "
                 f"egress={snapshot.get('egress_mode', '')} "
                 f"doh={snapshot.get('doh_provider', '')} "
                 f"probe_mode={snapshot.get('probe_mode', '')} "
+                f"ok_standard={snapshot.get('ok_standard', '')} "
                 f"concurrency={snapshot.get('concurrency', '')}"
             )
             db.audit("site_probe_run", account="", detail=detail)
@@ -1326,6 +1386,8 @@ class SiteProbeManager:
                     ),
                     "doh_provider": original["doh_provider"],
                     "probe_mode": original["probe_mode"],
+                    "ok_standard": original.get("ok_standard")
+                    or memory_run.ok_standard,
                     "concurrency": original.get("concurrency")
                     or memory_run.concurrency,
                     "proxy_urls": list(memory_run.egress.proxy_urls),
@@ -1387,6 +1449,13 @@ class SiteProbeManager:
                 probe_path = str(
                     item.get("probe_path") or DEFAULT_PROBE_PATH
                 )
+                item_standard = str(
+                    item.get("ok_standard")
+                    or frozen.get("ok_standard")
+                    or DEFAULT_OK_STANDARD
+                )
+                if item_standard not in OK_STANDARDS:
+                    item_standard = DEFAULT_OK_STANDARD
                 proxy_url = str(item.get("proxy_url") or "")
                 if egress_mode == "proxy" and not proxy_url:
                     if frozen_proxy_urls:
@@ -1405,6 +1474,7 @@ class SiteProbeManager:
                         "egress_mode": egress_mode,
                         "probe_mode": probe_mode,
                         "probe_path": probe_path,
+                        "ok_standard": item_standard,
                         "proxy_url": proxy_url if egress_mode == "proxy" else "",
                     }
                 )
@@ -1422,6 +1492,11 @@ class SiteProbeManager:
             )
             if frozen_base_probe not in PROBE_MODES:
                 frozen_base_probe = DEFAULT_PROBE_MODE
+            frozen_base_standard = str(
+                frozen.get("ok_standard") or DEFAULT_OK_STANDARD
+            )
+            if frozen_base_standard not in OK_STANDARDS:
+                frozen_base_standard = DEFAULT_OK_STANDARD
             frozen_override = str(
                 frozen.get("egress_override") or "inherit"
             )
@@ -1447,6 +1522,7 @@ class SiteProbeManager:
                 proxy_urls=tuple(proxy_urls),
                 doh_provider=cast(DoHProvider, frozen_doh),
                 probe_mode=cast(ProbeMode, frozen_base_probe),
+                ok_standard=cast(OkStandard, frozen_base_standard),
             )
             frozen_concurrency = int(
                 frozen.get("concurrency") or LEGACY_PROBE_CONCURRENCY
@@ -1473,6 +1549,7 @@ class SiteProbeManager:
                 retry_of=run_id,
                 concurrency=frozen_concurrency,
                 lane=retry_lane,
+                ok_standard=cast(OkStandard, frozen_base_standard),
             )
             return self._launch_run_locked(run, now, settings)
 

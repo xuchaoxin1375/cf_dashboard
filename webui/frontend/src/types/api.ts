@@ -1246,7 +1246,13 @@ export type ApiSiteProbeVerdict =
   | "suspected_suspended"
   | "dns_error"
   | "web_unreachable"
+  | "http_status_error"
   | "probe_error";
+export type ApiSiteProbeOkStandard = "any_http" | "http_200";
+export type ApiSiteProbeOkStandardOverride =
+  | "inherit"
+  | "any_http"
+  | "http_200";
 
 export type ApiSiteProbeTrigger = "manual" | "scheduled";
 export type ApiSiteProbeLane = "batch" | "single";
@@ -1331,6 +1337,7 @@ export type ApiSiteProbeResult = {
   egress_mode: ApiSiteProbeEgressMode;
   probe_mode: ApiSiteProbeProbeMode;
   probe_path: string;
+  ok_standard: ApiSiteProbeOkStandard;
   checked_at: string;
   verdict: ApiSiteProbeVerdict;
   reasons: ApiSiteProbeReason[];
@@ -1351,6 +1358,7 @@ export type ApiSiteProbeSite = {
   probe_mode_override: ApiSiteProbeModeOverride;
   probe_path_override: string;
   probe_path: string;
+  ok_standard_override: ApiSiteProbeOkStandardOverride;
   egress_override: ApiSiteProbeEgressOverride;
   created_at: string;
   updated_at: string;
@@ -1364,6 +1372,7 @@ export type ApiSiteProbeVerdictCounts = {
   suspected_suspended: number;
   dns_error: number;
   web_unreachable: number;
+  http_status_error: number;
   probe_error: number;
 };
 
@@ -1384,6 +1393,7 @@ export type ApiSiteProbeRunItem = {
   egress_mode: ApiSiteProbeEgressMode;
   probe_mode: ApiSiteProbeProbeMode;
   probe_path: string;
+  ok_standard: ApiSiteProbeOkStandard;
   incomplete_reason: string;
   retryable: boolean;
 };
@@ -1399,6 +1409,7 @@ export type ApiSiteProbeRun = {
   retry_of: string;
   doh_provider: ApiSiteProbeDohProvider;
   probe_mode: ApiSiteProbeProbeMode;
+  ok_standard: ApiSiteProbeOkStandard;
   concurrency: number;
   total: number;
   processed: number;
@@ -1424,6 +1435,7 @@ export type ApiSiteProbeRunSummary = {
   retry_of: string;
   doh_provider: ApiSiteProbeDohProvider;
   probe_mode: ApiSiteProbeProbeMode;
+  ok_standard: ApiSiteProbeOkStandard;
   concurrency: number;
   total: number;
   counts: ApiSiteProbeVerdictCounts;
@@ -1517,6 +1529,7 @@ export type ApiSiteProbeSettings = {
   egress_mode: ApiSiteProbeEgressMode;
   doh_provider: ApiSiteProbeDohProvider;
   probe_mode: ApiSiteProbeProbeMode;
+  ok_standard: ApiSiteProbeOkStandard;
   probe_concurrency: number;
   single_probe_concurrency: number;
   updated_at: string;
@@ -1587,6 +1600,7 @@ export type ApiSiteProbeSettingsUpdate = {
   egress_mode: ApiSiteProbeEgressMode;
   doh_provider: ApiSiteProbeDohProvider;
   probe_mode: ApiSiteProbeProbeMode;
+  ok_standard?: ApiSiteProbeOkStandard;
   probe_concurrency: number;
   single_probe_concurrency: number;
 };
@@ -1640,6 +1654,7 @@ export type ApiSiteProbeAnalyticsRunItem = {
   trigger: ApiSiteProbeTrigger;
   started_at: string;
   finished_at: string;
+  ok_standard: ApiSiteProbeOkStandard;
   elapsed_ms: number;
   total: number;
   completed: number;
@@ -1663,6 +1678,7 @@ export type ApiSiteProbeAnalyticsSiteItem = {
   in_sites: boolean;
   status: "pending" | "running" | "done" | "cancelled";
   verdict: string;
+  ok_standard: ApiSiteProbeOkStandard;
   reasons: ApiSiteProbeReason[];
   elapsed_ms: number;
 };

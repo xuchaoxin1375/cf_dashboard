@@ -15,6 +15,7 @@ import type { FormEvent } from "react";
 import type {
   ApiSiteProbeEgressOverride,
   ApiSiteProbeModeOverride,
+  ApiSiteProbeOkStandardOverride,
   ApiSiteProbeSettings,
   ApiSiteProbeSite,
 } from "../../types";
@@ -23,10 +24,12 @@ import { apiErrorText } from "../../shared/errors";
 import {
   DEFAULT_SITE_PROBE_PATH,
   SITE_PROBE_MODES,
+  SITE_PROBE_OK_STANDARDS,
   formatSiteProbeTime,
   siteProbeDnsDetail,
   siteProbeDohLabel,
   siteProbeEffectiveEgress,
+  siteProbeEffectiveOkStandard,
   siteProbeEffectiveProbeMode,
   siteProbeEgressLabel,
   siteProbeEgressOverrideFieldLabel,
@@ -34,6 +37,8 @@ import {
   siteProbeHttpDetail,
   siteProbeModeLabel,
   siteProbeModeOverrideLabel,
+  siteProbeOkStandardLabel,
+  siteProbeOkStandardOverrideLabel,
   siteProbePathError,
   siteProbeResultReason,
   siteProbeSourceLabel,
@@ -50,6 +55,7 @@ export type SiteDetailSavePayload = {
   enabled: boolean;
   probe_mode_override: ApiSiteProbeModeOverride;
   probe_path_override: string;
+  ok_standard_override: ApiSiteProbeOkStandardOverride;
   egress_override: ApiSiteProbeEgressOverride;
 };
 
@@ -77,6 +83,10 @@ export function SiteProbeSiteDetailDialog({
   const [probePathOverride, setProbePathOverride] = useState(
     site.probe_path_override ?? "",
   );
+  const [okStandardOverride, setOkStandardOverride] =
+    useState<ApiSiteProbeOkStandardOverride>(
+      site.ok_standard_override ?? "inherit",
+    );
   const [egressOverride, setEgressOverride] =
     useState<ApiSiteProbeEgressOverride>(site.egress_override);
   const [error, setError] = useState("");
@@ -102,6 +112,10 @@ export function SiteProbeSiteDetailDialog({
   );
   const effectiveProbePath =
     probePathOverride.trim() || DEFAULT_SITE_PROBE_PATH;
+  const effectiveOkStandard = siteProbeEffectiveOkStandard(
+    { ok_standard_override: okStandardOverride },
+    settings.ok_standard,
+  );
   const proxyActive = settings.proxy.active;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -129,6 +143,7 @@ export function SiteProbeSiteDetailDialog({
         enabled,
         probe_mode_override: probeModeOverride,
         probe_path_override: probePathOverride.trim(),
+        ok_standard_override: okStandardOverride,
         egress_override: egressOverride,
       });
       setSuccess("单站设置已保存，后续轮次将使用新的生效参数。");
@@ -233,6 +248,12 @@ export function SiteProbeSiteDetailDialog({
                     ? `${siteProbeTriggerLabel(latest.trigger)} · ${siteProbeEgressLabel(latest.egress_mode)} · ${siteProbeModeLabel(latest.probe_mode)} · ${latest.probe_path || DEFAULT_SITE_PROBE_PATH}`
                     : "—"}
                 </span>
+                <span>
+                  结果判定标准：
+                  {latest
+                    ? siteProbeOkStandardLabel(latest.ok_standard)
+                    : "—"}
+                </span>
                 {site.consecutive_failures > 0 && (
                   <span className="is-warn">
                     连续异常 {site.consecutive_failures} 次，起始于{" "}
@@ -285,7 +306,9 @@ export function SiteProbeSiteDetailDialog({
                   出口：{siteProbeEgressLabel(effectiveEgress)}（
                   {siteProbeEgressOverrideFieldLabel(egressOverride)}）；探测方式：
                   {siteProbeModeLabel(effectiveProbeMode)}（
-                  {siteProbeModeOverrideLabel(probeModeOverride)}）；探测路径：
+                  {siteProbeModeOverrideLabel(probeModeOverride)}）；判定标准：
+                  {siteProbeOkStandardLabel(effectiveOkStandard)}（
+                  {siteProbeOkStandardOverrideLabel(okStandardOverride)}）；探测路径：
                   {effectiveProbePath}；DoH：
                   {siteProbeDohLabel(settings.doh_provider)}。
                 </p>
@@ -352,6 +375,37 @@ export function SiteProbeSiteDetailDialog({
                       </option>
                     ))}
                   </select>
+                </label>
+                <label className="field" htmlFor="site-probe-detail-standard">
+                  <span>正常判定标准覆盖</span>
+                  <select
+                    id="site-probe-detail-standard"
+                    value={okStandardOverride}
+                    onChange={(event) =>
+                      setOkStandardOverride(
+                        event.target.value as ApiSiteProbeOkStandardOverride,
+                      )
+                    }
+                    disabled={busy}
+                    aria-describedby="site-probe-detail-standard-hint"
+                    data-site-probe-detail-standard
+                  >
+                    <option value="inherit">
+                      跟随全局默认（
+                      {siteProbeOkStandardLabel(settings.ok_standard)}）
+                    </option>
+                    {SITE_PROBE_OK_STANDARDS.map((item) => (
+                      <option key={item.value} value={item.value}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                  <span
+                    className="field-hint"
+                    id="site-probe-detail-standard-hint"
+                  >
+                    仅影响之后创建的轮次；停放/投诉特征始终独立判疑似停止解析。
+                  </span>
                 </label>
                 <label className="field" htmlFor="site-probe-detail-path">
                   <span>探测路径覆盖（健康检查路径）</span>
@@ -446,7 +500,7 @@ export function SiteProbeSiteDetailDialog({
                     <thead>
                       <tr>
                         <th scope="col">检查时间</th>
-                        <th scope="col">触发 / 出口 / 方式 / 路径</th>
+                        <th scope="col">触发 / 出口 / 方式 / 标准 / 路径</th>
                         <th scope="col">结论</th>
                         <th scope="col">耗时</th>
                         <th scope="col">原因</th>
@@ -460,6 +514,7 @@ export function SiteProbeSiteDetailDialog({
                             {siteProbeTriggerLabel(item.trigger)} ·{" "}
                             {siteProbeEgressLabel(item.egress_mode)} ·{" "}
                             {siteProbeModeLabel(item.probe_mode)} ·{" "}
+                            {siteProbeOkStandardLabel(item.ok_standard)} ·{" "}
                             {item.probe_path || DEFAULT_SITE_PROBE_PATH}
                           </td>
                           <td>

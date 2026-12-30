@@ -67,6 +67,7 @@ import {
   SITE_PROBE_VERDICTS,
   SITE_PROBE_VERDICT_LABELS,
   formatSiteProbeTime,
+  siteProbeOkStandardLabel,
   siteProbeTriggerLabel,
   siteProbeVerdictLabel,
   siteProbeVerdictTone,
@@ -88,6 +89,7 @@ const VERDICT_FILTERS = [
   { value: "all", label: "全部结论" },
   { value: "ok", label: "正常" },
   { value: "abnormal", label: "站点异常" },
+  { value: "http_status_error", label: "HTTP 状态异常" },
   { value: "probe_error", label: "探测失败" },
 ] as const;
 
@@ -97,6 +99,7 @@ const ABNORMAL_VERDICTS = new Set([
   "suspected_suspended",
   "dns_error",
   "web_unreachable",
+  "http_status_error",
 ]);
 
 function isAbnormalVerdict(verdict: string): boolean {
@@ -130,6 +133,7 @@ function emptyVerdictCounts() {
     suspected_suspended: 0,
     dns_error: 0,
     web_unreachable: 0,
+    http_status_error: 0,
     probe_error: 0,
   };
 }
@@ -144,13 +148,14 @@ function chartSummarySentence(
   }
   const completed = analyticsCompletedSample(summary.counts);
   if (summary.availability === null) {
-    return `最近 ${rangeLabel}内共 ${summary.run_count} 轮符合口径，但均无完成样本（五类计数合计为 0），可用率显示 —。`;
+    return `最近 ${rangeLabel}内共 ${summary.run_count} 轮符合口径，但均无完成样本（六类计数合计为 0），可用率显示 —。`;
   }
   return (
     `最近 ${rangeLabel}内共 ${summary.run_count} 轮符合口径（有效轮次 ${summary.valid_run_count}）；` +
     `区间可用率 ${formatAnalyticsPercent(summary.availability)}（正常 ${summary.counts.ok} / 完成样本 ${completed}）；` +
     `站点异常 ${summary.site_abnormal}（疑似停止解析 ${summary.counts.suspected_suspended}、` +
-    `解析异常 ${summary.counts.dns_error}、无法访问 ${summary.counts.web_unreachable}），` +
+    `解析异常 ${summary.counts.dns_error}、无法访问 ${summary.counts.web_unreachable}、` +
+    `HTTP 状态异常 ${summary.counts.http_status_error}），` +
     `探测失败 ${summary.counts.probe_error}。`
   );
 }
@@ -399,6 +404,7 @@ function AnalyticsPointsTable({
             <th scope="col">疑似停止解析</th>
             <th scope="col">解析异常</th>
             <th scope="col">无法访问</th>
+            <th scope="col">HTTP 状态异常</th>
             <th scope="col">探测失败</th>
             <th scope="col">样本量（完成 / 目标）</th>
           </tr>
@@ -447,6 +453,7 @@ function AnalyticsPointsTable({
               <td>{point.counts.suspected_suspended}</td>
               <td>{point.counts.dns_error}</td>
               <td>{point.counts.web_unreachable}</td>
+              <td>{point.counts.http_status_error}</td>
               <td>{point.counts.probe_error}</td>
               <td>
                 {point.completed} / {point.total}
@@ -520,6 +527,9 @@ function RunSitesDetail({
       }
       if (verdictFilter === "abnormal") {
         return item.status === "done" && isAbnormalVerdict(item.verdict);
+      }
+      if (verdictFilter === "http_status_error") {
+        return item.status === "done" && item.verdict === "http_status_error";
       }
       if (verdictFilter === "probe_error") {
         return item.status === "done" && item.verdict === "probe_error";
@@ -678,6 +688,12 @@ function RunSitesDetail({
                 <strong>{siteProbeTriggerLabel(runData.trigger)}</strong>
               </div>
               <div>
+                <span>判定标准</span>
+                <strong>
+                  {siteProbeOkStandardLabel(runData.ok_standard)}
+                </strong>
+              </div>
+              <div>
                 <span>耗时</span>
                 <strong>{formatElapsed(runData.elapsed_ms)}</strong>
               </div>
@@ -713,6 +729,10 @@ function RunSitesDetail({
               </span>
               <span>
                 无法访问 <strong>{runCounts.web_unreachable}</strong>
+              </span>
+              <span>
+                HTTP 状态异常{" "}
+                <strong>{runCounts.http_status_error}</strong>
               </span>
               <span>
                 探测失败 <strong>{runCounts.probe_error}</strong>
@@ -808,6 +828,7 @@ function RunSitesDetail({
                     <tr>
                       <th scope="col">站点</th>
                       <th scope="col">结论</th>
+                      <th scope="col">判定标准</th>
                       <th scope="col">原因</th>
                       <th scope="col">耗时</th>
                     </tr>
@@ -839,6 +860,9 @@ function RunSitesDetail({
                               tone={siteStatusTone(item)}
                               label={siteStatusLabel(item)}
                             />
+                          </td>
+                          <td>
+                            {siteProbeOkStandardLabel(item.ok_standard)}
                           </td>
                           <td>
                             <span
@@ -1523,7 +1547,7 @@ export default function SiteProbeAnalyticsPanel({
                   <tbody>
                     {runs.map((run) => {
                       const completed = analyticsCompletedSample(run.counts);
-                      const abnormalTitle = `疑似停止解析 ${run.counts.suspected_suspended} · 解析异常 ${run.counts.dns_error} · 无法访问 ${run.counts.web_unreachable}`;
+                      const abnormalTitle = `疑似停止解析 ${run.counts.suspected_suspended} · 解析异常 ${run.counts.dns_error} · 无法访问 ${run.counts.web_unreachable} · HTTP 状态异常 ${run.counts.http_status_error}`;
                       return (
                         <tr
                           key={run.run_id}
@@ -1537,7 +1561,16 @@ export default function SiteProbeAnalyticsPanel({
                               <small>耗时 {formatElapsed(run.elapsed_ms)}</small>
                             </div>
                           </td>
-                          <td>{siteProbeTriggerLabel(run.trigger)}</td>
+                          <td>
+                            <div className="site-probe-analytics-time-cell">
+                              <span>
+                                {siteProbeTriggerLabel(run.trigger)}
+                              </span>
+                              <small>
+                                {siteProbeOkStandardLabel(run.ok_standard)}
+                              </small>
+                            </div>
+                          </td>
                           <td>
                             <span className="status-pill done">已完成</span>
                           </td>

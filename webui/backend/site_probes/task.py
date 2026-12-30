@@ -15,14 +15,17 @@ from typing import Any, Optional, cast
 from .contracts import (
     ACTIVE_RUN_STATUSES,
     CANCELLED_ITEM_REASON,
+    DEFAULT_OK_STANDARD,
     DEFAULT_PROBE_CONCURRENCY,
     DEFAULT_PROBE_MODE,
     DEFAULT_PROBE_PATH,
+    OK_STANDARDS,
     TERMINAL_RUN_STATUSES,
     VERDICTS,
     DoHProvider,
     EgressMode,
     EgressOverride,
+    OkStandard,
     ProbeMode,
     ProbeResultView,
     RunLane,
@@ -33,6 +36,11 @@ from .contracts import (
 from .egress import EgressSnapshot
 
 MAX_RUN_ERROR_CHARS = 500
+
+
+def _normalize_ok_standard(value: object) -> OkStandard:
+    text = str(value or "")
+    return text if text in OK_STANDARDS else DEFAULT_OK_STANDARD  # type: ignore[return-value]
 
 
 def utc_now_ms() -> str:
@@ -56,6 +64,7 @@ class ProbeRun:
         retry_of: str = "",
         concurrency: int = DEFAULT_PROBE_CONCURRENCY,
         lane: RunLane = "batch",
+        ok_standard: str = DEFAULT_OK_STANDARD,
     ) -> None:
         self.run_id = run_id
         self.trigger: Trigger = trigger
@@ -65,6 +74,9 @@ class ProbeRun:
         self.egress_override: EgressOverride = egress_override
         self.retry_of = str(retry_of or "")
         self.doh_provider = doh_provider
+        self.ok_standard: OkStandard = _normalize_ok_standard(
+            ok_standard or egress.ok_standard
+        )
         self.concurrency = max(1, int(concurrency))
         self.status: RunStatus = "running"
         self.started_at = started_at or utc_now_ms()
@@ -91,6 +103,9 @@ class ProbeRun:
                 or egress.probe_path
                 or DEFAULT_PROBE_PATH
             )
+            item_standard = _normalize_ok_standard(
+                target.get("ok_standard") or self.ok_standard
+            )
             self.items.append(
                 {
                     "site_id": site_id,
@@ -101,6 +116,7 @@ class ProbeRun:
                     "egress_mode": egress_mode,
                     "probe_mode": probe_mode,
                     "probe_path": probe_path,
+                    "ok_standard": item_standard,
                     "proxy_url": str(target.get("proxy_url") or ""),
                     "incomplete_reason": "",
                 }
@@ -170,6 +186,12 @@ class ProbeRun:
                     str(item.get("probe_mode") or DEFAULT_PROBE_MODE),
                 ),
                 probe_path=str(item.get("probe_path") or DEFAULT_PROBE_PATH),
+                ok_standard=cast(
+                    OkStandard,
+                    _normalize_ok_standard(
+                        item.get("ok_standard") or self.ok_standard
+                    ),
+                ),
             )
 
     def item_state(self, index: int) -> dict[str, Any]:
@@ -309,6 +331,9 @@ class ProbeRun:
                         "probe_path": str(
                             item.get("probe_path") or DEFAULT_PROBE_PATH
                         ),
+                        "ok_standard": _normalize_ok_standard(
+                            item.get("ok_standard") or self.ok_standard
+                        ),
                         "incomplete_reason": incomplete_reason,
                         "retryable": retryable,
                     }
@@ -325,6 +350,7 @@ class ProbeRun:
                 "retry_of": self.retry_of,
                 "doh_provider": self.doh_provider,
                 "probe_mode": self.egress.probe_mode,
+                "ok_standard": self.ok_standard,
                 "concurrency": self.concurrency,
                 "total": len(self.items),
                 "processed": processed,

@@ -14,24 +14,28 @@ from urllib.parse import urlsplit
 
 from ..errors import InvalidInputError
 from .contracts import (
+    DEFAULT_OK_STANDARD,
     DEFAULT_PROBE_MODE,
     DEFAULT_PROBE_PATH,
+    OK_STANDARDS,
     PROBE_MODES,
     DoHProvider,
     EgressMode,
+    OkStandard,
     ProbeMode,
 )
 
 
 @dataclass(frozen=True)
 class EgressSnapshot:
-    """一轮拨测冻结的出口、探测方式与快速探测路径。"""
+    """一轮拨测冻结的出口、探测方式、快速探测路径与正常判定标准。"""
 
     mode: EgressMode
     proxy_urls: tuple[str, ...] = field(default=(), repr=False)
     doh_provider: DoHProvider = "cloudflare"
     probe_mode: ProbeMode = DEFAULT_PROBE_MODE
     probe_path: str = DEFAULT_PROBE_PATH
+    ok_standard: OkStandard = DEFAULT_OK_STANDARD
 
     def proxies_for(self, index: int) -> Optional[dict[str, str]]:
         """返回第 index 个站点应使用的 requests proxies 映射；直连为 None。"""
@@ -126,18 +130,37 @@ def resolve_effective_probe_mode(
     return _normalized_probe_mode(global_mode)
 
 
+def _normalized_ok_standard(ok_standard: str) -> OkStandard:
+    for candidate in OK_STANDARDS:
+        if ok_standard == candidate:
+            return candidate
+    return DEFAULT_OK_STANDARD
+
+
+def resolve_effective_ok_standard(
+    global_standard: str,
+    site_override: str = "inherit",
+) -> OkStandard:
+    """按 单站覆盖（非 inherit） > 全局默认 解析正常判定标准。"""
+    if site_override in OK_STANDARDS:
+        return _normalized_ok_standard(site_override)
+    return _normalized_ok_standard(global_standard)
+
+
 def freeze_egress(
     mode: str,
     doh_provider: str,
     proxy_rows: list[dict[str, Any]],
     probe_mode: str = DEFAULT_PROBE_MODE,
     probe_path: str = DEFAULT_PROBE_PATH,
+    ok_standard: str = DEFAULT_OK_STANDARD,
 ) -> EgressSnapshot:
     """校验并冻结本轮出口；proxy 模式无可用拨测代理时拒绝，不回退直连。"""
     normalized_mode: EgressMode = "proxy" if mode == "proxy" else "direct"
     provider: DoHProvider = "google" if doh_provider == "google" else "cloudflare"
     mode_value = _normalized_probe_mode(probe_mode)
     path_value = str(probe_path or "").strip() or DEFAULT_PROBE_PATH
+    standard_value = _normalized_ok_standard(ok_standard)
     if normalized_mode == "direct":
         return EgressSnapshot(
             mode="direct",
@@ -145,6 +168,7 @@ def freeze_egress(
             doh_provider=provider,
             probe_mode=mode_value,
             probe_path=path_value,
+            ok_standard=standard_value,
         )
 
     urls = tuple(
@@ -162,4 +186,5 @@ def freeze_egress(
         doh_provider=provider,
         probe_mode=mode_value,
         probe_path=path_value,
+        ok_standard=standard_value,
     )

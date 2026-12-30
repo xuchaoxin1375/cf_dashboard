@@ -92,7 +92,7 @@
 
 .site-probe-metrics {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
   gap: 6px;
 }
 
@@ -100,7 +100,7 @@
   display: grid;
   gap: 1px;
   min-width: 0;
-  padding: 6px 8px;
+  padding: 6px 6px;
   border: 1px solid var(--line);
   border-left: 3px solid var(--line-strong);
   border-radius: var(--radius-sm);
@@ -184,6 +184,14 @@ button.site-probe-metric[aria-pressed="true"] {
 
 .site-probe-metric.is-web-unreachable strong {
   color: var(--accent-strong);
+}
+
+.site-probe-metric.is-http-status-error {
+  border-left-color: var(--danger);
+}
+
+.site-probe-metric.is-http-status-error strong {
+  color: var(--danger);
 }
 
 .site-probe-metric.is-probe-error {
@@ -612,6 +620,12 @@ button.site-probe-metric[aria-pressed="true"] {
   border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
   background: var(--accent-soft);
   color: var(--accent-strong);
+}
+
+.site-probe-verdict.http_status_error {
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
+  background: color-mix(in srgb, var(--danger-soft) 72%, var(--warning-soft));
+  color: var(--danger);
 }
 
 .site-probe-verdict.probe_error {
@@ -2379,6 +2393,14 @@ button.site-probe-analytics-legend-item:hover {
     0deg,
     var(--accent) 0 3px,
     color-mix(in srgb, var(--accent) 52%, var(--surface)) 3px 5px
+  );
+}
+
+.site-probe-analytics-swatch.verdict-http_status_error {
+  background: repeating-linear-gradient(
+    90deg,
+    var(--danger) 0 3px,
+    color-mix(in srgb, var(--danger) 50%, var(--warning)) 3px 5px
   );
 }
 

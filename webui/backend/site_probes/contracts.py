@@ -15,6 +15,7 @@ Verdict = Literal[
     "suspected_suspended",
     "dns_error",
     "web_unreachable",
+    "http_status_error",
     "probe_error",
 ]
 DnsStatus = Literal[
@@ -41,6 +42,8 @@ EgressOverride = Literal["inherit", "direct", "proxy"]
 DoHProvider = Literal["cloudflare", "google"]
 ProbeMode = Literal["standard", "head", "minimal"]
 ProbeModeOverride = Literal["inherit", "standard", "head", "minimal"]
+OkStandard = Literal["any_http", "http_200"]
+OkStandardOverride = Literal["inherit", "any_http", "http_200"]
 HttpMethod = Literal["", "GET", "HEAD"]
 RunItemStatus = Literal["pending", "running", "done", "cancelled"]
 SignatureSource = Literal["url", "body"]
@@ -55,6 +58,7 @@ VERDICTS: tuple[Verdict, ...] = (
     "suspected_suspended",
     "dns_error",
     "web_unreachable",
+    "http_status_error",
     "probe_error",
 )
 TERMINAL_RUN_STATUSES = frozenset(
@@ -83,6 +87,7 @@ DEFAULT_EGRESS_MODE: EgressMode = "direct"
 DEFAULT_DOH_PROVIDER: DoHProvider = "cloudflare"
 DEFAULT_PROBE_MODE: ProbeMode = "minimal"
 DEFAULT_PROBE_PATH = "/robots.txt"
+DEFAULT_OK_STANDARD: OkStandard = "any_http"
 MAX_PROBE_PATH_CHARS = 200
 PROBE_MODES: tuple[ProbeMode, ...] = ("standard", "head", "minimal")
 PROBE_MODE_OVERRIDES: tuple[ProbeModeOverride, ...] = (
@@ -91,6 +96,16 @@ PROBE_MODE_OVERRIDES: tuple[ProbeModeOverride, ...] = (
     "head",
     "minimal",
 )
+OK_STANDARDS: tuple[OkStandard, ...] = ("any_http", "http_200")
+OK_STANDARD_OVERRIDES: tuple[OkStandardOverride, ...] = (
+    "inherit",
+    "any_http",
+    "http_200",
+)
+OK_STANDARD_LABELS: dict[str, str] = {
+    "any_http": "任意 HTTP 响应",
+    "http_200": "仅 HTTP 200",
+}
 EGRESS_OVERRIDES: tuple[EgressOverride, ...] = ("inherit", "direct", "proxy")
 DEFAULT_SOURCE = "manual"
 MAX_SOURCE_CHARS = 60
@@ -219,6 +234,7 @@ class ProbeResultView(BaseModel):
     egress_mode: EgressMode = "direct"
     probe_mode: ProbeMode = DEFAULT_PROBE_MODE
     probe_path: str = DEFAULT_PROBE_PATH
+    ok_standard: OkStandard = DEFAULT_OK_STANDARD
     checked_at: str
     verdict: Verdict
     reasons: list[ReasonView] = Field(default_factory=list)
@@ -247,6 +263,7 @@ class SiteView(BaseModel):
     probe_mode_override: ProbeModeOverride = "inherit"
     probe_path_override: str = ""
     probe_path: str = DEFAULT_PROBE_PATH
+    ok_standard_override: OkStandardOverride = "inherit"
     egress_override: EgressOverride = "inherit"
     created_at: str = ""
     updated_at: str = ""
@@ -260,6 +277,7 @@ class VerdictCounts(BaseModel):
     suspected_suspended: int = 0
     dns_error: int = 0
     web_unreachable: int = 0
+    http_status_error: int = 0
     probe_error: int = 0
 
 
@@ -280,6 +298,7 @@ class RunItemView(BaseModel):
     egress_mode: EgressMode = "direct"
     probe_mode: ProbeMode = DEFAULT_PROBE_MODE
     probe_path: str = DEFAULT_PROBE_PATH
+    ok_standard: OkStandard = DEFAULT_OK_STANDARD
     incomplete_reason: str = ""
     retryable: bool = False
 
@@ -295,6 +314,7 @@ class RunSnapshot(BaseModel):
     retry_of: str = ""
     doh_provider: DoHProvider
     probe_mode: ProbeMode = DEFAULT_PROBE_MODE
+    ok_standard: OkStandard = DEFAULT_OK_STANDARD
     concurrency: int = DEFAULT_PROBE_CONCURRENCY
     total: int
     processed: int
@@ -320,6 +340,7 @@ class RunSummary(BaseModel):
     retry_of: str = ""
     doh_provider: DoHProvider
     probe_mode: ProbeMode = DEFAULT_PROBE_MODE
+    ok_standard: OkStandard = DEFAULT_OK_STANDARD
     concurrency: int = DEFAULT_PROBE_CONCURRENCY
     total: int
     counts: VerdictCounts
@@ -408,6 +429,7 @@ class SiteProbeSettingsView(BaseModel):
     egress_mode: EgressMode = "direct"
     doh_provider: DoHProvider = "cloudflare"
     probe_mode: ProbeMode = DEFAULT_PROBE_MODE
+    ok_standard: OkStandard = DEFAULT_OK_STANDARD
     probe_concurrency: int = DEFAULT_PROBE_CONCURRENCY
     single_probe_concurrency: int = DEFAULT_SINGLE_PROBE_CONCURRENCY
     updated_at: str = ""
@@ -434,6 +456,7 @@ class SiteUpdateRequest(BaseModel):
     enabled: Optional[bool] = None
     probe_mode_override: Optional[ProbeModeOverride] = None
     probe_path_override: Optional[str] = None
+    ok_standard_override: Optional[OkStandardOverride] = None
     egress_override: Optional[EgressOverride] = None
 
 
@@ -539,6 +562,7 @@ class SiteProbeAnalyticsRunItem(BaseModel):
     trigger: Trigger
     started_at: str
     finished_at: str = ""
+    ok_standard: OkStandard = DEFAULT_OK_STANDARD
     elapsed_ms: int = 0
     total: int = 0
     completed: int = 0
@@ -562,6 +586,7 @@ class SiteProbeAnalyticsSiteItem(BaseModel):
     in_sites: bool = False
     status: RunItemStatus
     verdict: str = ""
+    ok_standard: OkStandard = DEFAULT_OK_STANDARD
     reasons: list[ReasonView] = Field(default_factory=list)
     elapsed_ms: int = 0
 
@@ -577,6 +602,7 @@ class SiteProbeSettingsUpdate(BaseModel):
     egress_mode: EgressMode
     doh_provider: DoHProvider
     probe_mode: ProbeMode
+    ok_standard: Optional[OkStandard] = None
     probe_concurrency: int = DEFAULT_PROBE_CONCURRENCY
     single_probe_concurrency: int = DEFAULT_SINGLE_PROBE_CONCURRENCY
 

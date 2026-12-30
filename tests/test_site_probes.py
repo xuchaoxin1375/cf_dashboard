@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import sqlite3
 import struct
 import sys
 import tempfile
@@ -182,6 +183,7 @@ def make_result(
     trigger: str = "manual",
     egress_mode: str = "direct",
     probe_mode: str = "standard",
+    ok_standard: str = "any_http",
     verdict: str = "ok",
     checked_at: str = NOW,
 ) -> ProbeResultView:
@@ -192,6 +194,7 @@ def make_result(
         trigger=trigger,  # type: ignore[arg-type]
         egress_mode=egress_mode,  # type: ignore[arg-type]
         probe_mode=probe_mode,  # type: ignore[arg-type]
+        ok_standard=ok_standard,  # type: ignore[arg-type]
         checked_at=checked_at,
         verdict=verdict,  # type: ignore[arg-type]
         reasons=(
@@ -263,6 +266,8 @@ class FakeChecker:
                 run_id=run_id,
                 trigger=trigger,
                 egress_mode=self.egress.mode,
+                probe_mode=self.egress.probe_mode,
+                ok_standard=self.egress.ok_standard,
             )
         return result.model_copy(
             update={
@@ -270,6 +275,7 @@ class FakeChecker:
                 "trigger": trigger,
                 "egress_mode": self.egress.mode,
                 "probe_mode": self.egress.probe_mode,
+                "ok_standard": self.egress.ok_standard,
                 "probe_path": self.egress.probe_path,
                 "robots": result.robots.model_copy(
                     update={"path": self.egress.probe_path}
@@ -949,12 +955,14 @@ class ProbeCheckerTest(unittest.TestCase):
         handler: Callable[..., FetchResult],
         provider: str = "cloudflare",
         probe_mode: str = "standard",
+        ok_standard: str = "any_http",
     ) -> tuple[ProbeChecker, FakeClient]:
         egress = EgressSnapshot(
             mode="direct",
             proxy_urls=(),
             doh_provider=provider,  # type: ignore[arg-type]
             probe_mode=probe_mode,  # type: ignore[arg-type]
+            ok_standard=ok_standard,  # type: ignore[arg-type]
         )
         client = FakeClient(handler)
         checker = ProbeChecker(egress, client=client, clock=lambda: NOW)
@@ -1626,6 +1634,210 @@ class ProbeCheckerTest(unittest.TestCase):
         self.assertEqual(client.calls[0]["method"], "HEAD")
         self.assertFalse(client.calls[0]["read_body"])
 
+    def test_ok_standard_http_200_minimal_marks_non_200_without_dns(self):
+        def handler(
+            url: str, _params: dict[str, str], _p: Any, _t: Any
+        ) -> FetchResult:
+            if is_doh(url):
+                raise AssertionError("严格标准 non-200 不应补查 DNS")
+            return FetchResult(status_code=404, url=url, body=b"")
+
+        checker, client = self.make_checker(
+            handler, probe_mode="minimal", ok_standard="http_200"
+        )
+        result = checker.check(site_id=1, host="example.com")
+        self.assertEqual(result.verdict, "http_status_error")
+        self.assertEqual(result.ok_standard, "http_200")
+        self.assertEqual(result.robots.status_code, 404)
+        self.assertEqual(result.dns.status, "skipped")
+        self.assertEqual(
+            [reason.code for reason in result.reasons],
+            ["probe_path_status_error"],
+        )
+        self.assertIn("HTTP 404", result.reasons[0].message)
+        self.assertIn("仅 HTTP 200", result.reasons[0].message)
+        self.assertEqual(len(client.calls), 1)
+
+    def test_ok_standard_any_http_keeps_other_status_codes_ok(self):
+        for status in (200, 301, 403, 404, 500):
+            def handler(
+                url: str,
+                _params: dict[str, str],
+                _p: Any,
+                _t: Any,
+                code: int = status,
+            ) -> FetchResult:
+                if is_doh(url):
+                    raise AssertionError("any_http 收到响应时不应查询 DNS")
+                return FetchResult(status_code=code, url=url, body=b"")
+
+            checker, _ = self.make_checker(
+                handler, probe_mode="minimal", ok_standard="any_http"
+            )
+            result = checker.check(site_id=1, host="example.com")
+            self.assertEqual(result.verdict, "ok", status)
+            self.assertEqual(result.ok_standard, "any_http")
+            if status >= 500:
+                self.assertEqual(
+                    [reason.code for reason in result.reasons],
+                    ["probe_path_http_error"],
+                )
+            else:
+                self.assertEqual(result.reasons, [])
+
+    def test_ok_standard_http_200_advanced_modes_and_home_reference(self):
+        for probe_mode in ("head", "standard"):
+            def handler(
+                url: str,
+                params: dict[str, str],
+                _p: Any,
+                _t: Any,
+                _mode: str = probe_mode,
+            ) -> FetchResult:
+                if is_doh(url):
+                    if params.get("type") == "A":
+                        return FetchResult(
+                            status_code=200,
+                            url=url,
+                            body=doh_body(0, [dns_answer(1, "93.184.216.34")]),
+                        )
+                    return FetchResult(
+                        status_code=200,
+                        url=url,
+                        body=doh_body(
+                            0, [dns_answer(28, "2606:2800:220:1:248:1893:25c8:1946")]
+                        ),
+                    )
+                if url.endswith("/robots.txt"):
+                    return FetchResult(status_code=301, url=url, body=b"")
+                return FetchResult(status_code=200, url=url, body=b"<html>ok</html>")
+
+            checker, _ = self.make_checker(
+                handler, probe_mode=probe_mode, ok_standard="http_200"
+            )
+            result = checker.check(site_id=1, host="example.com")
+            self.assertEqual(result.verdict, "http_status_error")
+            self.assertEqual(result.dns.status, "ok")
+            self.assertEqual(result.robots.status_code, 301)
+            self.assertEqual(
+                [reason.code for reason in result.reasons],
+                ["probe_path_status_error"],
+            )
+            self.assertIn("HTTP 301", result.reasons[0].message)
+
+            def ok_handler(
+                url: str,
+                params: dict[str, str],
+                _p: Any,
+                _t: Any,
+                _mode: str = probe_mode,
+            ) -> FetchResult:
+                if is_doh(url):
+                    if params.get("type") == "A":
+                        return FetchResult(
+                            status_code=200,
+                            url=url,
+                            body=doh_body(0, [dns_answer(1, "93.184.216.34")]),
+                        )
+                    return FetchResult(
+                        status_code=200,
+                        url=url,
+                        body=doh_body(
+                            0, [dns_answer(28, "2606:2800:220:1:248:1893:25c8:1946")]
+                        ),
+                    )
+                if url.endswith("/robots.txt"):
+                    return FetchResult(
+                        status_code=200, url=url, body=b"User-agent: *"
+                    )
+                return FetchResult(status_code=500, url=url, body=b"<html>err</html>")
+
+            checker2, _ = self.make_checker(
+                ok_handler, probe_mode=probe_mode, ok_standard="http_200"
+            )
+            result2 = checker2.check(site_id=1, host="example.com")
+            self.assertEqual(result2.verdict, "ok")
+            self.assertEqual(result2.ok_standard, "http_200")
+            self.assertEqual(
+                [reason.code for reason in result2.reasons],
+                ["home_http_error"],
+            )
+
+    def test_ok_standard_challenge_follows_status_and_parking_wins(self):
+        def challenge_403(
+            url: str, _params: dict[str, str], _p: Any, _t: Any
+        ) -> FetchResult:
+            if is_doh(url):
+                raise AssertionError("不应查询 DNS")
+            return FetchResult(
+                status_code=403,
+                url=url,
+                headers={"cf-mitigated": "challenge"},
+                body=b"",
+            )
+
+        strict, _ = self.make_checker(
+            challenge_403, probe_mode="minimal", ok_standard="http_200"
+        )
+        result = strict.check(site_id=1, host="example.com")
+        self.assertEqual(result.verdict, "http_status_error")
+        self.assertEqual(
+            [reason.code for reason in result.reasons],
+            ["probe_path_status_error", "http_challenge"],
+        )
+        loose, _ = self.make_checker(
+            challenge_403, probe_mode="minimal", ok_standard="any_http"
+        )
+        result_loose = loose.check(site_id=1, host="example.com")
+        self.assertEqual(result_loose.verdict, "ok")
+        self.assertEqual(
+            [reason.code for reason in result_loose.reasons],
+            ["http_challenge"],
+        )
+
+        def challenge_200(
+            url: str, _params: dict[str, str], _p: Any, _t: Any
+        ) -> FetchResult:
+            if is_doh(url):
+                raise AssertionError("不应查询 DNS")
+            return FetchResult(
+                status_code=200,
+                url=url,
+                headers={"cf-mitigated": "challenge"},
+                body=b"",
+            )
+
+        strict_200, _ = self.make_checker(
+            challenge_200, probe_mode="minimal", ok_standard="http_200"
+        )
+        result_200 = strict_200.check(site_id=1, host="example.com")
+        self.assertEqual(result_200.verdict, "ok")
+        self.assertEqual(
+            [reason.code for reason in result_200.reasons],
+            ["http_challenge"],
+        )
+
+        def parking_404(
+            url: str, _params: dict[str, str], _p: Any, _t: Any
+        ) -> FetchResult:
+            if is_doh(url):
+                raise AssertionError("不应查询 DNS")
+            return FetchResult(
+                status_code=404,
+                url="https://sedoparking.com/landing",
+                body=b"",
+            )
+
+        strict_parking, _ = self.make_checker(
+            parking_404, probe_mode="minimal", ok_standard="http_200"
+        )
+        result_parking = strict_parking.check(site_id=1, host="example.com")
+        self.assertEqual(result_parking.verdict, "suspected_suspended")
+        self.assertEqual(
+            [reason.code for reason in result_parking.reasons],
+            ["parking_signature"],
+        )
+
     def test_result_elapsed_ms_sums_executed_stages(self):
         skipped_dns = ProbeResultView(
             host="example.com",
@@ -2250,6 +2462,8 @@ class SiteProbeApiTest(unittest.TestCase):
                     run_id="",
                     trigger="manual",
                     egress_mode=egress_arg.mode,
+                    probe_mode=egress_arg.probe_mode,
+                    ok_standard=egress_arg.ok_standard,
                 )
 
             return FakeChecker(egress, hook)
@@ -2285,6 +2499,7 @@ class SiteProbeApiTest(unittest.TestCase):
                     "suspected_suspended": 0,
                     "dns_error": 0,
                     "web_unreachable": 0,
+                    "http_status_error": 0,
                     "probe_error": 0,
                 },
             },
@@ -2298,6 +2513,7 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertEqual(settings["egress_mode"], "direct")
         self.assertEqual(settings["doh_provider"], "cloudflare")
         self.assertEqual(settings["probe_mode"], "minimal")
+        self.assertEqual(settings["ok_standard"], "any_http")
         self.assertEqual(settings["probe_concurrency"], 32)
         self.assertEqual(settings["single_probe_concurrency"], 4)
         self.assertEqual(settings["next_run_at"], "")
@@ -3438,6 +3654,19 @@ class SiteProbeApiTest(unittest.TestCase):
             },
         )
         self.assertEqual(invalid_mode.status_code, 422)
+        invalid_standard = self.client.put(
+            "/api/v1/site-probes/settings",
+            json={
+                "schedule_enabled": True,
+                "schedule_interval_minutes": 15,
+                "egress_mode": "direct",
+                "doh_provider": "google",
+                "probe_mode": "head",
+                "ok_standard": "http_2xx_3xx",
+            },
+        )
+        self.assertEqual(invalid_standard.status_code, 422)
+        self.assertIsInstance(invalid_standard.json()["detail"], str)
         for concurrency in (0, 201):
             bad_concurrency = self.client.put(
                 "/api/v1/site-probes/settings",
@@ -3501,6 +3730,7 @@ class SiteProbeApiTest(unittest.TestCase):
                 "egress_mode": "direct",
                 "doh_provider": "google",
                 "probe_mode": "standard",
+                "ok_standard": "http_200",
                 "probe_concurrency": 64,
                 "single_probe_concurrency": 7,
             },
@@ -3511,6 +3741,7 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertEqual(settings["schedule_interval_minutes"], 15)
         self.assertEqual(settings["doh_provider"], "google")
         self.assertEqual(settings["probe_mode"], "standard")
+        self.assertEqual(settings["ok_standard"], "http_200")
         self.assertEqual(settings["probe_concurrency"], 64)
         self.assertEqual(settings["single_probe_concurrency"], 7)
         self.assertTrue(settings["next_run_at"])
@@ -3527,9 +3758,232 @@ class SiteProbeApiTest(unittest.TestCase):
         self.assertEqual(restored["schedule_interval_minutes"], 15)
         self.assertEqual(restored["doh_provider"], "google")
         self.assertEqual(restored["probe_mode"], "standard")
+        self.assertEqual(restored["ok_standard"], "http_200")
         self.assertEqual(restored["probe_concurrency"], 64)
         self.assertEqual(restored["single_probe_concurrency"], 7)
         self.assertEqual(restored["updated_at"], settings["updated_at"])
+        omitted = self.client.put(
+            "/api/v1/site-probes/settings",
+            json={
+                "schedule_enabled": True,
+                "schedule_interval_minutes": 15,
+                "egress_mode": "direct",
+                "doh_provider": "google",
+                "probe_mode": "standard",
+                "probe_concurrency": 64,
+                "single_probe_concurrency": 7,
+            },
+        )
+        self.assertEqual(omitted.status_code, 200, omitted.text)
+        self.assertEqual(omitted.json()["ok_standard"], "http_200")
+
+    def test_ok_standard_override_freeze_retry_and_statistics(self):
+        strict = self.add_site("strict.example.com")
+        loose = self.add_site("loose.example.com")
+        base_settings = {
+            "schedule_enabled": False,
+            "schedule_interval_minutes": 60,
+            "egress_mode": "direct",
+            "doh_provider": "cloudflare",
+            "probe_mode": "minimal",
+            "probe_concurrency": 8,
+            "single_probe_concurrency": 4,
+        }
+        saved = self.client.put(
+            "/api/v1/site-probes/settings",
+            json={**base_settings, "ok_standard": "http_200"},
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["ok_standard"], "http_200")
+        patched = self.client.patch(
+            f"/api/v1/site-probes/sites/{loose['id']}",
+            json={"ok_standard_override": "any_http"},
+        )
+        self.assertEqual(patched.status_code, 200, patched.text)
+        self.assertEqual(patched.json()["ok_standard_override"], "any_http")
+        bad_override = self.client.patch(
+            f"/api/v1/site-probes/sites/{loose['id']}",
+            json={"ok_standard_override": "unknown"},
+        )
+        self.assertEqual(bad_override.status_code, 422)
+        self.assertIsInstance(bad_override.json()["detail"], str)
+
+        seen: list[tuple[str, str]] = []
+        verdicts = ["http_status_error", "probe_error", "ok"]
+        strict_calls = {"count": 0}
+
+        def hook(site_id, host, proxies, egress):
+            seen.append((host, egress.ok_standard))
+            if host == "strict.example.com":
+                index = strict_calls["count"]
+                strict_calls["count"] += 1
+                verdict = verdicts[index] if index < len(verdicts) else "ok"
+            else:
+                verdict = "ok"
+            return make_result(
+                site_id,
+                host,
+                probe_mode=egress.probe_mode,
+                ok_standard=egress.ok_standard,
+                verdict=verdict,
+            )
+
+        self.hook = hook
+        started = self.client.post("/api/v1/site-probes/runs", json={"scope": "all"})
+        self.assertEqual(started.status_code, 200, started.text)
+        run = started.json()
+        self.assertEqual(run["ok_standard"], "http_200")
+        self.assertEqual(
+            {item["host"]: item["ok_standard"] for item in run["items"]},
+            {"strict.example.com": "http_200", "loose.example.com": "any_http"},
+        )
+        done = wait_run(self.client, run["run_id"])
+        self.assertEqual(done["counts"]["ok"], 1)
+        self.assertEqual(done["counts"]["http_status_error"], 1)
+        self.assertEqual(done["counts"]["probe_error"], 0)
+        done_items = {item["host"]: item for item in done["items"]}
+        self.assertEqual(
+            done_items["strict.example.com"]["verdict"], "http_status_error"
+        )
+        self.assertEqual(
+            done_items["strict.example.com"]["result"]["ok_standard"], "http_200"
+        )
+        self.assertEqual(
+            done_items["loose.example.com"]["result"]["ok_standard"], "any_http"
+        )
+        self.assertEqual(
+            set(seen),
+            {
+                ("strict.example.com", "http_200"),
+                ("loose.example.com", "any_http"),
+            },
+        )
+
+        overview = self.client.get("/api/v1/site-probes/sites").json()
+        self.assertEqual(overview["counts"]["verdicts"]["http_status_error"], 1)
+        self.assertEqual(overview["counts"]["verdicts"]["ok"], 1)
+        sites_by_host = {site["host"]: site for site in overview["items"]}
+        self.assertEqual(
+            sites_by_host["strict.example.com"]["consecutive_failures"], 1
+        )
+        self.assertEqual(
+            sites_by_host["loose.example.com"]["consecutive_failures"], 0
+        )
+        self.assertEqual(
+            sites_by_host["strict.example.com"]["latest_result"]["ok_standard"],
+            "http_200",
+        )
+        self.assertEqual(
+            sites_by_host["loose.example.com"]["latest_result"]["ok_standard"],
+            "any_http",
+        )
+        history = self.client.get(
+            f"/api/v1/site-probes/sites/{strict['id']}/history"
+        ).json()["items"]
+        self.assertEqual(history[0]["ok_standard"], "http_200")
+        self.assertEqual(history[0]["verdict"], "http_status_error")
+
+        analytics = self.client.get(
+            "/api/v1/site-probes/analytics/availability"
+        ).json()
+        self.assertEqual(analytics["summary"]["counts"]["ok"], 1)
+        self.assertEqual(
+            analytics["summary"]["counts"]["http_status_error"], 1
+        )
+        self.assertEqual(analytics["summary"]["site_abnormal"], 1)
+        self.assertEqual(analytics["summary"]["availability"], 0.5)
+        analytics_runs = self.client.get(
+            "/api/v1/site-probes/analytics/runs"
+        ).json()
+        self.assertEqual(analytics_runs["items"][0]["run_id"], run["run_id"])
+        self.assertEqual(analytics_runs["items"][0]["ok_standard"], "http_200")
+        analytics_sites = self.client.get(
+            f"/api/v1/site-probes/analytics/runs/{run['run_id']}/sites"
+        ).json()
+        analytics_by_host = {
+            item["host"]: item for item in analytics_sites["items"]
+        }
+        self.assertEqual(
+            analytics_by_host["strict.example.com"]["verdict"],
+            "http_status_error",
+        )
+        self.assertEqual(
+            analytics_by_host["strict.example.com"]["ok_standard"], "http_200"
+        )
+        self.assertEqual(
+            [reason["code"] for reason in analytics_by_host["strict.example.com"]["reasons"]],
+            ["test_reason"],
+        )
+        self.assertEqual(
+            analytics_by_host["loose.example.com"]["ok_standard"], "any_http"
+        )
+        self.assertEqual(
+            [reason["code"] for reason in done_items["strict.example.com"]["result"]["reasons"]],
+            ["test_reason"],
+        )
+
+        single = self.client.post(
+            "/api/v1/site-probes/runs",
+            json={"scope": "selected", "site_ids": [strict["id"]]},
+        )
+        self.assertEqual(single.status_code, 200, single.text)
+        single_snap = single.json()
+        self.assertEqual(single_snap["ok_standard"], "http_200")
+        single_done = wait_run(self.client, single_snap["run_id"])
+        self.assertEqual(single_done["items"][0]["verdict"], "probe_error")
+        self.assertEqual(
+            single_done["items"][0]["result"]["ok_standard"], "http_200"
+        )
+
+        changed = self.client.put(
+            "/api/v1/site-probes/settings",
+            json={**base_settings, "ok_standard": "any_http"},
+        )
+        self.assertEqual(changed.status_code, 200, changed.text)
+        changed_site = self.client.patch(
+            f"/api/v1/site-probes/sites/{strict['id']}",
+            json={"ok_standard_override": "any_http"},
+        )
+        self.assertEqual(changed_site.status_code, 200, changed_site.text)
+        old_run = self.client.get(f"/api/v1/site-probes/runs/{run['run_id']}").json()
+        self.assertEqual(old_run["ok_standard"], "http_200")
+        self.assertEqual(
+            {item["host"]: item["ok_standard"] for item in old_run["items"]},
+            {"strict.example.com": "http_200", "loose.example.com": "any_http"},
+        )
+
+        retried = self.client.post(
+            f"/api/v1/site-probes/runs/{single_snap['run_id']}/retry"
+        )
+        self.assertEqual(retried.status_code, 200, retried.text)
+        retry_snap = retried.json()
+        self.assertEqual(retry_snap["ok_standard"], "http_200")
+        self.assertEqual(retry_snap["items"][0]["ok_standard"], "http_200")
+        retry_done = wait_run(self.client, retry_snap["run_id"])
+        self.assertEqual(retry_done["items"][0]["verdict"], "ok")
+        self.assertEqual(
+            retry_done["items"][0]["result"]["ok_standard"], "http_200"
+        )
+        self.assertEqual(seen[-1], ("strict.example.com", "http_200"))
+
+        new_run = self.client.post(
+            "/api/v1/site-probes/runs",
+            json={"scope": "selected", "site_ids": [strict["id"]]},
+        ).json()
+        self.assertEqual(new_run["ok_standard"], "any_http")
+        self.assertEqual(new_run["items"][0]["ok_standard"], "any_http")
+        wait_run(self.client, new_run["run_id"])
+        self.assertEqual(seen[-1], ("strict.example.com", "any_http"))
+        audits = [
+            row for row in db.list_audit(50) if row["kind"] == "site_probe_run"
+        ]
+        self.assertTrue(
+            any(
+                "ok_standard=http_200" in row["detail"]
+                and "http_status_error=1" in row["detail"]
+                for row in audits
+            )
+        )
 
     def test_restart_clears_memory_run_but_keeps_history_and_settings(self):
         site = self.add_site("example.com")
@@ -4394,6 +4848,222 @@ class SiteProbeApiTest(unittest.TestCase):
             "/api/v1/site-probes/runs?q=list.example.com"
         ).json()
         self.assertEqual(still_found["total"], 2)
+
+
+class SiteProbeOkStandardMigrationTest(unittest.TestCase):
+    def tearDown(self):
+        deps.reset_site_probe_manager()
+
+    def test_old_schema_adds_ok_standard_columns_without_rewriting_history(self):
+        tmp = tempfile.mkdtemp(prefix="cf_site_probe_mig_")
+        cfg = os.path.join(tmp, "cf_config.json")
+        with open(cfg, "w", encoding="utf-8") as handle:
+            handle.write(CONFIG_JSON)
+        db_path = os.path.join(tmp, "cf_web.db")
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE site_probe_sites (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    host TEXT NOT NULL UNIQUE,
+                    note TEXT NOT NULL DEFAULT '',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    source TEXT NOT NULL DEFAULT 'manual',
+                    source_label TEXT NOT NULL DEFAULT '',
+                    probe_mode_override TEXT NOT NULL DEFAULT 'inherit',
+                    probe_path_override TEXT NOT NULL DEFAULT '',
+                    egress_override TEXT NOT NULL DEFAULT 'inherit',
+                    created_at TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE site_probe_runs (
+                    id TEXT PRIMARY KEY,
+                    trigger TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    scope TEXT NOT NULL,
+                    lane TEXT NOT NULL DEFAULT 'batch',
+                    egress_mode TEXT NOT NULL,
+                    egress_override TEXT NOT NULL DEFAULT 'inherit',
+                    retry_of TEXT NOT NULL DEFAULT '',
+                    doh_provider TEXT NOT NULL,
+                    probe_mode TEXT NOT NULL DEFAULT 'minimal',
+                    concurrency INTEGER NOT NULL DEFAULT 4,
+                    proxy_urls_json TEXT NOT NULL DEFAULT '[]',
+                    total INTEGER NOT NULL,
+                    counts_json TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT NOT NULL,
+                    elapsed_ms INTEGER NOT NULL,
+                    error TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE site_probe_run_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    site_id INTEGER,
+                    host TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    verdict TEXT NOT NULL DEFAULT '',
+                    result_json TEXT NOT NULL DEFAULT '',
+                    egress_mode TEXT NOT NULL DEFAULT 'direct',
+                    probe_mode TEXT NOT NULL DEFAULT 'minimal',
+                    probe_path TEXT NOT NULL DEFAULT '/robots.txt',
+                    proxy_url TEXT NOT NULL DEFAULT '',
+                    incomplete_reason TEXT NOT NULL DEFAULT '',
+                    UNIQUE(run_id, position)
+                );
+                CREATE TABLE site_probe_results (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    site_id INTEGER NOT NULL,
+                    host TEXT NOT NULL,
+                    checked_at TEXT NOT NULL,
+                    verdict TEXT NOT NULL,
+                    reasons_json TEXT NOT NULL,
+                    dns_json TEXT NOT NULL,
+                    robots_json TEXT NOT NULL,
+                    home_json TEXT NOT NULL
+                );
+                CREATE TABLE site_probe_settings (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    schedule_enabled INTEGER NOT NULL DEFAULT 0,
+                    schedule_interval_minutes INTEGER NOT NULL DEFAULT 60,
+                    egress_mode TEXT NOT NULL DEFAULT 'direct',
+                    doh_provider TEXT NOT NULL DEFAULT 'cloudflare',
+                    probe_mode TEXT NOT NULL DEFAULT 'minimal',
+                    probe_concurrency INTEGER NOT NULL DEFAULT 32,
+                    single_probe_concurrency INTEGER NOT NULL DEFAULT 4,
+                    updated_at TEXT NOT NULL DEFAULT ''
+                );
+                """
+            )
+            conn.execute(
+                "INSERT INTO site_probe_sites(id, host, note, enabled,"
+                " created_at, updated_at) VALUES(1, 'legacy.example.com', '',"
+                " 1, ?, ?)",
+                (NOW, NOW),
+            )
+            old_counts = {
+                "ok": 1,
+                "suspected_suspended": 0,
+                "dns_error": 0,
+                "web_unreachable": 0,
+                "probe_error": 0,
+            }
+            conn.execute(
+                "INSERT INTO site_probe_runs(id, trigger, status, scope,"
+                " egress_mode, doh_provider, probe_mode, concurrency, total,"
+                " counts_json, started_at, finished_at, elapsed_ms)"
+                " VALUES('sp-old', 'manual', 'done', 'all', 'direct',"
+                " 'cloudflare', 'minimal', 4, 1, ?, ?, ?, 50)",
+                (
+                    json.dumps(old_counts, ensure_ascii=False),
+                    NOW,
+                    NOW,
+                ),
+            )
+            result_json = json.dumps(
+                {
+                    "site_id": 1,
+                    "host": "legacy.example.com",
+                    "run_id": "sp-old",
+                    "trigger": "manual",
+                    "egress_mode": "direct",
+                    "probe_mode": "minimal",
+                    "probe_path": "/robots.txt",
+                    "checked_at": NOW,
+                    "verdict": "ok",
+                    "reasons": [],
+                    "dns": {"status": "skipped", "elapsed_ms": 0},
+                    "robots": {
+                        "skipped": False,
+                        "reachable": True,
+                        "status_code": 200,
+                        "elapsed_ms": 50,
+                    },
+                    "home": {"skipped": True, "elapsed_ms": 0},
+                },
+                ensure_ascii=False,
+            )
+            conn.execute(
+                "INSERT INTO site_probe_run_items(run_id, position, site_id,"
+                " host, status, verdict, result_json, egress_mode, probe_mode,"
+                " probe_path) VALUES('sp-old', 0, 1, 'legacy.example.com',"
+                " 'done', 'ok', ?, 'direct', 'minimal', '/robots.txt')",
+                (result_json,),
+            )
+            conn.execute(
+                "INSERT INTO site_probe_results(run_id, site_id, host,"
+                " checked_at, verdict, reasons_json, dns_json, robots_json,"
+                " home_json) VALUES('sp-old', 1, 'legacy.example.com', ?,"
+                " 'ok', '[]', ?, ?, ?)",
+                (
+                    NOW,
+                    json.dumps({"status": "skipped", "elapsed_ms": 0}),
+                    json.dumps(
+                        {
+                            "skipped": False,
+                            "reachable": True,
+                            "status_code": 200,
+                            "path": "/robots.txt",
+                            "elapsed_ms": 50,
+                        }
+                    ),
+                    json.dumps({"skipped": True, "elapsed_ms": 0}),
+                ),
+            )
+            conn.execute(
+                "INSERT INTO site_probe_settings(id, schedule_enabled,"
+                " schedule_interval_minutes, egress_mode, doh_provider,"
+                " probe_mode, probe_concurrency, single_probe_concurrency,"
+                " updated_at) VALUES(1, 0, 60, 'direct', 'cloudflare',"
+                " 'minimal', 32, 4, ?)",
+                (NOW,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        deps.configure(cfg)
+        fixed_now = datetime(2026, 12, 24, 0, 0, 0, tzinfo=timezone.utc)
+        manager = SiteProbeManager(now_fn=lambda: fixed_now)
+        try:
+            self.assertEqual(
+                manager.get_settings_view()["ok_standard"], "any_http"
+            )
+            overview = manager.list_overview()
+            site = overview["items"][0]
+            self.assertEqual(site["ok_standard_override"], "inherit")
+            self.assertEqual(site["latest_result"]["verdict"], "ok")
+            self.assertEqual(site["latest_result"]["ok_standard"], "any_http")
+            self.assertEqual(
+                overview["counts"]["verdicts"]["http_status_error"], 0
+            )
+            runs = manager.list_runs()
+            self.assertEqual(runs["items"][0]["ok_standard"], "any_http")
+            self.assertEqual(runs["items"][0]["counts"]["http_status_error"], 0)
+            persisted = manager.get_run("sp-old")
+            self.assertEqual(persisted["ok_standard"], "any_http")
+            self.assertEqual(persisted["items"][0]["ok_standard"], "any_http")
+            self.assertEqual(
+                persisted["items"][0]["result"]["ok_standard"], "any_http"
+            )
+            self.assertEqual(
+                persisted["items"][0]["result"]["verdict"], "ok"
+            )
+            history = manager.history(1, 5)
+            self.assertEqual(history["items"][0]["ok_standard"], "any_http")
+            analytics = manager.analytics_availability(
+                range_value="24h", trigger="all"
+            )
+            self.assertEqual(analytics["summary"]["counts"]["ok"], 1)
+            self.assertEqual(
+                analytics["summary"]["counts"]["http_status_error"], 0
+            )
+            self.assertEqual(analytics["summary"]["availability"], 1.0)
+        finally:
+            manager.shutdown()
 
 
 class SiteProbeRetentionTest(unittest.TestCase):

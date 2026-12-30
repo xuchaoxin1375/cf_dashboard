@@ -3,6 +3,7 @@ import type {
   ApiSiteProbeDohProvider,
   ApiSiteProbeEgressMode,
   ApiSiteProbeHttpStage,
+  ApiSiteProbeOkStandard,
   ApiSiteProbeProbeMode,
   ApiSiteProbeResult,
   ApiSiteProbeRunStatus,
@@ -13,6 +14,24 @@ import type {
 import { formatElapsed } from "./format";
 
 export const DEFAULT_SITE_PROBE_PATH = "/robots.txt";
+export const DEFAULT_SITE_PROBE_OK_STANDARD: ApiSiteProbeOkStandard = "any_http";
+
+export const SITE_PROBE_OK_STANDARDS: Array<{
+  value: ApiSiteProbeOkStandard;
+  label: string;
+  hint: string;
+}> = [
+  {
+    value: "any_http",
+    label: "任意 HTTP 响应（宽泛）",
+    hint: "探测路径收到任意 HTTP 响应且未命中停放/投诉特征即视为正常；适合只关心域名能否解析与站点是否可达，5xx 仅记录提示",
+  },
+  {
+    value: "http_200",
+    label: "仅 HTTP 200（严格）",
+    hint: "探测路径最终状态码必须为 200 才视为正常；其他状态码（含 3xx/4xx/5xx 与挑战响应）判为“HTTP 状态异常”并计入统计",
+  },
+];
 
 export const SITE_PROBE_MODES: Array<{
   value: ApiSiteProbeProbeMode;
@@ -41,6 +60,7 @@ export const SITE_PROBE_VERDICTS: ApiSiteProbeVerdict[] = [
   "suspected_suspended",
   "dns_error",
   "web_unreachable",
+  "http_status_error",
   "probe_error",
 ];
 
@@ -49,15 +69,17 @@ export const SITE_PROBE_VERDICT_LABELS: Record<string, string> = {
   suspected_suspended: "疑似停止解析",
   dns_error: "解析异常",
   web_unreachable: "无法访问",
+  http_status_error: "HTTP 状态异常",
   probe_error: "探测失败",
 };
 
 export const SITE_PROBE_VERDICT_RANK: Record<string, number> = {
   suspected_suspended: 0,
   web_unreachable: 1,
-  dns_error: 2,
-  probe_error: 3,
-  ok: 4,
+  http_status_error: 2,
+  dns_error: 3,
+  probe_error: 4,
+  ok: 5,
 };
 
 export function siteProbeVerdictLabel(verdict: string | null | undefined): string {
@@ -115,6 +137,32 @@ export function siteProbeEgressOverrideLabel(value: string): string {
 export function siteProbeModeOverrideLabel(value: string): string {
   if (value === "inherit") return "跟随默认";
   return siteProbeModeLabel(value);
+}
+
+export function siteProbeOkStandardLabel(
+  standard: ApiSiteProbeOkStandard | string | null | undefined,
+): string {
+  if (standard === "http_200") return "仅 HTTP 200（严格）";
+  if (standard === "any_http") return "任意 HTTP 响应（宽泛）";
+  return standard ? String(standard) : "—";
+}
+
+export function siteProbeOkStandardOverrideLabel(value: string): string {
+  if (value === "inherit") return "跟随默认";
+  return siteProbeOkStandardLabel(value);
+}
+
+export function siteProbeEffectiveOkStandard(
+  site: { ok_standard_override: string },
+  globalStandard: string,
+): ApiSiteProbeOkStandard {
+  if (
+    site.ok_standard_override === "any_http" ||
+    site.ok_standard_override === "http_200"
+  ) {
+    return site.ok_standard_override;
+  }
+  return globalStandard === "http_200" ? "http_200" : "any_http";
 }
 
 export function siteProbePathError(raw: string): string {
@@ -217,7 +265,7 @@ export function siteProbeDnsSummary(dns: ApiSiteProbeDns | null | undefined): st
 export function siteProbeDnsDetail(dns: ApiSiteProbeDns | null | undefined): string {
   if (!dns) return "尚无解析结果";
   if (dns.status === "skipped") {
-    return "本次快速探测未查询 DNS（探测路径有响应即视为正常；失败时才补查 DoH）";
+    return "本次快速探测未查询 DNS（探测路径收到 HTTP 响应即跳过 DNS，再按判定标准判定；失败时才补查 DoH）";
   }
   const parts: string[] = [
     `状态：${dns.status}${dns.rcode ? ` (${dns.rcode})` : ""}`,
@@ -295,7 +343,9 @@ export function siteProbeHttpDetail(
     stage.method ? `请求方法：${stage.method}` : "",
     stage.status_code !== null ? `状态码：${stage.status_code}` : "",
     stage.final_url ? `最终 URL：${stage.final_url}` : "",
-    stage.challenge ? "反爬/JavaScript 挑战：未执行脚本，按 HTTP 可达处理" : "",
+    stage.challenge
+      ? "反爬/JavaScript 挑战：未执行脚本，按状态码与判定标准处理"
+      : "",
     `耗时：${stage.elapsed_ms}ms`,
     stage.error ? `错误：${stage.error}` : "",
   ];

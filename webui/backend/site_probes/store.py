@@ -14,6 +14,7 @@ from .. import db
 from .contracts import (
     DEFAULT_DOH_PROVIDER,
     DEFAULT_EGRESS_MODE,
+    DEFAULT_OK_STANDARD,
     DEFAULT_PROBE_CONCURRENCY,
     DEFAULT_PROBE_MODE,
     DEFAULT_PROBE_PATH,
@@ -23,9 +24,15 @@ from .contracts import (
     HISTORY_RETENTION_DAYS,
     INTERRUPTED_ITEM_REASON,
     LEGACY_PROBE_CONCURRENCY,
+    OK_STANDARDS,
     VERDICTS,
     VerdictCounts,
 )
+
+
+def _normalize_ok_standard(value: Any) -> str:
+    text = str(value or "")
+    return text if text in OK_STANDARDS else DEFAULT_OK_STANDARD
 
 
 def _json_loads(value: Any, fallback: Any) -> Any:
@@ -107,6 +114,7 @@ def _result_from_row(row: dict[str, Any]) -> dict[str, Any]:
         "egress_mode": str(row.get("egress_mode") or "direct"),
         "probe_mode": str(row.get("probe_mode") or DEFAULT_PROBE_MODE),
         "probe_path": str(robots.get("path") or DEFAULT_PROBE_PATH),
+        "ok_standard": _normalize_ok_standard(row.get("ok_standard")),
         "checked_at": str(row.get("checked_at", "")),
         "verdict": str(row.get("verdict", "")),
         "reasons": _json_loads(row.get("reasons_json"), []),
@@ -126,6 +134,7 @@ def _result_row_from_result(run_id: str, result: dict[str, Any]) -> dict[str, An
         "host": str(result.get("host", "")),
         "checked_at": str(result.get("checked_at", "")),
         "verdict": str(result.get("verdict", "")),
+        "ok_standard": _normalize_ok_standard(result.get("ok_standard")),
         "reasons_json": _json_dumps(result.get("reasons") or []),
         "dns_json": _json_dumps(result.get("dns") or {}),
         "robots_json": _json_dumps(result.get("robots") or {}),
@@ -155,6 +164,7 @@ class SiteProbeStore:
                 "egress_mode": DEFAULT_EGRESS_MODE,
                 "doh_provider": DEFAULT_DOH_PROVIDER,
                 "probe_mode": DEFAULT_PROBE_MODE,
+                "ok_standard": DEFAULT_OK_STANDARD,
                 "probe_concurrency": DEFAULT_PROBE_CONCURRENCY,
                 "single_probe_concurrency": DEFAULT_SINGLE_PROBE_CONCURRENCY,
                 "updated_at": "",
@@ -168,6 +178,7 @@ class SiteProbeStore:
             "egress_mode": str(row.get("egress_mode") or DEFAULT_EGRESS_MODE),
             "doh_provider": str(row.get("doh_provider") or DEFAULT_DOH_PROVIDER),
             "probe_mode": str(row.get("probe_mode") or DEFAULT_PROBE_MODE),
+            "ok_standard": _normalize_ok_standard(row.get("ok_standard")),
             "probe_concurrency": int(
                 row.get("probe_concurrency") or DEFAULT_PROBE_CONCURRENCY
             ),
@@ -187,6 +198,7 @@ class SiteProbeStore:
         doh_provider: str,
         probe_mode: str,
         updated_at: str,
+        ok_standard: str = DEFAULT_OK_STANDARD,
         probe_concurrency: int = DEFAULT_PROBE_CONCURRENCY,
         single_probe_concurrency: int = DEFAULT_SINGLE_PROBE_CONCURRENCY,
     ) -> dict[str, Any]:
@@ -196,6 +208,7 @@ class SiteProbeStore:
             egress_mode=egress_mode,
             doh_provider=doh_provider,
             probe_mode=probe_mode,
+            ok_standard=ok_standard,
             probe_concurrency=probe_concurrency,
             single_probe_concurrency=single_probe_concurrency,
             updated_at=updated_at,
@@ -244,6 +257,9 @@ class SiteProbeStore:
             ),
             "probe_path_override": probe_path_override,
             "probe_path": probe_path_override or DEFAULT_PROBE_PATH,
+            "ok_standard_override": str(
+                site.get("ok_standard_override") or "inherit"
+            ),
             "egress_override": str(site.get("egress_override") or "inherit"),
             "created_at": str(site["created_at"]),
             "updated_at": str(site["updated_at"]),
@@ -300,6 +316,7 @@ class SiteProbeStore:
             "retry_of": str(row.get("retry_of") or ""),
             "doh_provider": str(row.get("doh_provider") or "cloudflare"),
             "probe_mode": str(row.get("probe_mode") or DEFAULT_PROBE_MODE),
+            "ok_standard": _normalize_ok_standard(row.get("ok_standard")),
             "concurrency": int(
                 row.get("concurrency") or LEGACY_PROBE_CONCURRENCY
             ),
@@ -348,6 +365,9 @@ class SiteProbeStore:
         for item_row in item_rows:
             status = str(item_row["status"])
             verdict = str(item_row["verdict"] or "")
+            item_standard = _normalize_ok_standard(
+                item_row.get("ok_standard")
+            )
             result: Optional[dict[str, Any]] = None
             if status == "done":
                 parsed = _json_loads(item_row["result_json"], None)
@@ -355,6 +375,10 @@ class SiteProbeStore:
                     result = dict(parsed)
                     if not isinstance(result.get("elapsed_ms"), int):
                         result["elapsed_ms"] = _result_elapsed_ms(result)
+                    result["ok_standard"] = _normalize_ok_standard(
+                        result.get("ok_standard") or item_standard
+                    )
+                    item_standard = str(result["ok_standard"])
                     verdict = str(parsed.get("verdict") or verdict)
                 if verdict in counts:
                     counts[verdict] += 1
@@ -376,6 +400,7 @@ class SiteProbeStore:
                     "probe_path": str(
                         item_row.get("probe_path") or DEFAULT_PROBE_PATH
                     ),
+                    "ok_standard": item_standard,
                     "incomplete_reason": str(
                         item_row["incomplete_reason"] or ""
                     ),
@@ -393,6 +418,7 @@ class SiteProbeStore:
             "retry_of": str(row["retry_of"] or ""),
             "doh_provider": str(row["doh_provider"] or "cloudflare"),
             "probe_mode": str(row["probe_mode"] or DEFAULT_PROBE_MODE),
+            "ok_standard": _normalize_ok_standard(row.get("ok_standard")),
             "concurrency": int(
                 row.get("concurrency") or LEGACY_PROBE_CONCURRENCY
             ),
@@ -453,6 +479,9 @@ class SiteProbeStore:
             "probe_mode": str(
                 snapshot.get("probe_mode") or DEFAULT_PROBE_MODE
             ),
+            "ok_standard": _normalize_ok_standard(
+                snapshot.get("ok_standard")
+            ),
             "concurrency": int(
                 snapshot.get("concurrency") or DEFAULT_PROBE_CONCURRENCY
             ),
@@ -482,6 +511,9 @@ class SiteProbeStore:
                     ),
                     "probe_path": str(
                         item.get("probe_path") or DEFAULT_PROBE_PATH
+                    ),
+                    "ok_standard": _normalize_ok_standard(
+                        item.get("ok_standard")
                     ),
                     "proxy_url": str(item.get("proxy_url") or ""),
                     "incomplete_reason": "",
@@ -534,6 +566,10 @@ class SiteProbeStore:
             "probe_mode": str(
                 snapshot.get("probe_mode") or DEFAULT_PROBE_MODE
             ),
+            "ok_standard": _normalize_ok_standard(
+                snapshot.get("ok_standard")
+                or (existing_run or {}).get("ok_standard")
+            ),
             "concurrency": int(
                 snapshot.get("concurrency")
                 or (existing_run or {}).get("concurrency")
@@ -560,6 +596,17 @@ class SiteProbeStore:
             verdict = str(
                 item.get("verdict") or (result or {}).get("verdict") or ""
             )
+            item_standard = _normalize_ok_standard(
+                item.get("ok_standard")
+                or (result or {}).get("ok_standard")
+                or existing.get("ok_standard")
+            )
+            if result is not None:
+                result = dict(result)
+                result["ok_standard"] = _normalize_ok_standard(
+                    result.get("ok_standard") or item_standard
+                )
+                item_standard = str(result["ok_standard"])
             site_id = item.get("site_id")
             item_rows.append(
                 {
@@ -586,6 +633,7 @@ class SiteProbeStore:
                         or existing.get("probe_path")
                         or DEFAULT_PROBE_PATH
                     ),
+                    "ok_standard": item_standard,
                     "proxy_url": str(existing.get("proxy_url") or ""),
                     "incomplete_reason": str(
                         item.get("incomplete_reason") or ""

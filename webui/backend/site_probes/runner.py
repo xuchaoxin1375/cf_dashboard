@@ -35,6 +35,8 @@ def _probe_error_result(
         trigger=run.trigger,
         egress_mode=egress.mode,
         probe_mode=egress.probe_mode,
+        probe_path=egress.probe_path,
+        ok_standard=egress.ok_standard,
         checked_at=utc_now_ms(),
         verdict="probe_error",
         reasons=[ReasonView(code="probe_error", message=message)],
@@ -78,6 +80,8 @@ def _probe_one(
                 "trigger": run.trigger,
                 "egress_mode": egress.mode,
                 "probe_mode": egress.probe_mode,
+                "probe_path": egress.probe_path,
+                "ok_standard": egress.ok_standard,
             }
         )
     except KeyboardInterrupt:
