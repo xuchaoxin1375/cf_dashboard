@@ -23,8 +23,8 @@ export const SITE_PROBE_OK_STANDARDS: Array<{
 }> = [
   {
     value: "any_http",
-    label: "任意 HTTP 响应（宽泛）",
-    hint: "探测路径收到任意 HTTP 响应且未命中停放/投诉特征即视为正常；适合只关心域名能否解析与站点是否可达，5xx 仅记录提示",
+    label: "非 5xx HTTP 响应（宽泛）",
+    hint: "探测路径收到非 5xx HTTP 响应且未命中停放/投诉特征即视为正常；无明确挑战信号的 5xx 会补查 DNS 并判为“HTTP 状态异常”，不再判为正常",
   },
   {
     value: "http_200",
@@ -41,7 +41,7 @@ export const SITE_PROBE_MODES: Array<{
   {
     value: "minimal",
     label: "快速（仅探测路径 HEAD）",
-    hint: "默认基础方式：直接 HEAD 探测路径（默认 /robots.txt，或单站健康路径），任一 HTTP 响应即视为正常；成功时不查 DNS、不请求首页、不读取正文，仅无响应时补查 DoH 归因",
+    hint: "默认基础方式：直接 HEAD 探测路径（默认 /robots.txt，或单站健康路径），非 5xx HTTP 响应即视为正常；成功时不查 DNS、不请求首页、不读取正文；5xx 或完全无响应时补查 DoH 归因",
   },
   {
     value: "head",
@@ -143,7 +143,7 @@ export function siteProbeOkStandardLabel(
   standard: ApiSiteProbeOkStandard | string | null | undefined,
 ): string {
   if (standard === "http_200") return "仅 HTTP 200（严格）";
-  if (standard === "any_http") return "任意 HTTP 响应（宽泛）";
+  if (standard === "any_http") return "非 5xx HTTP 响应（宽泛）";
   return standard ? String(standard) : "—";
 }
 
@@ -395,6 +395,35 @@ export function formatSiteProbeRelativeTime(
   if (hours < 24) return `${hours} 小时前`;
   const days = Math.floor(hours / 24);
   return `${days} 天前`;
+}
+
+export type SiteProbeScheduleState = "off" | "countdown" | "due" | "pending";
+
+export function siteProbeScheduleState(
+  scheduleEnabled: boolean,
+  nextRunAt: string,
+  nowMs: number = Date.now(),
+): SiteProbeScheduleState {
+  if (!scheduleEnabled) return "off";
+  const target = new Date(nextRunAt).getTime();
+  if (!nextRunAt || Number.isNaN(target)) return "pending";
+  return target - nowMs <= 0 ? "due" : "countdown";
+}
+
+export function formatSiteProbeCountdown(
+  nextRunAt: string,
+  nowMs: number = Date.now(),
+): string {
+  const target = new Date(nextRunAt).getTime();
+  if (Number.isNaN(target)) return "—";
+  const remainingMs = target - nowMs;
+  if (remainingMs <= 0) return "即将开始";
+  const totalSeconds = Math.ceil(remainingMs / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const pad2 = (value: number) => String(value).padStart(2, "0");
+  return `${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}`;
 }
 
 export function formatSiteProbeTime(value: string, withDate = true): string {

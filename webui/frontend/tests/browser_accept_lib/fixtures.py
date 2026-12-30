@@ -2611,6 +2611,8 @@ def build_fixtures() -> SimpleNamespace:
         "analytics_failures": {},
         "requests": [],
         "discover_fail_remaining": 0,
+        "schedule_fail_remaining": 0,
+        "next_run_at_override": None,
     }
 
     def site_probe_sanitize_proxy(raw: str) -> str:
@@ -2664,13 +2666,18 @@ def build_fixtures() -> SimpleNamespace:
 
     def site_probe_settings_view() -> dict:
         settings = site_probe_state["settings"]
+        override = site_probe_state.get("next_run_at_override")
+        if override is not None:
+            next_run_at = str(override)
+        elif settings["schedule_enabled"]:
+            next_run_at = site_probe_now(
+                int(settings.get("schedule_interval_minutes") or 60) * 60
+            )
+        else:
+            next_run_at = ""
         return {
             **settings,
-            "next_run_at": (
-                "2026-12-24T01:00:00.000+00:00"
-                if settings["schedule_enabled"]
-                else ""
-            ),
+            "next_run_at": next_run_at,
             "proxy": site_probe_proxy_view(),
         }
 
@@ -4031,6 +4038,9 @@ def build_fixtures() -> SimpleNamespace:
         if parts == ["settings"] and method == "GET":
             return 200, site_probe_settings_view()
         if parts == ["settings"] and method == "PUT":
+            if int(site_probe_state.get("schedule_fail_remaining") or 0) > 0:
+                site_probe_state["schedule_fail_remaining"] -= 1
+                return 502, {"detail": "模拟自动拨测切换失败"}
             interval = int(payload.get("schedule_interval_minutes", 0))
             if interval < 5 or interval > 1440:
                 return 400, {"detail": "定时间隔需在 5 到 1440 分钟之间"}

@@ -77,6 +77,10 @@ import { SiteProbeRunDetailDialog } from "../components/site-probes/SiteProbeRun
 import { SiteProbeRunsPanel } from "../components/site-probes/SiteProbeRunsPanel";
 import { SiteProbeEgressPanel } from "../components/site-probes/SiteProbeEgressPanel";
 import { SiteProbeStatusBadge } from "../components/site-probes/SiteProbeStatusBadge";
+import {
+  SiteProbeScheduleCard,
+  type SiteProbeScheduleToggleError,
+} from "../components/site-probes/SiteProbeScheduleCard";
 
 const SiteProbeAnalyticsPanel = lazy(
   () => import("../components/site-probes/SiteProbeAnalyticsPanel"),
@@ -728,6 +732,9 @@ export default function SiteProbesPage({
   const overview = overviewQuery.data;
   const sites = overview?.items ?? EMPTY_SITES;
   const settings = overview?.settings;
+  const scheduleEnabled = settings?.schedule_enabled ?? false;
+  const scheduleNextRunAt = settings?.next_run_at ?? "";
+  const overviewLoaded = overview !== undefined;
   const runsCountQuery = useSiteProbeRuns({ limit: 1 });
 
   const addSite = useAddSiteProbe();
@@ -847,6 +854,9 @@ export default function SiteProbesPage({
   );
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [scheduleBusy, setScheduleBusy] = useState(false);
+  const [scheduleError, setScheduleError] =
+    useState<SiteProbeScheduleToggleError | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [detailSiteId, setDetailSiteId] = useState<number | null>(null);
@@ -1034,6 +1044,24 @@ export default function SiteProbesPage({
     const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!overviewLoaded || !scheduleEnabled || !scheduleNextRunAt) return;
+    const target = new Date(scheduleNextRunAt).getTime();
+    if (Number.isNaN(target)) return;
+    const remaining = target - Date.now();
+    if (remaining > 24 * 60 * 60 * 1000 + 60_000) return;
+    const delay = remaining > 0 ? remaining + 1500 : 2500;
+    const timer = window.setTimeout(() => {
+      void overviewQuery.refetch();
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [
+    overviewLoaded,
+    overviewQuery.refetch,
+    scheduleEnabled,
+    scheduleNextRunAt,
+  ]);
 
   const prefs = useTablePreferences({
     storageKey: PROBE_COLS_STORAGE_KEY,
@@ -1498,8 +1526,38 @@ export default function SiteProbesPage({
     single_probe_concurrency: number;
   }) {
     await updateSettings.mutateAsync(payload);
+    setScheduleError(null);
     setSettingsOpen(false);
     onNotify("拨测设置已保存");
+  }
+
+  async function handleScheduleToggle(nextEnabled: boolean) {
+    if (!settings || scheduleBusy) return;
+    setScheduleBusy(true);
+    setScheduleError(null);
+    try {
+      await updateSettings.mutateAsync({
+        schedule_enabled: nextEnabled,
+        schedule_interval_minutes: settings.schedule_interval_minutes,
+        egress_mode: settings.egress_mode,
+        doh_provider: settings.doh_provider,
+        probe_mode: settings.probe_mode,
+        ok_standard: settings.ok_standard ?? "any_http",
+        probe_concurrency: settings.probe_concurrency ?? 32,
+        single_probe_concurrency: settings.single_probe_concurrency ?? 4,
+      });
+      onNotify(
+        nextEnabled
+          ? `已开启自动拨测（每 ${settings.schedule_interval_minutes} 分钟）`
+          : "已关闭自动拨测",
+      );
+    } catch (cause) {
+      const message = apiErrorText(cause);
+      setScheduleError({ enabled: nextEnabled, message });
+      onNotify(`自动拨测切换失败：${message}`);
+    } finally {
+      setScheduleBusy(false);
+    }
   }
 
   async function handleRetryRun(target: ApiSiteProbeRun | ApiSiteProbeRunSummary) {
@@ -2053,53 +2111,58 @@ export default function SiteProbesPage({
               data-overview-live-status={liveOverviewState?.status}
             >
               <div className="site-probe-overview-top">
-                {liveOverviewState && (
-                  <div className="site-probe-overview-summary">
-                    <span
-                      className={`site-probe-live-badge is-${liveOverviewState.mode}`}
-                      data-site-probe-live={liveOverviewState.mode}
-                      data-live-status={liveOverviewState.status}
-                      title={LIVE_OVERVIEW_HINT}
-                    >
+                <SiteProbeScheduleCard
+                  settings={overview.settings}
+                  latestRun={overview.latest_run}
+                  activeStartedAt={
+                    activeBatchRun?.started_at ||
+                    activeSingles[0]?.started_at ||
+                    ""
+                  }
+                  busy={scheduleBusy}
+                  error={scheduleError}
+                  onToggle={(nextEnabled) =>
+                    void handleScheduleToggle(nextEnabled)
+                  }
+                  liveBadge={
+                    liveOverviewState ? (
                       <span
-                        className="site-probe-live-dot"
-                        aria-hidden="true"
-                      />
-                      {liveOverviewState.label}
-                    </span>
-                  </div>
-                )}
-                <div className="site-probe-summary-actions">
-                  <span className="site-probe-schedule-line">
-                    <Clock size={14} aria-hidden="true" />
-                    定时拨测：
-                    <strong>
-                      {overview.settings.schedule_enabled
-                        ? `已开启 · 每 ${overview.settings.schedule_interval_minutes} 分钟`
-                        : "已关闭"}
-                    </strong>
-                  </span>
-                  <button
-                    type="button"
-                    className="button primary"
-                    onClick={() => void startAll()}
-                    disabled={allLaunchDisabled}
-                    aria-busy={startRun.isPending || undefined}
-                    title={allLaunchTitle}
-                    data-site-probe-run-all
-                  >
-                    {startRun.isPending ? (
-                      <Loader2
-                        size={15}
-                        className="spin"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <Play size={14} aria-hidden="true" />
-                    )}
-                    {startRun.isPending ? "启动中…" : "立即拨测全部启用"}
-                  </button>
-                </div>
+                        className={`site-probe-live-badge is-${liveOverviewState.mode}`}
+                        data-site-probe-live={liveOverviewState.mode}
+                        data-live-status={liveOverviewState.status}
+                        title={LIVE_OVERVIEW_HINT}
+                      >
+                        <span
+                          className="site-probe-live-dot"
+                          aria-hidden="true"
+                        />
+                        {liveOverviewState.label}
+                      </span>
+                    ) : null
+                  }
+                  runAllAction={
+                    <button
+                      type="button"
+                      className="button primary"
+                      onClick={() => void startAll()}
+                      disabled={allLaunchDisabled}
+                      aria-busy={startRun.isPending || undefined}
+                      title={allLaunchTitle}
+                      data-site-probe-run-all
+                    >
+                      {startRun.isPending ? (
+                        <Loader2
+                          size={15}
+                          className="spin"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Play size={14} aria-hidden="true" />
+                      )}
+                      {startRun.isPending ? "启动中…" : "立即拨测全部启用"}
+                    </button>
+                  }
+                />
               </div>
               <div
                 className="site-probe-metrics"

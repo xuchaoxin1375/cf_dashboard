@@ -72,6 +72,8 @@ def run(ctx) -> None:
     site_probe_state["proxies"] = []
     site_probe_state["proxy_seq"] = 0
     site_probe_state["discover_fail_remaining"] = 0
+    site_probe_state["schedule_fail_remaining"] = 0
+    site_probe_state["next_run_at_override"] = None
     site_probe_state["analytics_runs"].clear()
     site_probe_state["analytics_failures"].clear()
     site_probe_state["requests"].clear()
@@ -333,6 +335,63 @@ def run(ctx) -> None:
         '.site-probe-metric.is-http-status-error span'
     ).inner_text().strip() != "HTTP 状态异常":
         raise AssertionError("HTTP 状态异常 KPI 卡片文案异常")
+    schedule_card = probe_page.locator("[data-site-probe-schedule]")
+    run_all_button = probe_page.locator("[data-site-probe-run-all]")
+    if schedule_card.count() != 1 or run_all_button.count() != 1:
+        raise AssertionError("概览缺少自动拨测卡片或立即拨测按钮")
+    if schedule_card.locator("[data-site-probe-run-all]").count() != 1:
+        raise AssertionError("立即拨测按钮应位于自动拨测卡片内（每 x 分钟旁）")
+    if schedule_card.get_attribute("data-schedule-enabled") != "false":
+        raise AssertionError("自动拨测默认应关闭")
+    if probe_page.locator("[data-site-probe-schedule-switch]").is_checked():
+        raise AssertionError("概览自动拨测开关默认应未勾选")
+    if probe_page.locator("[data-site-probe-schedule-state]").inner_text().strip() != "已关闭":
+        raise AssertionError("自动拨测状态胶囊默认应为已关闭")
+    schedule_text = schedule_card.inner_text()
+    if (
+        "自动拨测" not in schedule_text
+        or "每 60 分钟" not in schedule_text
+        or "尚未拨测" not in schedule_text
+        or "未开启" not in schedule_text
+        or "开启后立即到期" not in schedule_text
+    ):
+        raise AssertionError(f"关闭态自动拨测卡片文案异常: {schedule_text}")
+    if probe_page.locator("[data-site-probe-countdown]").count() != 0:
+        raise AssertionError("关闭自动拨测时不应渲染倒计时")
+    schedule_geometry = probe_page.evaluate(
+        """() => {
+          const pick = (selector) => {
+            const el = document.querySelector(selector);
+            if (!el) return null;
+            const box = el.getBoundingClientRect();
+            return { x: box.x, y: box.y, w: box.width, h: box.height, right: box.right, bottom: box.bottom, centerY: box.y + box.height / 2 };
+          };
+          return {
+            overview: pick('.site-probe-overview'),
+            card: pick('[data-site-probe-schedule]'),
+            runAll: pick('[data-site-probe-run-all]'),
+            interval: pick('.site-probe-schedule-interval'),
+          };
+        }"""
+    )
+    overview_box = schedule_geometry["overview"]
+    card_box = schedule_geometry["card"]
+    run_all_box = schedule_geometry["runAll"]
+    interval_box = schedule_geometry["interval"]
+    if (
+        not overview_box
+        or not card_box
+        or not run_all_box
+        or not interval_box
+        or card_box["x"] - overview_box["x"] > 26
+        or overview_box["right"] - card_box["right"] > 26
+        or run_all_box["x"] < card_box["x"]
+        or run_all_box["right"] > card_box["right"]
+        or interval_box["right"] > run_all_box["x"] + 1
+        or run_all_box["x"] - interval_box["right"] > 16
+        or abs(interval_box["centerY"] - run_all_box["centerY"]) > 3
+    ):
+        raise AssertionError(f"1440 概览第一行左右布局失衡: {schedule_geometry}")
     if (
         probe_page.locator(".site-probe-table [data-run-site] svg").count() == 0
         or probe_page.locator(".site-probe-table [data-open-site] svg").count() == 0
@@ -779,7 +838,7 @@ def run(ctx) -> None:
     if (
         detail_modal.locator("#site-probe-detail-standard").input_value()
         != "inherit"
-        or "判定标准：任意 HTTP 响应（宽泛）" not in detail_text
+        or "判定标准：非 5xx HTTP 响应（宽泛）" not in detail_text
         or "结果判定标准：—" not in detail_text
     ):
         raise AssertionError("站点详情默认判定标准或测量条件展示异常")
@@ -1239,7 +1298,9 @@ def run(ctx) -> None:
     probe_page.wait_for_selector(".site-probe-settings-modal", state="detached", timeout=5_000)
     probe_page.locator('[data-site-probe-tab="sites"]').click()
     probe_page.wait_for_function(
-        "document.querySelector('.site-probe-schedule-line')?.textContent?.includes('每 15 分钟')",
+        "document.querySelector('[data-site-probe-schedule]')?.textContent?.includes('每 15 分钟')"
+        " && document.querySelector('[data-site-probe-schedule-switch]')?.checked === true"
+        " && !!document.querySelector('[data-site-probe-countdown]')",
         timeout=5_000,
     )
     status_text = probe_page.locator(".site-probe-overview").inner_text()
@@ -1265,6 +1326,117 @@ def run(ctx) -> None:
         or saved_settings["egress_mode"] != "proxy"
     ):
         raise AssertionError(f"拨测设置未保存: {saved_settings}")
+
+    timer.mark("概览自动拨测开关：开关切换、上次/下次与倒计时、失败重试与到期态。")
+    schedule_card = probe_page.locator("[data-site-probe-schedule]")
+    schedule_switch = schedule_card.locator(".site-probe-schedule-switch .switch")
+    schedule_checkbox = probe_page.locator("[data-site-probe-schedule-switch]")
+    next_probe = probe_page.locator("[data-site-probe-next-probe]")
+    if (
+        schedule_card.get_attribute("data-schedule-enabled") != "true"
+        or not schedule_checkbox.is_checked()
+        or probe_page.locator("[data-site-probe-schedule-state]").inner_text().strip()
+        != "已开启"
+    ):
+        raise AssertionError("设置弹窗开启自动拨测后概览卡片未同步")
+    if next_probe.get_attribute("data-next-state") != "countdown":
+        raise AssertionError(
+            f"开启自动拨测后应显示下次倒计时: {next_probe.get_attribute('data-next-state')}"
+        )
+    first_countdown = probe_page.locator("[data-site-probe-countdown]").inner_text().strip()
+    first_clock = first_countdown.split(" ", 1)[-1]
+    if (
+        not first_countdown.startswith("倒计时 ")
+        or len(first_clock) != 8
+        or first_clock.count(":") != 2
+        or not all(part.isdigit() for part in first_clock.split(":"))
+    ):
+        raise AssertionError(f"倒计时格式异常: {first_countdown}")
+    probe_page.wait_for_timeout(1350)
+    second_countdown = probe_page.locator("[data-site-probe-countdown]").inner_text().strip()
+    if second_countdown == first_countdown or "倒计时 " not in second_countdown:
+        raise AssertionError(
+            f"倒计时未按秒刷新: {first_countdown} -> {second_countdown}"
+        )
+
+    # 关闭开关：直接 PUT settings 仅改 schedule_enabled，移除倒计时
+    schedule_switch.click()
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-probe-schedule]')?.getAttribute('data-schedule-enabled') === 'false'"
+        " && document.querySelector('[data-site-probe-schedule-switch]')?.checked === false"
+        " && !document.querySelector('[data-site-probe-countdown]')",
+        timeout=5_000,
+    )
+    if site_probe_state["settings"]["schedule_enabled"]:
+        raise AssertionError("概览开关关闭未保存 schedule_enabled")
+    if (
+        site_probe_state["settings"]["schedule_interval_minutes"] != 15
+        or site_probe_state["settings"]["probe_concurrency"] != 48
+        or site_probe_state["settings"]["single_probe_concurrency"] != 6
+    ):
+        raise AssertionError("概览开关不应改写其他设置")
+    if (
+        "已关闭" not in probe_page.locator("[data-site-probe-schedule]").inner_text()
+        or "未开启" not in next_probe.inner_text()
+        or "开启后立即到期" not in next_probe.inner_text()
+    ):
+        raise AssertionError("关闭态下次拨测文案异常")
+
+    # 再次开启 + 失败注入 + 就地重试
+    schedule_switch.click()
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-probe-schedule]')?.getAttribute('data-schedule-enabled') === 'true'"
+        " && !!document.querySelector('[data-site-probe-countdown]')",
+        timeout=5_000,
+    )
+    site_probe_state["schedule_fail_remaining"] = 1
+    expected_resource_errors["remaining"] += 1
+    schedule_switch.click()
+    probe_page.wait_for_selector("[data-site-probe-schedule-error]", timeout=5_000)
+    error_text = probe_page.locator("[data-site-probe-schedule-error]").inner_text()
+    if "模拟自动拨测切换失败" not in error_text:
+        raise AssertionError(f"开关失败未就地显示服务端错误: {error_text}")
+    if (
+        not schedule_checkbox.is_checked()
+        or schedule_card.get_attribute("data-schedule-enabled") != "true"
+        or not site_probe_state["settings"]["schedule_enabled"]
+    ):
+        raise AssertionError("开关保存失败不应改变已生效状态")
+    probe_page.locator("[data-site-probe-schedule-error] button").click()
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-probe-schedule]')?.getAttribute('data-schedule-enabled') === 'false'"
+        " && document.querySelector('[data-site-probe-schedule-switch]')?.checked === false"
+        " && !document.querySelector('[data-site-probe-schedule-error]')"
+        " && !document.querySelector('[data-site-probe-countdown]')",
+        timeout=5_000,
+    )
+    if site_probe_state["settings"]["schedule_enabled"]:
+        raise AssertionError("开关失败后重试未按目标状态关闭")
+    schedule_switch.click()
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-probe-schedule]')?.getAttribute('data-schedule-enabled') === 'true'"
+        " && !!document.querySelector('[data-site-probe-countdown]')",
+        timeout=5_000,
+    )
+
+    # 到期态：next_run_at 已到点显示即将开始，概览刷新后恢复下一轮倒计时
+    site_probe_state["next_run_at_override"] = (
+        datetime.now(timezone.utc) - timedelta(seconds=5)
+    ).isoformat(timespec="milliseconds")
+    probe_page.reload(wait_until="domcontentloaded")
+    probe_page.wait_for_selector(".site-probe-overview", timeout=10_000)
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-probe-schedule]')?.getAttribute('data-schedule-enabled') === 'true'"
+        " && document.querySelector('[data-site-probe-next-probe]')?.getAttribute('data-next-state') === 'due'"
+        " && document.querySelector('[data-site-probe-countdown]')?.textContent?.includes('即将开始')",
+        timeout=5_000,
+    )
+    site_probe_state["next_run_at_override"] = None
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-probe-next-probe]')?.getAttribute('data-next-state') === 'countdown'"
+        " && document.querySelector('[data-site-probe-countdown]')?.textContent?.startsWith('倒计时 ')",
+        timeout=8_000,
+    )
 
     # 正常轮次：暂停站点不参与全部启用，单站覆盖生效
     timer.mark("正常轮次：进度、调度、结论、筛选、排序与最新 CSV 导出。")
@@ -1360,6 +1532,23 @@ def run(ctx) -> None:
         raise AssertionError("正常计数应为 1")
     if probe_page.locator(".site-probe-metric.is-suspected strong").inner_text() != "1":
         raise AssertionError("疑似停止解析计数应为 1")
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-probe-last-probe]')?.getAttribute('data-last-probe-state') === 'present'"
+        " && document.querySelector('[data-site-probe-last-probe]')?.textContent?.includes('手动')",
+        timeout=10_000,
+    )
+    last_probe = probe_page.locator("[data-site-probe-last-probe]")
+    last_probe_text = last_probe.inner_text()
+    last_probe_title = last_probe.get_attribute("title") or ""
+    if (
+        "上次拨测" not in last_probe_text
+        or "尚未拨测" in last_probe_text
+        or "拨测完成" not in last_probe_title
+        or "5 项" not in last_probe_title
+    ):
+        raise AssertionError(
+            f"正常轮次完成后上次拨测摘要异常: text={last_probe_text!r} title={last_probe_title!r}"
+        )
     if "连续异常 1 次" not in probe_page.locator(
         '[data-site-row="shop.example.net"]'
     ).inner_text():
@@ -2663,7 +2852,7 @@ def run(ctx) -> None:
     status_history = status_detail.locator(".site-probe-history-table").inner_text()
     if (
         status_history_fragment not in status_history
-        or "任意 HTTP 响应（宽泛）" not in status_history
+        or "非 5xx HTTP 响应（宽泛）" not in status_history
     ):
         raise AssertionError(f"站点历史未保留各自结果判定标准: {status_history}")
     status_detail.locator("header button[aria-label='关闭']").click()
@@ -3047,7 +3236,7 @@ def run(ctx) -> None:
         raise AssertionError(f"历史分析轮次可用率文本异常: {row_a_text} / {row_b_text}")
     if (
         "仅 HTTP 200（严格）" not in row_a_text
-        or "任意 HTTP 响应（宽泛）" not in row_b_text
+        or "非 5xx HTTP 响应（宽泛）" not in row_b_text
     ):
         raise AssertionError(
             f"历史分析轮次列表未显示判定标准: {row_a_text} / {row_b_text}"
@@ -3589,6 +3778,42 @@ def run(ctx) -> None:
             )
             if len(metric_tops) != 1:
                 raise AssertionError(f"{width} 下 10 张 KPI 卡应单行展示: {metric_tops}")
+        schedule_geometry = probe_page.evaluate(
+            """() => {
+              const pick = (selector) => {
+                const el = document.querySelector(selector);
+                if (!el) return null;
+                const box = el.getBoundingClientRect();
+                return { x: box.x, y: box.y, right: box.right, bottom: box.bottom, centerY: box.y + box.height / 2 };
+              };
+              return {
+                overview: pick('.site-probe-overview'),
+                card: pick('[data-site-probe-schedule]'),
+                runAll: pick('[data-site-probe-run-all]'),
+                interval: pick('.site-probe-schedule-interval'),
+              };
+            }"""
+        )
+        overview_box = schedule_geometry["overview"]
+        card_box = schedule_geometry["card"]
+        run_all_box = schedule_geometry["runAll"]
+        interval_box = schedule_geometry["interval"]
+        if (
+            not overview_box
+            or not card_box
+            or not run_all_box
+            or not interval_box
+            or card_box["x"] - overview_box["x"] > 26
+            or overview_box["right"] - card_box["right"] > 26
+            or run_all_box["x"] < card_box["x"]
+            or run_all_box["right"] > card_box["right"]
+            or interval_box["right"] > run_all_box["x"] + 1
+            or run_all_box["x"] - interval_box["right"] > 16
+            or abs(interval_box["centerY"] - run_all_box["centerY"]) > 3
+        ):
+            raise AssertionError(
+                f"{width} 概览第一行/每 x 分钟与立即拨测并排布局失衡: {schedule_geometry}"
+            )
         overflow = probe_page.evaluate(
             "document.documentElement.scrollWidth - window.innerWidth"
         )

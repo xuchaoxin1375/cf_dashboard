@@ -1144,19 +1144,15 @@ class ProbeCheckerTest(unittest.TestCase):
             if is_doh(url):
                 return ok_fetch(url, params, _p, _t)
             if url.endswith("/robots.txt"):
-                return FetchResult(status_code=503, url=url, body=b"dag")
-            if url.startswith("https://"):
-                return FetchResult(error_kind="timeout", error="请求超时")
+                return FetchResult(status_code=200, url=url, body=b"ok")
             return FetchResult(error_kind="timeout", error="请求超时")
 
         checker, _ = self.make_checker(handler)
         result = checker.check(site_id=1, host="example.com")
         self.assertEqual(result.verdict, "ok")
-        self.assertEqual(result.robots.status_code, 503)
+        self.assertEqual(result.robots.status_code, 200)
         self.assertEqual(result.home.error_kind, "timeout")
-        codes = {reason.code for reason in result.reasons}
-        self.assertIn("probe_path_http_error", codes)
-        self.assertIn("home_timeout", codes)
+        self.assertIn("home_timeout", {reason.code for reason in result.reasons})
 
         def home_5xx(
             url: str, params: dict[str, str], _p: Any, _t: Any
@@ -1500,7 +1496,7 @@ class ProbeCheckerTest(unittest.TestCase):
             url: str, params: dict[str, str], proxies: Any, timeout: Any
         ) -> FetchResult:
             if is_doh(url):
-                return ok_fetch(url, params, proxies, timeout)
+                raise AssertionError("挑战 5xx 不应补查 DoH")
             calls["http"] += 1
             return FetchResult(
                 status_code=503,
@@ -1515,13 +1511,36 @@ class ProbeCheckerTest(unittest.TestCase):
         checker = ProbeChecker(egress, client=client, clock=lambda: NOW)
         result = checker.check(site_id=1, host="example.com")
         self.assertEqual(result.verdict, "ok")
+        self.assertEqual(result.dns.status, "skipped")
         self.assertTrue(result.robots.reachable)
         self.assertTrue(result.robots.challenge)
         self.assertEqual(calls["http"], 1)
+        self.assertEqual(len(client.calls), 1)
         codes = [reason.code for reason in result.reasons]
-        self.assertIn("http_challenge", codes)
+        self.assertEqual(codes, ["http_challenge"])
         self.assertNotIn("probe_path_http_error", codes)
         self.assertIn("JavaScript", result.reasons[0].message)
+
+        strict_client = FakeClient(handler)
+        strict = ProbeChecker(
+            EgressSnapshot(
+                mode="direct",
+                doh_provider="cloudflare",
+                probe_mode="minimal",
+                ok_standard="http_200",
+            ),
+            client=strict_client,
+            clock=lambda: NOW,
+        )
+        strict_result = strict.check(site_id=1, host="example.com")
+        self.assertEqual(strict_result.verdict, "http_status_error")
+        self.assertEqual(strict_result.dns.status, "skipped")
+        self.assertEqual(calls["http"], 2)
+        self.assertEqual(len(strict_client.calls), 1)
+        self.assertEqual(
+            [reason.code for reason in strict_result.reasons],
+            ["probe_path_status_error", "http_challenge"],
+        )
 
     def test_standard_mode_detects_challenge_body_marker(self):
         def handler(
@@ -1658,8 +1677,8 @@ class ProbeCheckerTest(unittest.TestCase):
         self.assertIn("仅 HTTP 200", result.reasons[0].message)
         self.assertEqual(len(client.calls), 1)
 
-    def test_ok_standard_any_http_keeps_other_status_codes_ok(self):
-        for status in (200, 301, 403, 404, 500):
+    def test_ok_standard_any_http_keeps_non_5xx_status_codes_ok(self):
+        for status in (200, 301, 403, 404):
             def handler(
                 url: str,
                 _params: dict[str, str],
@@ -1677,13 +1696,177 @@ class ProbeCheckerTest(unittest.TestCase):
             result = checker.check(site_id=1, host="example.com")
             self.assertEqual(result.verdict, "ok", status)
             self.assertEqual(result.ok_standard, "any_http")
-            if status >= 500:
+            self.assertEqual(result.reasons, [])
+
+    def test_minimal_5xx_rechecks_dns_and_marks_http_status_error(self):
+        for standard in ("any_http", "http_200"):
+            for status in (500, 502, 503, 504):
+                with self.subTest(standard=standard, status=status):
+                    def handler(
+                        url: str,
+                        params: dict[str, str],
+                        proxies: Optional[dict[str, str]],
+                        timeout: tuple[float, float],
+                        code: int = status,
+                    ) -> FetchResult:
+                        if is_doh(url):
+                            return ok_fetch(url, params, proxies, timeout)
+                        return FetchResult(
+                            status_code=code, url=url, body=b"gateway error"
+                        )
+
+                    checker, client = self.make_checker(
+                        handler,
+                        probe_mode="minimal",
+                        ok_standard=standard,
+                    )
+                    result = checker.check(site_id=1, host="example.com")
+                    self.assertEqual(result.verdict, "http_status_error")
+                    self.assertEqual(result.dns.status, "ok")
+                    self.assertTrue(result.robots.reachable)
+                    self.assertEqual(result.robots.status_code, status)
+                    self.assertTrue(result.home.skipped)
+                    self.assertEqual(
+                        [reason.code for reason in result.reasons],
+                        ["probe_path_status_error"],
+                    )
+                    message = result.reasons[0].message
+                    self.assertIn(f"HTTP {status}", message)
+                    self.assertIn(
+                        "仅 HTTP 200" if standard == "http_200" else "非 5xx HTTP 响应",
+                        message,
+                    )
+                    non_doh = [
+                        call for call in client.calls if not is_doh(call["url"])
+                    ]
+                    self.assertEqual(
+                        [call["url"] for call in non_doh],
+                        ["https://example.com/robots.txt"],
+                    )
+                    self.assertEqual(non_doh[0]["method"], "HEAD")
+                    self.assertFalse(non_doh[0]["read_body"])
+                    self.assertEqual(
+                        len([call for call in client.calls if is_doh(call["url"])]),
+                        2,
+                    )
+                    self.assertEqual(
+                        result.elapsed_ms,
+                        result.dns.elapsed_ms + result.robots.elapsed_ms,
+                    )
+
+    def test_minimal_5xx_dns_issue_takes_priority_over_http_status(self):
+        def make_case(
+            *,
+            doh_status: int = 0,
+            answers: Optional[list[dict[str, Any]]] = None,
+            doh_error: str = "",
+            standard: str = "any_http",
+        ) -> tuple[ProbeResultView, FakeClient]:
+            def handler(
+                url: str,
+                params: dict[str, str],
+                proxies: Optional[dict[str, str]],
+                timeout: tuple[float, float],
+            ) -> FetchResult:
+                if is_doh(url):
+                    if doh_error:
+                        return FetchResult(error_kind=doh_error, error="DoH 失败")
+                    return FetchResult(
+                        status_code=200,
+                        url=url,
+                        body=doh_body(doh_status, answers),
+                    )
+                return FetchResult(
+                    status_code=502, url=url, body=b"bad gateway"
+                )
+
+            client = FakeClient(handler)
+            egress = EgressSnapshot(
+                mode="proxy",
+                proxy_urls=("http://127.0.0.1:7890",),
+                doh_provider="cloudflare",
+                probe_mode="minimal",
+                ok_standard=standard,  # type: ignore[arg-type]
+            )
+            checker = ProbeChecker(egress, client=client, clock=lambda: NOW)
+            return (
+                checker.check(
+                    site_id=1,
+                    host="example.com",
+                    proxies=egress.proxies_for(0),
+                ),
+                client,
+            )
+
+        result, client = make_case(doh_status=3, answers=[])
+        self.assertEqual(result.verdict, "suspected_suspended")
+        self.assertEqual(result.dns.status, "nxdomain")
+        self.assertEqual(result.reasons[0].code, "dns_nxdomain")
+        self.assertTrue(result.robots.reachable)
+        self.assertEqual(result.robots.status_code, 502)
+        self.assertEqual(result.egress_mode, "proxy")
+        non_doh = [call for call in client.calls if not is_doh(call["url"])]
+        self.assertEqual(len(non_doh), 1)
+
+        result, _ = make_case(doh_status=0, answers=[])
+        self.assertEqual(result.verdict, "suspected_suspended")
+        self.assertEqual(result.dns.status, "no_records")
+        self.assertEqual(result.reasons[0].code, "dns_no_records")
+
+        result, _ = make_case(doh_status=2, answers=[])
+        self.assertEqual(result.verdict, "dns_error")
+        self.assertEqual(result.dns.status, "servfail")
+        self.assertEqual(result.reasons[0].code, "dns_servfail")
+
+        result, _ = make_case(doh_status=5, answers=[])
+        self.assertEqual(result.verdict, "dns_error")
+        self.assertEqual(result.dns.status, "refused")
+        self.assertEqual(result.reasons[0].code, "dns_refused")
+
+        result, _ = make_case(doh_error="connection")
+        self.assertEqual(result.verdict, "probe_error")
+        self.assertEqual(result.dns.status, "unavailable")
+        self.assertEqual(result.reasons[0].code, "doh_unavailable")
+
+        result, _ = make_case(
+            doh_status=3, answers=[], standard="http_200"
+        )
+        self.assertEqual(result.verdict, "suspected_suspended")
+        self.assertEqual(result.ok_standard, "http_200")
+
+    def test_any_http_advanced_modes_mark_path_5xx_http_status_error(self):
+        for probe_mode in ("head", "standard"):
+            with self.subTest(probe_mode=probe_mode):
+                def handler(
+                    url: str,
+                    params: dict[str, str],
+                    proxies: Optional[dict[str, str]],
+                    timeout: tuple[float, float],
+                ) -> FetchResult:
+                    if is_doh(url):
+                        return ok_fetch(url, params, proxies, timeout)
+                    if url.endswith("/robots.txt"):
+                        return FetchResult(
+                            status_code=503, url=url, body=b"bad gateway"
+                        )
+                    return FetchResult(status_code=200, url=url, body=b"ok")
+
+                checker, _ = self.make_checker(
+                    handler, probe_mode=probe_mode, ok_standard="any_http"
+                )
+                result = checker.check(site_id=1, host="example.com")
+                self.assertEqual(result.verdict, "http_status_error")
+                self.assertEqual(result.ok_standard, "any_http")
+                self.assertEqual(result.dns.status, "ok")
+                self.assertEqual(result.robots.status_code, 503)
+                self.assertTrue(result.home.reachable)
+                self.assertEqual(result.home.status_code, 200)
                 self.assertEqual(
                     [reason.code for reason in result.reasons],
-                    ["probe_path_http_error"],
+                    ["probe_path_status_error"],
                 )
-            else:
-                self.assertEqual(result.reasons, [])
+                self.assertIn("HTTP 503", result.reasons[0].message)
+                self.assertIn("非 5xx HTTP 响应", result.reasons[0].message)
 
     def test_ok_standard_http_200_advanced_modes_and_home_reference(self):
         for probe_mode in ("head", "standard"):

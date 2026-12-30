@@ -1,3 +1,5 @@
+> 注：2026-12-30 后续变更 [site-probe-5xx-recheck.md](site-probe-5xx-recheck.md) 调整了无挑战 5xx 补查 DoH 与 `any_http` 对 5xx 的判定；本记录保留当时历史。
+
 ## site-probe-basic-mode-timing 拨测基础模式仅 HEAD 探测路径与阶段耗时展示
 
 ### 状态

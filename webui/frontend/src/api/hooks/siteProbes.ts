@@ -412,7 +412,11 @@ export function useUpdateSiteProbeSettings() {
         "/api/v1/site-probes/settings",
         payload,
       ),
-    onSuccess: () => {
+    onSuccess: (data) => {
+      queryClient.setQueryData<ApiSiteProbeOverview>(
+        SITE_PROBES_KEY,
+        (current) => (current ? { ...current, settings: data } : current),
+      );
       void queryClient.invalidateQueries({ queryKey: SITE_PROBES_KEY });
     },
   });

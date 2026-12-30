@@ -103,7 +103,7 @@ OK_STANDARD_OVERRIDES: tuple[OkStandardOverride, ...] = (
     "http_200",
 )
 OK_STANDARD_LABELS: dict[str, str] = {
-    "any_http": "任意 HTTP 响应",
+    "any_http": "非 5xx HTTP 响应",
     "http_200": "仅 HTTP 200",
 }
 EGRESS_OVERRIDES: tuple[EgressOverride, ...] = ("inherit", "direct", "proxy")

@@ -323,14 +323,29 @@ def _merge_signatures(*stages: HttpStageView) -> list[SignatureHit]:
 
 
 def status_meets_ok_standard(
-    status_code: Optional[int], ok_standard: str
+    status_code: Optional[int], ok_standard: str, *, challenge: bool = False
 ) -> bool:
-    """按正常判定标准检查探测路径最终状态码；只支持 any_http / http_200。"""
+    """按正常判定标准检查探测路径最终状态码；只支持 any_http / http_200。
+
+    ``any_http`` 仅把非 5xx HTTP 响应视为正常；带明确挑战信号的 5xx
+    保持按挑战响应处理的既有例外。
+    """
     if status_code is None or int(status_code) <= 0:
         return False
+    code = int(status_code)
     if ok_standard == "http_200":
-        return int(status_code) == 200
-    return True
+        return code == 200
+    if challenge:
+        return True
+    return not (500 <= code <= 599)
+
+
+def needs_dns_after_http_response(stage: HttpStageView) -> bool:
+    """判断可达 HTTP 响应是否需要在 minimal 模式补查 DoH 归因。"""
+    if not stage.reachable or stage.challenge:
+        return False
+    status_code = stage.status_code
+    return status_code is not None and 500 <= int(status_code) <= 599
 
 
 class ProbeChecker:
@@ -516,7 +531,7 @@ class ProbeChecker:
             )
 
         if not status_meets_ok_standard(
-            robots.status_code, self.egress.ok_standard
+            robots.status_code, self.egress.ok_standard, challenge=robots.challenge
         ):
             return self._status_error_result(
                 site_id=site_id,
@@ -561,7 +576,7 @@ class ProbeChecker:
         checked_at: str,
         proxies: Optional[dict[str, str]],
     ) -> ProbeResultView:
-        """基础模式：先 HEAD 探测路径，任一 HTTP 响应即判定正常且不查询 DNS。"""
+        """基础模式：先 HEAD 探测路径，正常跳过 DNS；无响应或 5xx 补查 DNS。"""
         robots = self._fetch_stage(
             host,
             probe_path,
@@ -571,10 +586,8 @@ class ProbeChecker:
             accept="*/*",
         )
         home = HttpStageView(skipped=True)
+        dns = DnsView(status="skipped", provider=self.egress.doh_provider)
         if robots.reachable:
-            dns = DnsView(
-                status="skipped", provider=self.egress.doh_provider
-            )
             aggregated = _merge_signatures(robots)
             if aggregated:
                 return self._parking_result(
@@ -590,8 +603,24 @@ class ProbeChecker:
                     home=home,
                     aggregated=aggregated,
                 )
+            if needs_dns_after_http_response(robots):
+                dns = self._resolve(host, proxies)
+                dns_issue = self._dns_issue_result(
+                    dns,
+                    site_id=site_id,
+                    host=host,
+                    run_id=run_id,
+                    trigger=trigger,
+                    egress_mode=egress_mode,
+                    probe_mode="minimal",
+                    checked_at=checked_at,
+                    robots=robots,
+                    home=home,
+                )
+                if dns_issue is not None:
+                    return dns_issue
             if not status_meets_ok_standard(
-                robots.status_code, self.egress.ok_standard
+                robots.status_code, self.egress.ok_standard, challenge=robots.challenge
             ):
                 return self._status_error_result(
                     site_id=site_id,
@@ -894,16 +923,6 @@ class ProbeChecker:
                     message=(
                         f"探测路径 {probe_path} 返回反爬/JavaScript 挑战响应"
                         f"（HTTP {robots.status_code}），未执行脚本，按 HTTP 可达处理"
-                    ),
-                )
-            )
-        elif robots.status_code is not None and robots.status_code >= 500:
-            reasons.append(
-                ReasonView(
-                    code="probe_path_http_error",
-                    message=(
-                        f"探测路径 {probe_path} 返回 HTTP {robots.status_code}，"
-                        "已收到 HTTP 响应，仍视为可达"
                     ),
                 )
             )

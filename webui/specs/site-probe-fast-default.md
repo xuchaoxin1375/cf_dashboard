@@ -1,3 +1,5 @@
+> 注：2026-12-30 后续变更 [site-probe-5xx-recheck.md](site-probe-5xx-recheck.md) 调整了 `minimal` 对无挑战 5xx 的补查与 `any_http` 对 5xx 的判定；本记录保留当时历史。
+
 ## site-probe-fast-default 拨测默认快速探测与可按站点配置健康路径
 
 ### 状态
