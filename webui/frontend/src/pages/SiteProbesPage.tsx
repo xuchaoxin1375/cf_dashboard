@@ -2342,7 +2342,7 @@ export default function SiteProbesPage({
           >
             <div className="zones-toolbar site-probe-toolbar">
               <label className="field zones-search">
-                <span className="field-label">搜索站点</span>
+                <span className="sr-only">搜索站点</span>
                 <span className="zones-search-input">
                   <Search size={14} aria-hidden="true" />
                   <input
@@ -2375,7 +2375,7 @@ export default function SiteProbesPage({
                 仅看异常
               </label>
               <label className="field zones-sort sort-select">
-                <span className="field-label">排序</span>
+                <span className="sr-only">排序</span>
                 <select
                   value={sortValue}
                   onChange={(event) => {
@@ -2414,11 +2414,6 @@ export default function SiteProbesPage({
                 </button>
               )}
               <span className="zones-toolbar-spacer" />
-              <span className="zones-count">
-                {overviewQuery.isPending && !overview
-                  ? "读取中…"
-                  : `显示 ${filtered.length}/${displaySites.length}`}
-              </span>
               <span className="sr-only" role="status" aria-live="polite">
                 {drag.liveMessage}
               </span>

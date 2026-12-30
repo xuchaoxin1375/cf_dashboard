@@ -744,7 +744,7 @@ function RunSitesDetail({
 
           <div className="site-probe-toolbar site-probe-analytics-detail-toolbar">
             <label className="field zones-search site-probe-runs-search">
-              <span className="field-label">搜索主机</span>
+              <span className="sr-only">搜索主机</span>
               <span className="zones-search-input">
                 <Search size={14} aria-hidden="true" />
                 <input
@@ -771,12 +771,6 @@ function RunSitesDetail({
               value={verdictFilter}
               onChange={setVerdictFilter}
             />
-            <span className="zones-toolbar-spacer" />
-            <span className="zones-count">
-              {query.isFetching || query.isPlaceholderData
-                ? "刷新中…"
-                : `全部 ${items.length} 个站点`}
-            </span>
           </div>
 
           {chips.length > 0 && (
@@ -1473,11 +1467,6 @@ export default function SiteProbeAnalyticsPanel({
                 按开始时间倒序，最新在前；仅含已完成的全量批量轮次（定时或手动“全部启用”）。
               </p>
             </div>
-            <span className="zones-count" data-analytics-runs-count>
-              {runsQuery.isPending && !runsData
-                ? "读取中…"
-                : `共 ${runsTotal} 轮`}
-            </span>
           </div>
 
           {runsQuery.isError && runsData && (

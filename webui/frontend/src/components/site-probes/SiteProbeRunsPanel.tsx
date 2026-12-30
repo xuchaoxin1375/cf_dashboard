@@ -542,7 +542,7 @@ export function SiteProbeRunsPanel({
       )}
       <div className="zones-toolbar site-probe-runs-toolbar">
         <label className="field zones-search site-probe-runs-search">
-          <span className="field-label">搜索记录</span>
+          <span className="sr-only">搜索记录</span>
           <span className="zones-search-input">
             <Search size={14} aria-hidden="true" />
             <input
@@ -577,13 +577,6 @@ export function SiteProbeRunsPanel({
           </button>
         )}
         <span className="zones-toolbar-spacer" />
-        <span className="zones-count">
-          {query.isPending && !data
-            ? "读取中…"
-            : hasActiveFilters
-              ? `筛选后 ${total} / 全部 ${allTotal} 条`
-              : `共 ${total} 条记录`}
-        </span>
         <span className="sr-only" role="status" aria-live="polite">
           {drag.liveMessage}
         </span>

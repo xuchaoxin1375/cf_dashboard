@@ -49,6 +49,123 @@ def run(ctx) -> None:
     probe_page.on("console", probe_console)
     probe_page.route("**/api/v1/**", api)
 
+    def assert_table_toolbar_polish(
+        selector: str,
+        label: str,
+        *,
+        expected_search_label: str,
+        expect_result_count: bool = False,
+    ) -> dict:
+        info = probe_page.evaluate(
+            """(selector) => {
+              const toolbar = document.querySelector(selector);
+              if (!toolbar) return { error: `missing ${selector}` };
+              const visible = (el) => {
+                if (!el) return false;
+                const rect = el.getBoundingClientRect();
+                const style = getComputedStyle(el);
+                return rect.width > 0 && rect.height > 0
+                  && style.display !== "none" && style.visibility !== "hidden";
+              };
+              const controls = [];
+              const addControl = (name, el) => {
+                if (!visible(el)) return;
+                const rect = el.getBoundingClientRect();
+                controls.push({
+                  name,
+                  height: Math.round(rect.height * 10) / 10,
+                  centerY: Math.round((rect.top + rect.height / 2) * 10) / 10,
+                });
+              };
+              addControl("search", toolbar.querySelector(".zones-search-input"));
+              addControl("run-search", toolbar.querySelector(".site-probe-run-search .zones-search-input"));
+              addControl("only-issues", toolbar.querySelector(".site-probe-only-issues"));
+              addControl("view-switch", toolbar.querySelector(".site-probe-view-switch"));
+              addControl("run-filter", toolbar.querySelector(".site-probe-run-filter select"));
+              const actionEls = new Set([
+                ...toolbar.querySelectorAll(".site-probe-toolbar-actions .button"),
+                ...toolbar.querySelectorAll(".filter-trigger"),
+                ...toolbar.querySelectorAll(":scope > .button"),
+              ]);
+              actionEls.forEach((el, index) => {
+                addControl(`action-${index}:${(el.textContent || "").trim()}`, el);
+              });
+              const firstVisible = (selectors) => {
+                for (const item of selectors) {
+                  const el = toolbar.querySelector(item);
+                  if (visible(el)) return el;
+                }
+                return null;
+              };
+              const fontTargets = {
+                searchInput: firstVisible([".zones-search-input input", ".site-probe-run-search input"]),
+                checkbox: firstVisible([".site-probe-only-issues"]),
+                viewSwitch: firstVisible([".site-probe-view-switch .view-switch-btn"]),
+                actionButton: firstVisible([".site-probe-toolbar-actions .button", ":scope > .button"]),
+                filterTrigger: firstVisible([".filter-trigger"]),
+                runFilter: firstVisible([".site-probe-run-filter select"]),
+                resultCount: firstVisible([".site-probe-run-filter-count"]),
+              };
+              const fontSizes = {};
+              for (const [key, el] of Object.entries(fontTargets)) {
+                if (el) fontSizes[key] = parseFloat(getComputedStyle(el).fontSize);
+              }
+              const count = toolbar.querySelector(".zones-count");
+              const resultCount = toolbar.querySelector(".site-probe-run-filter-count");
+              return {
+                visibleLabels: [...toolbar.querySelectorAll(".field-label")]
+                  .filter(visible)
+                  .map((el) => el.textContent.trim()),
+                countText: count ? count.textContent.trim() : null,
+                searchLabel: toolbar.querySelector(
+                  ".zones-search .sr-only, .site-probe-run-search .sr-only"
+                )?.textContent?.trim() || "",
+                toolbarHeight: Math.round(toolbar.getBoundingClientRect().height * 10) / 10,
+                controls,
+                fontSizes,
+                resultCountText: resultCount ? resultCount.textContent.trim() : null,
+              };
+            }""",
+            selector,
+        )
+        if info.get("error"):
+            raise AssertionError(f"{label}异常: {info}")
+        if info["visibleLabels"]:
+            raise AssertionError(f"{label}不应再显示字段标签行: {info['visibleLabels']}")
+        if info["countText"] is not None:
+            raise AssertionError(f"{label}不应重复显示工具栏计数: {info['countText']}")
+        if info["searchLabel"] != expected_search_label:
+            raise AssertionError(
+                f"{label}搜索框可访问标签异常: {info['searchLabel']!r} != {expected_search_label!r}"
+            )
+        controls = info["controls"]
+        if len(controls) < 2:
+            raise AssertionError(f"{label}可见控件不足: {controls}")
+        bad_heights = [
+            item for item in controls if abs(item["height"] - 32) > 1.5
+        ]
+        if bad_heights:
+            raise AssertionError(f"{label}控件高度未统一为 32px: {bad_heights}")
+        centers = [item["centerY"] for item in controls]
+        if max(centers) - min(centers) > 1.5:
+            raise AssertionError(f"{label}控件未垂直居中: {controls}")
+        bad_fonts = {
+            key: size for key, size in info["fontSizes"].items() if abs(size - 12) > 0.1
+        }
+        if bad_fonts:
+            raise AssertionError(f"{label}控件字号未统一为 12px: {bad_fonts}")
+        if info["toolbarHeight"] > 60:
+            raise AssertionError(f"{label}高度异常: {info['toolbarHeight']}")
+        if expect_result_count:
+            text = info["resultCountText"]
+            if not text or "显示 " not in text or "/" not in text or "项" not in text:
+                raise AssertionError(f"{label}缺少结果数: {text!r}")
+        elif info["resultCountText"] is not None:
+            raise AssertionError(
+                f"{label}不应重复显示工具栏结果数: {info['resultCountText']}"
+            )
+        return info
+
     site_probe_state["items"].clear()
     site_probe_state["histories"].clear()
     site_probe_state["runs"].clear()
@@ -492,6 +609,15 @@ def run(ctx) -> None:
         or probe_page.locator(".site-probe-table [data-open-site] svg").count() == 0
     ):
         raise AssertionError("站点行操作按钮缺少图标")
+    assert_table_toolbar_polish(
+        ".site-probe-toolbar",
+        "站点清单工具栏",
+        expected_search_label="搜索站点",
+    )
+    if "共 6 条" not in probe_page.locator(".site-probe-footer").inner_text():
+        raise AssertionError(
+            f"站点清单表尾应承担结果计数: {probe_page.locator('.site-probe-footer').inner_text()}"
+        )
     probe_page.screenshot(path=os.path.join(shots, "site_probes_table_1440.png"))
 
     # 搜索、KPI 卡片结论筛选、生效筛选条、条件筛选与列宽/显示选项
@@ -1943,6 +2069,15 @@ def run(ctx) -> None:
     if "轮次记录" not in runs_panel.inner_text() and "拨测记录" not in runs_panel.inner_text():
         raise AssertionError("拨测记录页内容异常")
     assert_table_baseline(probe_page, ".site-probe-runs-table")
+    assert_table_toolbar_polish(
+        ".site-probe-runs-toolbar",
+        "拨测记录工具栏",
+        expected_search_label="搜索记录",
+    )
+    if "共 " not in runs_panel.locator(".site-probe-runs-footer").inner_text():
+        raise AssertionError(
+            f"拨测记录表尾应承担结果计数: {runs_panel.locator('.site-probe-runs-footer').inner_text()}"
+        )
     shared_info = probe_page.evaluate(
         """() => {
           const table = document.querySelector('.site-probe-runs-panel table.site-probe-runs-table');
@@ -2607,6 +2742,12 @@ def run(ctx) -> None:
     run_detail.locator('[data-run-item-status="cancelled"]').first.wait_for(timeout=5_000)
     if "已取消，未执行" not in run_detail.inner_text():
         raise AssertionError("取消轮次详情缺少未完成原因")
+    assert_table_toolbar_polish(
+        ".site-probe-run-toolbar",
+        "轮次详情工具栏",
+        expected_search_label="搜索轮次项",
+        expect_result_count=True,
+    )
     run_detail.get_by_label("轮次项类型筛选").select_option("unfinished")
     if run_detail.locator("[data-run-item]").count() != 4:
         raise AssertionError("取消轮次未完成项筛选数量异常")
@@ -2701,7 +2842,12 @@ def run(ctx) -> None:
     interrupted_total = len(probe_run_summaries())
     runs_panel.get_by_role("button", name="刷新拨测记录", exact=True).click()
     probe_page.wait_for_function(
-        "(count) => document.querySelector('.site-probe-runs-panel .zones-count')?.textContent?.trim() === `共 ${count} 条记录`",
+        "(count) => {"
+        " const panel = document.querySelector('.site-probe-runs-panel');"
+        " const footer = panel?.querySelector('.site-probe-runs-footer');"
+        " return !!panel?.querySelector('[data-run-row=\"sp-interrupted-001\"]')"
+        " && !!footer && footer.innerText.includes(`共 ${count} 条记录`);"
+        "}",
         arg=interrupted_total,
         timeout=5_000,
     )
@@ -3978,6 +4124,11 @@ def run(ctx) -> None:
     footer = probe_page.locator(".site-probe-analytics-detail-footer")
     if "第 1–50 条，共 55 条" not in footer.inner_text():
         raise AssertionError(f"站点明细分页首屏摘要异常: {footer.inner_text()}")
+    assert_table_toolbar_polish(
+        ".site-probe-analytics-detail-toolbar",
+        "历史分析站点明细工具栏",
+        expected_search_label="搜索主机",
+    )
     detail_card = probe_page.locator('[data-analytics-run-detail="sp-analytics-03"]')
     detail_card.scroll_into_view_if_needed()
     probe_page.screenshot(
@@ -4300,8 +4451,13 @@ def run(ctx) -> None:
         raise AssertionError(f"桶聚合粒度标注异常: {granularity_text}")
     analytics_metric("availability", "100.0%")
     analytics_metric("valid-runs", "241 / 241")
-    if "共 241 轮" not in probe_page.locator("[data-analytics-runs-count]").inner_text():
-        raise AssertionError("桶聚合模式轮次列表总数未按全部轮次显示")
+    if (
+        probe_page.locator(
+            ".site-probe-analytics-runs-card .site-probe-tab-head .zones-count"
+        ).count()
+        != 0
+    ):
+        raise AssertionError("轮次列表头部不应重复显示总数小字")
     runs_footer = probe_page.locator(".site-probe-analytics-runs-footer")
     if "第 1–20 条，共 241 条轮次" not in runs_footer.inner_text():
         raise AssertionError(f"轮次列表分页摘要异常: {runs_footer.inner_text()}")

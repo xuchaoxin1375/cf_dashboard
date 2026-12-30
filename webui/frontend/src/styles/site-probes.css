@@ -635,6 +635,34 @@ button.site-probe-metric[aria-pressed="true"] {
 }
 
 /* 工具栏与表格（复用 records-table / zones-table 协议） */
+.zones-toolbar.site-probe-toolbar,
+.zones-toolbar.site-probe-runs-toolbar {
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.site-probe-toolbar .field,
+.site-probe-runs-toolbar .field {
+  margin: 0;
+}
+
+.site-probe-toolbar .zones-search-input,
+.site-probe-runs-toolbar .zones-search-input,
+.site-probe-analytics-detail-toolbar .zones-search-input {
+  height: 32px;
+  min-height: 32px;
+}
+
+.site-probe-toolbar .zones-search-input input,
+.site-probe-runs-toolbar .zones-search-input input,
+.site-probe-analytics-detail-toolbar .zones-search-input input {
+  min-height: 0;
+  height: auto;
+  padding: 0;
+  font-size: 12px;
+}
+
 .site-probe-search-clear {
   width: 22px;
   height: 22px;
@@ -644,7 +672,11 @@ button.site-probe-metric[aria-pressed="true"] {
 }
 
 .site-probe-only-issues {
-  margin-bottom: 2px;
+  margin: 0;
+}
+
+.site-probe-toolbar .checkbox-line {
+  font-size: 12px;
 }
 
 .site-probe-toolbar-actions {
@@ -656,7 +688,6 @@ button.site-probe-metric[aria-pressed="true"] {
 .site-probe-toolbar-actions .button {
   min-height: 32px;
   padding: 0 8px;
-  font-size: 11px;
 }
 
 .site-probes-panel .empty-state {
@@ -1931,7 +1962,7 @@ button.site-probe-metric[aria-pressed="true"] {
 .site-probe-run-toolbar {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   gap: 6px 8px;
 }
 
@@ -1945,6 +1976,7 @@ button.site-probe-metric[aria-pressed="true"] {
   display: flex;
   align-items: center;
   gap: 5px;
+  height: 32px;
   min-height: 32px;
   padding: 0 7px;
   border: 1px solid var(--line);
@@ -1955,11 +1987,14 @@ button.site-probe-metric[aria-pressed="true"] {
 .site-probe-run-search input {
   flex: 1;
   min-width: 0;
+  height: auto;
+  min-height: 0;
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--ink);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   outline: none;
 }
 
@@ -1972,12 +2007,13 @@ button.site-probe-metric[aria-pressed="true"] {
 .site-probe-run-filter select {
   min-height: 32px;
   width: 100%;
+  font-size: 12px;
 }
 
 .site-probe-run-filter-count {
   align-self: center;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -2292,7 +2328,7 @@ button.site-probe-metric[aria-pressed="true"] {
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -2739,19 +2775,18 @@ button.site-probe-analytics-legend-item:hover {
 .site-probe-analytics-detail-toolbar {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   gap: 8px 10px;
   min-width: 0;
 }
 
-.site-probe-analytics-detail-toolbar .zones-toolbar-spacer {
-  flex: 1 1 0;
+.site-probe-analytics-detail-toolbar .field {
+  margin: 0;
 }
 
 .site-probe-analytics-filter-trigger {
   flex: none;
   min-height: 32px;
-  font-size: 11px;
 }
 
 .site-probe-analytics-filter-menu {
@@ -2774,7 +2809,7 @@ button.site-probe-analytics-legend-item:hover {
   background: transparent;
   color: var(--ink);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   text-align: left;
   cursor: pointer;
 }
@@ -3042,10 +3077,6 @@ button.site-probe-analytics-legend-item:hover {
 
   .site-probe-analytics-chart {
     height: 240px;
-  }
-
-  .site-probe-analytics-detail-toolbar .zones-toolbar-spacer {
-    display: none;
   }
 
   .site-probe-analytics-detail-toolbar .site-probe-runs-search {
