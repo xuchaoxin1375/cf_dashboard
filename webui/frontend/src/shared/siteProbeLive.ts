@@ -77,6 +77,49 @@ export function emptySiteProbeVerdictCounts(): ApiSiteProbeVerdictCounts {
   };
 }
 
+export type SiteProbeRunLiveSummary = {
+  pending: number;
+  running: number;
+  done: number;
+  cancelled: number;
+  total: number;
+  verdicts: ApiSiteProbeVerdictCounts;
+};
+
+/** 汇总活动/终态轮次快照中的逐项实时进度与本轮结论（不写回站点最近结论）。 */
+export function summarizeSiteProbeRuns(
+  runs: readonly ApiSiteProbeRun[],
+): SiteProbeRunLiveSummary {
+  const verdicts = emptySiteProbeVerdictCounts();
+  let pending = 0;
+  let running = 0;
+  let done = 0;
+  let cancelled = 0;
+  let total = 0;
+  for (const run of runs) {
+    for (const item of run.items) {
+      total += 1;
+      if (item.status === "pending") {
+        pending += 1;
+      } else if (item.status === "running") {
+        running += 1;
+      } else if (item.status === "cancelled") {
+        cancelled += 1;
+      } else {
+        done += 1;
+        const verdict = item.result?.verdict || item.verdict;
+        if (SITE_PROBE_VERDICTS.includes(verdict as ApiSiteProbeVerdict)) {
+          verdicts[verdict as ApiSiteProbeVerdict] += 1;
+        } else {
+          // 与站点概览兜底口径一致：未知结论归入探测失败，保持六类之和等于已完成数。
+          verdicts.probe_error += 1;
+        }
+      }
+    }
+  }
+  return { pending, running, done, cancelled, total, verdicts };
+}
+
 export function deriveSiteProbeOverviewCounts(
   sites: readonly ApiSiteProbeSite[],
 ): ApiSiteProbeOverviewCounts {

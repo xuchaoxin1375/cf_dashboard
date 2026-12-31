@@ -86,6 +86,7 @@ import { SiteProbeRunDetailDialog } from "../components/site-probes/SiteProbeRun
 import { SiteProbeRunsPanel } from "../components/site-probes/SiteProbeRunsPanel";
 import { SiteProbeEgressPanel } from "../components/site-probes/SiteProbeEgressPanel";
 import { SiteProbeStatusBadge } from "../components/site-probes/SiteProbeStatusBadge";
+import { SiteProbeRunLiveMetrics } from "../components/site-probes/SiteProbeRunLiveMetrics";
 import {
   SiteProbeScheduleCard,
   type SiteProbeScheduleToggleError,
@@ -159,6 +160,7 @@ import {
   collectLiveDoneResults,
   deriveSiteProbeOverviewCounts,
   isSiteProbeStorageFailedRun,
+  summarizeSiteProbeRuns,
 } from "../shared/siteProbeLive";
 import {
   DEFAULT_SITE_PROBE_PATH,
@@ -226,7 +228,7 @@ const PROBE_QUICK_CONTEXT_EXCLUDE =
 /** 站点清单工具栏按实际标签与搜索框实测校准的容器宽度分档阈值。 */
 const PROBE_TOOLBAR_THRESHOLDS = { medium: 620, wide: 840 } as const;
 const LIVE_OVERVIEW_HINT =
-  "指标按全部站点最新已知结论实时统计：本轮已完成项立即计入；等待、正在拨测或本轮未完成的站点暂保留上次结论（从未拨测则为“未拨测”）。轮次结束后以落库结果为准。";
+  "上方 KPI 为“站点最近结论”：按最近一次已完成结果统计，本轮已完成项立即计入；等待、正在拨测或本轮未完成的站点沿用上次结论（从未拨测则计入“未拨测”）。本轮等待拨测、正在拨测与已完成结果见本轮实时进度。";
 
 type QuickMenuVariant = "bubble" | "context";
 type QuickMenuSource =
@@ -366,17 +368,23 @@ type SiteRowStatus = {
  * 站点行实时状态：活动轮次运行项优先（等待/正在/完成项即时结论），
  * 否则回退到最近一次持久化结果；运行结束后自然回到最近结论。
  */
+function previousVerdictHint(latest: ApiSiteProbeResult | null): string {
+  if (!latest?.verdict) return "尚无历史结论（仍计入“未拨测”）";
+  return `上次结论：${siteProbeVerdictLabel(latest.verdict)}（仍计入“站点最近结论”）`;
+}
+
 function resolveSiteRowStatus(
   liveItem: ApiSiteProbeRunItem | undefined,
   latest: ApiSiteProbeResult | null,
 ): SiteRowStatus {
   if (liveItem) {
+    const previousHint = previousVerdictHint(latest);
     if (liveItem.status === "pending") {
       return {
         key: "pending",
         label: "等待拨测中",
         tone: "pending",
-        title: "本轮已排队，等待调度拨测",
+        title: `本轮已排队，等待调度拨测；${previousHint}`,
         result: null,
       };
     }
@@ -385,7 +393,7 @@ function resolveSiteRowStatus(
         key: "running",
         label: "正在拨测",
         tone: "running",
-        title: "正在拨测，结果尚未返回",
+        title: `正在拨测，结果尚未返回；${previousHint}`,
         result: null,
       };
     }
@@ -394,7 +402,9 @@ function resolveSiteRowStatus(
         key: "cancelled",
         label: "未完成",
         tone: "cancelled",
-        title: liveItem.incomplete_reason || "本轮未完成",
+        title: `${
+          liveItem.incomplete_reason || "本轮未完成"
+        }；${previousHint}`,
         result: null,
       };
     }
@@ -609,6 +619,7 @@ function RunProgressPanel({
   const percent =
     run.total > 0 ? Math.min(100, Math.round((run.processed / run.total) * 100)) : 0;
   const statusClass: ApiSiteProbeRunStatus = run.status;
+  const liveSummary = summarizeSiteProbeRuns([run]);
   return (
     <section
       className={`site-probe-run-panel is-${statusClass} ${
@@ -707,6 +718,11 @@ function RunProgressPanel({
           已完成 {run.processed}/{run.total}
         </span>
       </div>
+      <SiteProbeRunLiveMetrics
+        summary={liveSummary}
+        label="本轮实时"
+        variant="batch"
+      />
       {(run.current_hosts.length > 0 || run.status === "cancelled") && (
         <div className="site-probe-run-meta-line">
           {run.current_hosts.length > 0 && (
@@ -986,6 +1002,19 @@ export default function SiteProbesPage({
     [liveRuns],
   );
   const hasActiveRun = activeLiveRuns.length > 0;
+  const activeSingleLiveRuns = useMemo(
+    () =>
+      liveRuns.filter(
+        (run) =>
+          siteProbeRunLane(run) === "single" &&
+          isSiteProbeRunActive(run.status),
+      ),
+    [liveRuns],
+  );
+  const singleLiveSummary = useMemo(
+    () => summarizeSiteProbeRuns(activeSingleLiveRuns),
+    [activeSingleLiveRuns],
+  );
   const occupiedHosts = useMemo(() => {
     const hosts = new Set<string>();
     for (const run of activeLiveRuns) {
@@ -2140,14 +2169,7 @@ export default function SiteProbesPage({
           checkedMode ? ` · ${siteProbeModeLabel(checkedMode)}` : ""
         }`
       : "尚未拨测";
-    const pendingTitle =
-      liveItem?.status === "running"
-        ? "正在拨测，本轮结果尚未返回"
-        : liveItem?.status === "pending"
-          ? "等待拨测，本轮结果尚未返回"
-          : liveItem?.status === "cancelled"
-            ? liveItem.incomplete_reason || "本轮未完成"
-            : "尚未拨测";
+    const pendingTitle = liveItem ? status.title : "尚未拨测";
     const reasonText = result ? siteProbeResultReason(result) : "—";
     const reasonTitle = result ? siteProbeResultReason(result) : pendingTitle;
     const egressTitle = `生效出口：${siteProbeEgressLabel(
@@ -3251,6 +3273,29 @@ export default function SiteProbesPage({
                     </button>
                   }
                 />
+              </div>
+              {singleLiveSummary.total > 0 && (
+                <section
+                  className="site-probe-single-live"
+                  data-site-probe-single-live
+                  aria-label="单站拨测实时进度"
+                >
+                  <SiteProbeRunLiveMetrics
+                    summary={singleLiveSummary}
+                    label={`单站拨测实时（${activeSingleLiveRuns.length} 项）`}
+                    variant="single"
+                  />
+                </section>
+              )}
+              <div
+                className="site-probe-metrics-head"
+                data-site-probe-kpi-head
+                title={LIVE_OVERVIEW_HINT}
+              >
+                <span className="site-probe-metrics-title">站点最近结论</span>
+                <span className="site-probe-metrics-note">
+                  按最近一次已完成结果统计；本轮未完成站点沿用上次结论
+                </span>
               </div>
               <div
                 className="site-probe-metrics"

@@ -833,6 +833,14 @@ def run(ctx) -> None:
         '.site-probe-metric.is-http-status-error span'
     ).inner_text().strip() != "HTTP 状态异常":
         raise AssertionError("HTTP 状态异常 KPI 卡片文案异常")
+    kpi_head = probe_page.locator("[data-site-probe-kpi-head]")
+    kpi_head_text = " ".join(kpi_head.inner_text().split()) if kpi_head.count() == 1 else ""
+    if (
+        kpi_head.count() != 1
+        or "站点最近结论" not in kpi_head_text
+        or "本轮未完成站点沿用上次结论" not in kpi_head_text
+    ):
+        raise AssertionError(f"KPI 最近结论口径标注异常: {kpi_head_text!r}")
     schedule_card = probe_page.locator("[data-site-probe-schedule]")
     run_all_button = probe_page.locator("[data-site-probe-run-all]")
     if schedule_card.count() != 1 or run_all_button.count() != 1:
@@ -2520,6 +2528,23 @@ def run(ctx) -> None:
         or by_host["shop.example.net"]["ok_standard"] != "http_200"
     ):
         raise AssertionError("轮次判定标准未冻结")
+    done_live = probe_page.locator('[data-site-probe-run-live="batch"]')
+    if done_live.count() != 1:
+        raise AssertionError("终态运行面板缺少本轮实时汇总")
+    done_live_attrs = {
+        key: int(done_live.get_attribute(f"data-live-{key}") or "-1")
+        for key in ("pending", "running", "done", "cancelled", "total")
+    }
+    if done_live_attrs != {
+        "pending": 0,
+        "running": 0,
+        "done": first_run["total"],
+        "cancelled": 0,
+        "total": first_run["total"],
+    }:
+        raise AssertionError(f"终态本轮实时计数异常: {done_live_attrs}")
+    if "本轮已出结果" not in done_live.inner_text():
+        raise AssertionError("终态运行面板缺少本轮已出结果摘要")
     probe_page.screenshot(path=os.path.join(shots, "site_probes_run_done_1440.png"))
 
     # 结论卡片筛选、单一结论条件源、生效筛选条与仅看异常
@@ -4264,6 +4289,12 @@ def run(ctx) -> None:
             }"""
         )
 
+    def read_run_live_attrs(locator) -> dict:
+        return {
+            key: int(locator.get_attribute(f"data-live-{key}") or "-1")
+            for key in ("pending", "running", "done", "cancelled", "total")
+        }
+
     def read_live_filter_cards() -> dict:
         return probe_page.evaluate(
             """() => Object.fromEntries(
@@ -4339,6 +4370,70 @@ def run(ctx) -> None:
     if during_live != expected_live:
         raise AssertionError(f"批量活动轮次 KPI 未实时同步: {during_live} != {expected_live}")
     assert_live_invariant(during_live)
+    live_run_metrics = probe_page.locator('[data-site-probe-run-live="batch"]')
+    if live_run_metrics.count() != 1:
+        raise AssertionError("运行面板缺少本轮实时指标区")
+    live_run_attrs = read_run_live_attrs(live_run_metrics)
+    expected_live_run_attrs = {
+        "pending": enabled_live_total - 3,
+        "running": 1,
+        "done": 2,
+        "cancelled": 0,
+        "total": enabled_live_total,
+    }
+    if live_run_attrs != expected_live_run_attrs:
+        raise AssertionError(
+            f"本轮实时进度计数异常: {live_run_attrs} != {expected_live_run_attrs}"
+        )
+    expected_breakdown = {
+        "ok": 1,
+        "suspected_suspended": 1,
+        "dns_error": 0,
+        "web_unreachable": 0,
+        "http_status_error": 0,
+        "probe_error": 0,
+    }
+    verdict_labels = {
+        "ok": "正常",
+        "suspected_suspended": "疑似停止解析",
+        "dns_error": "解析异常",
+        "web_unreachable": "无法访问",
+        "http_status_error": "HTTP 状态异常",
+        "probe_error": "探测失败",
+    }
+    if (
+        live_run_metrics.locator('[data-run-verdict-summary="ok"] strong')
+        .inner_text()
+        .strip()
+        != "1"
+        or live_run_metrics.locator('[data-run-verdict-summary="issues"] strong')
+        .inner_text()
+        .strip()
+        != "1"
+    ):
+        raise AssertionError("本轮已出结果摘要未按正常/异常汇总")
+    verdict_details = live_run_metrics.locator("details[data-run-verdicts]")
+    if verdict_details.count() != 1:
+        raise AssertionError("本轮实时区缺少六类明细展开控件")
+    verdict_title = verdict_details.get_attribute("title") or ""
+    for key, expected in expected_breakdown.items():
+        if f"{verdict_labels[key]} {expected}" not in verdict_title:
+            raise AssertionError(
+                f"六类明细悬浮说明缺少 {verdict_labels[key]} {expected}: {verdict_title!r}"
+            )
+    if verdict_details.get_attribute("open") is not None:
+        raise AssertionError("六类明细默认应折叠")
+    verdict_details.locator("summary").click()
+    if verdict_details.get_attribute("open") is None:
+        raise AssertionError("六类明细未展开")
+    for key, expected in expected_breakdown.items():
+        got = verdict_details.locator(
+            f'[data-run-verdict="{key}"] dd'
+        ).inner_text().strip()
+        if got != str(expected):
+            raise AssertionError(
+                f"六类明细 {verdict_labels[key]} 计数异常: {got!r} != {expected}"
+            )
     live_badge = probe_page.locator('[data-site-probe-live="batch"]')
     live_badge_text = live_badge.inner_text()
     if "实时同步中" not in live_badge_text:
@@ -4371,11 +4466,11 @@ def run(ctx) -> None:
     ):
         raise AssertionError("活动运行进度未合并进概览卡片")
     if probe_page.locator(".site-probe-run-panel .site-probe-run-counts").count() != 0:
-        raise AssertionError("运行进度不应重复渲染本轮结果计数行")
+        raise AssertionError("运行进度不应渲染旧版本轮结果计数行")
     expected_progress = f"已完成 2/{enabled_live_total}"
     run_panel_text = run_panel.inner_text()
     if (
-        "本轮结果" in run_panel_text
+        "本轮实时" not in run_panel_text
         or expected_progress not in run_panel_text
         or "当前处理" not in run_panel_text
     ):
@@ -4466,10 +4561,42 @@ def run(ctx) -> None:
         or live_badge_box["x"] + live_badge_box["width"] > 390
     ):
         raise AssertionError(f"390 实时状态标识超出视口: {live_badge_box}")
+    live_metrics_box = probe_page.locator(
+        '[data-site-probe-run-live="batch"]'
+    ).bounding_box()
+    if (
+        not live_metrics_box
+        or live_metrics_box["x"] < 0
+        or live_metrics_box["x"] + live_metrics_box["width"] > 390
+    ):
+        raise AssertionError(f"390 本轮实时指标超出视口: {live_metrics_box}")
     probe_page.set_viewport_size({"width": 1440, "height": 1000})
     wait_for_layout(probe_page)
     probe_page.get_by_role("button", name="表格视图", exact=True).click()
     probe_page.wait_for_selector('[data-site-row="live-a.example.test"]', timeout=5_000)
+    row_status_hint = probe_page.evaluate(
+        """() => {
+          const row = document.querySelector('[data-site-row][data-site-status="running"]')
+            || document.querySelector('[data-site-row][data-site-status="pending"]');
+          if (!row) return null;
+          return {
+            status: row.getAttribute('data-site-status'),
+            verdict: row.getAttribute('data-site-verdict') || '',
+            title: row.querySelector('.site-probe-verdict')?.getAttribute('title') || '',
+          };
+        }"""
+    )
+    if not row_status_hint:
+        raise AssertionError("活动轮次缺少等待/正在拨测站点行")
+    hint_title = row_status_hint["title"]
+    if row_status_hint["verdict"] == "untested":
+        if "尚无历史结论（仍计入“未拨测”）" not in hint_title:
+            raise AssertionError(f"等待/正在站点缺少未拨测口径说明: {hint_title!r}")
+    elif (
+        "上次结论：" not in hint_title
+        or "仍计入“站点最近结论”" not in hint_title
+    ):
+        raise AssertionError(f"等待/正在站点缺少上次结论说明: {hint_title!r}")
     # 结论筛选、仅看异常、导出与详情均使用实时有效结论
     probe_page.locator('[data-site-probe-metric="suspected_suspended"]').click()
     probe_page.wait_for_function(
@@ -4543,6 +4670,31 @@ def run(ctx) -> None:
     probe_page.wait_for_function(
         "document.querySelector('[data-site-probe-live]') === null", timeout=10_000
     )
+    cancelled_live = probe_page.locator('[data-site-probe-run-live="batch"]')
+    cancelled_live_attrs = read_run_live_attrs(cancelled_live)
+    if cancelled_live_attrs != {
+        "pending": 0,
+        "running": 0,
+        "done": 2,
+        "cancelled": enabled_live_total - 2,
+        "total": enabled_live_total,
+    }:
+        raise AssertionError(f"取消后本轮实时计数异常: {cancelled_live_attrs}")
+    if (
+        cancelled_live.locator('[data-live-phase="cancelled"] strong')
+        .inner_text()
+        .strip()
+        != str(enabled_live_total - 2)
+        or cancelled_live.locator('[data-run-verdict-summary="ok"] strong')
+        .inner_text()
+        .strip()
+        != "1"
+        or cancelled_live.locator('[data-run-verdict-summary="issues"] strong')
+        .inner_text()
+        .strip()
+        != "1"
+    ):
+        raise AssertionError("取消后本轮未完成数与已完成结果展示异常")
     after_cancel_metrics = read_live_metrics()
     if after_cancel_metrics != during_live:
         raise AssertionError(
@@ -4580,6 +4732,48 @@ def run(ctx) -> None:
     site_probe_state["run_scenario"] = "live_single_hold"
     click_site_row_action(probe_page, "live-c.example.test", "run")
     probe_page.wait_for_selector('[data-site-probe-live="single"]', timeout=10_000)
+    single_live_box = probe_page.locator("[data-site-probe-single-live]")
+    if single_live_box.count() != 1:
+        raise AssertionError("单站活动轮次缺少概览单站实时汇总条")
+    single_live_summary = single_live_box.locator(
+        '[data-site-probe-run-live="single"]'
+    )
+    if single_live_summary.count() != 1:
+        raise AssertionError("单站实时汇总条缺少实时指标区")
+    single_live_text = " ".join(single_live_summary.inner_text().split())
+    single_live_attrs = read_run_live_attrs(single_live_summary)
+    single_live_ok = int(single_live_summary.get_attribute("data-live-ok") or "-1")
+    single_live_issues = int(
+        single_live_summary.get_attribute("data-live-issues") or "-1"
+    )
+    if (
+        single_live_attrs["total"] != 1
+        or single_live_attrs["pending"]
+        + single_live_attrs["running"]
+        + single_live_attrs["done"]
+        + single_live_attrs["cancelled"]
+        != 1
+        or single_live_ok + single_live_issues != single_live_attrs["done"]
+        or "单站拨测实时（1 项）" not in single_live_text
+        or "已完成 " not in single_live_text
+        or "本轮已出结果" not in single_live_text
+        or f"正常 {single_live_ok}" not in single_live_text
+        or f"异常 {single_live_issues}" not in single_live_text
+    ):
+        raise AssertionError(
+            f"单站实时汇总条内容或计数异常: attrs={single_live_attrs} "
+            f"ok={single_live_ok} issues={single_live_issues} text={single_live_text!r}"
+        )
+    single_details = single_live_summary.locator("details[data-run-verdicts]")
+    if single_details.count() != 1:
+        raise AssertionError("单站实时汇总缺少六类明细控件")
+    single_details_title = single_details.get_attribute("title") or ""
+    if (
+        f"正常 {single_live_ok}" not in single_details_title
+        or "疑似停止解析" not in single_details_title
+        or "探测失败" not in single_details_title
+    ):
+        raise AssertionError(f"单站实时汇总缺少六类明细说明: {single_details_title!r}")
     probe_page.wait_for_function(
         """() => {
           const read = (key) => Number(
@@ -4622,6 +4816,8 @@ def run(ctx) -> None:
     probe_page.wait_for_function(
         "document.querySelector('[data-site-probe-live]') === null", timeout=10_000
     )
+    if probe_page.locator("[data-site-probe-single-live]").count() != 0:
+        raise AssertionError("单站终态后实时汇总条未消失")
     after_single_live = read_live_metrics()
     if after_single_live != single_live_metrics:
         raise AssertionError(
@@ -4652,6 +4848,21 @@ def run(ctx) -> None:
     failed_run_text = probe_page.locator("[data-site-probe-run]").inner_text()
     if "写入轮次历史失败" not in failed_run_text:
         raise AssertionError(f"写入历史失败错误未展示: {failed_run_text[:200]}")
+    failed_live = probe_page.locator('[data-site-probe-run-live="batch"]')
+    failed_live_attrs = read_run_live_attrs(failed_live)
+    if (
+        failed_live_attrs["done"] != 1
+        or failed_live_attrs["cancelled"] < 1
+        or failed_live_attrs["pending"] != 0
+        or failed_live_attrs["running"] != 0
+        or failed_live_attrs["done"] + failed_live_attrs["cancelled"]
+        != failed_live_attrs["total"]
+        or failed_live.locator('[data-run-verdict-summary="issues"] strong')
+        .inner_text()
+        .strip()
+        != "1"
+    ):
+        raise AssertionError(f"写入失败轮次本轮实时汇总异常: {failed_live_attrs}")
     after_persisted_verdicts = {
         item["host"]: (
             item["latest_result"]["verdict"]
