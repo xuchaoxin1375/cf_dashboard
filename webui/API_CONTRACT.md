@@ -413,7 +413,9 @@ flowchart LR
 
 `POST /api/v1/zones/delete`
 
-从指定 Cloudflare 账号永久删除单个 zone（域名管理页批量移除逐项调用）。操作会同时删除该 zone 的 DNS 记录与 Cloudflare 配置，不可恢复；接口不写本地快照，需要备份请先在高级页或域名详情页导出。批量移除由前端冻结所选域名后以最多 4 个并发独立调用本接口，单项失败不影响其它项，并在每项成功后更新列表；前端在调用前通过二次确认弹窗说明范围、并发与后果，接口本身不要求确认词。
+从指定 Cloudflare 账号永久删除单个 zone（域名管理页批量移除逐项调用）。操作会同时删除该 zone 的 DNS 记录与 Cloudflare 配置，不可恢复；
+
+接口不写本地快照，需要备份请先在高级页或域名详情页导出。批量移除由前端冻结所选域名后以最多 4 个并发独立调用本接口，单项失败不影响其它项，并在每项成功后更新列表；前端在调用前通过二次确认弹窗说明范围、并发与后果，接口本身不要求确认词。
 
 请求体：
 
@@ -457,7 +459,9 @@ flowchart LR
 
 扫描当前账号或全部已配置账号中状态为 `moved`（界面显示“待迁移”）的 zone，经用户确认后由后端异步任务逐账号复核并永久删除。删除不可恢复，会同时删除 zone 的 DNS 记录与 Cloudflare 配置；任务不写本地快照，需要备份请先导出。任务驻进程内存，重启或淘汰后返回 `404`。
 
-任务流程分为选择范围、扫描、等待确认、删除四个阶段：创建任务时通过 `scope` 选择只扫描当前账号或全部已配置账号；扫描通过 fresh 读取绕过目录快照缓存，最多同时扫描 4 个账号，每个账号的扫描状态、Zone 总数与待迁移数量实时写入快照 `account_scans`，发现的目标实时进入快照 `items` 供界面列出；扫描完成后进入 `awaiting_confirm`，客户端提交勾选目标后才开始删除。删除阶段按账号重新读取最新 zone 列表，只有 `zone_id` 仍存在且状态仍为 `moved` 才调用删除；状态已变化或已不存在的项记为 `skipped`。
+任务流程分为选择范围、扫描、等待确认、删除四个阶段：创建任务时通过 `scope` 选择只扫描当前账号或全部已配置账号；扫描通过 fresh 读取绕过目录快照缓存，最多同时扫描 4 个账号，每个账号的扫描状态、Zone 总数与待迁移数量实时写入快照 `account_scans`，发现的目标实时进入快照 `items` 供界面列出；
+
+扫描完成后进入 `awaiting_confirm`，客户端提交勾选目标后才开始删除。删除阶段按账号重新读取最新 zone 列表，只有 `zone_id` 仍存在且状态仍为 `moved` 才调用删除；状态已变化或已不存在的项记为 `skipped`。
 
 ```mermaid
 flowchart LR
@@ -693,7 +697,9 @@ flowchart LR
 
 #### 执行语义
 
-- **扫描**：按任务 `scope` 并行扫描纳入的账号，最多同时扫描 `scan_workers=4` 个账号，每个账号独立调用引擎 fresh `get_all_zones()` 并绕过目录快照缓存；各账号使用独立客户端与账号级限速器。只收集 `status == "moved"` 且 `id`、`name` 非空的 zone，发现一个就追加到 `items`（`available`）并递增对应 `account_scans[].moved_total`，供前端在扫描过程中实时展示；`items` 的 `index` 按并发发现完成的先后顺序连续分配。账号开始时更新 `account_scans[].status=scanning` 并写入事件，完成时更新 `done`、`zones_total` 与 `moved_total`，读取失败写入 `error`、`account_errors` 并继续其他账号；全部账号失败时终态为 `failed`。扫描阶段不使用确认目标。
+- **扫描**：按任务 `scope` 并行扫描纳入的账号，最多同时扫描 `scan_workers=4` 个账号，每个账号独立调用引擎 fresh `get_all_zones()` 并绕过目录快照缓存；各账号使用独立客户端与账号级限速器。
+  - 只收集 `status == "moved"` 且 `id`、`name` 非空的 zone，发现一个就追加到 `items`（`available`）并递增对应 `account_scans[].moved_total`，供前端在扫描过程中实时展示；`items` 的 `index` 按并发发现完成的先后顺序连续分配。
+  - 账号开始时更新 `account_scans[].status=scanning` 并写入事件，完成时更新 `done`、`zones_total` 与 `moved_total`，读取失败写入 `error`、`account_errors` 并继续其他账号；全部账号失败时终态为 `failed`。扫描阶段不使用确认目标。
 - **并发与限速**：扫描阶段最多 4 个账号并发读取；删除阶段按账号串行，账号内最多 4 个并发删除；引擎客户端使用 `workers=4`、`interval=0.5`、`max_retries=5`、`always_rate_limit=True`，共享账号级限速器与退避重试；代理池在任务创建时使用当前进程配置，任务进行中修改代理只影响之后新建的任务。
 - **删除前复核**：每个有选中目标的账号重新创建账号客户端并读取最新 zone 列表，按 `zone_id` 匹配。列表读取失败时该账号所有 `queued` 项记为 `error`（`读取账号域名失败: ...`，按原因分类可重试性），不执行删除。zone 已不存在时记为 `skipped`（`zone 已不在账号中，未执行删除`）；状态不是 `moved` 时记为 `skipped`（`状态已变为 {status}，未执行删除`）；只有仍为 `moved` 才调用 `delete_zone(zone_id)`。
 - **失败分类**：引擎自动重试通过 `[RETRY]` 日志映射为逐项 `retrying` 状态、`attempts`、`retry_delay`、`retry_until`、`retry_kind` 与 `warning` 事件；最终失败按限流、服务端临时错误、网络错误标记 `retryable=true`，其余为 `manual` 且不可重试。
@@ -703,7 +709,9 @@ flowchart LR
 
 ### 按清单批量移除域名任务
 
-按清单批量移除域名任务由域名管理页“按清单移除”入口创建：用户上传或粘贴域名清单并选择账号范围，任务 fresh 读取账号 zone 列表并按清单匹配域名（不限制 zone 状态），列出匹配结果与未匹配条目供用户勾选确认，确认后逐项复核并永久删除。清单内的域名是**删除目标**，与白名单限定操作范围的语义一致；清单支持可选 `account` 列。完整设计见 [ZONE_LIST_REMOVAL_DESIGN.md](ZONE_LIST_REMOVAL_DESIGN.md)。任务驻进程内存，重启或淘汰后返回 `404`。
+按清单批量移除域名任务由域名管理页“按清单移除”入口创建：用户上传或粘贴域名清单并选择账号范围，任务 fresh 读取账号 zone 列表并按清单匹配域名（不限制 zone 状态），列出匹配结果与未匹配条目供用户勾选确认，确认后逐项复核并永久删除。
+
+清单内的域名是**删除目标**，与白名单限定操作范围的语义一致；清单支持可选 `account` 列。完整设计见 [ZONE_LIST_REMOVAL_DESIGN.md](ZONE_LIST_REMOVAL_DESIGN.md)。任务驻进程内存，重启或淘汰后返回 `404`。
 
 ```mermaid
 flowchart LR
@@ -936,7 +944,11 @@ flowchart LR
 
 ### 跨账号域名目录与同步
 
-跨账号域名目录把全部已配置账号的 zone 汇总成统一视图，按账号把读取结果保存为目录快照，缓存于进程内存与 SQLite 表 `zone_directory_accounts`。自动拉取默认关闭（严格手动模式）：关闭时任何隐式读取都不访问 Cloudflare，已缓存快照即使过期也直接返回，缺失或配置指纹不匹配时返回 `409` 提示手动同步；开启后在进入域名管理页、打开域名选择器或读取账号域名且快照达到设置间隔时，才通过后台同步运行向 Cloudflare 读取。目录快照的新鲜度间隔由 `zone_directory_settings` 表保存的分钟数决定（默认 `60` 分钟，范围 `5–1440`）。同一时间最多一个活动同步运行，账号级并发上限为 `4`。缓存设计、并发策略与界面进度标准见 [CROSS_ACCOUNT_DESIGN.md](CROSS_ACCOUNT_DESIGN.md)，自动拉取设置与所选刷新设计见 [ZONE_DIRECTORY_REFRESH_DESIGN.md](ZONE_DIRECTORY_REFRESH_DESIGN.md)。
+跨账号域名目录把全部已配置账号的 zone 汇总成统一视图，按账号把读取结果保存为目录快照，缓存于进程内存与 SQLite 表 `zone_directory_accounts`。自动拉取默认关闭（严格手动模式）：关闭时任何隐式读取都不访问 Cloudflare，已缓存快照即使过期也直接返回，缺失或配置指纹不匹配时返回 `409` 提示手动同步；
+
+开启后在进入域名管理页、打开域名选择器或读取账号域名且快照达到设置间隔时，才通过后台同步运行向 Cloudflare 读取。目录快照的新鲜度间隔由 `zone_directory_settings` 表保存的分钟数决定（默认 `60` 分钟，范围 `5–1440`）。同一时间最多一个活动同步运行，账号级并发上限为 `4`。
+
+缓存设计、并发策略与界面进度标准见 [CROSS_ACCOUNT_DESIGN.md](CROSS_ACCOUNT_DESIGN.md)，自动拉取设置与所选刷新设计见 [ZONE_DIRECTORY_REFRESH_DESIGN.md](ZONE_DIRECTORY_REFRESH_DESIGN.md)。
 
 #### 同步状态模型
 
@@ -1015,7 +1027,11 @@ flowchart LR
 | `original_name_servers` | array[string] | 原始 nameservers；未提供为空数组 |
 | `synced_at` | string | 该条目数据最近一次成功读取时间（UTC ISO 字符串）：整号同步成功时等于账号 `synced_at`；所选刷新成功时该条目更新为刷新完成时间；旧快照条目缺失时回退为所属账号 `synced_at` |
 
-计算规则：快照只保留 `id` 与 `name` 非空的 zone；`name_servers`、`original_name_servers` 过滤空项并转为字符串；详细字段由同步与所选刷新从 Cloudflare zone 对象规范化并保存在同一 `zones_json`；旧快照缺少详细字段时读取补默认值，重新同步或所选刷新成功后补齐；每个条目在 `zones_json` 中独立保存 `synced_at`，整号同步覆盖该账号全部条目的值，所选刷新只更新目标条目并保留其他条目与账号级 `synced_at`；旧快照条目缺少 `synced_at` 时读取回退为所属账号 `synced_at`；`items` 排序为配置账号顺序优先，账号内 `name` 不区分大小写升序、`name` 相同时按 `id` 升序；配置指纹只保存不可逆摘要，不保存密钥原文。
+计算规则：快照只保留 `id` 与 `name` 非空的 zone；`name_servers`、`original_name_servers` 过滤空项并转为字符串；详细字段由同步与所选刷新从 Cloudflare zone 对象规范化并保存在同一 `zones_json`；旧快照缺少详细字段时读取补默认值，重新同步或所选刷新成功后补齐；
+
+每个条目在 `zones_json` 中独立保存 `synced_at`，整号同步覆盖该账号全部条目的值，所选刷新只更新目标条目并保留其他条目与账号级 `synced_at`；旧快照条目缺少 `synced_at` 时读取回退为所属账号 `synced_at`；
+
+`items` 排序为配置账号顺序优先，账号内 `name` 不区分大小写升序、`name` 相同时按 `id` 升序；配置指纹只保存不可逆摘要，不保存密钥原文。
 
 响应示例：
 
@@ -1129,7 +1145,9 @@ flowchart LR
 
 #### 域名目录自动拉取与同步速度设置
 
-设置持久化在 SQLite 单行表 `zone_directory_settings`（`id=1`），无行时读取返回默认值且不写库。默认关闭（严格手动）；默认间隔 `60` 分钟，可保存范围 `5–1440` 分钟。默认同步账号并发 `8`（范围 `1–20`），默认账号内请求间隔 `0.5` 秒（范围 `0.1–5` 秒）；旧库缺列时增量补列并取新列默认值。保存后自动拉取策略立即对后续隐式读取和 `stale_only=true` 请求生效；同步速度设置只影响之后新建的同步运行（包括手动同步、自动懒加载与失败账号重试），进行中的运行继续使用创建时冻结的参数。不新增后台定时器，自动拉取只在访问触发时按间隔检查。
+设置持久化在 SQLite 单行表 `zone_directory_settings`（`id=1`），无行时读取返回默认值且不写库。默认关闭（严格手动）；默认间隔 `60` 分钟，可保存范围 `5–1440` 分钟。默认同步账号并发 `8`（范围 `1–20`），默认账号内请求间隔 `0.5` 秒（范围 `0.1–5` 秒）；旧库缺列时增量补列并取新列默认值。
+
+保存后自动拉取策略立即对后续隐式读取和 `stale_only=true` 请求生效；同步速度设置只影响之后新建的同步运行（包括手动同步、自动懒加载与失败账号重试），进行中的运行继续使用创建时冻结的参数。不新增后台定时器，自动拉取只在访问触发时按间隔检查。
 
 `ZoneDirectorySettings` 响应字段：
 
@@ -1162,7 +1180,11 @@ flowchart LR
 
 #### 所选域名刷新任务
 
-`ZoneRefreshSnapshot` 用于创建、读取、取消与重试所选刷新任务的响应。刷新任务只读取单个 zone 详情并更新目标账号目录快照中匹配 `zone_id` 的条目；成功时目标条目的 `synced_at` 更新为刷新完成时间，其他条目不变；当 Cloudflare 明确返回该账号已无此域名（HTTP `404` 或 API 错误码 `1001`/`7003`、`Invalid zone identifier` 等标识符无效载荷）时，从目标账号快照精确移除该失效条目并写穿 SQLite。不刷新账号内其他域名，不改变账号 `synced_at`、`last_attempt_at` 与 `last_error`（`zone_count` 随条目移除同步更新为剩余条目数），不更新 DNS 记录、邮箱转发或代理配置等其他缓存。同一时间最多一个活动刷新任务；服务重启后任务快照丢失，查询返回 `404`，已写入的目录条目更新或移除保留在内存快照与 SQLite 中。
+`ZoneRefreshSnapshot` 用于创建、读取、取消与重试所选刷新任务的响应。刷新任务只读取单个 zone 详情并更新目标账号目录快照中匹配 `zone_id` 的条目；成功时目标条目的 `synced_at` 更新为刷新完成时间，其他条目不变；
+
+当 Cloudflare 明确返回该账号已无此域名（HTTP `404` 或 API 错误码 `1001`/`7003`、`Invalid zone identifier` 等标识符无效载荷）时，从目标账号快照精确移除该失效条目并写穿 SQLite。不刷新账号内其他域名，不改变账号 `synced_at`、`last_attempt_at` 与 `last_error`（`zone_count` 随条目移除同步更新为剩余条目数），不更新 DNS 记录、邮箱转发或代理配置等其他缓存。
+
+同一时间最多一个活动刷新任务；服务重启后任务快照丢失，查询返回 `404`，已写入的目录条目更新或移除保留在内存快照与 SQLite 中。
 
 任务状态：`pending`、`running`、`cancelling`、`done`、`partial`、`failed`、`cancelled`。`pending`、`running`、`cancelling` 为活动状态，建议每 `1000ms` 轮询；`done`、`partial`、`failed`、`cancelled` 为终态。任务标识格式 `zf-0001` 递增；内存保留最近 `20` 个终态任务，超过后淘汰最早进入终态的任务。
 
@@ -1612,7 +1634,11 @@ flowchart LR
 
 `POST /api/v1/proxy/test`
 
-请求体 `{"entries": ProxyEntryInput[]}`；`entries` 非空且最多 50 个。条目可为已有代理 `id`（服务端从当前内存配置解析原始地址与凭据）或新增草稿 `url`（校验并测试该地址，不保存；同时提供 `id` 与 `url` 时按 `url` 替换测试）。服务端经每个代理以 HTTPS GET `https://www.cloudflare.com/cdn-cgi/trace` 探测一次：忽略系统环境变量代理（`trust_env=False`）、开启 TLS 证书校验、连接超时 3 秒/读取超时 5 秒、最多 4 个并发。返回 HTTP 200 记为可用，其他状态码、超时、代理连接失败、TLS 失败或请求错误记为不可用；错误摘要使用固定分类文案（格式要求提示仅含占位符），不回显代理地址、凭据或上游异常原文。测试不保存结果、不写审计、不修改代理列表、总开关、调度模式或内存代理池，单条无效或未知 `id` 只在该条结果中返回失败，不阻塞其他条目。
+请求体 `{"entries": ProxyEntryInput[]}`；`entries` 非空且最多 50 个。条目可为已有代理 `id`（服务端从当前内存配置解析原始地址与凭据）或新增草稿 `url`（校验并测试该地址，不保存；同时提供 `id` 与 `url` 时按 `url` 替换测试）。
+
+服务端经每个代理以 HTTPS GET `https://www.cloudflare.com/cdn-cgi/trace` 探测一次：忽略系统环境变量代理（`trust_env=False`）、开启 TLS 证书校验、连接超时 3 秒/读取超时 5 秒、最多 4 个并发。返回 HTTP 200 记为可用，其他状态码、超时、代理连接失败、TLS 失败或请求错误记为不可用；
+
+错误摘要使用固定分类文案（格式要求提示仅含占位符），不回显代理地址、凭据或上游异常原文。测试不保存结果、不写审计、不修改代理列表、总开关、调度模式或内存代理池，单条无效或未知 `id` 只在该条结果中返回失败，不阻塞其他条目。
 
 响应 `200` 为 `ProxyTestResponse`：`results: ProxyTestResult[]`（`index: integer` 为请求条目从 0 起的序号、`id: string` 为请求提供的 `id` 或空字符串、`ok: boolean`、`elapsed_ms: integer`、`error: string` 为固定摘要错误）、`checked_at: string` 为本次测试完成时间（UTC ISO 字符串，毫秒精度）。空条目列表或超过 50 个条目返回 `400` 字符串 `detail`；`401` 鉴权错误；结构非法返回 `422` 字符串 `detail`。
 
@@ -1646,9 +1672,17 @@ flowchart LR
 
 `HttpStageView`：`skipped: boolean`、`reachable: boolean`、`protocol: "" | "http" | "https"`、`method: "" | "GET" | "HEAD"`、`status_code: integer | null`、`final_url: string`、`path: string`（本阶段请求路径）、`elapsed_ms: integer`、`error_kind`、`error: string`、`challenge: boolean`（是否识别到明确的反爬/JavaScript 挑战信号）、`signatures: SignatureHit[]`。
 
-`ProbeResultView`：`site_id: integer | null`（一次性拨测中未入清单的主机为空）、`host`、`run_id`、`trigger`、`egress_mode`（逐项生效值）、`probe_mode`（逐项生效值）、`probe_path`（逐项生效快速探测路径）、`ok_standard`（逐项冻结的生效正常判定标准；旧历史默认 `any_http`）、`checked_at`、`verdict`、`reasons: ReasonView[]`、`dns: DnsView`、`robots: HttpStageView`（快速探测路径阶段，兼容旧键名，实际路径见 `path`/`probe_path`）、`home: HttpStageView`、`signatures: SignatureHit[]`（各阶段特征去重汇总）、`elapsed_ms: integer`（单站总耗时，为已执行阶段的 `elapsed_ms` 之和：`minimal` 正常非 5xx 响应仅含探测路径，无响应或 5xx 补查含探测路径与补查的 DoH，`head`/`standard` 含 DNS、探测路径与可选首页；旧历史结果缺少顶层字段时按阶段求和补齐）。原因码除既有项外：非 5xx 且符合标准时无路径错误原因；无挑战标记的 5xx 在 `any_http`/`http_200` 下均写 `probe_path_status_error`（消息含实际状态码与生效标准）；明确挑战信号使用 `http_challenge`（探测路径）或 `home_js_challenge`（可选首页），挑战响应按状态码走标准（`any_http` 可达即 `ok`，`http_200` 非 200 判 `http_status_error` 且仍附 `http_challenge`）；停放/投诉特征命中始终优先判 `suspected_suspended`；旧历史中的 `probe_path_http_error`、`robots_http_error` 与 `home_skipped` 仍可读，新快速成功结果不再写入 `home_skipped`。
+`ProbeResultView`：`site_id: integer | null`（一次性拨测中未入清单的主机为空）、`host`、`run_id`、`trigger`、`egress_mode`（逐项生效值）、`probe_mode`（逐项生效值）、`probe_path`（逐项生效快速探测路径）、`ok_standard`（逐项冻结的生效正常判定标准；旧历史默认 `any_http`）、`checked_at`、`verdict`、`reasons: ReasonView[]`、`dns: DnsView`、`robots: HttpStageView`（快速探测路径阶段，兼容旧键名，实际路径见 `path`/`probe_path`）、`home: HttpStageView`、`signatures: SignatureHit[]`（各阶段特征去重汇总）、
 
-`SiteView`：`id: integer`、`host: string`、`note: string`、`enabled: boolean`（参与定时与“全部”拨测；暂停站点仍可被选中或单独手动拨测）、`source: string`（来源标记，手动添加为 `manual`，Cloudflare 发送为 `cloudflare`，仅作字符串存储）、`source_label: string`（来源展示说明，如 `Cloudflare · 账号名`）、`probe_mode_override`、`probe_path_override: string`（留空使用默认 `/robots.txt`）、`probe_path: string`（生效路径）、`ok_standard_override`（单站判定标准覆盖，默认 `inherit`）、`egress_override`、`created_at`、`updated_at`、`latest_result: ProbeResultView | null`、`consecutive_failures: integer`（最近一次结果向前连续非 `ok` 次数，`http_status_error` 计入）、`first_failure_at: string`（连续非 `ok` 的起点时间，无异常为空字符串）。站点生效出口、探测方式、判定标准与探测路径：探测方式、判定标准与出口按单站覆盖非 `inherit` 时取覆盖值，否则继承全局设置；探测路径取单站覆盖或默认 `/robots.txt`。
+`elapsed_ms: integer`（单站总耗时，为已执行阶段的 `elapsed_ms` 之和：`minimal` 正常非 5xx 响应仅含探测路径，无响应或 5xx 补查含探测路径与补查的 DoH，`head`/`standard` 含 DNS、探测路径与可选首页；旧历史结果缺少顶层字段时按阶段求和补齐）。原因码除既有项外：非 5xx 且符合标准时无路径错误原因；
+
+无挑战标记的 5xx 在 `any_http`/`http_200` 下均写 `probe_path_status_error`（消息含实际状态码与生效标准）；明确挑战信号使用 `http_challenge`（探测路径）或 `home_js_challenge`（可选首页），挑战响应按状态码走标准（`any_http` 可达即 `ok`，`http_200` 非 200 判 `http_status_error` 且仍附 `http_challenge`）；
+
+停放/投诉特征命中始终优先判 `suspected_suspended`；旧历史中的 `probe_path_http_error`、`robots_http_error` 与 `home_skipped` 仍可读，新快速成功结果不再写入 `home_skipped`。
+
+`SiteView`：`id: integer`、`host: string`、`note: string`、`enabled: boolean`（参与定时与“全部”拨测；暂停站点仍可被选中或单独手动拨测）、`source: string`（来源标记，手动添加为 `manual`，Cloudflare 发送为 `cloudflare`，仅作字符串存储）、`source_label: string`（来源展示说明，如 `Cloudflare · 账号名`）、`probe_mode_override`、`probe_path_override: string`（留空使用默认 `/robots.txt`）、`probe_path: string`（生效路径）、`ok_standard_override`（单站判定标准覆盖，默认 `inherit`）、`egress_override`、`created_at`、`updated_at`、`latest_result: ProbeResultView | null`、
+
+`consecutive_failures: integer`（最近一次结果向前连续非 `ok` 次数，`http_status_error` 计入）、`first_failure_at: string`（连续非 `ok` 的起点时间，无异常为空字符串）。站点生效出口、探测方式、判定标准与探测路径：探测方式、判定标准与出口按单站覆盖非 `inherit` 时取覆盖值，否则继承全局设置；探测路径取单站覆盖或默认 `/robots.txt`。
 
 `VerdictCounts`：`ok`、`suspected_suspended`、`dns_error`、`web_unreachable`、`http_status_error`、`probe_error` 六个非负整数；旧轮次 `counts_json` 缺少 `http_status_error` 键时按 `0` 读取。
 
@@ -1719,7 +1753,9 @@ flowchart LR
 
 `POST /api/v1/site-probes/sites/bulk`
 
-请求体 `SiteBulkRequest`：`content: string`，支持每行一个主机的纯文本、粘贴内容或带可选表头的逗号分隔 CSV（表头可含 `host`/`domain`/`site`/`url`/`域名`/`主机名`）；可选 `source?: string`（来源标记，空白按 `manual`，去首尾空白后最多 60 字符）与 `source_label?: string`（来源说明，最多 120 字符）。`content` 的 UTF-8 字节数不得超过 2 MB，非空条目最多 2000 条；空内容返回 `400`。同批次重复主机与清单中已存在主机都计入 `existing`，不覆盖已有备注、启用状态、来源与覆盖设置；新增站点写入本次 `source`/`source_label`，覆盖字段为 `inherit`；无效条目计入 `invalid` 并在 `invalid_items` 返回 `index`（1 起数据序号）、`raw`（截断展示）与 `reason`。
+请求体 `SiteBulkRequest`：`content: string`，支持每行一个主机的纯文本、粘贴内容或带可选表头的逗号分隔 CSV（表头可含 `host`/`domain`/`site`/`url`/`域名`/`主机名`）；可选 `source?: string`（来源标记，空白按 `manual`，去首尾空白后最多 60 字符）与 `source_label?: string`（来源说明，最多 120 字符）。
+
+`content` 的 UTF-8 字节数不得超过 2 MB，非空条目最多 2000 条；空内容返回 `400`。同批次重复主机与清单中已存在主机都计入 `existing`，不覆盖已有备注、启用状态、来源与覆盖设置；新增站点写入本次 `source`/`source_label`，覆盖字段为 `inherit`；无效条目计入 `invalid` 并在 `invalid_items` 返回 `index`（1 起数据序号）、`raw`（截断展示）与 `reason`。
 
 响应 `200` 为 `SiteBulkResponse`：`added: integer`、`existing: integer`、`invalid: integer`、`invalid_items: InvalidSiteItem[]`、`added_hosts: string[]`（实际新增主机，按输入顺序）、`existing_hosts: string[]`（已存在或同批重复主机，去重后按输入顺序）。
 
@@ -1729,7 +1765,9 @@ flowchart LR
 
 `PATCH /api/v1/site-probes/sites/{site_id}`
 
-请求体 `SiteUpdateRequest`：`note?: string`（最多 200 字符）、`enabled?: boolean`（参与定时与“全部”拨测的启用状态；暂停站点仍可被选中或单独手动拨测）、`probe_mode_override?: "inherit" | "standard" | "head" | "minimal"`、`probe_path_override?: string`（空字符串清除覆盖并回到默认 `/robots.txt`；非空必须以单个 `/` 开头，仅允许路径字符，禁止 `//` 开头、查询串、片段、空白、反斜杠、控制字符与 `..` 段，最多 200 字符）、`ok_standard_override?: "inherit" | "any_http" | "http_200"`、`egress_override?: "inherit" | "direct" | "proxy"`；至少提供一个字段，否则 `400`；非法枚举返回 `422` 且不保存。非法探测路径返回 `400` 与字符串 `detail` 且不保存；保存后若该站点 `egress_override=proxy` 且当前没有启用的拨测代理，返回 `400` 且不保存；站点单站出口优先级高于全局默认，低于单次拨测显式选择。响应 `200` 为更新后的 `SiteView`。站点不存在返回 `404`。
+请求体 `SiteUpdateRequest`：`note?: string`（最多 200 字符）、`enabled?: boolean`（参与定时与“全部”拨测的启用状态；暂停站点仍可被选中或单独手动拨测）、`probe_mode_override?: "inherit" | "standard" | "head" | "minimal"`、`probe_path_override?: string`（空字符串清除覆盖并回到默认 `/robots.txt`；非空必须以单个 `/` 开头，仅允许路径字符，禁止 `//` 开头、查询串、片段、空白、反斜杠、控制字符与 `..` 段，最多 200 字符）、`ok_standard_override?: "inherit" | "any_http" | "http_200"`、`egress_override?: "inherit" | "direct" | "proxy"`；
+
+至少提供一个字段，否则 `400`；非法枚举返回 `422` 且不保存。非法探测路径返回 `400` 与字符串 `detail` 且不保存；保存后若该站点 `egress_override=proxy` 且当前没有启用的拨测代理，返回 `400` 且不保存；站点单站出口优先级高于全局默认，低于单次拨测显式选择。响应 `200` 为更新后的 `SiteView`。站点不存在返回 `404`。
 
 #### 批量启用或暂停
 
@@ -1760,9 +1798,35 @@ flowchart LR
 | `hosts` | string[] | 否 | `[]` | `scope=hosts` 时必填；逐项按现有规则规范化、去重，1 至 2000 条，任意非法主机名返回 `400` |
 | `egress_override` | string | 否 | `inherit` | 单次出口选择：`inherit` 继承站点/全局，`direct` 强制直连，`proxy` 强制走拨测代理池；优先级：单次显式选择 > 单站覆盖 > 全局默认 |
 
-语义：运行分为 `batch`（批量）与 `single`（单站）两条通道。手动请求中 `scope=selected` 且有效去重 `site_ids` 仅 1 个、或 `scope=hosts` 规范化去重后仅 1 个主机时进入 `single` 通道；`scope=all`（即使仅 1 个启用站点）、多目标手动请求与所有定时请求进入 `batch` 通道。批量通道同一时间仅允许一个活动轮次（`running`/`cancelling`），已有活动批量轮次返回 `409`。所有活动运行（batch 与 single）中状态为 `pending`/`running` 的运行项主机名构成占用主机集合（`done`/`cancelled` 不占用）；发起请求时目标主机与占用集合有交集返回 `409`（`detail` 为字符串并列出冲突主机，如“以下主机正在拨测中，请稍候：example.com”）。批量请求仅在无活动批量轮次且目标主机未被活动单站占用时可创建，可与不重叠的单站轮次并行。单站通道拥有独立 FIFO 队列与执行池，同时在途数上限取设置 `single_probe_concurrency`（默认 `4`、范围 `1–32`）；超过上限的单站轮次保持 `running` 且运行项为 `pending`（总览 `active_single_runs` 可见），按创建顺序派发。`scope=all` 的批量轮次创建运行项时，未拨测站点（无最新结果）稳定排在已拨测站点之前，各组内保持站点清单顺序；`selected`/`hosts` 不重排。
+语义：运行分为 `batch`（批量）与 `single`（单站）两条通道。手动请求中 `scope=selected` 且有效去重 `site_ids` 仅 1 个、或 `scope=hosts` 规范化去重后仅 1 个主机时进入 `single` 通道；`scope=all`（即使仅 1 个启用站点）、多目标手动请求与所有定时请求进入 `batch` 通道。批量通道同一时间仅允许一个活动轮次（`running`/`cancelling`），已有活动批量轮次返回 `409`。
 
-创建时冻结 DoH 主解析器、轮次基准出口/探测方式/判定标准（`ok_standard` 取全局默认）、并发数（取设置 `probe_concurrency`，默认 `32`）、已启用拨测代理 URL 列表，并为每个站点解析并冻结生效出口（`direct`/`proxy`）、生效探测方式、生效判定标准（单站 `ok_standard_override` 非 `inherit` 时取覆盖值，否则取全局默认）、生效探测路径（单站 `probe_path_override` 或默认 `/robots.txt`）与所用代理地址；运行中修改设置、单站覆盖或代理只影响后续轮次。解析后任一项使用拨测代理池时必须存在至少一个启用拨测代理，否则返回 `400` 且不回退直连。没有可拨测项返回 `400`。对于 `scope=hosts`：主机未在清单中时 `site_id` 为空且不加入站点清单，探测路径为默认 `/robots.txt`；主机已在清单中时沿用该站点覆盖设置并更新其最新结果与站点历史。响应 `200` 为 `RunSnapshot`（含 `lane`），通常为 `running`；轮次与全部运行项在创建时即写入 SQLite，逐项完成时写入项快照与对应站点结果（若站点仍存在）。批量轮次执行期间最多同时处理轮次冻结并发数的站点；默认快速方式先发一次 HEAD 请求探测路径（默认 `/robots.txt` 或单站健康路径），不读取正文；收到 HTTP 响应后默认不查询 DNS、不请求首页（`dns.status=skipped`），再按逐项冻结的 `ok_standard` 判定：`any_http` 对非 5xx HTTP 响应或明确挑战响应判 `ok`，无挑战标记的 5xx 判 `http_status_error` 并写 `probe_path_status_error`；`http_200` 仅最终状态码 200 为 `ok`，其余状态码判 `http_status_error` 并写 `probe_path_status_error`；探测路径在 HTTPS 与 HTTP 尝试后均无 HTTP 响应（含代理错误）或收到无挑战标记的 5xx 时补查 DoH 用于失败归因（NXDOMAIN/无记录为 `suspected_suspended`，SERVFAIL/REFUSED/错误为 `dns_error`，DoH 主备不可达为 `probe_error`，DoH 正常但代理错误为 `probe_error`，无响应且 DNS 正常为 `web_unreachable`，5xx 且 DNS 正常为 `http_status_error`）。`head`/`standard` 为进阶方式，先 DoH 解析再探测路径与可选首页（`head` 不读取正文，`standard` 读取首页正文前 64KB），首页只作参考。停放/投诉特征命中始终优先判 `suspected_suspended`（与标准无关）；挑战响应按状态码走标准（明确反爬/JavaScript 挑战信号写原因提示、不触发重试）；`http_200` 下状态码非 200 判 `http_status_error`，`any_http` 下无挑战标记的 5xx 同样判 `http_status_error`。终态时更新轮次状态与计数、把未完成项记为 `cancelled` 并写明原因、清理 30 天前轮次/运行项/站点结果并写 `kind=site_probe_run` 审计（含 `probe_mode`、`ok_standard`、`concurrency`、`retry_of`、`lane` 与各结论计数）；内存保留最近 20 个终态快照。终态落库失败时轮次在内存记为 `failed` 并保留错误，不对外伪造终态历史。
+所有活动运行（batch 与 single）中状态为 `pending`/`running` 的运行项主机名构成占用主机集合（`done`/`cancelled` 不占用）；发起请求时目标主机与占用集合有交集返回 `409`（`detail` 为字符串并列出冲突主机，如“以下主机正在拨测中，请稍候：example.com”）。
+
+批量请求仅在无活动批量轮次且目标主机未被活动单站占用时可创建，可与不重叠的单站轮次并行。单站通道拥有独立 FIFO 队列与执行池，同时在途数上限取设置 `single_probe_concurrency`（默认 `4`、范围 `1–32`）；超过上限的单站轮次保持 `running` 且运行项为 `pending`（总览 `active_single_runs` 可见），按创建顺序派发。
+
+`scope=all` 的批量轮次创建运行项时，未拨测站点（无最新结果）稳定排在已拨测站点之前，各组内保持站点清单顺序；`selected`/`hosts` 不重排。
+
+创建时冻结 DoH 主解析器、轮次基准出口/探测方式/判定标准（`ok_standard` 取全局默认）、并发数（取设置 `probe_concurrency`，默认 `32`）、已启用拨测代理 URL 列表，并为每个站点解析并冻结生效出口（`direct`/`proxy`）、生效探测方式、生效判定标准（单站 `ok_standard_override` 非 `inherit` 时取覆盖值，否则取全局默认）、生效探测路径（单站 `probe_path_override` 或默认 `/robots.txt`）与所用代理地址；
+
+运行中修改设置、单站覆盖或代理只影响后续轮次。解析后任一项使用拨测代理池时必须存在至少一个启用拨测代理，否则返回 `400` 且不回退直连。没有可拨测项返回 `400`。
+
+对于 `scope=hosts`：主机未在清单中时 `site_id` 为空且不加入站点清单，探测路径为默认 `/robots.txt`；主机已在清单中时沿用该站点覆盖设置并更新其最新结果与站点历史。
+
+响应 `200` 为 `RunSnapshot`（含 `lane`），通常为 `running`；轮次与全部运行项在创建时即写入 SQLite，逐项完成时写入项快照与对应站点结果（若站点仍存在）。
+
+批量轮次执行期间最多同时处理轮次冻结并发数的站点；默认快速方式先发一次 HEAD 请求探测路径（默认 `/robots.txt` 或单站健康路径），不读取正文；
+
+收到 HTTP 响应后默认不查询 DNS、不请求首页（`dns.status=skipped`），再按逐项冻结的 `ok_standard` 判定：`any_http` 对非 5xx HTTP 响应或明确挑战响应判 `ok`，无挑战标记的 5xx 判 `http_status_error` 并写 `probe_path_status_error`；`http_200` 仅最终状态码 200 为 `ok`，其余状态码判 `http_status_error` 并写 `probe_path_status_error`；
+
+探测路径在 HTTPS 与 HTTP 尝试后均无 HTTP 响应（含代理错误）或收到无挑战标记的 5xx 时补查 DoH 用于失败归因（NXDOMAIN/无记录为 `suspected_suspended`，SERVFAIL/REFUSED/错误为 `dns_error`，DoH 主备不可达为 `probe_error`，
+
+DoH 正常但代理错误为 `probe_error`，无响应且 DNS 正常为 `web_unreachable`，5xx 且 DNS 正常为 `http_status_error`）。
+
+`head`/`standard` 为进阶方式，先 DoH 解析再探测路径与可选首页（`head` 不读取正文，`standard` 读取首页正文前 64KB），首页只作参考。停放/投诉特征命中始终优先判 `suspected_suspended`（与标准无关）；
+
+挑战响应按状态码走标准（明确反爬/JavaScript 挑战信号写原因提示、不触发重试）；`http_200` 下状态码非 200 判 `http_status_error`，`any_http` 下无挑战标记的 5xx 同样判 `http_status_error`。
+
+终态时更新轮次状态与计数、把未完成项记为 `cancelled` 并写明原因、清理 30 天前轮次/运行项/站点结果并写 `kind=site_probe_run` 审计（含 `probe_mode`、`ok_standard`、`concurrency`、`retry_of`、`lane` 与各结论计数）；内存保留最近 20 个终态快照。终态落库失败时轮次在内存记为 `failed` 并保留错误，不对外伪造终态历史。
 
 错误：`400` 没有可拨测项、所选站点或主机非法、解析后需要代理但无可用代理；`401`；`409` 已有活动批量轮次（仅批量请求）或目标主机正在拨测中（冲突主机见 `detail`）；`422` 结构非法。
 
@@ -1770,7 +1834,19 @@ flowchart LR
 
 `GET /api/v1/site-probes/runs?status=<status>&q=<query>&limit=20&offset=0&sort=started_at&order=desc`
 
-分页列出 SQLite 中的历史轮次（终态与中断），响应 `200` 为 `RunListResponse`。`status` 可选，取值 `done`、`cancelled`、`failed`、`interrupted`，其他值返回 `400`；`q` 可选，按 `run_id` 或运行项主机名包含匹配（忽略大小写）；`limit` 默认 20、范围 1 至 100（超出按边界收敛）；`offset` 默认 0、负数按 0；`sort` 可选，默认 `started_at`，支持全部 21 个展示列：`started_at`（开始时间）、`finished_at`（结束时间）、`trigger`（触发）、`retry_of`（重试来源）、`status`（状态）、`scope`（范围）、`total`（目标数）、`ok`（正常）、`suspected_suspended`（疑似停止解析）、`dns_error`（解析异常）、`web_unreachable`（无法访问）、`http_status_error`（HTTP 状态异常）、`probe_error`（探测失败）、`egress_mode`（出口）、`egress_override`（出口覆盖）、`probe_mode`（探测方式）、`ok_standard`（判定标准）、`concurrency`（并发）、`doh_provider`（DoH）、`elapsed_ms`（耗时）与 `retryable_count`（可重试数量），其他值返回 `400` 且 `detail` 为中文可读字符串；`order` 可选，默认 `desc`，仅允许 `asc`、`desc`，其他值返回 `400` 且 `detail` 为中文可读字符串。默认按 `started_at` 倒序、最新在前，`started_at` 同值按写入顺序倒序；时间按 ISO 文本排序，数量与六项结论计数按数值排序，枚举按业务顺序（触发：定时→手动；状态：完成→已取消→已中断→失败；范围：全部→所选→指定主机；出口：直连→代理；出口覆盖：跟随→直连→代理；探测方式：快速→首页 HEAD→首页正文；判定标准：宽泛→严格；DoH：Cloudflare→Google），缺失结论计数按 0；其他字段同值稳定回退到 `started_at` 倒序与写入顺序倒序。
+分页列出 SQLite 中的历史轮次（终态与中断），响应 `200` 为 `RunListResponse`。`status` 可选，取值 `done`、`cancelled`、`failed`、`interrupted`，其他值返回 `400`；`q` 可选，按 `run_id` 或运行项主机名包含匹配（忽略大小写）；`limit` 默认 20、范围 1 至 100（超出按边界收敛）；`offset` 默认 0、负数按 0；
+
+`sort` 可选，默认 `started_at`，支持全部 21 个展示列：`started_at`（开始时间）、`finished_at`（结束时间）、`trigger`（触发）、`retry_of`（重试来源）、`status`（状态）、`scope`（范围）、`total`（目标数）、`ok`（正常）、`suspected_suspended`（疑似停止解析）、`dns_error`（解析异常）、`web_unreachable`（无法访问）、`http_status_error`（HTTP 状态异常）、`probe_error`（探测失败）、
+
+`egress_mode`（出口）、`egress_override`（出口覆盖）、`probe_mode`（探测方式）、`ok_standard`（判定标准）、`concurrency`（并发）、`doh_provider`（DoH）、`elapsed_ms`（耗时）与 `retryable_count`（可重试数量），其他值返回 `400` 且 `detail` 为中文可读字符串；
+
+`order` 可选，默认 `desc`，仅允许 `asc`、`desc`，其他值返回 `400` 且 `detail` 为中文可读字符串。默认按 `started_at` 倒序、最新在前，`started_at` 同值按写入顺序倒序；
+
+时间按 ISO 文本排序，数量与六项结论计数按数值排序，枚举按业务顺序（触发：定时→手动；状态：完成→已取消→已中断→失败；范围：全部→所选→指定主机；出口：直连→代理；出口覆盖：跟随→直连→代理；
+
+探测方式：快速→首页 HEAD→首页正文；判定标准：宽泛→严格；DoH：Cloudflare→Google），缺失结论计数按 0；
+
+其他字段同值稳定回退到 `started_at` 倒序与写入顺序倒序。
 
 `GET /api/v1/site-probes/runs/{run_id}`
 
@@ -1782,7 +1858,13 @@ flowchart LR
 
 `POST /api/v1/site-probes/runs/{run_id}/retry`
 
-重试终态轮次中的可重试项（`verdict=probe_error` 或未完成/取消项；不重试 `ok`、`suspected_suspended`、`dns_error`、`web_unreachable`、`http_status_error`）。请求体可省略。原轮次仍在运行返回 `409`“拨测轮次尚未结束，不能重试”，`run_id` 不存在返回 `404`，没有可重试项返回 `400`。新轮次按最终可重试目标数判定 `lane`：仅 1 个目标为 `single`（不占用批量槽位，目标主机需未被占用，否则 `409` 主机冲突），多个目标为 `batch`（需无活动批量轮次，否则 `409`“已有拨测轮次正在运行，请等待完成或先取消”；目标主机与活动单站占用冲突同样 `409`）。响应 `200` 为新 `RunSnapshot`（通常为 `running`，含 `lane`），新轮次记录 `retry_of=原 run_id`、`trigger=manual`，沿用原轮次冻结的 DoH、基准出口/探测方式/判定标准、并发数（旧轮次按 `4`，判定标准缺省按 `any_http`）、单次覆盖与每个重试项的生效出口/探测方式/探测路径/判定标准/代理地址（即使当前设置、站点覆盖或代理配置已变化）；旧轮次与旧运行项快照保持不变。重试仅包含可重试项，若原站点已删除则该项以 `site_id=null` 执行且不写站点历史；旧轮次缺少 `concurrency` 时按 `4` 冻结。新轮次同样创建即持久化。
+重试终态轮次中的可重试项（`verdict=probe_error` 或未完成/取消项；不重试 `ok`、`suspected_suspended`、`dns_error`、`web_unreachable`、`http_status_error`）。请求体可省略。原轮次仍在运行返回 `409`“拨测轮次尚未结束，不能重试”，`run_id` 不存在返回 `404`，没有可重试项返回 `400`。
+
+新轮次按最终可重试目标数判定 `lane`：仅 1 个目标为 `single`（不占用批量槽位，目标主机需未被占用，否则 `409` 主机冲突），多个目标为 `batch`（需无活动批量轮次，否则 `409`“已有拨测轮次正在运行，请等待完成或先取消”；目标主机与活动单站占用冲突同样 `409`）。
+
+响应 `200` 为新 `RunSnapshot`（通常为 `running`，含 `lane`），新轮次记录 `retry_of=原 run_id`、`trigger=manual`，沿用原轮次冻结的 DoH、基准出口/探测方式/判定标准、并发数（旧轮次按 `4`，判定标准缺省按 `any_http`）、单次覆盖与每个重试项的生效出口/探测方式/探测路径/判定标准/代理地址（即使当前设置、站点覆盖或代理配置已变化）；
+
+旧轮次与旧运行项快照保持不变。重试仅包含可重试项，若原站点已删除则该项以 `site_id=null` 执行且不写站点历史；旧轮次缺少 `concurrency` 时按 `4` 冻结。新轮次同样创建即持久化。
 
 服务启动恢复：服务初始化时将 SQLite 中仍为 `running`/`cancelling` 的轮次标记为 `interrupted`，已完成项与站点结果保留，未完成项标记 `cancelled`、`incomplete_reason="服务重启中断，未执行"` 并重算计数；该轮次可在列表/详情查看并重试。超过 30 天的轮次及其运行项与站点结果在终态落库或启动恢复时清理。
 
@@ -1794,11 +1876,19 @@ flowchart LR
 
 #### 拨测历史分析
 
-统一口径：仅统计已完成的全量批量轮次，条件为 `status='done'`、`lane='batch'`、`scope='all'`、`retry_of=''`，且 `started_at` 位于所选窗口；`trigger` 为 `scheduled` 或 `manual`。单站轮次、`scope=selected`、`scope=hosts`、重试轮次、活动轮次与 `cancelled`/`failed`/`interrupted` 轮次不进入分析，继续在 `GET /runs` 与站点清单查看。每轮计数取 `site_probe_runs.total` 与 `counts_json`（缺失键按 `0`，旧轮次缺 `http_status_error` 按 `0`），`completed` 为六项计数之和；`site_abnormal = suspected_suspended + dns_error + web_unreachable + http_status_error`；`availability = ok / completed`（完成样本包含正常、四类站点异常与 `probe_error`，所有非正常结论均计入分母；`probe_error` 仍单独以计数展示）；`completed` 为 `0` 时 `availability=null`。历史统计按各轮冻结标准保存的结论直接聚合，不按当前设置重算。分析接口只读，不写数据库与审计，不发起探测。
+统一口径：仅统计已完成的全量批量轮次，条件为 `status='done'`、`lane='batch'`、`scope='all'`、`retry_of=''`，且 `started_at` 位于所选窗口；`trigger` 为 `scheduled` 或 `manual`。单站轮次、`scope=selected`、`scope=hosts`、重试轮次、活动轮次与 `cancelled`/`failed`/`interrupted` 轮次不进入分析，继续在 `GET /runs` 与站点清单查看。
+
+每轮计数取 `site_probe_runs.total` 与 `counts_json`（缺失键按 `0`，旧轮次缺 `http_status_error` 按 `0`），`completed` 为六项计数之和；`site_abnormal = suspected_suspended + dns_error + web_unreachable + http_status_error`；`availability = ok / completed`（完成样本包含正常、四类站点异常与 `probe_error`，所有非正常结论均计入分母；`probe_error` 仍单独以计数展示）；`completed` 为 `0` 时 `availability=null`。
+
+历史统计按各轮冻结标准保存的结论直接聚合，不按当前设置重算。分析接口只读，不写数据库与审计，不发起探测。
 
 `GET /api/v1/site-probes/analytics/availability?range=24h&trigger=all&tz_offset_minutes=480`
 
-查询参数：`range` 默认 `24h`，取值 `24h`、`7d`、`30d`；`trigger` 默认 `all`，取值 `all`、`scheduled`、`manual`；`tz_offset_minutes` 可省略（省略时取服务端本地时区偏移），取值整数 `-720` 到 `840`（东八区 `480`），非整数或越界返回 `400`。窗口为 `generated_at - range` 到 `generated_at`。窗口内符合口径的轮次数不超过 `240` 时逐轮返回（`granularity=run`、`bucket_seconds=0`，每点带 `run_id` 与 `trigger`）；超过 `240` 时按时间桶聚合（`granularity=bucket`），`bucket_seconds` 取 `900`、`3600`、`21600`、`86400` 中满足 `range 秒数 / 240` 的最小标准档，桶边界按 `tz_offset_minutes` 对齐后以 UTC ISO 输出。桶内 `counts`、`total`、`completed` 为轮次累加，`availability = Σok / Σcompleted`（按站点观测汇总，所有非正常结论包括探测失败均计入分母，不是每轮比率的简单平均）；`run_id` 与 `trigger` 桶模式为空字符串；`run_count` 为桶内轮次数。响应 `200` 为 `SiteProbeAnalyticsResponse`。`range` 或 `trigger` 非法返回 `400` 与字符串 `detail`；`401` 鉴权错误。
+查询参数：`range` 默认 `24h`，取值 `24h`、`7d`、`30d`；`trigger` 默认 `all`，取值 `all`、`scheduled`、`manual`；`tz_offset_minutes` 可省略（省略时取服务端本地时区偏移），取值整数 `-720` 到 `840`（东八区 `480`），非整数或越界返回 `400`。
+
+窗口为 `generated_at - range` 到 `generated_at`。窗口内符合口径的轮次数不超过 `240` 时逐轮返回（`granularity=run`、`bucket_seconds=0`，每点带 `run_id` 与 `trigger`）；超过 `240` 时按时间桶聚合（`granularity=bucket`），`bucket_seconds` 取 `900`、`3600`、`21600`、`86400` 中满足 `range 秒数 / 240` 的最小标准档，桶边界按 `tz_offset_minutes` 对齐后以 UTC ISO 输出。
+
+桶内 `counts`、`total`、`completed` 为轮次累加，`availability = Σok / Σcompleted`（按站点观测汇总，所有非正常结论包括探测失败均计入分母，不是每轮比率的简单平均）；`run_id` 与 `trigger` 桶模式为空字符串；`run_count` 为桶内轮次数。响应 `200` 为 `SiteProbeAnalyticsResponse`。`range` 或 `trigger` 非法返回 `400` 与字符串 `detail`；`401` 鉴权错误。
 
 `GET /api/v1/site-probes/analytics/runs?range=24h&trigger=all&limit=20&offset=0`
 
@@ -1853,9 +1943,27 @@ flowchart LR
 
 两个查询参数均可省略，默认 `doh_provider=cloudflare`、`verify_connectivity=false`。
 
-只读发现本机代理候选，服务端不保存结果、不写审计；前端将最近一次发现结果缓存在当前浏览器 localStorage，刷新或重开页面自动恢复。服务端枚举本机代理客户端进程（mihomo/clash/verge、v2ray/xray、sing-box 等）监听端口与 mihomo 内核进程 `-d`/`-f` 指向的运行时配置（支持 `--flag=value` 与相对 `-f` 以 `-d` 为基准），并在回环控制口可访问时只读 `GET /configs` 核对运行时端口；控制口 `0.0.0.0`/`[::]`/`:::` 等通配绑定按回环归一，非回环或带路径/凭据的地址不查询，仅命令行声明的控制口同样从候选中排除；只取 HTTP/混合入口（`mixed-port`、`port`、type 为 `http`/`mixed` 的 listeners，保留 listener 名称作为入口短名），忽略 SOCKS 专用端口、控制口与控制管道；Linux 监听端口读取 `/proc/net/tcp*`，Windows 优先使用原生 Win32 API（`Toolhelp32Snapshot` + `NtQueryInformationProcess` + `GetExtendedTcpTable`）枚举进程、命令行与监听端口，失败时回退 PowerShell/WMI。按来源优先级去重最多 16 个候选，按 PID 顺序稳定枚举。默认 `verify_connectivity=false` 时不发起 DoH 探测，直接返回本机候选并假设可用（`verified=false`、`skipped=0`、逐项 `elapsed_ms=0`；结果可能包含 SOCKS 监听或客户端内部端口，前端标注“未验证（按可用处理）”）；`verify_connectivity=true` 时以最多 16 并发（全部候选一次并发）经所选 DoH 解析器查询一次 `example.com` 的 A 记录验证 HTTP 可用性，仅返回可用候选并报告 `verified=true`、`skipped` 与逐项耗时，单次测试超时 3s/5s。每个候选包含 `url`、`source`、`label`、`group`、`name` 与 `elapsed_ms`：`group` 为代理实例分组名（同名客户端多实例按 PID 升序追加 `实例 1`/`实例 2`；`verge-mihomo.exe` 等内核按配置路径区分 `Clash Verge` 与独立 `mihomo`，GUI 客户端进程标注为 `Clash Verge 客户端`），`name` 为实例内入口短名（如 `crawler-us`、`运行时 API · mixed-port`、`本机监听端口`），`label` 为完整描述；前端按 `group` 与端口分两级下拉展示。不返回控制口 secret、代理凭据、本机路径或响应正文；不修改拨测代理与设置。仅覆盖当前主机可见进程的代理入口；WSL/容器内的代理或宿主看不到进程的端口转发入口需手动填写。
+只读发现本机代理候选，服务端不保存结果、不写审计；前端将最近一次发现结果缓存在当前浏览器 localStorage，刷新或重开页面自动恢复。
 
-响应 `200` 为 `ProbeProxyDiscoverResponse`，包含 `candidates`、`discovered`（合并去重后的候选总数）、`skipped`（开启验证时未通过的候选数，否则为 0）、`verified`（本次是否执行 DoH 验证）、`elapsed_ms` 与 `checked_at`（本次扫描完成时间，UTC ISO 字符串）；结果仅为该时刻快照、后端不保存；前端将最近一次结果缓存在当前浏览器 localStorage（候选、计数、验证状态、扫描时间与是否开启发现验证），刷新或重开页面自动恢复并显示更新时间的相对时间与本地时间，停留期间定时更新相对时间；再次点击“发现本机代理”重新扫描并覆盖缓存，请求失败保留上次缓存并就地提示；默认按可用返回的候选在前端标注“未验证（按可用处理）”，可添加后手动检查可用性，或开启“发现时用 DoH 验证可用性”重新扫描。`doh_provider` 非法返回 `400`；`401` 鉴权错误。枚举失败或未发现候选时返回空 `candidates` 与零计数，不返回 `502`。
+服务端枚举本机代理客户端进程（mihomo/clash/verge、v2ray/xray、sing-box 等）监听端口与 mihomo 内核进程 `-d`/`-f` 指向的运行时配置（支持 `--flag=value` 与相对 `-f` 以 `-d` 为基准），并在回环控制口可访问时只读 `GET /configs` 核对运行时端口；
+
+控制口 `0.0.0.0`/`[::]`/`:::` 等通配绑定按回环归一，非回环或带路径/凭据的地址不查询，仅命令行声明的控制口同样从候选中排除；只取 HTTP/混合入口（`mixed-port`、`port`、type 为 `http`/`mixed` 的 listeners，保留 listener 名称作为入口短名），忽略 SOCKS 专用端口、控制口与控制管道；
+
+Linux 监听端口读取 `/proc/net/tcp*`，Windows 优先使用原生 Win32 API（`Toolhelp32Snapshot` + `NtQueryInformationProcess` + `GetExtendedTcpTable`）枚举进程、命令行与监听端口，失败时回退 PowerShell/WMI。按来源优先级去重最多 16 个候选，按 PID 顺序稳定枚举。
+
+默认 `verify_connectivity=false` 时不发起 DoH 探测，直接返回本机候选并假设可用（`verified=false`、`skipped=0`、逐项 `elapsed_ms=0`；结果可能包含 SOCKS 监听或客户端内部端口，前端标注“未验证（按可用处理）”）；
+
+`verify_connectivity=true` 时以最多 16 并发（全部候选一次并发）经所选 DoH 解析器查询一次 `example.com` 的 A 记录验证 HTTP 可用性，仅返回可用候选并报告 `verified=true`、`skipped` 与逐项耗时，单次测试超时 3s/5s。
+
+每个候选包含 `url`、`source`、`label`、`group`、`name` 与 `elapsed_ms`：`group` 为代理实例分组名（同名客户端多实例按 PID 升序追加 `实例 1`/`实例 2`；`verge-mihomo.exe` 等内核按配置路径区分 `Clash Verge` 与独立 `mihomo`，GUI 客户端进程标注为 `Clash Verge 客户端`），`name` 为实例内入口短名（如 `crawler-us`、`运行时 API · mixed-port`、`本机监听端口`），`label` 为完整描述；前端按 `group` 与端口分两级下拉展示。
+
+不返回控制口 secret、代理凭据、本机路径或响应正文；不修改拨测代理与设置。仅覆盖当前主机可见进程的代理入口；WSL/容器内的代理或宿主看不到进程的端口转发入口需手动填写。
+
+响应 `200` 为 `ProbeProxyDiscoverResponse`，包含 `candidates`、`discovered`（合并去重后的候选总数）、`skipped`（开启验证时未通过的候选数，否则为 0）、`verified`（本次是否执行 DoH 验证）、`elapsed_ms` 与 `checked_at`（本次扫描完成时间，UTC ISO 字符串）；
+
+结果仅为该时刻快照、后端不保存；前端将最近一次结果缓存在当前浏览器 localStorage（候选、计数、验证状态、扫描时间与是否开启发现验证），刷新或重开页面自动恢复并显示更新时间的相对时间与本地时间，停留期间定时更新相对时间；
+
+再次点击“发现本机代理”重新扫描并覆盖缓存，请求失败保留上次缓存并就地提示；默认按可用返回的候选在前端标注“未验证（按可用处理）”，可添加后手动检查可用性，或开启“发现时用 DoH 验证可用性”重新扫描。`doh_provider` 非法返回 `400`；`401` 鉴权错误。枚举失败或未发现候选时返回空 `candidates` 与零计数，不返回 `502`。
 
 ### 邮箱转发与域名邮箱设置
 
@@ -1955,14 +2063,46 @@ flowchart LR
 
 ### 契约测试要求
 
-- 邮箱转发与域名邮箱设置覆盖：`cf_account_email` 在 JSON/CSV/Excel 解析（Token 与 Key、Key 回退 `cf_api_email`、非法值忽略、Token 认证字段不变）；`GET addresses` 返回规范化 `account_email`；添加目标创建后回读、Cloudflare 已标记已验证时返回 `verified=true`；`GET status` 新增字段与设置/catch-all/rules/记录单项失败保留其余字段、规则只读判定与原因；`complete` 待验证或未激活返回 `400` 且不写 DNS/MX/路由；`disable` 幂等 `changed=false`、成功失效记录缓存、设置读取失败不误判；`PUT settings` 只传 `support_subaddress` 且忽略 `enabled`；`PUT catch-all` 启用校验已验证目标、停用保留现有动作；规则创建/更新/删除的地址规范化、域名/90 字符校验、重复拒绝、目标未验证拒绝、只读拒绝、至少一项变更、完整 PUT 合并 `name/priority/matcher`、缺失规则 `404`、`422` 字符串 `detail`；引擎方法与适配层请求路径、方法、负载与分页断言；前端路径检查与浏览器 `email` 验收组覆盖入口、面板、交互、响应式与失败恢复。
+- 邮箱转发与域名邮箱设置覆盖：`cf_account_email` 在 JSON/CSV/Excel 解析（Token 与 Key、Key 回退 `cf_api_email`、非法值忽略、Token 认证字段不变）；
+  - `GET addresses` 返回规范化 `account_email`；添加目标创建后回读、Cloudflare 已标记已验证时返回 `verified=true`；`GET status` 新增字段与设置/catch-all/rules/记录单项失败保留其余字段、规则只读判定与原因；
+  - `complete` 待验证或未激活返回 `400` 且不写 DNS/MX/路由；`disable` 幂等 `changed=false`、成功失效记录缓存、设置读取失败不误判；`PUT settings` 只传 `support_subaddress` 且忽略 `enabled`；`PUT catch-all` 启用校验已验证目标、停用保留现有动作；
+  - 规则创建/更新/删除的地址规范化、域名/90 字符校验、重复拒绝、目标未验证拒绝、只读拒绝、至少一项变更、完整 PUT 合并 `name/priority/matcher`、缺失规则 `404`、`422` 字符串 `detail`；引擎方法与适配层请求路径、方法、负载与分页断言；前端路径检查与浏览器 `email` 验收组覆盖入口、面板、交互、响应式与失败恢复。
 - 请求校验覆盖空账号、空域名、超过 50 个、未知账号、参数边界(含 `workers=1/20`、`interval=0/60`、`max_retries=0/10`)与越界值、类型错误 `422` 字符串 `detail`。
 - 任务生命周期覆盖：创建后轮询到终态、并发数上限、已有域名跳过与严格模式、重复与无效域名、取消(排队项与进行中项)、取消后继续、重试可重试失败、不可重试失败不被重试、重试前核对已存在域名、任务级预检失败与继续、取消/继续/重试的 `404` 与 `409`。
 - 快照不变量覆盖：`total == len(items)`、`processed == created + skipped + failed + cancelled`、`processed + queued + len(in_flight) == total`、`retrying <= len(in_flight)`、`retryable_failed <= failed`。
 - 限流回传覆盖：模拟引擎 `[RETRY]` 日志时，对应线程的域名进入 `retrying`，事件含等待秒数与重试序号，最终成功或失败后字段清理正确。
 - 前端 API 路径检查覆盖新增接口；浏览器验收用路由拦截覆盖执行中、限流退避、失败重试、取消继续与结果态，不访问真实 Cloudflare。
 - 域名删除接口覆盖：空账号/空域名返回 `400`、zone 不存在返回 `404`、删除成功调用引擎并写审计且只从目录快照移除已删除项、并发删除共享一次账号 zone 列表读取、上游异常返回 `502`、请求携带 `zone_id` 与解析结果不一致返回 `409`；前端覆盖二次确认弹窗、最多 4 并发请求与并发槽位/进行中/等待/已移除/失败展示（不显示百分比数值）、部分失败重试、成功行移除与一项完成后并发槽位减少。
-- 待迁移域名移除任务覆盖：无账号返回 `400`、账号配置读取失败返回 `502`、`scope=account` 只扫描指定账号及空账号/未知账号/非法范围校验、扫描只收集 `moved` 且绕过目录快照缓存、扫描中 `items` 实时追加与 `account_scans` 账号状态/`zones_total`/`moved_total` 实时更新、账号间扫描并发上限与并行完成顺序、扫描中事件日志包含开始/发现/完成/失败、账号扫描失败不阻塞其他账号、全部账号失败为 `failed`；确认目标空/非法/重复/状态冲突校验；删除前复核状态变化与 zone 不存在记 `skipped`、账号最新列表读取失败不删除；失败分类、可重试失败仅重试一次并再次复核、不可重试失败不被重试；扫描/等待确认/删除中取消与重复取消；缓存失效与 `batch_delete` 审计；任务保留淘汰与重启 `404`；快照不变量；前端路径检查与浏览器验收拦截接口覆盖范围选择（当前账号/全部账号）、扫描中并行槽位/账号扫描明细表/进度日志与实时发现列表、按账号勾选确认、删除进行中、跳过/部分失败重试、刷新恢复、更换范围与 390 无横滚。
-- 跨账号域名目录覆盖：无快照与 `needs_sync`、新鲜/过期判定、账号与条目排序、计数与 `revision`、逐条 `synced_at`（整号同步写入、所选刷新只更新目标条目、旧快照回退账号时间、离线导出按条目取值与重启持久化）、配置对账与指纹变化丢弃快照、SQLite 持久化与重启恢复、写库失败不推翻内存成功；同步触发 `stale_only` 跳过新鲜账号且无候选不创建运行、手动强制刷新、未知账号与空账号 `400`、配置失败 `502`、活动运行幂等单飞、`idle` 快照形状；设置驱动的账号并发（默认 8）与账号内请求间隔（默认 0.5 秒）、新建运行冻结与 `idle` 生效参数、稳定排队顺序、单账号分页最多 4 并发且共用限速器/按页序/取消停止/失败传播、引擎重试日志映射、取消与重复取消、终态 `done`/`partial`/`failed`/`cancelled` 与全部快照不变量；失败保留旧快照、写入 `last_error`/`last_attempt_at`、按失败账号列表重试；单账号读取与目录同步共享单飞锁、删除精确移除、批量建域/待迁移移除/任务收敛失效、记录写入不影响目录；目录 CSV 列与 BOM、过滤、覆盖/缺失/过期响应头、无快照 `409`、文件名时间戳与单账号 CSV `zone_id` 列正确；目录自动拉取设置默认值/持久化/范围校验/动态 TTL/重启恢复、关闭自动拉取时严格手动（`stale_only=true` 不创建运行、缓存过期仍可读、无快照与指纹不匹配 `409`）；所选域名刷新任务请求校验、单活动任务与保留 20 终态、只更新目标条目并保留账号字段、`revision` 递增与 SQLite 写穿、写库失败 warning、`404`/`1001`/`7003` 失效条目精确移除并记 `removed`（跨账号迁移后仅剩新账号条目，保留账号级 `synced_at`/`last_attempt_at`/`last_error` 并更新 `zone_count`）、权限 `400`/限流等失败保留旧行、`removed` 快照字段与终态/计数不变量、限流/服务端错误可重试且重试仅重置可重试失败项、取消保留已完成项、共享账号客户端与 4 并发上限、重启 `404`；前端路径检查与浏览器拦截验收覆盖设置工作台加载失败重试/分类树选中与计数/搜索匹配与无结果清除回焦/仅已修改筛选空态与清除/开关失败回滚与重试/失败项重试不覆盖另一项已保存值/数字校验与即时保存/恢复默认/离开重进无草稿/390 分类选择器且无页面横滚或拉长、严格手动不自动同步与选择器空态提示、所选刷新弹窗进度/已移除状态与目录行消失/取消/重试/刷新恢复/404 失效与 390 容器横滚、同步面板、缓存展示、增量刷新、分页选择、CSV 导出、跨账号选择器与跨账号删除并发槽位与失败重试。
-- 网站拨测覆盖：主机名/URL 规范化与拒绝非法输入、文本与 CSV 批量解析及 2000 条/2MB 上限、来源与单站覆盖、单站健康检查路径覆盖校验/清空/冻结与重试沿用、批量导入返回 `added_hosts`/`existing_hosts`、DoH 主备切换与 RCODE/A/AAAA/CNAME 解析、正常判定标准（默认 `any_http` 非 5xx HTTP 响应或挑战响应可达，无挑战 5xx 在 `minimal` 补查 DNS 并判 `http_status_error`；严格 `http_200` 仅最终状态码 200 为 `ok`，其余状态码判 `http_status_error` 并写 `probe_path_status_error`；挑战响应按状态码走标准；停放/投诉特征始终优先 `suspected_suspended`；全局默认 + 单站覆盖解析并冻结到轮次/运行项/结果，重试沿用冻结值；旧库补列默认 `any_http`/`inherit` 且不重算旧历史；旧轮次 `counts_json` 缺键按 0；`http_status_error` 计入连续异常、需要关注、站点 KPI/筛选/导出、历史分析 `site_abnormal` 与可用率分母且不自动重试）、完整判定矩阵（NXDOMAIN/无记录/解析错误、快速探测路径非 5xx 响应可达、无挑战 5xx 补查 DNS 与 HTTPS→HTTP 回退、首页超时与 5xx 不判失败、停放域名/关键词仅标疑似且不存正文）、三种探测方式（默认 `minimal` 快速方式仅探测路径头探测，正常非 5xx 响应不请求首页且不读取正文、`dns.status=skipped`，无响应或无挑战 5xx 才补查 DoH；`head` 显式启用首页参考并使用 HEAD/回退 GET 不读正文且 405/501 仍可达；`standard` 显式启用并读取正文前 64KB；HEAD 连接/TLS 错误同协议回退 GET、HEAD 超时不立即回退；`probe_mode`/`probe_path`/`method` 贯穿结果与历史）、明确反爬/JavaScript 挑战响应（如 `cf-mitigated: challenge` 或正文挑战标记）按可达处理并写原因提示、不执行脚本、不自动重试、不引入浏览器自动化、并发设置 `probe_concurrency` 默认 32 范围 1–200 校验/持久化/创建轮次冻结/重试沿用与旧轮次按 4 兼容、全局并发上限与取消、全局旧默认 `head` 一次性迁移为 `minimal` 且单站覆盖保留、出口优先级（单次显式选择 > 单站覆盖 > 全局默认）与代理校验（独立代理表保存与重启恢复、默认/单站覆盖/单次选择需要代理但无启用代理时拒绝保存与发起、当前 `proxy` 模式拒绝清空全部启用项、代理错误归探测失败、冻结代理快照、响应/历史/审计不泄露代理地址与凭据、代理测试接口逐条成功/失败/超时/无效条目处理、本机代理发现默认按可用返回候选（`verified=false`、`skipped=0`）与开启 `verify_connectivity=true` 时全部并发经 DoH 筛选（`verified=true`）且不泄露控制口 secret/凭据/路径）、出口配置直连折叠摘要/展开收起/代理模式或单站覆盖自动展开与发现验证开关、单活动轮次互斥与 `all`/`selected`（含暂停站点）/`hosts` 范围、轮次创建即持久化与逐项落库、终态写入站点结果与 30 天清理、写库失败转 failed 不伪造历史、取消保留已完成结果与未完成原因、重试仅 `probe_error`/未完成项并记录 `retry_of`/沿用冻结参数/已删除站点可重试、轮次列表筛选搜索分页与持久化详情、删除站点保留轮次/运行项快照、服务启动将运行中/取消中轮次标 `interrupted` 并标记未完成项、连续非 ok 计数与首次异常时间、定时调度（默认关闭、间隔 5–1440、无历史立即到期、活动轮次跳过顺延、无启用站点不创建空轮次、代理不可用时跳过而非直连）、探测请求使用常见桌面 Chrome 浏览器 UA 与浏览器风格 Accept/Accept-Language 头、设置/代理/历史持久化与旧库迁移、前端路径检查与浏览器拦截验收（`probe` 组：三页签/空态/添加与批量导入/筛选排序/列宽与表格卡片切换/站点详情覆盖与健康路径校验及打开网站外链/出口配置发现测试校验保存/默认快速设置与并发校验/运行中取消与刷新恢复/轮次记录筛选搜索详情导出与重试/已中断轮次/CSV 公式防护/响应式；`link` 组：域名页“发送到拨测”三种动作、预览、单次出口与来源标签）。
-- 跨账号批量查找覆盖：清单解析（纯文本、URL、通配符、注释、CSV `domain`/`zone` 表头、重复与无效行原因、2MB 与 200 个有效域名上限、空清单）；预览与创建路由错误码（无有效域名、未知速度、字符串 `422`、无可用账号、404/409）；任务状态机与不变量（按域名汇总命中/未找到/失败/未检查、全部失败判定、命中即停、取消保留已完成域名、继续仅补查未检查账号、账号会话/限速器复用与全局并发上限、事件截断、最近 20 个任务淘汰）；前端路径检查与浏览器拦截验收（域名管理页入口与旧 `/advanced/find` 重定向、清单解析/预览/无效行、运行中并发槽位与汇总表、命中明细、命中关闭查找弹窗并导航到统一域名详情页、终态清理与活跃保留会话标识、继续查询、取消与进行中禁止关闭、刷新恢复、404 失效与离线提示、390 弹窗与容器内横滚且页面不横滚）。
+- 待迁移域名移除任务覆盖：无账号返回 `400`、账号配置读取失败返回 `502`、`scope=account` 只扫描指定账号及空账号/未知账号/非法范围校验、扫描只收集 `moved` 且绕过目录快照缓存、扫描中 `items` 实时追加与 `account_scans` 账号状态/`zones_total`/`moved_total` 实时更新、账号间扫描并发上限与并行完成顺序、
+  - 扫描中事件日志包含开始/发现/完成/失败、账号扫描失败不阻塞其他账号、全部账号失败为 `failed`；
+  - 确认目标空/非法/重复/状态冲突校验；删除前复核状态变化与 zone 不存在记 `skipped`、账号最新列表读取失败不删除；失败分类、可重试失败仅重试一次并再次复核、不可重试失败不被重试；扫描/等待确认/删除中取消与重复取消；缓存失效与 `batch_delete` 审计；任务保留淘汰与重启 `404`；快照不变量；
+  - 前端路径检查与浏览器验收拦截接口覆盖范围选择（当前账号/全部账号）、扫描中并行槽位/账号扫描明细表/进度日志与实时发现列表、按账号勾选确认、删除进行中、跳过/部分失败重试、刷新恢复、更换范围与 390 无横滚。
+- 跨账号域名目录覆盖：无快照与 `needs_sync`、新鲜/过期判定、账号与条目排序、计数与 `revision`、逐条 `synced_at`（整号同步写入、所选刷新只更新目标条目、旧快照回退账号时间、离线导出按条目取值与重启持久化）、配置对账与指纹变化丢弃快照、SQLite 持久化与重启恢复、写库失败不推翻内存成功；
+  - 同步触发 `stale_only` 跳过新鲜账号且无候选不创建运行、手动强制刷新、未知账号与空账号 `400`、配置失败 `502`、活动运行幂等单飞、`idle` 快照形状；
+  - 设置驱动的账号并发（默认 8）与账号内请求间隔（默认 0.5 秒）、新建运行冻结与 `idle` 生效参数、稳定排队顺序、单账号分页最多 4 并发且共用限速器/按页序/取消停止/失败传播、引擎重试日志映射、取消与重复取消、终态 `done`/`partial`/`failed`/`cancelled` 与全部快照不变量；
+  - 失败保留旧快照、写入 `last_error`/`last_attempt_at`、按失败账号列表重试；单账号读取与目录同步共享单飞锁、删除精确移除、批量建域/待迁移移除/任务收敛失效、记录写入不影响目录；
+  - 目录 CSV 列与 BOM、过滤、覆盖/缺失/过期响应头、无快照 `409`、文件名时间戳与单账号 CSV `zone_id` 列正确；目录自动拉取设置默认值/持久化/范围校验/动态 TTL/重启恢复、关闭自动拉取时严格手动（`stale_only=true` 不创建运行、缓存过期仍可读、无快照与指纹不匹配 `409`）；
+  - 所选域名刷新任务请求校验、单活动任务与保留 20 终态、只更新目标条目并保留账号字段、`revision` 递增与 SQLite 写穿、写库失败 warning、`404`/`1001`/`7003` 失效条目精确移除并记 `removed`（跨账号迁移后仅剩新账号条目，保留账号级 `synced_at`/`last_attempt_at`/`last_error` 并更新 `zone_count`）、
+  - 权限 `400`/限流等失败保留旧行、`removed` 快照字段与终态/计数不变量、限流/服务端错误可重试且重试仅重置可重试失败项、取消保留已完成项、共享账号客户端与 4 并发上限、重启 `404`；
+  - 前端路径检查与浏览器拦截验收覆盖设置工作台加载失败重试/分类树选中与计数/搜索匹配与无结果清除回焦/仅已修改筛选空态与清除/开关失败回滚与重试/失败项重试不覆盖另一项已保存值/数字校验与即时保存/恢复默认/离开重进无草稿/390 分类选择器且无页面横滚或拉长、严格手动不自动同步与选择器空态提示、
+  - 所选刷新弹窗进度/已移除状态与目录行消失/取消/重试/刷新恢复/404 失效与 390 容器横滚、同步面板、缓存展示、增量刷新、分页选择、CSV 导出、跨账号选择器与跨账号删除并发槽位与失败重试。
+- 网站拨测覆盖：主机名/URL 规范化与拒绝非法输入、文本与 CSV 批量解析及 2000 条/2MB 上限、来源与单站覆盖、单站健康检查路径覆盖校验/清空/冻结与重试沿用、批量导入返回 `added_hosts`/`existing_hosts`、DoH 主备切换与 RCODE/A/AAAA/CNAME 解析、
+  - 正常判定标准（默认 `any_http` 非 5xx HTTP 响应或挑战响应可达，无挑战 5xx 在 `minimal` 补查 DNS 并判 `http_status_error`；严格 `http_200` 仅最终状态码 200 为 `ok`，其余状态码判 `http_status_error` 并写 `probe_path_status_error`；挑战响应按状态码走标准；
+  - 停放/投诉特征始终优先 `suspected_suspended`；全局默认 + 单站覆盖解析并冻结到轮次/运行项/结果，重试沿用冻结值；旧库补列默认 `any_http`/`inherit` 且不重算旧历史；旧轮次 `counts_json` 缺键按 0；`http_status_error` 计入连续异常、需要关注、站点 KPI/筛选/导出、历史分析 `site_abnormal` 与可用率分母且不自动重试）、
+  - 完整判定矩阵（NXDOMAIN/无记录/解析错误、快速探测路径非 5xx 响应可达、无挑战 5xx 补查 DNS 与 HTTPS→HTTP 回退、首页超时与 5xx 不判失败、停放域名/关键词仅标疑似且不存正文）、
+  - 三种探测方式（默认 `minimal` 快速方式仅探测路径头探测，正常非 5xx 响应不请求首页且不读取正文、`dns.status=skipped`，无响应或无挑战 5xx 才补查 DoH；`head` 显式启用首页参考并使用 HEAD/回退 GET 不读正文且 405/501 仍可达；
+  - `standard` 显式启用并读取正文前 64KB；HEAD 连接/TLS 错误同协议回退 GET、HEAD 超时不立即回退；`probe_mode`/`probe_path`/`method` 贯穿结果与历史）、
+  - 明确反爬/JavaScript 挑战响应（如 `cf-mitigated: challenge` 或正文挑战标记）按可达处理并写原因提示、不执行脚本、不自动重试、不引入浏览器自动化、
+  - 并发设置 `probe_concurrency` 默认 32 范围 1–200 校验/持久化/创建轮次冻结/重试沿用与旧轮次按 4 兼容、全局并发上限与取消、全局旧默认 `head` 一次性迁移为 `minimal` 且单站覆盖保留、
+  - 出口优先级（单次显式选择 > 单站覆盖 > 全局默认）与代理校验（独立代理表保存与重启恢复、默认/单站覆盖/单次选择需要代理但无启用代理时拒绝保存与发起、当前 `proxy` 模式拒绝清空全部启用项、
+  - 代理错误归探测失败、冻结代理快照、响应/历史/审计不泄露代理地址与凭据、代理测试接口逐条成功/失败/超时/无效条目处理、
+  - 本机代理发现默认按可用返回候选（`verified=false`、`skipped=0`）与开启 `verify_connectivity=true` 时全部并发经 DoH 筛选（`verified=true`）且不泄露控制口 secret/凭据/路径）、
+  - 出口配置直连折叠摘要/展开收起/代理模式或单站覆盖自动展开与发现验证开关、单活动轮次互斥与 `all`/`selected`（含暂停站点）/`hosts` 范围、轮次创建即持久化与逐项落库、
+  - 终态写入站点结果与 30 天清理、写库失败转 failed 不伪造历史、取消保留已完成结果与未完成原因、
+  - 重试仅 `probe_error`/未完成项并记录 `retry_of`/沿用冻结参数/已删除站点可重试、轮次列表筛选搜索分页与持久化详情、删除站点保留轮次/运行项快照、服务启动将运行中/取消中轮次标 `interrupted` 并标记未完成项、连续非 ok 计数与首次异常时间、
+  - 定时调度（默认关闭、间隔 5–1440、无历史立即到期、活动轮次跳过顺延、无启用站点不创建空轮次、代理不可用时跳过而非直连）、探测请求使用常见桌面 Chrome 浏览器 UA 与浏览器风格 Accept/Accept-Language 头、设置/代理/历史持久化与旧库迁移、
+  - 前端路径检查与浏览器拦截验收（`probe` 组：三页签/空态/添加与批量导入/筛选排序/列宽与表格卡片切换/站点详情覆盖与健康路径校验及打开网站外链/出口配置发现测试校验保存/默认快速设置与并发校验/运行中取消与刷新恢复/轮次记录筛选搜索详情导出与重试/已中断轮次/CSV 公式防护/响应式；
+  - `link` 组：域名页“发送到拨测”三种动作、预览、单次出口与来源标签）。
+- 跨账号批量查找覆盖：清单解析（纯文本、URL、通配符、注释、CSV `domain`/`zone` 表头、重复与无效行原因、2MB 与 200 个有效域名上限、空清单）；
+  - 预览与创建路由错误码（无有效域名、未知速度、字符串 `422`、无可用账号、404/409）；任务状态机与不变量（按域名汇总命中/未找到/失败/未检查、全部失败判定、命中即停、取消保留已完成域名、继续仅补查未检查账号、账号会话/限速器复用与全局并发上限、事件截断、最近 20 个任务淘汰）；
+  - 前端路径检查与浏览器拦截验收（域名管理页入口与旧 `/advanced/find` 重定向、清单解析/预览/无效行、运行中并发槽位与汇总表、命中明细、命中关闭查找弹窗并导航到统一域名详情页、终态清理与活跃保留会话标识、继续查询、取消与进行中禁止关闭、刷新恢复、404 失效与离线提示、390 弹窗与容器内横滚且页面不横滚）。
