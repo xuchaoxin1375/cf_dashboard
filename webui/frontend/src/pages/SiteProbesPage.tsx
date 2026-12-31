@@ -530,7 +530,6 @@ function RunProgressPanel({
   const percent =
     run.total > 0 ? Math.min(100, Math.round((run.processed / run.total) * 100)) : 0;
   const statusClass: ApiSiteProbeRunStatus = run.status;
-  const unfinished = Math.max(0, run.total - run.processed);
   return (
     <section
       className={`site-probe-run-panel is-${statusClass} ${
@@ -558,24 +557,6 @@ function RunProgressPanel({
           {run.retry_of && (
             <span className="site-probe-run-tag">重试自 {run.retry_of}</span>
           )}
-          <span className="site-probe-run-tag">
-            出口：{siteProbeEgressLabel(run.egress_mode)}
-            {run.egress_override !== "inherit"
-              ? ` · ${siteProbeEgressOverrideFieldLabel(run.egress_override)}`
-              : ""}
-          </span>
-          <span className="site-probe-run-tag">
-            方式：{siteProbeModeLabel(run.probe_mode)}
-          </span>
-          <span className="site-probe-run-tag">
-            标准：{siteProbeOkStandardLabel(run.ok_standard)}
-          </span>
-          <span className="site-probe-run-tag">
-            并发：{run.concurrency ?? 4}
-          </span>
-          <span className="site-probe-run-tag">
-            DoH：{siteProbeDohLabel(run.doh_provider)}
-          </span>
           <span className="site-probe-run-meta">
             <Clock size={12} aria-hidden="true" /> 已用时{" "}
             {formatElapsed(run.elapsed_ms)}
@@ -647,48 +628,26 @@ function RunProgressPanel({
           已完成 {run.processed}/{run.total}
         </span>
       </div>
-      <div className="site-probe-run-counts">
-        <span className="site-probe-run-counts-label">本轮结果</span>
-        <span>
-          正常 <strong>{run.counts.ok}</strong>
-        </span>
-        <span>
-          疑似停止解析 <strong>{run.counts.suspected_suspended}</strong>
-        </span>
-        <span>
-          解析异常 <strong>{run.counts.dns_error}</strong>
-        </span>
-        <span>
-          无法访问 <strong>{run.counts.web_unreachable}</strong>
-        </span>
-        <span>
-          HTTP 状态异常 <strong>{run.counts.http_status_error}</strong>
-        </span>
-        <span>
-          探测失败 <strong>{run.counts.probe_error}</strong>
-        </span>
-        {unfinished > 0 && (
-          <span>
-            未完成 <strong>{unfinished}</strong>
-          </span>
-        )}
-        {run.current_hosts.length > 0 && (
-          <span className="site-probe-current-hosts">
-            当前处理：
-            <code title={run.current_hosts.join("、")}>
-              {run.current_hosts.slice(0, 4).join("、")}
-              {run.current_hosts.length > 4
-                ? ` 等 ${run.current_hosts.length} 个`
-                : ""}
-            </code>
-          </span>
-        )}
-        {run.status === "cancelled" && (
-          <span className="site-probe-run-meta">
-            已完成结果已保留；未完成项不写入站点最新结果。
-          </span>
-        )}
-      </div>
+      {(run.current_hosts.length > 0 || run.status === "cancelled") && (
+        <div className="site-probe-run-meta-line">
+          {run.current_hosts.length > 0 && (
+            <span className="site-probe-current-hosts">
+              当前处理：
+              <code title={run.current_hosts.join("、")}>
+                {run.current_hosts.slice(0, 4).join("、")}
+                {run.current_hosts.length > 4
+                  ? ` 等 ${run.current_hosts.length} 个`
+                  : ""}
+              </code>
+            </span>
+          )}
+          {run.status === "cancelled" && (
+            <span className="site-probe-run-note">
+              已完成结果已保留；未完成项不写入站点最新结果。
+            </span>
+          )}
+        </div>
+      )}
       {run.error && (
         <div className="inline-warning site-probe-run-error" role="alert">
           <AlertTriangle size={15} aria-hidden="true" />
@@ -888,6 +847,8 @@ export default function SiteProbesPage({
   const panelActiveOverview = activeOverview ?? activeSingleFallback;
   const displayRun =
     observedRun ?? runQuery.data ?? activeOverview ?? activeSingleFallback;
+  const panelRun =
+    displayRun && !isObservableSingleRun(displayRun, sites) ? displayRun : null;
   const liveDisplayRun =
     displayRun && isSiteProbeRunActive(displayRun.status) ? displayRun : null;
   const liveRuns = useMemo(() => {
@@ -976,12 +937,11 @@ export default function SiteProbesPage({
   const liveOverviewState = useMemo(() => {
     const singlesCount = activeSingles.length;
     if (activeBatchRun && isSiteProbeRunActive(activeBatchRun.status)) {
-      const progress = `${activeBatchRun.processed}/${activeBatchRun.total}`;
       const singlesSuffix = singlesCount > 0 ? ` · 单站 ${singlesCount}` : "";
       const label =
         activeBatchRun.status === "cancelling"
-          ? `取消中 · 已完成 ${progress} 已计入${singlesSuffix}`
-          : `实时同步中 · 本轮已完成 ${progress}${singlesSuffix}`;
+          ? `取消中${singlesSuffix}`
+          : `实时同步中${singlesSuffix}`;
       return {
         mode: "batch" as const,
         status: activeBatchRun.status,
@@ -2074,25 +2034,6 @@ export default function SiteProbesPage({
         </div>
       )}
 
-      {displayRun && !isObservableSingleRun(displayRun, sites) && (
-        <RunProgressPanel
-          run={displayRun}
-          runError={runErrorText}
-          retrying={retryRunMutation.isPending}
-          canceling={cancelRun.isPending}
-          onCancel={() => void handleCancelRun()}
-          onRetryQuery={() => void runQuery.refetch()}
-          onDismiss={dismissRunPanel}
-          onViewRecord={() =>
-            setRunDialog({
-              runId: displayRun.run_id,
-              initialRun: displayRun,
-            })
-          }
-          onRetryRun={() => void handleRetryRun(displayRun)}
-        />
-      )}
-
       {activeTab === "sites" && (
         <div
           id="site-probe-panel-sites"
@@ -2110,6 +2051,24 @@ export default function SiteProbesPage({
               data-overview-live={liveOverviewState?.mode}
               data-overview-live-status={liveOverviewState?.status}
             >
+              {panelRun && (
+                <RunProgressPanel
+                  run={panelRun}
+                  runError={runErrorText}
+                  retrying={retryRunMutation.isPending}
+                  canceling={cancelRun.isPending}
+                  onCancel={() => void handleCancelRun()}
+                  onRetryQuery={() => void runQuery.refetch()}
+                  onDismiss={dismissRunPanel}
+                  onViewRecord={() =>
+                    setRunDialog({
+                      runId: panelRun.run_id,
+                      initialRun: panelRun,
+                    })
+                  }
+                  onRetryRun={() => void handleRetryRun(panelRun)}
+                />
+              )}
               <div className="site-probe-overview-top">
                 <SiteProbeScheduleCard
                   settings={overview.settings}
@@ -2278,42 +2237,82 @@ export default function SiteProbesPage({
                   <strong>{displayCounts.verdicts.probe_error}</strong>
                 </button>
               </div>
-              <div className="site-probe-status-lines">
-                <span
-                  className={
-                    overview.settings.egress_mode === "proxy" &&
-                    !overview.settings.proxy.active
-                      ? "is-warn"
-                      : undefined
-                  }
-                >
-                  默认出口：
-                  {overview.settings.egress_mode === "proxy"
-                    ? overview.settings.proxy.active
-                      ? `走拨测代理池（${overview.settings.proxy.enabled_count}/${overview.settings.proxy.total} 启用）`
-                      : "走拨测代理池（当前不可用）"
-                    : "直连"}
-                </span>
-                <span>
-                  默认探测方式：
-                  {siteProbeModeLabel(overview.settings.probe_mode)}
-                </span>
-                <span>
-                  默认判定标准：
-                  {siteProbeOkStandardLabel(overview.settings.ok_standard)}
-                </span>
-                <span>
-                  每轮并发：
-                  {overview.settings.probe_concurrency ?? 32}
-                </span>
-                <span>
-                  单站并发：
-                  {overview.settings.single_probe_concurrency ?? 4}
-                </span>
-                <span>
-                  DoH 主解析器：
-                  {siteProbeDohLabel(overview.settings.doh_provider)}
-                </span>
+              <div
+                className="site-probe-status-lines"
+                data-site-probe-status-lines
+                data-status-scope={panelRun ? "run" : "default"}
+                title={
+                  panelRun
+                    ? "本轮冻结参数；修改拨测设置只影响之后发起的轮次"
+                    : undefined
+                }
+              >
+                {panelRun ? (
+                  <>
+                    <span>
+                      本轮出口：{siteProbeEgressLabel(panelRun.egress_mode)}
+                      {panelRun.egress_override !== "inherit"
+                        ? ` · ${siteProbeEgressOverrideFieldLabel(
+                            panelRun.egress_override,
+                          )}`
+                        : ""}
+                    </span>
+                    <span>
+                      本轮探测方式：
+                      {siteProbeModeLabel(panelRun.probe_mode)}
+                    </span>
+                    <span>
+                      本轮判定标准：
+                      {siteProbeOkStandardLabel(panelRun.ok_standard)}
+                    </span>
+                    <span>本轮并发：{panelRun.concurrency ?? 4}</span>
+                    <span>
+                      单站并发：
+                      {overview.settings.single_probe_concurrency ?? 4}
+                    </span>
+                    <span>
+                      本轮 DoH：{siteProbeDohLabel(panelRun.doh_provider)}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span
+                      className={
+                        overview.settings.egress_mode === "proxy" &&
+                        !overview.settings.proxy.active
+                          ? "is-warn"
+                          : undefined
+                      }
+                    >
+                      默认出口：
+                      {overview.settings.egress_mode === "proxy"
+                        ? overview.settings.proxy.active
+                          ? `走拨测代理池（${overview.settings.proxy.enabled_count}/${overview.settings.proxy.total} 启用）`
+                          : "走拨测代理池（当前不可用）"
+                        : "直连"}
+                    </span>
+                    <span>
+                      默认探测方式：
+                      {siteProbeModeLabel(overview.settings.probe_mode)}
+                    </span>
+                    <span>
+                      默认判定标准：
+                      {siteProbeOkStandardLabel(overview.settings.ok_standard)}
+                    </span>
+                    <span>
+                      每轮并发：
+                      {overview.settings.probe_concurrency ?? 32}
+                    </span>
+                    <span>
+                      单站并发：
+                      {overview.settings.single_probe_concurrency ?? 4}
+                    </span>
+                    <span>
+                      DoH 主解析器：
+                      {siteProbeDohLabel(overview.settings.doh_provider)}
+                    </span>
+                  </>
+                )}
                 {overview.latest_run && (
                   <span>
                     最近轮次：

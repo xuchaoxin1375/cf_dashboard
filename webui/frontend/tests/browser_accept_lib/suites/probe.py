@@ -1969,16 +1969,34 @@ def run(ctx) -> None:
         '[data-site-row="shop.example.net"]'
     ).inner_text():
         raise AssertionError("连续异常计数缺失")
-    run_panel_text = probe_page.locator(".site-probe-run-panel").inner_text()
+    run_panel = probe_page.locator("[data-site-probe-run]")
+    run_panel_text = run_panel.inner_text()
     if "拨测完成" not in run_panel_text:
         raise AssertionError("轮次完成态文案缺失")
-    if (
-        "方式：进阶：含首页正文（GET 前 64KB）" not in run_panel_text
-        or "标准：仅 HTTP 200（严格）" not in run_panel_text
-        or "出口：走拨测代理" not in run_panel_text
-        or "并发：48" not in run_panel_text
+    if probe_page.locator(".site-probe-overview").count() != 1 or not probe_page.evaluate(
+        "document.querySelector('[data-site-probe-run]')?.closest('[data-site-probe-overview]') !== null"
     ):
-        raise AssertionError(f"运行面板未显示冻结参数: {run_panel_text[:200]}")
+        raise AssertionError("运行进度未合并进唯一的概览卡片")
+    if (
+        "本轮结果" in run_panel_text
+        or "并发：" in run_panel_text
+        or "DoH：" in run_panel_text
+        or probe_page.locator(".site-probe-run-panel .site-probe-run-counts").count() != 0
+    ):
+        raise AssertionError(f"运行进度仍含重复参数或本轮结果计数: {run_panel_text[:300]}")
+    status_lines = probe_page.locator("[data-site-probe-status-lines]")
+    status_lines_text = status_lines.inner_text()
+    if (
+        status_lines.get_attribute("data-status-scope") != "run"
+        or "本轮探测方式：进阶：含首页正文（GET 前 64KB）" not in status_lines_text
+        or "本轮判定标准：仅 HTTP 200（严格）" not in status_lines_text
+        or "本轮出口：走拨测代理" not in status_lines_text
+        or "本轮并发：48" not in status_lines_text
+        or "本轮 DoH：Google DoH" not in status_lines_text
+        or "默认出口" in status_lines_text
+        or "默认探测方式" in status_lines_text
+    ):
+        raise AssertionError(f"概览状态行未显示本轮冻结参数: {status_lines_text[:300]}")
     if "重试失败/未完成（1）" not in run_panel_text:
         raise AssertionError(f"运行面板缺少可重试数量: {run_panel_text}")
     first_run_id = site_probe_state["latest_run"]["run_id"]
@@ -3740,11 +3758,10 @@ def run(ctx) -> None:
     assert_live_invariant(during_live)
     live_badge = probe_page.locator('[data-site-probe-live="batch"]')
     live_badge_text = live_badge.inner_text()
-    if (
-        "实时同步中" not in live_badge_text
-        or "本轮已完成 2/%d" % enabled_live_total not in live_badge_text
-    ):
+    if "实时同步中" not in live_badge_text:
         raise AssertionError(f"批量实时状态标识异常: {live_badge_text!r}")
+    if "本轮已完成" in live_badge_text or "2/" in live_badge_text:
+        raise AssertionError(f"批量实时状态标识不应重复进度计数: {live_badge_text!r}")
     if live_badge.get_attribute("data-live-status") != "running":
         raise AssertionError("批量实时状态标识缺少 running 状态属性")
     if (
@@ -3759,14 +3776,61 @@ def run(ctx) -> None:
         != "立即拨测全部启用"
     ):
         raise AssertionError("立即拨测按钮不应重复显示启用数量")
-    run_counts_text = probe_page.locator(".site-probe-run-counts").inner_text()
+    overview = probe_page.locator("[data-site-probe-overview]")
+    if overview.count() != 1:
+        raise AssertionError(f"站点清单应只有一个概览卡片: {overview.count()}")
+    run_panel = probe_page.locator("[data-site-probe-run]")
     if (
-        "本轮结果" not in run_counts_text
-        or "正常 1" not in run_counts_text
-        or "疑似停止解析 1" not in run_counts_text
-        or "未完成 %d" % (enabled_live_total - 2) not in run_counts_text
+        run_panel.count() != 1
+        or not probe_page.evaluate(
+            "document.querySelector('[data-site-probe-run]')?.closest('[data-site-probe-overview]') !== null"
+        )
     ):
-        raise AssertionError(f"运行面板本轮结果计数异常: {run_counts_text}")
+        raise AssertionError("活动运行进度未合并进概览卡片")
+    if probe_page.locator(".site-probe-run-panel .site-probe-run-counts").count() != 0:
+        raise AssertionError("运行进度不应重复渲染本轮结果计数行")
+    expected_progress = f"已完成 2/{enabled_live_total}"
+    run_panel_text = run_panel.inner_text()
+    if (
+        "本轮结果" in run_panel_text
+        or expected_progress not in run_panel_text
+        or "当前处理" not in run_panel_text
+    ):
+        raise AssertionError(f"合并运行进度内容异常: {run_panel_text[:300]}")
+    if overview.inner_text().count(expected_progress) != 1:
+        raise AssertionError("概览卡片内进度计数应只出现一次")
+    live_status_lines = probe_page.locator("[data-site-probe-status-lines]")
+    live_status_lines_text = live_status_lines.inner_text()
+    if (
+        live_status_lines.get_attribute("data-status-scope") != "run"
+        or "本轮出口：" not in live_status_lines_text
+        or "本轮探测方式：进阶：含首页正文（GET 前 64KB）"
+        not in live_status_lines_text
+        or "本轮判定标准：仅 HTTP 200（严格）" not in live_status_lines_text
+        or "本轮并发：48" not in live_status_lines_text
+        or "本轮 DoH：Google DoH" not in live_status_lines_text
+        or "默认出口" in live_status_lines_text
+        or "默认探测方式" in live_status_lines_text
+    ):
+        raise AssertionError(
+            f"活动轮次概览状态行未显示本轮冻结参数: {live_status_lines_text[:300]}"
+        )
+    probe_page.locator('[data-site-probe-tab="runs"]').click()
+    probe_page.wait_for_selector(".site-probe-runs-panel", timeout=10_000)
+    if (
+        probe_page.locator("[data-site-probe-run]").count() != 0
+        or probe_page.locator("[data-site-probe-overview]").count() != 0
+    ):
+        raise AssertionError("非站点清单页签不应显示运行进度或概览卡片")
+    probe_page.locator('[data-site-probe-tab="sites"]').click()
+    probe_page.wait_for_selector("[data-site-probe-overview]", timeout=10_000)
+    probe_page.wait_for_selector(
+        '[data-site-probe-run][data-run-status="running"]', timeout=10_000
+    )
+    if not probe_page.evaluate(
+        "document.querySelector('[data-site-probe-run]')?.closest('[data-site-probe-overview]') !== null"
+    ):
+        raise AssertionError("切回站点清单后运行进度未嵌入概览卡片")
     if probe_page.locator(
         ".site-probe-verdict-chips, [data-verdict-chip]"
     ).count() != 0:
@@ -3908,6 +3972,11 @@ def run(ctx) -> None:
         "[data-site-probe-run] .site-probe-run-actions button", has_text="关闭"
     ).last.click()
     probe_page.wait_for_selector("[data-site-probe-run]", state="detached", timeout=5_000)
+    probe_page.wait_for_function(
+        "document.querySelector('[data-site-probe-status-lines]')?.getAttribute('data-status-scope') === 'default'"
+        " && document.querySelector('[data-site-probe-status-lines]')?.textContent?.includes('默认出口')",
+        timeout=5_000,
+    )
 
     # 单站实时 KPI：无运行面板，完成项实时计入，终态落库后保持连续
     add_probe_site("live-c.example.test")

@@ -432,34 +432,13 @@ button.site-probe-metric[aria-pressed="true"] {
   font-weight: 600;
 }
 
-/* 轮次进度 */
+/* 轮次进度（并入概览卡片，顶部嵌入段） */
 .site-probe-run-panel {
   display: grid;
-  gap: 8px;
-  margin-bottom: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-}
-
-.site-probe-run-panel.is-active,
-.site-probe-run-panel.is-running,
-.site-probe-run-panel.is-cancelling {
-  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
-  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
-}
-
-.site-probe-run-panel.is-done {
-  border-color: color-mix(in srgb, var(--success) 32%, var(--line));
-}
-
-.site-probe-run-panel.is-cancelled {
-  border-color: color-mix(in srgb, var(--warning) 38%, var(--line));
-}
-
-.site-probe-run-panel.is-failed {
-  border-color: color-mix(in srgb, var(--danger) 38%, var(--line));
+  gap: 7px;
+  min-width: 0;
+  padding: 0 0 9px;
+  border-bottom: 1px solid var(--line);
 }
 
 .site-probe-run-head {
@@ -589,6 +568,21 @@ button.site-probe-metric[aria-pressed="true"] {
 .site-probe-run-counts-label {
   color: var(--muted-2);
   font-weight: 600;
+}
+
+.site-probe-run-meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.site-probe-run-note {
+  color: var(--muted);
 }
 
 .site-probe-current-hosts {
