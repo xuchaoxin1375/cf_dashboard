@@ -49,6 +49,76 @@ def run(ctx) -> None:
     probe_page.on("console", probe_console)
     probe_page.route("**/api/v1/**", api)
 
+    def probe_more_selector(page) -> str:
+        width = (page.viewport_size or {}).get("width", 1440)
+        return "dialog.toolbar-sheet" if width <= 800 else ".toolbar-more-popover"
+
+    def open_probe_more(page):
+        panel = page.locator(probe_more_selector(page))
+        page.locator(".site-probe-toolbar [data-toolbar-more-trigger]").click()
+        panel.wait_for(state="visible", timeout=5_000)
+        return panel
+
+    def wait_probe_more_closed(page, panel) -> None:
+        panel.wait_for(state="detached", timeout=5_000)
+
+    def probe_card_labels(page, host: str) -> list[str]:
+        return [
+            text.strip()
+            for text in page.locator(
+                f'[data-site-card="{host}"] .zones-card-fields dt'
+            ).all_inner_texts()
+        ]
+
+    def assert_probe_toolbar_single_row(page, width: int) -> str:
+        metrics = page.evaluate(
+            """() => {
+              const toolbar = document.querySelector('.site-probe-toolbar');
+              if (!toolbar) return { error: 'missing-toolbar' };
+              const box = toolbar.getBoundingClientRect();
+              const children = [...toolbar.children]
+                .filter((el) => {
+                  const style = getComputedStyle(el);
+                  const rect = el.getBoundingClientRect();
+                  return style.display !== 'none' && rect.width > 0 && rect.height > 0;
+                })
+                .map((el) => {
+                  const rect = el.getBoundingClientRect();
+                  return {
+                    tag: el.tagName,
+                    cls: String(el.className),
+                    left: rect.left,
+                    right: rect.right,
+                    top: rect.top,
+                    bottom: rect.bottom,
+                  };
+                });
+              return {
+                tier: toolbar.getAttribute('data-toolbar-tier') || '',
+                overflow: document.documentElement.scrollWidth - window.innerWidth,
+                toolbarLeft: box.left,
+                toolbarRight: box.right,
+                toolbarWidth: box.width,
+                toolbarHeight: box.height,
+                children,
+                wrap: getComputedStyle(toolbar).flexWrap,
+              };
+            }"""
+        )
+        if metrics.get("error"):
+            raise AssertionError(f"{width} 站点工具栏异常: {metrics}")
+        if metrics["wrap"] != "nowrap" or metrics["toolbarHeight"] > 60:
+            raise AssertionError(f"{width} 站点工具栏未保持单行: {metrics}")
+        if metrics["overflow"] > 1:
+            raise AssertionError(f"{width} 站点清单页面横向溢出 {metrics['overflow']}px")
+        for child in metrics["children"]:
+            if (
+                child["right"] > metrics["toolbarRight"] + 1
+                or child["left"] < metrics["toolbarLeft"] - 1
+            ):
+                raise AssertionError(f"{width} 站点工具栏子项越界: {child} / {metrics}")
+        return metrics["tier"]
+
     def assert_table_toolbar_polish(
         selector: str,
         label: str,
@@ -84,6 +154,8 @@ def run(ctx) -> None:
               addControl("run-filter", toolbar.querySelector(".site-probe-run-filter select"));
               const actionEls = new Set([
                 ...toolbar.querySelectorAll(".site-probe-toolbar-actions .button"),
+                ...toolbar.querySelectorAll(".zones-toolbar-action"),
+                ...toolbar.querySelectorAll(".toolbar-more-trigger"),
                 ...toolbar.querySelectorAll(".filter-trigger"),
                 ...toolbar.querySelectorAll(":scope > .button"),
               ]);
@@ -101,7 +173,12 @@ def run(ctx) -> None:
                 searchInput: firstVisible([".zones-search-input input", ".site-probe-run-search input"]),
                 checkbox: firstVisible([".site-probe-only-issues"]),
                 viewSwitch: firstVisible([".site-probe-view-switch .view-switch-btn"]),
-                actionButton: firstVisible([".site-probe-toolbar-actions .button", ":scope > .button"]),
+                actionButton: firstVisible([
+                  ".site-probe-toolbar-actions .button",
+                  ".zones-toolbar-action",
+                  ".toolbar-more-trigger",
+                  ":scope > .button",
+                ]),
                 filterTrigger: firstVisible([".filter-trigger"]),
                 runFilter: firstVisible([".site-probe-run-filter select"]),
                 resultCount: firstVisible([".site-probe-run-filter-count"]),
@@ -1007,16 +1084,21 @@ def run(ctx) -> None:
 
     probe_page.get_by_role("button", name="卡片视图", exact=True).click()
     probe_page.wait_for_selector(".site-probe-cards .zone-card", timeout=5_000)
-    card_select_page = probe_page.locator("[data-site-probe-card-select-page]")
+    card_more = open_probe_more(probe_page)
+    card_select_page = card_more.locator("[data-site-probe-card-select-page]")
     if "选择本页全部 6 个站点" not in card_select_page.inner_text():
         raise AssertionError("拨测卡片本页全选入口文案异常")
     card_select_page.click()
+    wait_probe_more_closed(probe_page, card_more)
     probe_bulk.wait_for(timeout=5_000)
     if "已选 6 个站点" not in probe_bulk.inner_text():
         raise AssertionError("拨测卡片本页全选未生效")
+    card_more = open_probe_more(probe_page)
+    card_select_page = card_more.locator("[data-site-probe-card-select-page]")
     if "取消本页已选 6 个站点" not in card_select_page.inner_text():
         raise AssertionError("拨测卡片本页取消文案异常")
     card_select_page.click()
+    wait_probe_more_closed(probe_page, card_more)
     probe_bulk.wait_for(state="detached", timeout=5_000)
     probe_page.get_by_role("button", name="表格视图", exact=True).click()
     probe_page.wait_for_selector('[data-site-row="example.com"]', timeout=5_000)
@@ -1209,22 +1291,423 @@ def run(ctx) -> None:
     probe_page.reload(wait_until="domcontentloaded")
     probe_page.wait_for_selector('[data-site-row="example.com"]', timeout=10_000)
 
-    # 表格 / 卡片手动切换（持久化）
+    # 表格 / 卡片手动切换（持久化）、卡片简洁/详细密度与列偏好
+    timer.mark("站点清单：卡片密度、单行工具栏与摘要抽屉。")
+    probe_page.evaluate("localStorage.removeItem('cf-site-probes-card-display-mode')")
     probe_page.get_by_role("button", name="卡片视图", exact=True).click()
     probe_page.wait_for_selector(".site-probe-cards .zone-card", timeout=5_000)
     if probe_page.locator(".site-probe-table-wrap").count() != 0:
         raise AssertionError("卡片视图不应挂载表格 DOM")
-    first_card_text = probe_page.locator(".site-probe-cards .zone-card").first.inner_text()
+    probe_card_grid = probe_page.locator(".zones-card-grid.site-probe-cards")
+    if probe_card_grid.get_attribute("data-card-display-mode") != "compact":
+        raise AssertionError("卡片默认应为简洁模式")
+    example_card = probe_page.locator('[data-site-card="example.com"]')
+    if example_card.get_attribute("data-display-mode") != "compact":
+        raise AssertionError("卡片缺少简洁显示模式标记")
+    if probe_card_labels(probe_page, "example.com") != ["原因", "最近拨测"]:
+        raise AssertionError(
+            f"简洁卡片摘要字段异常: {probe_card_labels(probe_page, 'example.com')}"
+        )
+    compact_text = example_card.inner_text()
     if (
-        "未拨测" not in first_card_text
-        or "原因" not in first_card_text
-        or "最近拨测" not in first_card_text
-        or "来源" not in first_card_text
-        or "备注" not in first_card_text
+        "未拨测" not in compact_text
+        or "原因" not in compact_text
+        or "最近拨测" not in compact_text
+        or "来源" in compact_text
+        or "备注" in compact_text
+        or "原始状态" in compact_text
     ):
-        raise AssertionError(f"卡片视图字段拆分或状态异常: {first_card_text[:300]}")
+        raise AssertionError(f"简洁卡片字段拆分或状态异常: {compact_text[:300]}")
+    if (
+        example_card.locator(".zone-card-expand").count() != 1
+        or not example_card.locator(".zone-card-expand").is_visible()
+    ):
+        raise AssertionError("简洁卡片缺少“更多字段与操作”入口")
+    card_x_positions = probe_page.locator("[data-site-card]").evaluate_all(
+        "(els) => [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().left)))]"
+    )
+    if len(card_x_positions) < 2:
+        raise AssertionError(f"1440 卡片视图应多列网格: {card_x_positions}")
+    probe_page.screenshot(path=os.path.join(shots, "site_probes_cards_1440.png"))
+
+    probe_more = open_probe_more(probe_page)
+    section_labels = [
+        text.strip()
+        for text in probe_more.locator(".toolbar-sheet-section-label").all_inner_texts()
+    ]
+    if "排序" not in section_labels or "卡片显示" not in section_labels:
+        raise AssertionError(f"卡片视图更多操作缺少排序/卡片显示分区: {section_labels}")
+    if "列表视图" in section_labels:
+        raise AssertionError("宽档行内视图切换不应在更多操作重复")
+    card_display = probe_more.locator('[aria-label="卡片显示模式"]')
+    if (
+        card_display.get_by_role("button", name="简洁", exact=True).get_attribute(
+            "aria-pressed"
+        )
+        != "true"
+    ):
+        raise AssertionError("卡片显示分区默认未选中简洁")
+    card_display.get_by_role("button", name="详细", exact=True).click()
+    wait_probe_more_closed(probe_page, probe_more)
+    probe_page.wait_for_function(
+        "document.activeElement?.hasAttribute('data-toolbar-more-trigger') === true",
+        timeout=5_000,
+    )
+    if probe_page.evaluate("localStorage.getItem('cf-site-probes-card-display-mode')") != "detailed":
+        raise AssertionError("卡片详细密度未持久化")
+    if example_card.get_attribute("data-display-mode") != "detailed":
+        raise AssertionError("卡片未切换到详细密度")
+    expected_detailed_labels = [
+        "拨测状态",
+        "原因",
+        "最近拨测",
+        "耗时",
+        "DNS 解析",
+        "探测路径",
+        "首页（可选）",
+        "生效出口",
+        "探测方式",
+        "判定标准",
+        "连续异常",
+        "自动拨测",
+        "来源",
+        "备注",
+        "原始状态",
+    ]
+    if probe_card_labels(probe_page, "example.com") != expected_detailed_labels:
+        raise AssertionError(
+            f"详细卡片字段顺序异常: {probe_card_labels(probe_page, 'example.com')}"
+        )
+    detailed_text = example_card.inner_text()
+    if "来源" not in detailed_text or "备注" not in detailed_text or "untested" not in detailed_text:
+        raise AssertionError(f"详细卡片缺少全部业务字段或原始状态: {detailed_text[:300]}")
+    if example_card.locator(".zone-card-expand").count() != 0:
+        raise AssertionError("详细卡片不应显示展开入口")
+
+    probe_display_trigger = probe_page.locator(".site-probe-toolbar [data-table-display-trigger]")
+    probe_display_trigger.click()
+    probe_panel = probe_page.locator(".popover-panel.display-panel")
+    probe_panel.wait_for(state="visible", timeout=5_000)
+    for label in ("原因", "来源"):
+        probe_panel.locator(".display-item", has_text=label).locator(
+            "input[type=checkbox]"
+        ).uncheck()
+    probe_panel.get_by_role("button", name="完成", exact=True).click()
+    probe_panel.wait_for(state="detached", timeout=5_000)
+    if probe_card_labels(probe_page, "example.com") != expected_detailed_labels:
+        raise AssertionError("详细卡片不应受显示选项列显隐影响")
+    probe_more = open_probe_more(probe_page)
+    probe_more.locator('[aria-label="卡片显示模式"]').get_by_role(
+        "button", name="简洁", exact=True
+    ).click()
+    wait_probe_more_closed(probe_page, probe_more)
+    if probe_page.evaluate("localStorage.getItem('cf-site-probes-card-display-mode')") != "compact":
+        raise AssertionError("卡片简洁密度未持久化")
+    if probe_card_labels(probe_page, "example.com") != ["最近拨测"]:
+        raise AssertionError(
+            f"简洁卡片未遵循显示选项列显隐: {probe_card_labels(probe_page, 'example.com')}"
+        )
+    probe_display_trigger.click()
+    probe_panel = probe_page.locator(".popover-panel.display-panel")
+    probe_panel.wait_for(state="visible", timeout=5_000)
+    for label in ("原因", "来源"):
+        probe_panel.locator(".display-item", has_text=label).locator(
+            "input[type=checkbox]"
+        ).check()
+    probe_panel.get_by_role("button", name="完成", exact=True).click()
+    probe_panel.wait_for(state="detached", timeout=5_000)
+    if probe_card_labels(probe_page, "example.com") != ["原因", "最近拨测"]:
+        raise AssertionError("恢复列显隐后简洁卡片摘要字段未恢复")
+
+    # 摘要抽屉由简洁卡“更多字段与操作”打开（宽屏非模态覆盖层），再切回表格。
+    example_card.locator(".zone-card-expand").click()
+    probe_drawer = probe_page.locator(".side-summary-drawer")
+    probe_drawer.wait_for(state="visible", timeout=5_000)
+    wait_for_animations(probe_page, ".side-summary-drawer")
+    if probe_drawer.locator("h2").inner_text().strip() != "example.com":
+        raise AssertionError("简洁卡更多字段入口未打开站点摘要")
+    probe_page.keyboard.press("Escape")
+    probe_drawer.wait_for(state="detached", timeout=5_000)
+    wait_for_layout(probe_page)
+    if not probe_page.evaluate(
+        "document.activeElement?.classList.contains('zone-card-expand') && document.activeElement?.closest('[data-site-card]')?.getAttribute('data-site-card') === 'example.com'"
+    ):
+        raise AssertionError("摘要 Esc 关闭后未回焦卡片展开按钮")
     probe_page.get_by_role("button", name="表格视图", exact=True).click()
     probe_page.wait_for_selector(".site-probe-table-wrap", timeout=5_000)
+    probe_page.wait_for_selector('[data-site-row="example.com"]', timeout=5_000)
+
+    # 表格宽屏摘要抽屉：形态、字段顺序/隐藏列、动作、切换不重挂载与两级交接。
+    layout_before = probe_page.evaluate(
+        """() => ({
+          main: document.querySelector('.main')?.getBoundingClientRect().width || 0,
+          bodyClass: document.body.className,
+        })"""
+    )
+    probe_page.locator('[data-site-row="example.com"] td').nth(1).click()
+    probe_drawer = probe_page.locator(".side-summary-drawer")
+    probe_drawer.wait_for(state="visible", timeout=5_000)
+    wait_for_animations(probe_page, ".side-summary-drawer")
+    drawer_metrics = probe_page.evaluate(
+        """() => {
+          const drawer = document.querySelector('.side-summary-drawer');
+          if (!drawer) return { error: 'missing-drawer' };
+          const style = getComputedStyle(drawer);
+          const box = drawer.getBoundingClientRect();
+          const active = document.activeElement;
+          return {
+            role: drawer.getAttribute('role'),
+            modal: drawer.getAttribute('aria-modal'),
+            kind: drawer.getAttribute('data-summary-kind'),
+            site: drawer.getAttribute('data-site-summary-site'),
+            presentation: drawer.getAttribute('data-presentation'),
+            position: style.position,
+            top: box.top,
+            right: document.documentElement.clientWidth - box.right,
+            width: box.width,
+            boxShadow: style.boxShadow,
+            borderLeftWidth: style.borderLeftWidth,
+            overflowX: document.documentElement.scrollWidth - window.innerWidth,
+            activeInside: Boolean(active && drawer.contains(active)),
+            mainWidth: document.querySelector('.main').getBoundingClientRect().width,
+            bodyClass: document.body.className,
+            backdropCount: document.querySelectorAll('.modal-backdrop').length,
+          };
+        }"""
+    )
+    if drawer_metrics.get("error"):
+        raise AssertionError(f"站点摘要抽屉未挂载: {drawer_metrics}")
+    if (
+        drawer_metrics["role"] != "dialog"
+        or drawer_metrics["modal"] != "false"
+        or drawer_metrics["kind"] != "site"
+        or drawer_metrics["site"] != "example.com"
+        or drawer_metrics["presentation"] != "overlay"
+        or drawer_metrics["position"] != "fixed"
+        or abs(drawer_metrics["top"] - 56) > 1
+        or drawer_metrics["right"] < -1
+        or drawer_metrics["right"] > 16
+        or not (300 <= drawer_metrics["width"] <= 360)
+        or drawer_metrics["boxShadow"] == "none"
+        or drawer_metrics["borderLeftWidth"] != "1px"
+        or drawer_metrics["activeInside"]
+        or abs(drawer_metrics["mainWidth"] - layout_before["main"]) > 1
+        or drawer_metrics["bodyClass"] != layout_before["bodyClass"]
+        or drawer_metrics["backdropCount"] != 0
+        or drawer_metrics["overflowX"] > 1
+    ):
+        raise AssertionError(f"宽屏站点摘要抽屉形态异常: {drawer_metrics}")
+    if probe_drawer.locator("h2").inner_text().strip() != "example.com":
+        raise AssertionError("摘要标题应为主机名")
+    if "未拨测" not in probe_drawer.locator(".side-summary-badges").inner_text():
+        raise AssertionError("摘要顶部缺少状态徽标")
+    expected_summary_keys = [
+        "reason",
+        "last_checked",
+        "elapsed",
+        "dns",
+        "robots",
+        "home",
+        "egress",
+        "mode",
+        "standard",
+        "failures",
+        "enabled",
+        "source",
+        "note",
+    ]
+    summary_keys = [
+        probe_drawer.locator("[data-summary-field]").nth(index).get_attribute("data-summary-field")
+        for index in range(probe_drawer.locator("[data-summary-field]").count())
+    ]
+    if summary_keys != expected_summary_keys:
+        raise AssertionError(f"摘要字段未按可见列顺序生成: {summary_keys}")
+    for key in ("detail", "run", "open-site", "remove"):
+        if probe_drawer.locator(f'[data-summary-action="{key}"]').count() != 1:
+            raise AssertionError(f"摘要缺少动作: {key}")
+    detail_action = probe_drawer.locator('[data-summary-action="detail"]')
+    open_action = probe_drawer.locator('[data-summary-action="open-site"]')
+    remove_action = probe_drawer.locator('[data-summary-action="remove"]')
+    if (
+        "查看完整详情" not in detail_action.inner_text()
+        or "primary" not in (detail_action.get_attribute("class") or "")
+        or "立即拨测" not in probe_drawer.locator('[data-summary-action="run"]').inner_text()
+        or open_action.get_attribute("href") != "https://example.com/"
+        or open_action.get_attribute("target") != "_blank"
+        or "noopener" not in (open_action.get_attribute("rel") or "")
+        or "noreferrer" not in (open_action.get_attribute("rel") or "")
+        or "danger-text" not in (remove_action.get_attribute("class") or "")
+    ):
+        raise AssertionError("摘要动作属性或文案异常")
+    if probe_page.locator('[data-site-row="example.com"]').get_attribute("data-active") != "true":
+        raise AssertionError("摘要打开后当前行缺少活动标识")
+    active_marker = probe_page.evaluate(
+        "getComputedStyle(document.querySelector('[data-site-row=\"example.com\"] td')).boxShadow"
+    )
+    if active_marker in {"", "none"}:
+        raise AssertionError(f"摘要活动行缺少视觉强调: {active_marker!r}")
+    probe_page.screenshot(path=os.path.join(shots, "site_probes_summary_drawer_1440.png"))
+    probe_drawer.locator('[data-summary-field="reason"]').click()
+    if probe_drawer.count() != 1:
+        raise AssertionError("点击摘要内部不应关闭抽屉")
+
+    # 切换另一行不重挂载；Esc 回焦当前行主机名按钮。
+    probe_page.evaluate(
+        "window.__probeSummaryNode = document.querySelector('.side-summary-drawer'); true"
+    )
+    probe_page.locator('[data-site-row="shop.example.net"] td').nth(1).click()
+    probe_page.wait_for_function(
+        "document.querySelector('.side-summary-drawer h2')?.textContent?.trim() === 'shop.example.net'",
+        timeout=5_000,
+    )
+    if not probe_page.evaluate(
+        "document.querySelector('.side-summary-drawer') === window.__probeSummaryNode"
+    ):
+        raise AssertionError("切换另一行不应重新挂载摘要抽屉")
+    if probe_page.locator('[data-site-row="shop.example.net"]').get_attribute("data-active") != "true":
+        raise AssertionError("切换摘要后新行缺少活动标识")
+    if probe_page.locator('[data-site-row="example.com"]').get_attribute("data-active") is not None:
+        raise AssertionError("切换摘要后旧行仍保留活动标识")
+    probe_page.keyboard.press("Escape")
+    probe_drawer.wait_for(state="detached", timeout=5_000)
+    wait_for_layout(probe_page)
+    if not probe_page.evaluate(
+        "document.activeElement?.classList.contains('site-probe-host-button') && document.activeElement?.closest('[data-site-row]')?.getAttribute('data-site-row') === 'shop.example.net'"
+    ):
+        raise AssertionError("Esc 关闭摘要后未回焦当前行主机名按钮")
+
+    # 宽屏点外关闭不抢焦点；点击勾选框与文本选择不触发摘要。
+    probe_page.locator('[data-site-row="example.com"] .site-probe-host-button').click()
+    probe_drawer.wait_for(state="visible", timeout=5_000)
+    probe_search_input = probe_page.get_by_label("搜索站点", exact=True)
+    probe_search_input.click()
+    probe_drawer.wait_for(state="detached", timeout=5_000)
+    if not probe_page.evaluate(
+        "document.activeElement?.getAttribute('aria-label') === '搜索站点'"
+    ):
+        raise AssertionError("宽屏点外关闭摘要不应抢走搜索框焦点")
+    probe_page.locator('[data-site-row="example.com"] .check-cell input').check()
+    probe_page.wait_for_selector(".site-probe-bulk-bar", timeout=5_000)
+    if probe_page.locator(".side-summary-drawer").count() != 0:
+        raise AssertionError("点击勾选框不应触发摘要抽屉")
+    probe_page.locator('[data-site-row="example.com"] .check-cell input').uncheck()
+    probe_page.wait_for_selector(".site-probe-bulk-bar", state="detached", timeout=5_000)
+    probe_page.evaluate(
+        """() => {
+          const el = document.querySelector('[data-site-row="example.com"] .site-probe-host-button');
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }"""
+    )
+    probe_page.locator('[data-site-row="example.com"] td').nth(1).evaluate(
+        "el => el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))"
+    )
+    probe_page.wait_for_timeout(80)
+    if probe_page.locator(".side-summary-drawer").count() != 0:
+        raise AssertionError("存在文本选区时点击行不应触发摘要抽屉")
+    probe_page.evaluate("window.getSelection().removeAllRanges()")
+
+    # 摘要字段遵循隐藏列：隐藏“备注”后摘要不出现该字段。
+    probe_display_trigger.click()
+    probe_panel = probe_page.locator(".popover-panel.display-panel")
+    probe_panel.wait_for(state="visible", timeout=5_000)
+    probe_panel.locator(".display-item", has_text="备注").locator(
+        "input[type=checkbox]"
+    ).uncheck()
+    probe_panel.get_by_role("button", name="完成", exact=True).click()
+    probe_panel.wait_for(state="detached", timeout=5_000)
+    probe_page.locator('[data-site-row="example.com"] .site-probe-host-button').click()
+    probe_drawer.wait_for(state="visible", timeout=5_000)
+    if probe_drawer.locator('[data-summary-field="note"]').count() != 0:
+        raise AssertionError("摘要不应展示被隐藏的列")
+    probe_drawer.locator(".side-summary-close").click()
+    probe_drawer.wait_for(state="detached", timeout=5_000)
+    wait_for_layout(probe_page)
+    probe_display_trigger.click()
+    probe_panel = probe_page.locator(".popover-panel.display-panel")
+    probe_panel.wait_for(state="visible", timeout=5_000)
+    probe_panel.locator(".display-item", has_text="备注").locator(
+        "input[type=checkbox]"
+    ).check()
+    probe_panel.get_by_role("button", name="完成", exact=True).click()
+    probe_panel.wait_for(state="detached", timeout=5_000)
+
+    # 两级交接：先退出摘要再打开完整详情，不叠层；关闭后回焦原触发元素。
+    probe_page.locator('[data-site-row="example.com"] .site-probe-host-button').click()
+    probe_drawer.wait_for(state="visible", timeout=5_000)
+    probe_page.evaluate(
+        """() => {
+          window.__probeLayerOverlap = false;
+          window.__probeLayerObserver?.disconnect();
+          const check = () => {
+            if (
+              document.querySelector('.side-summary-drawer') &&
+              document.querySelector('.site-probe-detail-modal')
+            ) {
+              window.__probeLayerOverlap = true;
+            }
+          };
+          window.__probeLayerObserver = new MutationObserver(check);
+          window.__probeLayerObserver.observe(document.body, {
+            childList: true,
+            subtree: true,
+          });
+          check();
+        }"""
+    )
+    probe_drawer.locator('[data-summary-action="detail"]').click()
+    probe_page.wait_for_selector(".site-probe-detail-modal", timeout=10_000)
+    probe_drawer.wait_for(state="detached", timeout=5_000)
+    if probe_page.evaluate("window.__probeLayerOverlap === true"):
+        raise AssertionError("摘要与完整详情弹窗不应叠层挂载")
+    detail_modal = probe_page.locator(".site-probe-detail-modal")
+    if "生效测量条件" not in detail_modal.inner_text():
+        raise AssertionError("摘要查看完整详情未打开站点详情弹窗")
+    detail_modal.locator("header button[aria-label='关闭']").click()
+    probe_page.wait_for_selector(".site-probe-detail-modal", state="detached", timeout=5_000)
+    probe_page.wait_for_function(
+        "document.activeElement?.classList.contains('site-probe-host-button') && document.activeElement?.closest('[data-site-row]')?.getAttribute('data-site-row') === 'example.com'",
+        timeout=5_000,
+    )
+
+    # 摘要“移出清单”先退出摘要再打开确认弹窗；取消后回焦原触发元素。
+    probe_page.locator('[data-site-row="example.com"] .site-probe-host-button').click()
+    probe_drawer.wait_for(state="visible", timeout=5_000)
+    probe_page.evaluate(
+        """() => {
+          window.__probeLayerOverlap = false;
+          window.__probeLayerObserver?.disconnect();
+          const check = () => {
+            if (
+              document.querySelector('.side-summary-drawer') &&
+              document.querySelector('.site-probe-remove-modal')
+            ) {
+              window.__probeLayerOverlap = true;
+            }
+          };
+          window.__probeLayerObserver = new MutationObserver(check);
+          window.__probeLayerObserver.observe(document.body, {
+            childList: true,
+            subtree: true,
+          });
+          check();
+        }"""
+    )
+    probe_drawer.locator('[data-summary-action="remove"]').click()
+    remove_modal = probe_page.locator(".site-probe-remove-modal")
+    remove_modal.wait_for(timeout=10_000)
+    probe_drawer.wait_for(state="detached", timeout=5_000)
+    if probe_page.evaluate("window.__probeLayerOverlap === true"):
+        raise AssertionError("摘要与移除确认弹窗不应叠层挂载")
+    remove_modal.get_by_role("button", name="取消", exact=True).click()
+    probe_page.wait_for_selector(".site-probe-remove-modal", state="detached", timeout=5_000)
+    probe_page.wait_for_function(
+        "document.activeElement?.classList.contains('site-probe-host-button') && document.activeElement?.closest('[data-site-row]')?.getAttribute('data-site-row') === 'example.com'",
+        timeout=5_000,
+    )
 
     # 站点详情：阶段信息、单站覆盖、暂停与手动拨测入口
     probe_page.locator('[data-open-site="example.com"]').click()
@@ -2065,7 +2548,12 @@ def run(ctx) -> None:
         " && document.querySelector('.site-probes-panel [data-active-filter-bar]') === null",
         timeout=5_000,
     )
-    probe_page.get_by_role("checkbox", name="仅看异常", exact=True).check()
+    probe_more = open_probe_more(probe_page)
+    only_issues_action = probe_more.locator("[data-site-probe-only-issues]")
+    if only_issues_action.get_attribute("aria-pressed") != "false":
+        raise AssertionError("仅看异常动作初始应未开启")
+    only_issues_action.click()
+    wait_probe_more_closed(probe_page, probe_more)
     probe_page.wait_for_function(
         "document.querySelectorAll('[data-site-row]').length === 4"
         " && document.querySelector('[data-site-probe-metric=\"issues\"]')?.getAttribute('aria-pressed') === 'true'",
@@ -2079,12 +2567,14 @@ def run(ctx) -> None:
     probe_page.locator('[data-site-probe-metric="issues"]').click()
     probe_page.wait_for_function(
         "document.querySelectorAll('[data-site-row]').length === 6"
-        " && document.querySelector('[data-site-probe-metric=\"issues\"]')?.getAttribute('aria-pressed') === 'false'"
-        " && document.querySelector('.site-probe-only-issues input[type=\"checkbox\"]')?.checked === false",
+        " && document.querySelector('[data-site-probe-metric=\"issues\"]')?.getAttribute('aria-pressed') === 'false'",
         timeout=5_000,
     )
-    if probe_page.get_by_role("checkbox", name="仅看异常", exact=True).is_checked():
-        raise AssertionError("需要关注卡片与仅看异常复选框状态未同步")
+    probe_more = open_probe_more(probe_page)
+    if probe_more.locator("[data-site-probe-only-issues]").get_attribute("aria-pressed") != "false":
+        raise AssertionError("需要关注卡片与仅看异常动作状态未同步")
+    probe_page.keyboard.press("Escape")
+    wait_probe_more_closed(probe_page, probe_more)
 
     # 表头排序与重置
     site_header_button = probe_page.locator(
@@ -2100,12 +2590,18 @@ def run(ctx) -> None:
         "document.querySelector('[data-site-row]')?.getAttribute('data-site-row') === 'shop.example.net'",
         timeout=5_000,
     )
-    probe_page.get_by_role("button", name="重置排序", exact=True).click()
+    probe_more = open_probe_more(probe_page)
+    if probe_more.locator('select[aria-label="排序"]').count() != 1:
+        raise AssertionError("表格视图更多操作缺少排序下拉")
+    probe_more.get_by_role("button", name="重置排序", exact=True).click()
+    wait_probe_more_closed(probe_page, probe_more)
     wait_for_layout(probe_page)
 
     # 最新结果 CSV：文件名含来源与时间、BOM、公式注入防护
+    probe_more = open_probe_more(probe_page)
     with probe_page.expect_download() as probe_download_info:
-        probe_page.locator("[data-site-probe-export]").click()
+        probe_more.locator("[data-site-probe-export]").click()
+    wait_probe_more_closed(probe_page, probe_more)
     probe_download = probe_download_info.value
     if not probe_download.suggested_filename.startswith(
         "site_probe_latest_"
@@ -2152,7 +2648,9 @@ def run(ctx) -> None:
     example_state["latest_result"]["checked_at"] = (
         datetime.now(timezone.utc) - timedelta(minutes=6)
     ).isoformat(timespec="milliseconds")
-    probe_page.locator('button[aria-label="刷新站点列表"]').click()
+    probe_more = open_probe_more(probe_page)
+    probe_more.get_by_role("button", name="刷新站点列表", exact=True).click()
+    wait_probe_more_closed(probe_page, probe_more)
     probe_page.wait_for_function(
         "() => /\\d+ 分钟前/.test(document.querySelector('[data-site-row=\"example.com\"]')?.innerText || '')",
         timeout=5_000,
@@ -2190,11 +2688,20 @@ def run(ctx) -> None:
     if probe_page.locator(".site-probe-run-panel").count() != 0:
         raise AssertionError("单站拨测失败时不应显示页面运行面板")
     site_probe_state["run_scenario"] = "single_delayed"
-    probe_page.locator('[data-run-site="file.example.com"]').click()
+    probe_page.locator('[data-site-row="file.example.com"] .site-probe-host-button').click()
+    probe_drawer = probe_page.locator(".side-summary-drawer")
+    probe_drawer.wait_for(state="visible", timeout=5_000)
+    probe_drawer.locator('[data-summary-action="run"]').click()
     probe_page.wait_for_function(
         "document.querySelector('[data-site-row=\"file.example.com\"]')?.getAttribute('data-site-status') === 'running'",
         timeout=10_000,
     )
+    if probe_drawer.count() != 1:
+        raise AssertionError("摘要内立即拨测应保持摘要打开")
+    if "正在拨测" not in probe_drawer.locator(".side-summary-badges").inner_text():
+        raise AssertionError("摘要状态徽标未随实时拨测状态更新")
+    if not probe_drawer.locator('[data-summary-action="run"]').is_disabled():
+        raise AssertionError("摘要内立即拨测在占用中应禁用")
     if probe_page.locator(".site-probe-run-panel").count() != 0:
         raise AssertionError("单站手动拨测不应显示页面运行面板")
     if probe_page.locator(".toast", has_text="已开始拨测").count() != 0:
@@ -2203,13 +2710,24 @@ def run(ctx) -> None:
         "document.querySelector('[data-site-row=\"file.example.com\"]')?.getAttribute('data-site-verdict') === 'ok'",
         timeout=10_000,
     )
+    probe_page.wait_for_function(
+        "document.querySelector('.side-summary-drawer .side-summary-badges')?.textContent?.includes('正常') === true",
+        timeout=5_000,
+    )
+    probe_drawer.locator(".side-summary-close").click()
+    probe_drawer.wait_for(state="detached", timeout=5_000)
+    wait_for_layout(probe_page)
+    if not probe_page.evaluate(
+        "document.activeElement?.classList.contains('site-probe-host-button') && document.activeElement?.closest('[data-site-row]')?.getAttribute('data-site-row') === 'file.example.com'"
+    ):
+        raise AssertionError("摘要关闭后未回焦站点主机名按钮")
     if probe_page.locator(".site-probe-run-panel").count() != 0:
         raise AssertionError("单站手动拨测完成后不应补出运行面板")
     single_run_id = site_probe_state["latest_run"]["run_id"]
     if site_probe_state["runs"][single_run_id]["snapshot"]["total"] != 1:
         raise AssertionError("单站手动拨测应仅包含 1 个站点")
 
-    # 移出站点：确认文案说明轮次快照保留
+    # 移出站点：行内确认取消；摘要“移出清单”先退出摘要再确认，移除后焦点回退。
     probe_page.locator('button[aria-label="移出 file.example.com"]').click()
     remove_modal = probe_page.locator(".site-probe-remove-modal")
     remove_modal.wait_for(timeout=10_000)
@@ -2217,14 +2735,47 @@ def run(ctx) -> None:
         raise AssertionError("移除确认缺少轮次快照保留说明")
     remove_modal.get_by_role("button", name="取消", exact=True).click()
     probe_page.wait_for_selector(".site-probe-remove-modal", state="detached", timeout=5_000)
-    probe_page.locator('button[aria-label="移出 file.example.com"]').click()
+    probe_page.locator('[data-site-row="file.example.com"] .site-probe-host-button').click()
+    probe_drawer.wait_for(state="visible", timeout=5_000)
+    probe_page.evaluate(
+        """() => {
+          window.__probeLayerOverlap = false;
+          window.__probeLayerObserver?.disconnect();
+          const check = () => {
+            if (
+              document.querySelector('.side-summary-drawer') &&
+              document.querySelector('.site-probe-remove-modal')
+            ) {
+              window.__probeLayerOverlap = true;
+            }
+          };
+          window.__probeLayerObserver = new MutationObserver(check);
+          window.__probeLayerObserver.observe(document.body, {
+            childList: true,
+            subtree: true,
+          });
+          check();
+        }"""
+    )
+    probe_drawer.locator('[data-summary-action="remove"]').click()
     remove_modal.wait_for(timeout=10_000)
+    probe_drawer.wait_for(state="detached", timeout=5_000)
+    if probe_page.evaluate("window.__probeLayerOverlap === true"):
+        raise AssertionError("摘要移出确认不应与摘要叠层")
     remove_modal.get_by_role("button", name="移出 1 个站点", exact=True).click()
     probe_page.wait_for_selector(".site-probe-remove-modal", state="detached", timeout=5_000)
     probe_page.wait_for_function(
         "document.querySelector('[data-site-row=\"file.example.com\"]') === null",
         timeout=10_000,
     )
+    probe_page.wait_for_function(
+        "() => { const active = document.activeElement; return Boolean(active && active !== document.body && active.isConnected && active.getClientRects().length > 0); }",
+        timeout=5_000,
+    )
+    if not probe_page.evaluate(
+        "document.activeElement?.classList.contains('site-probe-host-button') || document.activeElement?.hasAttribute('data-focus-fallback')"
+    ):
+        raise AssertionError("移出站点后焦点未回退到剩余站点或回退按钮")
 
     # 拨测记录：筛选、搜索、删除站点后快照、重试（冻结参数）、导出
     timer.mark("拨测记录：列表筛选/搜索、详情导出、重试与冻结参数。")
@@ -3910,20 +4461,26 @@ def run(ctx) -> None:
         % during_live["total"],
         timeout=5_000,
     )
-    probe_page.get_by_role("checkbox", name="仅看异常", exact=True).check()
+    probe_more = open_probe_more(probe_page)
+    probe_more.locator("[data-site-probe-only-issues]").click()
+    wait_probe_more_closed(probe_page, probe_more)
     probe_page.wait_for_function(
         """() => !!document.querySelector('[data-site-row="live-a.example.test"]')
           && !document.querySelector('[data-site-row="live-b.example.test"]')""",
         timeout=5_000,
     )
-    probe_page.get_by_role("checkbox", name="仅看异常", exact=True).uncheck()
+    probe_more = open_probe_more(probe_page)
+    probe_more.locator("[data-site-probe-only-issues]").click()
+    wait_probe_more_closed(probe_page, probe_more)
     probe_page.wait_for_function(
         "document.querySelectorAll('[data-site-row]').length === %d"
         % during_live["total"],
         timeout=5_000,
     )
+    probe_more = open_probe_more(probe_page)
     with probe_page.expect_download() as live_download_info:
-        probe_page.locator("[data-site-probe-export]").click()
+        probe_more.locator("[data-site-probe-export]").click()
+    wait_probe_more_closed(probe_page, probe_more)
     live_download = live_download_info.value
     with open(live_download.path(), encoding="utf-8-sig", newline="") as handle:
         live_export_rows = {row["host"]: row for row in csv.DictReader(handle)}
@@ -5111,73 +5668,507 @@ def run(ctx) -> None:
     probe_page.locator('[data-site-probe-tab="sites"]').click()
     probe_page.wait_for_selector(".site-probe-overview", timeout=10_000)
 
-    # 响应式：390 卡片、页签与配置页签不横滚；多视口无页面级横滚
-    timer.mark("响应式：390 卡片、各页签无横向溢出与设置弹窗。")
+    # 响应式：默认断点视图、单行工具栏分档、窄屏搜索/摘要、密度持久化与减少动效
+    timer.mark("响应式：默认视图、工具栏分档、窄屏搜索/摘要与密度持久化。")
     probe_page.set_viewport_size({"width": 1440, "height": 1000})
-    probe_page.evaluate("localStorage.removeItem('cf-site-probes-view-mode')")
+    probe_page.evaluate(
+        "localStorage.removeItem('cf-site-probes-view-mode');"
+        " localStorage.removeItem('cf-site-probes-card-display-mode')"
+    )
     probe_page.reload(wait_until="domcontentloaded")
     probe_page.wait_for_selector("[data-site-probes-page]", timeout=10_000)
     probe_page.wait_for_selector('[data-site-row="example.com"]', timeout=10_000)
-    for width, height in ((1280, 900), (1024, 900), (768, 900), (390, 900)):
+    if (
+        probe_page.locator(".site-probe-table-wrap").count() != 1
+        or probe_page.locator(".site-probe-cards .zone-card").count() != 0
+    ):
+        raise AssertionError("1440 未保存视图偏好时默认应为表格视图")
+    expected_tiers = {
+        1440: "wide",
+        1280: "wide",
+        1024: "wide",
+        801: "medium",
+        800: "compact",
+        768: "compact",
+        390: "compact",
+        320: "compact",
+    }
+    for width, height in (
+        (1440, 1000),
+        (1280, 900),
+        (1024, 900),
+        (801, 900),
+        (800, 900),
+        (768, 900),
+        (390, 900),
+        (320, 900),
+    ):
         probe_page.set_viewport_size({"width": width, "height": height})
         wait_for_layout(probe_page)
+        tier = assert_probe_toolbar_single_row(probe_page, width)
+        if tier != expected_tiers[width]:
+            raise AssertionError(f"{width} 站点工具栏分档异常: {tier!r}")
+        if width > 800:
+            if (
+                probe_page.locator(".site-probe-table-wrap").count() != 1
+                or probe_page.locator(".site-probe-cards .zone-card").count() != 0
+            ):
+                raise AssertionError(f"{width} 默认应挂载表格且不挂载卡片")
+        else:
+            if probe_page.locator(".site-probe-table-wrap").count() != 0:
+                raise AssertionError(f"{width} 窄屏不应挂载桌面表格")
+            if not probe_page.locator(".site-probe-cards .zone-card").first.is_visible():
+                raise AssertionError(f"{width} 窄屏未显示卡片")
+            column_positions = probe_page.locator("[data-site-card]").evaluate_all(
+                "(els) => [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().left)))]"
+            )
+            if len(column_positions) != 1:
+                raise AssertionError(f"{width} 窄屏卡片应单列: {column_positions}")
+        toolbar = probe_page.locator(".site-probe-toolbar")
+        if width <= 800:
+            if (
+                probe_page.locator("[data-site-probe-search-trigger]").count() != 1
+                or toolbar.locator(".zones-search").count() != 0
+                or toolbar.locator(".filter-trigger").count() != 0
+                or toolbar.locator("[data-table-display-trigger]").count() != 0
+                or toolbar.locator("[data-selection-scope-trigger]").count() != 0
+                or toolbar.locator(".site-probe-view-switch").count() != 0
+            ):
+                raise AssertionError(f"{width} 窄屏工具栏应收为搜索图标与更多操作")
+        elif width == 801:
+            if (
+                toolbar.locator(".filter-trigger").count() != 1
+                or toolbar.locator("[data-table-display-trigger]").count() != 1
+                or toolbar.locator("[data-selection-scope-trigger]").count() != 1
+                or toolbar.locator(".site-probe-view-switch").count() != 0
+            ):
+                raise AssertionError("801 中档工具栏内联/更多分档异常")
+        else:
+            if toolbar.locator(".site-probe-view-switch").count() != 1:
+                raise AssertionError(f"{width} 宽档工具栏缺少内联视图切换")
         if width >= 1280:
             metric_tops = probe_page.locator("[data-site-probe-metric]").evaluate_all(
                 "(els) => [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().top)))]"
             )
             if len(metric_tops) != 1:
                 raise AssertionError(f"{width} 下 10 张 KPI 卡应单行展示: {metric_tops}")
-        schedule_geometry = probe_page.evaluate(
-            """() => {
-              const pick = (selector) => {
-                const el = document.querySelector(selector);
-                if (!el) return null;
-                const box = el.getBoundingClientRect();
-                return { x: box.x, y: box.y, right: box.right, bottom: box.bottom, centerY: box.y + box.height / 2 };
-              };
-              return {
-                overview: pick('.site-probe-overview'),
-                card: pick('[data-site-probe-schedule]'),
-                runAll: pick('[data-site-probe-run-all]'),
-                interval: pick('.site-probe-schedule-interval'),
-              };
-            }"""
-        )
-        overview_box = schedule_geometry["overview"]
-        card_box = schedule_geometry["card"]
-        run_all_box = schedule_geometry["runAll"]
-        interval_box = schedule_geometry["interval"]
-        if (
-            not overview_box
-            or not card_box
-            or not run_all_box
-            or not interval_box
-            or card_box["x"] - overview_box["x"] > 26
-            or overview_box["right"] - card_box["right"] > 26
-            or run_all_box["x"] < card_box["x"]
-            or run_all_box["right"] > card_box["right"]
-            or interval_box["right"] > run_all_box["x"] + 1
-            or run_all_box["x"] - interval_box["right"] > 16
-            or abs(interval_box["centerY"] - run_all_box["centerY"]) > 3
-        ):
-            raise AssertionError(
-                f"{width} 概览第一行/每 x 分钟与立即拨测并排布局失衡: {schedule_geometry}"
+        if width >= 768:
+            schedule_geometry = probe_page.evaluate(
+                """() => {
+                  const pick = (selector) => {
+                    const el = document.querySelector(selector);
+                    if (!el) return null;
+                    const box = el.getBoundingClientRect();
+                    return { x: box.x, y: box.y, right: box.right, bottom: box.bottom, centerY: box.y + box.height / 2 };
+                  };
+                  return {
+                    overview: pick('.site-probe-overview'),
+                    card: pick('[data-site-probe-schedule]'),
+                    runAll: pick('[data-site-probe-run-all]'),
+                    interval: pick('.site-probe-schedule-interval'),
+                  };
+                }"""
             )
-        overflow = probe_page.evaluate(
-            "document.documentElement.scrollWidth - window.innerWidth"
-        )
-        if overflow > 1:
-            raise AssertionError(f"{width} 站点清单页面横滚 {overflow}px")
-        if width <= 1023:
-            if probe_page.locator(".site-probe-table-wrap").count() != 0:
-                raise AssertionError(f"{width} 窄屏不应挂载桌面表格")
-            if not probe_page.locator(".site-probe-cards .zone-card").first.is_visible():
-                raise AssertionError(f"{width} 窄屏未显示卡片")
+            overview_box = schedule_geometry["overview"]
+            card_box = schedule_geometry["card"]
+            run_all_box = schedule_geometry["runAll"]
+            interval_box = schedule_geometry["interval"]
+            if (
+                not overview_box
+                or not card_box
+                or not run_all_box
+                or not interval_box
+                or card_box["x"] - overview_box["x"] > 26
+                or overview_box["right"] - card_box["right"] > 26
+                or run_all_box["x"] < card_box["x"]
+                or run_all_box["right"] > card_box["right"]
+                or interval_box["right"] > run_all_box["x"] + 1
+                or run_all_box["x"] - interval_box["right"] > 16
+                or abs(interval_box["centerY"] - run_all_box["centerY"]) > 3
+            ):
+                raise AssertionError(
+                    f"{width} 概览第一行/每 x 分钟与立即拨测并排布局失衡: {schedule_geometry}"
+                )
         if width == 390:
             probe_page.screenshot(
                 path=os.path.join(shots, "site_probes_390.png"), full_page=True
             )
+
+    # 390 窄屏：搜索图标按钮 + 底部搜索弹窗
+    probe_page.set_viewport_size({"width": 390, "height": 900})
+    wait_for_layout(probe_page)
+    probe_page.wait_for_selector(".site-probe-cards .zone-card", timeout=5_000)
+    search_trigger = probe_page.locator("[data-site-probe-search-trigger]")
+    if (
+        search_trigger.get_attribute("aria-label") != "搜索站点"
+        or search_trigger.get_attribute("aria-haspopup") != "dialog"
+        or search_trigger.get_attribute("aria-expanded") != "false"
+    ):
+        raise AssertionError("390 搜索图标按钮可访问属性异常")
+    search_trigger.click()
+    search_sheet = probe_page.locator("dialog.table-sheet.zones-search-sheet")
+    search_sheet.wait_for(state="visible", timeout=5_000)
+    if not search_sheet.evaluate("el => el.matches(':modal')"):
+        raise AssertionError("390 搜索弹窗未通过 showModal 打开")
+    if search_trigger.get_attribute("aria-expanded") != "true":
+        raise AssertionError("390 搜索图标按钮展开态未同步")
+    search_input = search_sheet.get_by_label("搜索站点", exact=True)
+    if not probe_page.evaluate(
+        "document.activeElement?.getAttribute('aria-label') === '搜索站点' && document.activeElement?.closest('dialog.zones-search-sheet') !== null"
+    ):
+        raise AssertionError("390 搜索弹窗打开后未自动聚焦输入框")
+    search_input.fill("shop")
+    probe_page.wait_for_function(
+        "document.querySelectorAll('[data-site-card]').length === 1"
+        ' && !!document.querySelector(\'[data-site-card="shop.example.net"]\')',
+        timeout=5_000,
+    )
+    search_sheet.get_by_role("button", name="清空搜索", exact=True).click()
+    if search_input.input_value() != "":
+        raise AssertionError("390 搜索弹窗清除搜索未清空输入")
+    if not probe_page.evaluate(
+        "document.activeElement?.getAttribute('aria-label') === '搜索站点' && document.activeElement?.closest('dialog.zones-search-sheet') !== null"
+    ):
+        raise AssertionError("390 搜索弹窗清除后未回焦输入框")
+    search_input.fill("example")
+    probe_page.wait_for_function(
+        "document.querySelectorAll('[data-site-card]').length > 1"
+        ' && !!document.querySelector(\'[data-site-card="example.com"]\')',
+        timeout=5_000,
+    )
+    search_input.press("Enter")
+    search_sheet.wait_for(state="detached", timeout=5_000)
+    wait_for_layout(probe_page)
+    if not probe_page.evaluate(
+        "document.activeElement?.hasAttribute('data-site-probe-search-trigger')"
+    ):
+        raise AssertionError("390 搜索 Enter 关闭后未回焦搜索图标按钮")
+    if (
+        search_trigger.get_attribute("data-active") != "true"
+        or search_trigger.get_attribute("aria-label") != "搜索站点，已有搜索条件"
+    ):
+        raise AssertionError("390 搜索图标按钮激活态未同步")
+    search_trigger.click()
+    search_sheet.wait_for(state="visible", timeout=5_000)
+    search_sheet.get_by_role("button", name="完成", exact=True).click()
+    search_sheet.wait_for(state="detached", timeout=5_000)
+    search_trigger.click()
+    search_sheet.wait_for(state="visible", timeout=5_000)
+    probe_page.mouse.click(10, 10)
+    search_sheet.wait_for(state="detached", timeout=5_000)
+    search_trigger.click()
+    search_sheet.wait_for(state="visible", timeout=5_000)
+    probe_page.keyboard.press("Escape")
+    search_sheet.wait_for(state="detached", timeout=5_000)
+    wait_for_layout(probe_page)
+    if not probe_page.evaluate(
+        "document.activeElement?.hasAttribute('data-site-probe-search-trigger')"
+    ):
+        raise AssertionError("390 搜索弹窗关闭后未回焦搜索图标按钮")
+    probe_bar = probe_page.locator(".site-probes-panel [data-active-filter-bar]")
+    probe_bar.get_by_role("button", name="移除筛选：搜索 example", exact=True).click()
+    probe_page.wait_for_function(
+        "document.querySelectorAll('[data-site-card]').length > 1"
+        " && document.querySelector('.site-probes-panel [data-active-filter-bar]') === null",
+        timeout=5_000,
+    )
+
+    # 390 窄屏摘要抽屉为模态底部弹窗：遮罩、焦点圈定、正文内滚、关闭/遮罩回焦。
+    example_card = probe_page.locator('[data-site-card="example.com"]')
+    example_host_button = example_card.locator(".site-probe-host-button")
+    example_host_button.click()
+    summary_sheet = probe_page.locator("dialog.table-sheet.side-summary-sheet")
+    summary_sheet.wait_for(state="visible", timeout=5_000)
+    if (
+        summary_sheet.get_attribute("aria-modal") != "true"
+        or not summary_sheet.evaluate("el => el.matches(':modal')")
+        or summary_sheet.locator("h2").inner_text().strip() != "example.com"
+        or summary_sheet.locator("[data-summary-action]").count() != 4
+    ):
+        raise AssertionError("390 站点摘要未以模态底部弹窗打开")
+    wait_for_animations(probe_page, "dialog.side-summary-sheet")
+    summary_metrics = probe_page.evaluate(
+        """() => {
+          const modal = document.querySelector('dialog.table-sheet.side-summary-sheet');
+          const body = modal?.querySelector('.table-sheet-body');
+          const box = modal?.getBoundingClientRect();
+          const active = document.activeElement;
+          return {
+            within: Boolean(box && box.left >= -1 && box.right <= window.innerWidth + 1),
+            bottom: box ? Math.round(window.innerHeight - box.bottom) : null,
+            overflow: document.documentElement.scrollWidth - window.innerWidth,
+            bodyOverflowY: body ? getComputedStyle(body).overflowY : '',
+            activeInside: Boolean(active && modal.contains(active)),
+          };
+        }"""
+    )
+    if (
+        not summary_metrics["within"]
+        or summary_metrics["bottom"] != 0
+        or summary_metrics["overflow"] > 1
+        or summary_metrics["bodyOverflowY"] not in {"auto", "scroll"}
+        or not summary_metrics["activeInside"]
+    ):
+        raise AssertionError(f"390 站点摘要弹窗形态异常: {summary_metrics}")
+    for _ in range(6):
+        probe_page.keyboard.press("Tab")
+        if not probe_page.evaluate(
+            "() => { const modal = document.querySelector('dialog.side-summary-sheet'); return Boolean(modal && document.activeElement && modal.contains(document.activeElement)); }"
+        ):
+            raise AssertionError("390 站点摘要弹窗焦点未圈定在弹窗内")
+    probe_page.screenshot(path=os.path.join(shots, "site_probes_summary_sheet_390.png"))
+    summary_sheet.locator(".table-sheet-close").click()
+    summary_sheet.wait_for(state="detached", timeout=5_000)
+    wait_for_layout(probe_page)
+    if not probe_page.evaluate(
+        "document.activeElement?.classList.contains('site-probe-host-button') && document.activeElement?.closest('[data-site-card]')?.getAttribute('data-site-card') === 'example.com'"
+    ):
+        raise AssertionError("390 摘要关闭后未回焦卡片主机名按钮")
+    example_expand = example_card.locator(".zone-card-expand")
+    example_expand.click()
+    summary_sheet.wait_for(state="visible", timeout=5_000)
+    probe_page.keyboard.press("Escape")
+    summary_sheet.wait_for(state="detached", timeout=5_000)
+    wait_for_layout(probe_page)
+    if not probe_page.evaluate(
+        "document.activeElement?.classList.contains('zone-card-expand') && document.activeElement?.closest('[data-site-card]')?.getAttribute('data-site-card') === 'example.com'"
+    ):
+        raise AssertionError("390 摘要 Esc 关闭后未回焦展开按钮")
+    example_expand.click()
+    summary_sheet.wait_for(state="visible", timeout=5_000)
+    probe_page.mouse.click(10, 10)
+    summary_sheet.wait_for(state="detached", timeout=5_000)
+    wait_for_layout(probe_page)
+    if not probe_page.evaluate(
+        "document.activeElement?.closest('[data-site-card]')?.getAttribute('data-site-card') === 'example.com'"
+    ):
+        raise AssertionError("390 摘要遮罩关闭后未回焦卡片触发元素")
+
+    # 卡片密度持久化、显式表格跨断点保持、非法值回退与读写异常内存态。
+    sheet = open_probe_more(probe_page)
+    if (
+        sheet.locator('[data-toolbar-action="condition-filter"]').count() != 1
+        or sheet.locator('[data-toolbar-action="display-options"]').count() != 1
+        or sheet.locator('[data-toolbar-action="selection-scope"]').count() != 1
+        or sheet.locator('[aria-label="列表视图"]').count() != 1
+        or sheet.locator('[aria-label="卡片显示模式"]').count() != 1
+    ):
+        raise AssertionError("390 更多操作缺少紧凑档动作、视图切换或卡片显示分区")
+    sheet.locator('[aria-label="卡片显示模式"]').get_by_role(
+        "button", name="详细", exact=True
+    ).click()
+    wait_probe_more_closed(probe_page, sheet)
+    probe_page.wait_for_function(
+        "document.activeElement?.hasAttribute('data-toolbar-more-trigger') === true",
+        timeout=5_000,
+    )
+    if (
+        probe_page.evaluate("localStorage.getItem('cf-site-probes-card-display-mode')")
+        != "detailed"
+        or probe_page.locator('[data-site-card="example.com"]').get_attribute(
+            "data-display-mode"
+        )
+        != "detailed"
+    ):
+        raise AssertionError("390 卡片详细密度未生效或未持久化")
+    probe_page.reload(wait_until="domcontentloaded")
+    probe_page.wait_for_selector("[data-site-probes-page]", timeout=10_000)
+    probe_page.wait_for_selector('[data-site-card="example.com"]', timeout=10_000)
+    if probe_page.locator('[data-site-card="example.com"]').get_attribute(
+        "data-display-mode"
+    ) != "detailed":
+        raise AssertionError("390 刷新后未保持卡片详细密度")
+    sheet = open_probe_more(probe_page)
+    sheet.locator('[aria-label="列表视图"]').get_by_role(
+        "button", name="表格视图", exact=True
+    ).click()
+    wait_probe_more_closed(probe_page, sheet)
+    probe_page.wait_for_selector(".site-probe-table", timeout=5_000)
+    if (
+        probe_page.locator(".site-probe-cards .zone-card").count() != 0
+        or probe_page.evaluate("localStorage.getItem('cf-site-probes-view-mode')") != "table"
+        or probe_page.evaluate("localStorage.getItem('cf-site-probes-card-display-mode')")
+        != "detailed"
+    ):
+        raise AssertionError("390 显式表格偏好未持久化或影响密度键")
+    table_wrap_metrics = probe_page.locator(".site-probe-table-wrap").evaluate(
+        """(el) => ({
+          display: getComputedStyle(el).display,
+          overflowX: getComputedStyle(el).overflowX,
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+          pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+        })"""
+    )
+    if (
+        table_wrap_metrics["display"] == "none"
+        or table_wrap_metrics["overflowX"] not in {"auto", "scroll"}
+        or table_wrap_metrics["scrollWidth"] <= table_wrap_metrics["clientWidth"]
+        or table_wrap_metrics["pageOverflow"] > 1
+    ):
+        raise AssertionError(f"390 显式表格视图横滚异常: {table_wrap_metrics}")
+    probe_page.screenshot(path=os.path.join(shots, "site_probes_table_explicit_390.png"))
+    probe_page.set_viewport_size({"width": 1440, "height": 900})
+    wait_for_layout(probe_page)
+    if (
+        probe_page.locator(".site-probe-table").count() != 1
+        or probe_page.locator(".site-probe-cards .zone-card").count() != 0
+    ):
+        raise AssertionError("显式表格偏好未跨到宽屏保持")
+    probe_page.set_viewport_size({"width": 390, "height": 900})
+    wait_for_layout(probe_page)
+    if probe_page.locator(".site-probe-table").count() != 1:
+        raise AssertionError("显式表格偏好未在窄屏保持")
+    probe_page.evaluate(
+        "localStorage.setItem('cf-site-probes-card-display-mode', 'invalid');"
+        " localStorage.removeItem('cf-site-probes-view-mode')"
+    )
+    probe_page.reload(wait_until="domcontentloaded")
+    probe_page.wait_for_selector("[data-site-probes-page]", timeout=10_000)
+    probe_page.wait_for_selector(".site-probe-cards .zone-card", timeout=10_000)
+    if (
+        probe_page.locator(".zones-card-grid.site-probe-cards").get_attribute(
+            "data-card-display-mode"
+        )
+        != "compact"
+    ):
+        raise AssertionError("非法密度值未回退简洁")
+    probe_page.evaluate(
+        "localStorage.setItem('cf-site-probes-view-mode', 'invalid')"
+    )
+    probe_page.reload(wait_until="domcontentloaded")
+    probe_page.wait_for_selector(".site-probe-cards .zone-card", timeout=10_000)
+    if probe_page.locator(".site-probe-table").count() != 0:
+        raise AssertionError("非法视图偏好未回退断点默认卡片")
+
+    density_error_page = browser.new_page(viewport={"width": 390, "height": 900})
+    density_error_page.on(
+        "pageerror",
+        lambda exc: probe_errors.append(f"density storage pageerror: {exc}"),
+    )
+    density_error_page.add_init_script(
+        """(() => {
+          const originalGet = Storage.prototype.getItem;
+          const originalSet = Storage.prototype.setItem;
+          Storage.prototype.getItem = function(key) {
+            if (
+              key === 'cf-site-probes-card-display-mode'
+              || key === 'cf-site-probes-view-mode'
+            ) {
+              throw new Error('blocked');
+            }
+            return originalGet.call(this, key);
+          };
+          Storage.prototype.setItem = function(key, value) {
+            if (key === 'cf-site-probes-card-display-mode') {
+              window.__densityWriteAttempts = (window.__densityWriteAttempts || 0) + 1;
+              throw new Error('blocked');
+            }
+            return originalSet.call(this, key, value);
+          };
+        })();"""
+    )
+    density_error_page.route("**/api/v1/**", api)
+    density_error_page.goto(f"{base}/probes", wait_until="domcontentloaded")
+    density_error_page.wait_for_selector(
+        ".site-probe-cards .zone-card", timeout=10_000
+    )
+    if (
+        density_error_page.locator(".zones-card-grid.site-probe-cards").get_attribute(
+            "data-card-display-mode"
+        )
+        != "compact"
+    ):
+        raise AssertionError("存储读取异常时未回退简洁卡片")
+    density_sheet = open_probe_more(density_error_page)
+    density_sheet.locator('[aria-label="卡片显示模式"]').get_by_role(
+        "button", name="详细", exact=True
+    ).click()
+    wait_probe_more_closed(density_error_page, density_sheet)
+    density_error_page.wait_for_function(
+        "document.querySelector('[data-site-card]')?.getAttribute('data-display-mode') === 'detailed'",
+        timeout=5_000,
+    )
+    if density_error_page.evaluate("window.__densityWriteAttempts || 0") < 1:
+        raise AssertionError("存储写入异常路径未触发")
+    density_error_page.close()
+
+    # 1440：深色主题摘要与减少动效下的两级交接顺序/终态。
+    probe_page.set_viewport_size({"width": 1440, "height": 900})
+    wait_for_layout(probe_page)
+    probe_page.wait_for_selector(".site-probe-table", timeout=5_000)
+    if assert_probe_toolbar_single_row(probe_page, 1440) != "wide":
+        raise AssertionError("1440 站点工具栏应回到宽档")
+    probe_page.evaluate(
+        "document.documentElement.setAttribute('data-theme', 'dark')"
+    )
+    probe_page.locator('[data-site-row="example.com"] .site-probe-host-button').click()
+    probe_drawer = probe_page.locator(".side-summary-drawer")
+    probe_drawer.wait_for(state="visible", timeout=5_000)
+    dark_bg = probe_drawer.evaluate(
+        "el => getComputedStyle(el).backgroundColor"
+    )
+    if dark_bg == "rgb(255, 255, 255)":
+        raise AssertionError("深色主题下站点摘要抽屉背景仍为浅色")
+    probe_page.keyboard.press("Escape")
+    probe_drawer.wait_for(state="detached", timeout=5_000)
+    wait_for_layout(probe_page)
+    probe_page.evaluate(
+        "document.documentElement.removeAttribute('data-theme')"
+    )
+    probe_page.emulate_media(reduced_motion="reduce")
+    probe_page.locator('[data-site-row="example.com"] .site-probe-host-button').click()
+    probe_drawer.wait_for(state="visible", timeout=5_000)
+    probe_page.evaluate(
+        """() => {
+          window.__probeLayerOverlap = false;
+          window.__probeLayerObserver?.disconnect();
+          const check = () => {
+            if (
+              document.querySelector('.side-summary-drawer') &&
+              document.querySelector('.site-probe-detail-modal')
+            ) {
+              window.__probeLayerOverlap = true;
+            }
+          };
+          window.__probeLayerObserver = new MutationObserver(check);
+          window.__probeLayerObserver.observe(document.body, {
+            childList: true,
+            subtree: true,
+          });
+          check();
+        }"""
+    )
+    probe_drawer.locator('[data-summary-action="detail"]').click()
+    probe_page.wait_for_selector(".site-probe-detail-modal", timeout=10_000)
+    probe_drawer.wait_for(state="detached", timeout=5_000)
+    if probe_page.evaluate("window.__probeLayerOverlap === true"):
+        raise AssertionError("减少动效下摘要与详情弹窗叠层")
+    probe_page.locator(
+        ".site-probe-detail-modal header button[aria-label='关闭']"
+    ).click()
+    probe_page.wait_for_selector(
+        ".site-probe-detail-modal", state="detached", timeout=5_000
+    )
+    probe_page.wait_for_function(
+        "document.activeElement?.classList.contains('site-probe-host-button') && document.activeElement?.closest('[data-site-row]')?.getAttribute('data-site-row') === 'example.com'",
+        timeout=5_000,
+    )
+    probe_page.locator('[data-site-row="example.com"] .site-probe-host-button').click()
+    probe_drawer.wait_for(state="visible", timeout=5_000)
+    probe_page.keyboard.press("Escape")
+    probe_drawer.wait_for(state="detached", timeout=5_000)
+    wait_for_layout(probe_page)
+    if not probe_page.evaluate(
+        "document.activeElement?.classList.contains('site-probe-host-button') && document.activeElement?.closest('[data-site-row]')?.getAttribute('data-site-row') === 'example.com'"
+    ):
+        raise AssertionError("减少动效下摘要 Esc 关闭未回焦触发元素")
+    probe_page.emulate_media(reduced_motion="no-preference")
+
     # 390 下打开站点详情与设置弹窗不横滚
+    probe_page.set_viewport_size({"width": 390, "height": 900})
+    wait_for_layout(probe_page)
+    probe_page.wait_for_selector('[data-site-card="example.com"]', timeout=10_000)
     probe_page.locator('[data-open-site="example.com"]').first.click()
     probe_page.wait_for_selector(".site-probe-detail-modal", timeout=10_000)
     detail_overflow = probe_page.evaluate(

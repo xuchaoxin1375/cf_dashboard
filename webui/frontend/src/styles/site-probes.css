@@ -692,8 +692,18 @@ button.site-probe-metric[aria-pressed="true"] {
   margin-top: 10px;
 }
 
-.site-probe-table.records-table tbody tr {
-  cursor: default;
+.site-probes-page .site-probe-table.records-table tbody tr {
+  cursor: pointer;
+}
+
+.site-probes-page .site-probe-table.records-table tbody tr[data-active="true"] td,
+.site-probes-page .site-probe-table.records-table tbody tr.site-probe-row-active td {
+  background: color-mix(in srgb, var(--accent-soft) 65%, var(--surface));
+}
+
+.site-probes-page .site-probe-table.records-table tbody tr[data-active="true"] td:first-child,
+.site-probes-page .site-probe-table.records-table tbody tr.site-probe-row-active td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .site-probe-table.records-table td {
@@ -952,27 +962,16 @@ button.site-probe-metric[aria-pressed="true"] {
   color: var(--danger);
 }
 
-/* 卡片（复用 zone-cards / zone-card 的 1023px 以下协议） */
-.site-probe-card-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 10px;
-  margin-top: 8px;
-  padding-top: 7px;
-  border-top: 1px solid var(--line);
-}
-
-.site-probe-card-grid > div {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-
-.site-probe-card-grid .site-probe-value {
+/* 卡片（复用共享 zones-card-grid / zone-card 协议，所有宽度生效） */
+.site-probes-page .zones-card-fields .site-probe-value {
   overflow: visible;
   text-overflow: clip;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+.site-probes-page .zones-card-fields .site-probe-verdict-cell {
+  flex-wrap: wrap;
 }
 
 .site-probe-cards .zone-actions {
@@ -1466,12 +1465,6 @@ button.site-probe-metric[aria-pressed="true"] {
   font-weight: 600;
 }
 
-@media (max-width: 1023px) {
-  .site-probe-card-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 @media (max-width: 720px) {
   .site-probes-head {
     flex-direction: column;
@@ -1496,10 +1489,6 @@ button.site-probe-metric[aria-pressed="true"] {
 }
 
 @media (max-width: 480px) {
-  .site-probe-card-grid {
-    grid-template-columns: 1fr;
-  }
-
   .site-probe-progress-row {
     grid-template-columns: 1fr;
   }
@@ -1673,14 +1662,7 @@ button.site-probe-metric[aria-pressed="true"] {
   text-decoration: none;
 }
 
-/* 卡片视图：条件渲染后覆盖共享的隐藏/断点显示规则 */
-.site-probe-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-  gap: 9px;
-  padding: 10px;
-}
-
+/* 卡片视图：条件渲染后覆盖共享的隐藏/断点显示规则；网格/卡片样式走共享协议 */
 .site-probes-page[data-view-mode="table"] .site-probe-table-wrap {
   display: block;
 }
@@ -2908,15 +2890,6 @@ button.site-probe-analytics-legend-item:hover {
 }
 
 /* 响应式：与既有断点合并 */
-@media (max-width: 1023px) {
-  .site-probe-cards {
-    display: flex;
-    flex-direction: column;
-    gap: 9px;
-    padding: 10px;
-  }
-}
-
 @media (max-width: 760px) {
   .site-probe-toolbar-actions {
     flex-wrap: wrap;

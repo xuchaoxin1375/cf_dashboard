@@ -821,6 +821,7 @@ dialog.table-sheet[data-state="closing"]::backdrop {
   padding: 0 9px;
   gap: 5px;
   font-size: 11px;
+  text-decoration: none;
 }
 
 .side-summary-action svg {
@@ -1177,7 +1178,7 @@ dialog.table-sheet[data-state="closing"]::backdrop {
   }
 }
 
-.zones-page .zone-card {
+:is(.zones-page, .site-probes-page) .zone-card {
   min-width: 0;
   padding: 11px 12px;
   border: 1px solid var(--line);
@@ -1189,36 +1190,36 @@ dialog.table-sheet[data-state="closing"]::backdrop {
     background-color 140ms ease;
 }
 
-.zones-page .zone-card:hover {
+:is(.zones-page, .site-probes-page) .zone-card:hover {
   border-color: var(--line-strong);
 }
 
-.zones-page .zone-card.selected {
+:is(.zones-page, .site-probes-page) .zone-card.selected {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent-soft) 48%, var(--surface));
 }
 
-.zones-page .zone-card[data-active="true"],
-.zones-page .zone-card.zone-card-active {
+:is(.zones-page, .site-probes-page) .zone-card[data-active="true"],
+:is(.zones-page, .site-probes-page) .zone-card.zone-card-active {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent-soft) 70%, var(--surface));
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
-.zones-page .zone-card-head {
+:is(.zones-page, .site-probes-page) .zone-card-head {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
 
-.zones-page .zone-card-head .checkbox-hit {
+:is(.zones-page, .site-probes-page) .zone-card-head .checkbox-hit {
   display: inline-flex;
   flex: none;
   align-items: center;
 }
 
-.zones-page .zone-card-head .zone-domain-name {
+:is(.zones-page, .site-probes-page) .zone-card-head .zone-domain-name {
   flex: 1;
   min-width: 0;
 }
@@ -1227,7 +1228,7 @@ dialog.table-sheet[data-state="closing"]::backdrop {
   font-family: var(--font-mono);
 }
 
-.zones-page .zones-card-fields {
+:is(.zones-page, .site-probes-page) .zones-card-fields {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 5px 10px;
@@ -1236,19 +1237,19 @@ dialog.table-sheet[data-state="closing"]::backdrop {
   line-height: 1.45;
 }
 
-.zones-page .zones-card-fields dt {
+:is(.zones-page, .site-probes-page) .zones-card-fields dt {
   color: var(--muted);
   white-space: nowrap;
 }
 
-.zones-page .zones-card-fields dd {
+:is(.zones-page, .site-probes-page) .zones-card-fields dd {
   margin: 0;
   min-width: 0;
   color: var(--ink);
   overflow-wrap: anywhere;
 }
 
-.zones-page .zones-card-fields .zone-account-name {
+:is(.zones-page, .site-probes-page) .zones-card-fields .zone-account-name {
   display: inline;
   overflow: visible;
   color: var(--ink);
@@ -1258,7 +1259,7 @@ dialog.table-sheet[data-state="closing"]::backdrop {
   overflow-wrap: anywhere;
 }
 
-.zones-page .zones-card-fields .zone-id {
+:is(.zones-page, .site-probes-page) .zones-card-fields .zone-id {
   display: inline;
   overflow: visible;
   color: var(--muted-2);
@@ -1267,24 +1268,24 @@ dialog.table-sheet[data-state="closing"]::backdrop {
   overflow-wrap: anywhere;
 }
 
-.zones-page .zones-card-fields .zone-ns-list {
+:is(.zones-page, .site-probes-page) .zones-card-fields .zone-ns-list {
   display: grid;
   gap: 1px;
 }
 
-.zones-page .zones-card-fields .zone-ns-list code {
+:is(.zones-page, .site-probes-page) .zones-card-fields .zone-ns-list code {
   overflow: visible;
   text-overflow: clip;
   white-space: normal;
   overflow-wrap: anywhere;
 }
 
-.zones-page .zone-raw-status {
+:is(.zones-page, .site-probes-page) .zone-raw-status {
   font-size: 11px;
   overflow-wrap: anywhere;
 }
 
-.zones-page .zone-card-expand {
+:is(.zones-page, .site-probes-page) .zone-card-expand {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1300,12 +1301,12 @@ dialog.table-sheet[data-state="closing"]::backdrop {
   text-align: left;
 }
 
-.zones-page .zone-card-expand:hover {
+:is(.zones-page, .site-probes-page) .zone-card-expand:hover {
   border-color: var(--line-strong);
   color: var(--ink);
 }
 
-.zones-page .zone-card-expand svg {
+:is(.zones-page, .site-probes-page) .zone-card-expand svg {
   flex: none;
 }
 

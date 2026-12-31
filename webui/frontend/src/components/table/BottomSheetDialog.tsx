@@ -26,6 +26,7 @@ export function BottomSheetDialog({
   onClose,
   closing = false,
   onExited,
+  dataAttributes,
   children,
 }: {
   id?: string;
@@ -37,6 +38,8 @@ export function BottomSheetDialog({
   onClose: (reason: BottomSheetCloseReason) => void;
   closing?: boolean;
   onExited?: () => void;
+  /** 供复用弹窗补充语义 data-* 属性（如摘要对象类型与标识）。 */
+  dataAttributes?: Record<string, string | undefined>;
   children: ReactNode;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -104,6 +107,7 @@ export function BottomSheetDialog({
       id={id}
       className={className ? `table-sheet ${className}` : "table-sheet"}
       data-state={closing ? "closing" : "open"}
+      {...dataAttributes}
       aria-labelledby={titleId}
       aria-modal="true"
       tabIndex={-1}

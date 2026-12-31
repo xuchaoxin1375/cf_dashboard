@@ -3,10 +3,13 @@ import {
   ArrowRightLeft,
   ChartLine,
   CheckCircle2,
+  ChevronRight,
   Clock,
+  Columns3,
   Download,
   Eye,
   ExternalLink,
+  Filter,
   History,
   ListChecks,
   Loader2,
@@ -24,7 +27,10 @@ import {
 } from "lucide-react";
 import {
   type CSSProperties,
+  Fragment,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
   Suspense,
   lazy,
   useCallback,
@@ -95,11 +101,23 @@ import {
   ActiveFilterBar,
   type ActiveFilterChipItem,
 } from "../components/table/ActiveFilterBar";
+import { BottomSheetDialog } from "../components/table/BottomSheetDialog";
+import { CardListOptions } from "../components/table/CardListOptions";
 import { FilterConditionChips } from "../components/table/FilterConditionChips";
 import { FilterConditionsPanel } from "../components/table/FilterConditionsPanel";
 import { FilterConditionsTrigger } from "../components/table/FilterConditionsTrigger";
 import { ReasonTooltipButton } from "../components/table/ReasonTooltipButton";
 import { SelectionScopeControl } from "../components/table/SelectionScopeControl";
+import {
+  SideSummaryDrawer,
+  type SideDrawerAction,
+  type SideDrawerField,
+  type SideSummaryCloseReason,
+} from "../components/table/SideSummaryDrawer";
+import {
+  ToolbarMoreSheet,
+  type ToolbarMoreSheetItem,
+} from "../components/table/ToolbarMoreSheet";
 import {
   buildSelectionScopeActions,
   formatSelectionBreakdown,
@@ -109,7 +127,10 @@ import {
   toggle as toggleSelection,
 } from "../components/table/selection";
 import { normalizeFilterConditionState } from "../components/table/filter-condition-model";
+import { useCardDisplayMode } from "../components/table/useCardDisplayMode";
 import { useFilterConditions } from "../components/table/useFilterConditions";
+import { useToolbarTier } from "../components/table/useToolbarTier";
+import type { ListViewMode } from "../components/table/view-mode";
 import { ViewModeToggle } from "../components/table/ViewModeToggle";
 import { useViewMode } from "../components/table/useViewMode";
 import {
@@ -186,6 +207,10 @@ const ACTION_W = 196;
 const FILLER_MIN = 30;
 const PROBE_COLS_STORAGE_KEY = "cf-site-probes-cols";
 const PROBE_VIEW_MODE_KEY = "cf-site-probes-view-mode";
+const PROBE_CARD_DISPLAY_MODE_KEY = "cf-site-probes-card-display-mode";
+const PROBE_SEARCH_SHEET_ID = "site-probe-search-sheet";
+/** 站点清单工具栏按实际标签与搜索框实测校准的容器宽度分档阈值。 */
+const PROBE_TOOLBAR_THRESHOLDS = { medium: 620, wide: 840 } as const;
 const LIVE_OVERVIEW_HINT =
   "指标按全部站点最新已知结论实时统计：本轮已完成项立即计入；等待、正在拨测或本轮未完成的站点暂保留上次结论（从未拨测则为“未拨测”）。轮次结束后以落库结果为准。";
 
@@ -360,6 +385,22 @@ function resolveSiteRowStatus(
 const EMPTY_SITES: ApiSiteProbeSite[] = [];
 const EMPTY_RUNS: ApiSiteProbeRun[] = [];
 
+function isInteractiveProbeTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    Boolean(
+      target.closest(
+        "a, button, input, label, select, textarea, [role='button'], .checkbox-hit",
+      ),
+    )
+  );
+}
+
+function hasTextSelection(): boolean {
+  const selection = window.getSelection();
+  return Boolean(selection && selection.toString().trim().length > 0);
+}
+
 function compareProbeSites(
   a: ApiSiteProbeSite,
   b: ApiSiteProbeSite,
@@ -388,21 +429,25 @@ function compareProbeSites(
 function ProbeLoadingSkeleton({ viewMode }: { viewMode: "table" | "card" }) {
   if (viewMode === "card") {
     return (
-      <div
-        className="zone-cards zone-cards-skeleton site-probe-cards"
-        aria-busy="true"
-        aria-hidden="true"
-      >
-        {Array.from({ length: 3 }).map((_, index) => (
-          <div className="zone-card-skeleton" key={index}>
-            <div className="zone-skeleton-card-head">
-              <span className="skeleton-line skeleton-w-55" />
-              <span className="skeleton-line skeleton-pill" />
+      <div className="zones-loading" aria-busy="true">
+        <div
+          className="zones-card-grid zones-card-grid-skeleton site-probe-cards"
+          aria-hidden="true"
+        >
+          {Array.from({ length: 3 }).map((_, index) => (
+            <div
+              className="zone-card zones-card-skeleton zone-card-skeleton"
+              key={index}
+            >
+              <div className="zone-skeleton-card-head">
+                <span className="skeleton-line skeleton-w-55" />
+                <span className="skeleton-line skeleton-pill" />
+              </div>
+              <span className="skeleton-line skeleton-w-45" />
+              <span className="skeleton-line skeleton-w-70" />
             </div>
-            <span className="skeleton-line skeleton-w-45 skeleton-second" />
-            <span className="skeleton-line skeleton-w-70 skeleton-second" />
-          </div>
-        ))}
+          ))}
+        </div>
       </div>
     );
   }
@@ -807,10 +852,24 @@ export default function SiteProbesPage({
   const pageStyle = {
     "--sticky-footer-height": `${stickyFooterHeight}px`,
   } as CSSProperties;
-  const { viewMode, setViewMode } = useViewMode(
-    PROBE_VIEW_MODE_KEY,
-    "(max-width: 1023px)",
+  const { viewMode, setViewMode, isNarrow } = useViewMode(PROBE_VIEW_MODE_KEY);
+  const { cardDisplayMode, setCardDisplayMode } = useCardDisplayMode(
+    PROBE_CARD_DISPLAY_MODE_KEY,
   );
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const toolbarTier = useToolbarTier(toolbarRef, PROBE_TOOLBAR_THRESHOLDS);
+  const effectiveToolbarTier = isNarrow ? "compact" : toolbarTier;
+  const showInlineToolbarActions = effectiveToolbarTier !== "compact";
+  const showInlineViewSwitch = effectiveToolbarTier === "wide";
+  const cardView = viewMode === "card";
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
+  const [searchPanelOpen, setSearchPanelOpen] = useState(false);
+  const searchTriggerRef = useRef<HTMLButtonElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [displayOpen, setDisplayOpen] = useState(false);
+  const [inlineSelectionOpen, setInlineSelectionOpen] = useState(false);
+  const [moreSelectionOpen, setMoreSelectionOpen] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [scheduleBusy, setScheduleBusy] = useState(false);
@@ -819,6 +878,18 @@ export default function SiteProbesPage({
   const [addOpen, setAddOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [detailSiteId, setDetailSiteId] = useState<number | null>(null);
+  const [summarySiteId, setSummarySiteId] = useState<number | null>(null);
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [summarySnapshot, setSummarySnapshot] =
+    useState<ApiSiteProbeSite | null>(null);
+  const summaryReturnRef = useRef<HTMLElement | null>(null);
+  const summaryRestoreFocusRef = useRef(true);
+  const summaryHandoffRef = useRef<
+    | { kind: "detail"; siteId: number; host: string }
+    | { kind: "remove"; siteId: number; host: string }
+    | null
+  >(null);
+  const pendingRemovalIdsRef = useRef<Set<number> | null>(null);
   const [removeSites, setRemoveSites] = useState<
     Array<{ id: number; host: string }> | null
   >(null);
@@ -1069,6 +1140,67 @@ export default function SiteProbesPage({
       setPage(1);
     },
   });
+
+  const liveSummarySite = useMemo(
+    () =>
+      summarySiteId === null
+        ? null
+        : displaySites.find((site) => site.id === summarySiteId) ?? null,
+    [displaySites, summarySiteId],
+  );
+  const summarySite = liveSummarySite ?? summarySnapshot;
+
+  useEffect(() => {
+    if (!summaryOpen || summarySiteId === null) return;
+    if (!liveSummarySite) {
+      summaryHandoffRef.current = null;
+      setSummaryOpen(false);
+    }
+  }, [summaryOpen, summarySiteId, liveSummarySite]);
+
+  useEffect(() => {
+    if (isNarrow) return;
+    setSearchPanelOpen(false);
+  }, [isNarrow]);
+
+  useEffect(() => {
+    if (activeTab === "sites") return;
+    summaryHandoffRef.current = null;
+    summaryRestoreFocusRef.current = false;
+    setSummaryOpen(false);
+    setSummarySiteId(null);
+    setSummarySnapshot(null);
+    setMoreOpen(false);
+    setSearchPanelOpen(false);
+    setDisplayOpen(false);
+    setInlineSelectionOpen(false);
+    setMoreSelectionOpen(false);
+    conditionFilter.closePanel("outside");
+  }, [activeTab, conditionFilter.closePanel]);
+
+  useEffect(() => {
+    const removedIds = pendingRemovalIdsRef.current;
+    if (!removedIds || removeSites) return;
+    const stillPresent = displaySites.some((site) => removedIds.has(site.id));
+    if (stillPresent) return;
+    pendingRemovalIdsRef.current = null;
+    const frame = window.requestAnimationFrame(() => {
+      const active = document.activeElement;
+      const usable =
+        active instanceof HTMLElement &&
+        active !== document.body &&
+        active.isConnected &&
+        active.getClientRects().length > 0;
+      if (usable) return;
+      const target =
+        document.querySelector<HTMLButtonElement>(
+          "[data-site-row] .site-probe-host-button, [data-site-card] .site-probe-host-button",
+        ) ??
+        document.querySelector<HTMLElement>("[data-focus-fallback]");
+      target?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [displaySites, removeSites]);
 
   // 运行中的批量/无行可观察的单站轮次跟随面板快照；终态落库后刷新总览与记录。
   useEffect(() => {
@@ -1577,6 +1709,7 @@ export default function SiteProbesPage({
     } else {
       await bulkDelete.mutateAsync(ids);
     }
+    pendingRemovalIdsRef.current = new Set(ids);
     setSelected((current) => {
       const next = new Set(current);
       ids.forEach((id) => next.delete(id));
@@ -1584,6 +1717,10 @@ export default function SiteProbesPage({
     });
     if (detailSiteId !== null && ids.includes(detailSiteId)) {
       setDetailSiteId(null);
+    }
+    if (summarySiteId !== null && ids.includes(summarySiteId)) {
+      summaryHandoffRef.current = null;
+      setSummaryOpen(false);
     }
     setRemoveSites(null);
     onNotify(`已移出 ${ids.length} 个站点及其站点历史结果；轮次快照保留`);
@@ -1906,8 +2043,518 @@ export default function SiteProbesPage({
     };
   }
 
+  function probeFieldContent(
+    site: ApiSiteProbeSite,
+    row: ReturnType<typeof siteRowView>,
+    key: ProbeColumnId,
+  ): ReactNode {
+    switch (key) {
+      case "host":
+        return site.host;
+      case "verdict":
+        return (
+          <SiteProbeStatusBadge
+            tone={row.status.tone}
+            label={row.status.label}
+            title={row.status.title}
+          />
+        );
+      case "reason":
+        return (
+          <span
+            className={`site-probe-value ${row.result ? "" : "is-muted"}`}
+            title={row.reasonTitle}
+          >
+            {row.reasonText}
+          </span>
+        );
+      case "dns":
+        return (
+          <span
+            className={
+              row.result?.dns.status === "ok"
+                ? "site-probe-value"
+                : "site-probe-value is-muted"
+            }
+            title={
+              row.result
+                ? siteProbeDnsDetail(row.result.dns)
+                : row.pendingTitle
+            }
+          >
+            {row.result ? siteProbeDnsSummary(row.result.dns) : "—"}
+          </span>
+        );
+      case "robots":
+        return (
+          <span
+            className={`site-probe-value ${
+              row.result
+                ? row.result.robots.reachable
+                  ? row.result.robots.status_code !== null &&
+                    row.result.robots.status_code >= 500
+                    ? "is-warn"
+                    : ""
+                  : row.result.robots.skipped
+                    ? "is-muted"
+                    : "is-warn"
+                : "is-muted"
+            }`}
+            title={
+              row.result
+                ? `当前生效探测路径：${row.effectivePath}${
+                    row.result.probe_path &&
+                    row.result.probe_path !== row.effectivePath
+                      ? `；最近探测路径：${row.result.probe_path}`
+                      : ""
+                  }\n${siteProbeHttpDetail(row.result.robots)}`
+                : row.pendingTitle
+            }
+          >
+            {row.result ? siteProbeHttpSummary(row.result.robots) : "—"}
+          </span>
+        );
+      case "home": {
+        const tone = row.result
+          ? siteProbeHomeTone(row.result.home)
+          : "muted";
+        return (
+          <span
+            className={`site-probe-value${
+              tone === "warn"
+                ? " is-warn"
+                : tone === "muted"
+                  ? " is-muted"
+                  : ""
+            }`}
+            title={
+              row.result
+                ? siteProbeHttpDetail(row.result.home)
+                : row.pendingTitle
+            }
+          >
+            {row.result ? siteProbeHttpSummary(row.result.home) : "—"}
+          </span>
+        );
+      }
+      case "elapsed":
+        return (
+          <span
+            className={`site-probe-value ${row.result ? "" : "is-muted"}`}
+            title={
+              row.result
+                ? siteProbeTimingBreakdown(row.result)
+                : row.pendingTitle
+            }
+          >
+            {row.result ? siteProbeTotalElapsedLabel(row.result) : "—"}
+          </span>
+        );
+      case "egress":
+        return (
+          <span className="site-probe-value" title={row.egressTitle}>
+            {siteProbeEgressLabel(row.effectiveEgress)}
+          </span>
+        );
+      case "mode":
+        return (
+          <span className="site-probe-value" title={row.modeTitle}>
+            {siteProbeModeLabel(row.effectiveProbeMode)}
+          </span>
+        );
+      case "standard":
+        return (
+          <span className="site-probe-value" title={row.standardTitle}>
+            {siteProbeOkStandardLabel(row.effectiveOkStandard)}
+          </span>
+        );
+      case "failures":
+        return (
+          <span
+            className={`site-probe-value ${
+              site.consecutive_failures > 0
+                ? "site-probe-failure-count is-bad"
+                : "site-probe-failure-count"
+            }`}
+          >
+            {site.consecutive_failures > 0
+              ? `连续异常 ${site.consecutive_failures} 次`
+              : "无连续异常"}
+          </span>
+        );
+      case "last_checked":
+        return (
+          <span
+            className={`site-probe-value ${
+              row.lastCheckedLabel === "尚未拨测" ? "is-muted" : ""
+            }`}
+            title={row.lastCheckedTitle}
+          >
+            {row.lastCheckedLabel}
+          </span>
+        );
+      case "enabled":
+        return site.enabled ? (
+          <span className="site-probe-value">启用</span>
+        ) : (
+          <span className="site-probe-state-tag is-paused">已暂停</span>
+        );
+      case "source":
+        return (
+          <span className="site-probe-value" title={row.sourceLabel}>
+            {row.sourceLabel}
+          </span>
+        );
+      case "note":
+        return (
+          <span
+            className={`site-probe-value ${site.note ? "" : "is-muted"}`}
+            title={site.note || "无备注"}
+          >
+            {site.note || "—"}
+          </span>
+        );
+      default:
+        return null;
+    }
+  }
+
+  function findSiteTrigger(siteId: number): HTMLButtonElement | null {
+    const holder = document.querySelector<HTMLElement>(
+      `[data-site-row][data-site-id="${siteId}"], [data-site-card][data-site-id="${siteId}"]`,
+    );
+    return (
+      holder?.querySelector<HTMLButtonElement>(".site-probe-host-button") ?? null
+    );
+  }
+
+  function openSiteSummary(
+    site: ApiSiteProbeSite,
+    trigger: HTMLElement | null,
+  ) {
+    summaryHandoffRef.current = null;
+    summaryReturnRef.current = trigger ?? findSiteTrigger(site.id);
+    summaryRestoreFocusRef.current = true;
+    setSummarySnapshot(site);
+    setSummarySiteId(site.id);
+    setSummaryOpen(true);
+  }
+
+  function closeSiteSummary(reason?: SideSummaryCloseReason) {
+    summaryHandoffRef.current = null;
+    summaryRestoreFocusRef.current = reason !== "outside" || isNarrow;
+    setSummaryOpen(false);
+  }
+
+  function handoffFromSummary(
+    site: ApiSiteProbeSite,
+    kind: "detail" | "remove",
+  ) {
+    if (kind === "remove" && (hasActiveRun || startRun.isPending)) return;
+    summaryHandoffRef.current = { kind, siteId: site.id, host: site.host };
+    summaryRestoreFocusRef.current = false;
+    setSummaryOpen(false);
+  }
+
+  function handleSummaryExited() {
+    const handoff = summaryHandoffRef.current;
+    summaryHandoffRef.current = null;
+    const siteId = summarySiteId;
+    const stored = summaryReturnRef.current;
+    const restoreFocus = summaryRestoreFocusRef.current;
+    summaryRestoreFocusRef.current = true;
+    summaryReturnRef.current = null;
+    const fallback = siteId !== null ? findSiteTrigger(siteId) : null;
+    const target =
+      stored &&
+      stored.isConnected &&
+      stored.getClientRects().length > 0
+        ? stored
+        : fallback;
+    setSummaryOpen(false);
+    setSummarySiteId(null);
+    setSummarySnapshot(null);
+    if (handoff) {
+      if (target && target.isConnected && target.getClientRects().length > 0) {
+        target.focus({ preventScroll: true });
+      }
+      if (handoff.kind === "detail") {
+        setDetailSiteId(handoff.siteId);
+      } else {
+        pendingRemovalIdsRef.current = null;
+        setRemoveSites([{ id: handoff.siteId, host: handoff.host }]);
+      }
+      return;
+    }
+    if (!restoreFocus) return;
+    window.requestAnimationFrame(() => {
+      const current = siteId !== null ? findSiteTrigger(siteId) : null;
+      const targetNow =
+        target && target.isConnected && target.getClientRects().length > 0
+          ? target
+          : current ?? stored;
+      if (
+        targetNow &&
+        targetNow.isConnected &&
+        targetNow.getClientRects().length > 0
+      ) {
+        targetNow.focus({ preventScroll: true });
+      } else {
+        document
+          .querySelector<HTMLElement>("[data-focus-fallback]")
+          ?.focus({ preventScroll: true });
+      }
+    });
+  }
+
+  function handleSiteItemClick(
+    event: ReactMouseEvent<HTMLElement>,
+    site: ApiSiteProbeSite,
+  ) {
+    if (isInteractiveProbeTarget(event.target) || hasTextSelection()) return;
+    const trigger =
+      event.currentTarget.querySelector<HTMLButtonElement>(
+        ".site-probe-host-button",
+      );
+    openSiteSummary(site, trigger);
+  }
+
+  function applySortValue(value: string) {
+    if (!value) {
+      setSortKey(null);
+      setSortDesc(false);
+      return;
+    }
+    const desc = value.startsWith("-");
+    setSortKey((desc ? value.slice(1) : value) as SortKey);
+    setSortDesc(desc);
+  }
+
+  function handleViewModeChange(mode: ListViewMode) {
+    setInlineSelectionOpen(false);
+    setMoreSelectionOpen(false);
+    setViewMode(mode);
+    setMoreOpen(false);
+    setSearchPanelOpen(false);
+    setDisplayOpen(false);
+    conditionFilter.closePanel("outside");
+  }
+
+  function handleInlineSelectionOpenChange(next: boolean) {
+    if (next) {
+      setMoreOpen(false);
+      setSearchPanelOpen(false);
+      setDisplayOpen(false);
+      setMoreSelectionOpen(false);
+      conditionFilter.closePanel("outside");
+    }
+    setInlineSelectionOpen(next);
+  }
+
+  function handleDisplayOpenChange(next: boolean) {
+    if (next) {
+      setMoreOpen(false);
+      setSearchPanelOpen(false);
+      setInlineSelectionOpen(false);
+      setMoreSelectionOpen(false);
+      conditionFilter.closePanel("outside");
+    }
+    setDisplayOpen(next);
+  }
+
+  function handleConditionTriggerClick() {
+    if (conditionFilter.open) {
+      conditionFilter.closePanel("close");
+      return;
+    }
+    setMoreOpen(false);
+    setSearchPanelOpen(false);
+    setInlineSelectionOpen(false);
+    setMoreSelectionOpen(false);
+    setDisplayOpen(false);
+    conditionFilter.openPanel();
+  }
+
   const sortValue = sortKey ? `${sortDesc ? "-" : ""}${sortKey}` : "";
   const runsCount = runsCountQuery.data?.total ?? 0;
+  const moreSummary = `显示 ${filtered.length}/${displaySites.length} 个站点${
+    selected.size > 0 ? ` · 已选 ${selected.size}` : ""
+  }`;
+  const moreItems: ToolbarMoreSheetItem[] = [];
+  if (!showInlineToolbarActions) {
+    moreItems.push({
+      id: "condition-filter",
+      label: "条件筛选",
+      icon: <Filter size={17} aria-hidden="true" />,
+      description: "按字段、操作符和值组合筛选站点",
+      badge: conditionCount,
+      ariaLabel:
+        conditionCount > 0
+          ? `条件筛选，${conditionCount} 条条件已生效`
+          : "条件筛选",
+      onSelect: () => {
+        setDisplayOpen(false);
+        setInlineSelectionOpen(false);
+        setMoreSelectionOpen(false);
+        conditionFilter.triggerRef.current = moreTriggerRef.current;
+        conditionFilter.openPanel();
+      },
+    });
+    moreItems.push({
+      id: "display-options",
+      label: "显示选项",
+      icon: <Columns3 size={17} aria-hidden="true" />,
+      description: "列显隐、列顺序与列宽",
+      ariaLabel: "显示选项",
+      onSelect: () => {
+        conditionFilter.closePanel("outside");
+        setInlineSelectionOpen(false);
+        setMoreSelectionOpen(false);
+        setDisplayOpen(true);
+      },
+    });
+    moreItems.push({
+      id: "selection-scope",
+      label: "选择范围",
+      icon: <ListChecks size={17} aria-hidden="true" />,
+      description: "全选/反选当前筛选结果或仅选当前筛选结果",
+      ariaLabel: `选择范围，已选 ${selectionSummary.total} 项，当前筛选内 ${selectionSummary.filteredSelected} 项，筛选外 ${selectionSummary.outsideSelected} 项`,
+      dataAttribute: "data-selection-scope-more-trigger",
+      onSelect: () => {
+        conditionFilter.closePanel("outside");
+        setDisplayOpen(false);
+        setInlineSelectionOpen(false);
+        setMoreSelectionOpen(true);
+      },
+    });
+  }
+  moreItems.push({
+    id: "only-issues",
+    label: "仅看异常",
+    icon: <AlertTriangle size={17} aria-hidden="true" />,
+    description: onlyIssues
+      ? "退出仅看异常，显示全部站点"
+      : "只显示存在异常结论的站点",
+    pressed: onlyIssues,
+    ariaLabel: onlyIssues ? "仅看异常，当前已开启" : "仅看异常",
+    dataAttribute: "data-site-probe-only-issues",
+    onSelect: () => setOnlyIssues((value) => !value),
+  });
+  if (sortKey) {
+    moreItems.push({
+      id: "reset-sort",
+      label: "重置排序",
+      icon: <RotateCcw size={17} aria-hidden="true" />,
+      description: "恢复站点清单默认顺序",
+      ariaLabel: "重置排序",
+      onSelect: () => {
+        setSortKey(null);
+        setSortDesc(false);
+      },
+    });
+  }
+  if (cardView && pagedSites.length > 0) {
+    moreItems.push({
+      id: "select-page",
+      label: pageSelectionLabel,
+      icon: <ListChecks size={17} aria-hidden="true" />,
+      description: `当前页 ${pagedSites.length} 个站点，不影响其他页与筛选外已选`,
+      ariaLabel: pageSelectionLabel,
+      disabled: Boolean(pageSelectionDisabledReason),
+      dataAttribute: "data-site-probe-card-select-page",
+      onSelect: toggleAllPaged,
+    });
+  }
+  moreItems.push({
+    id: "refresh",
+    label: "刷新",
+    icon: (
+      <RefreshCw
+        size={17}
+        className={overviewQuery.isFetching ? "spin" : undefined}
+        aria-hidden="true"
+      />
+    ),
+    description: "重新读取站点清单与拨测设置",
+    ariaLabel: "刷新站点列表",
+    disabled: overviewQuery.isFetching,
+    dataAttribute: "data-site-probe-refresh",
+    onSelect: () => void overviewQuery.refetch(),
+  });
+  moreItems.push({
+    id: "export",
+    label: "导出 CSV",
+    icon: <Download size={17} aria-hidden="true" />,
+    description: "导出当前筛选结果的最新结果 CSV",
+    ariaLabel: "导出 CSV",
+    disabled: filtered.length === 0 || !settings,
+    dataAttribute: "data-site-probe-export",
+    onSelect: exportCsv,
+  });
+
+  const summaryRow = summarySite ? siteRowView(summarySite) : null;
+  const summaryFields: SideDrawerField[] =
+    summarySite && summaryRow
+      ? columns
+          .filter((column) => column.key !== "host" && column.key !== "verdict")
+          .map((column) => ({
+            key: column.key,
+            label: column.label,
+            content: probeFieldContent(summarySite, summaryRow, column.key),
+          }))
+      : [];
+  const summaryActions: SideDrawerAction[] = summarySite
+    ? [
+        {
+          key: "detail",
+          label: "查看完整详情",
+          icon: <Eye size={14} aria-hidden="true" />,
+          primary: true,
+          ariaLabel: "查看完整详情",
+          title: "打开完整站点详情",
+          onClick: () => handoffFromSummary(summarySite, "detail"),
+        },
+        {
+          key: "run",
+          label: "立即拨测",
+          icon: <Play size={14} aria-hidden="true" />,
+          ariaLabel: "立即拨测",
+          title: isSiteOccupied(summarySite)
+            ? "该站点正在拨测中"
+            : startRun.isPending
+              ? "正在启动拨测…"
+              : summarySite.enabled
+                ? "立即拨测该站点"
+                : "该站点已暂停自动拨测，手动拨测仍可执行",
+          disabled: isSiteOccupied(summarySite) || startRun.isPending,
+          busy: startRun.isPending,
+          onClick: () => void startSingleSite(summarySite),
+        },
+        {
+          key: "open-site",
+          label: "打开网站",
+          icon: <ExternalLink size={14} aria-hidden="true" />,
+          href: `https://${summarySite.host}/`,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          ariaLabel: `打开网站 ${summarySite.host}（新标签页）`,
+          title: "在浏览器新标签页打开网站（不作为检测项）",
+        },
+        {
+          key: "remove",
+          label: "移出清单",
+          icon: <Trash2 size={14} aria-hidden="true" />,
+          danger: true,
+          ariaLabel: `移出 ${summarySite.host}`,
+          title:
+            hasActiveRun || startRun.isPending
+              ? "拨测进行中，暂不可移出站点"
+              : "移出拨测清单",
+          disabled: hasActiveRun || startRun.isPending,
+          onClick: () => handoffFromSummary(summarySite, "remove"),
+        },
+      ]
+    : [];
 
   return (
     <div
@@ -1940,6 +2587,7 @@ export default function SiteProbesPage({
             className="button primary"
             onClick={() => setAddOpen(true)}
             data-site-probe-add-trigger
+            data-focus-fallback
           >
             <Plus size={15} aria-hidden="true" />
             添加站点
@@ -2339,151 +2987,277 @@ export default function SiteProbesPage({
             }
             aria-label="站点清单"
           >
-            <div className="zones-toolbar site-probe-toolbar">
-              <label className="field zones-search">
-                <span className="sr-only">搜索站点</span>
-                <span className="zones-search-input">
-                  <Search size={14} aria-hidden="true" />
-                  <input
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                    placeholder="过滤主机名、备注或来源"
-                    aria-label="搜索站点"
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                  {search && (
-                    <button
-                      type="button"
-                      className="icon-button site-probe-search-clear"
-                      onClick={() => setSearch("")}
-                      aria-label="清空搜索"
-                      title="清空搜索"
-                    >
-                      <X size={13} aria-hidden="true" />
-                    </button>
-                  )}
-                </span>
-              </label>
-              <label className="checkbox-line site-probe-only-issues">
-                <input
-                  type="checkbox"
-                  checked={onlyIssues}
-                  onChange={(event) => setOnlyIssues(event.target.checked)}
-                />
-                仅看异常
-              </label>
-              <label className="field zones-sort sort-select">
-                <span className="sr-only">排序</span>
-                <select
-                  value={sortValue}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    if (!value) {
-                      setSortKey(null);
-                      setSortDesc(false);
-                    } else {
-                      const desc = value.startsWith("-");
-                      setSortKey(
-                        (desc ? value.slice(1) : value) as SortKey,
-                      );
-                      setSortDesc(desc);
-                    }
-                  }}
-                  aria-label="排序"
-                >
-                  {SORT_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {sortKey && (
+            <div
+              ref={toolbarRef}
+              className={`zones-toolbar zones-toolbar-single site-probe-toolbar${
+                isNarrow ? " zones-toolbar-narrow" : ""
+              }`}
+              data-toolbar-tier={effectiveToolbarTier}
+            >
+              {isNarrow ? (
                 <button
+                  ref={searchTriggerRef}
                   type="button"
-                  className="button ghost sort-reset"
+                  className="button ghost zones-search-trigger"
+                  aria-label={
+                    search ? "搜索站点，已有搜索条件" : "搜索站点"
+                  }
+                  aria-haspopup="dialog"
+                  aria-expanded={searchPanelOpen}
+                  aria-controls={
+                    searchPanelOpen ? PROBE_SEARCH_SHEET_ID : undefined
+                  }
+                  title={
+                    search ? `搜索站点（当前：${search}）` : "搜索站点"
+                  }
+                  data-active={search ? "true" : undefined}
+                  data-site-probe-search-trigger
                   onClick={() => {
-                    setSortKey(null);
-                    setSortDesc(false);
+                    if (searchPanelOpen) {
+                      setSearchPanelOpen(false);
+                      return;
+                    }
+                    setMoreOpen(false);
+                    setDisplayOpen(false);
+                    setInlineSelectionOpen(false);
+                    setMoreSelectionOpen(false);
+                    conditionFilter.closePanel("outside");
+                    setSearchPanelOpen(true);
                   }}
                 >
-                  <RotateCcw size={14} aria-hidden="true" />
-                  重置排序
+                  <Search size={15} aria-hidden="true" />
                 </button>
+              ) : (
+                <label className="zones-search">
+                  <span className="sr-only">搜索站点</span>
+                  <span className="zones-search-input">
+                    <Search size={14} aria-hidden="true" />
+                    <input
+                      value={search}
+                      onChange={(event) => setSearch(event.target.value)}
+                      placeholder="过滤主机名、备注或来源"
+                      aria-label="搜索站点"
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                    {search && (
+                      <button
+                        type="button"
+                        className="zones-search-clear"
+                        onClick={() => setSearch("")}
+                        aria-label="清空搜索"
+                        title="清空搜索"
+                      >
+                        <X size={13} aria-hidden="true" />
+                      </button>
+                    )}
+                  </span>
+                </label>
               )}
+              {showInlineToolbarActions ? (
+                <>
+                  <FilterConditionsTrigger
+                    buttonRef={conditionFilter.triggerRef}
+                    open={conditionFilter.open}
+                    count={conditionCount}
+                    onClick={handleConditionTriggerClick}
+                    className="button ghost zones-toolbar-action toolbar-inline-action"
+                  />
+                  <TableDisplayControl
+                    prefs={prefs}
+                    columns={PROBE_COLUMNS}
+                    optionalColumns={OPTIONAL_PROBE_COLUMNS}
+                    fit={fit}
+                    fitUnavailableReason={columnFitUnavailableReason}
+                    className="button ghost zones-toolbar-action toolbar-inline-action"
+                    open={displayOpen}
+                    onOpenChange={handleDisplayOpenChange}
+                  />
+                  <SelectionScopeControl
+                    summary={selectionSummary}
+                    actions={selectionScopeActions}
+                    open={inlineSelectionOpen}
+                    onOpenChange={handleInlineSelectionOpenChange}
+                    className="button ghost zones-toolbar-action toolbar-inline-action"
+                  />
+                </>
+              ) : null}
+              {showInlineViewSwitch ? (
+                <ViewModeToggle
+                  value={viewMode}
+                  onChange={handleViewModeChange}
+                  className="toolbar-inline-view-switch site-probe-view-switch"
+                />
+              ) : null}
               <span className="zones-toolbar-spacer" />
               <span className="sr-only" role="status" aria-live="polite">
                 {drag.liveMessage}
               </span>
-              <div className="site-probe-toolbar-actions">
-                <ViewModeToggle
-                  value={viewMode}
-                  onChange={setViewMode}
-                  className="site-probe-view-switch"
-                />
-                <FilterConditionsTrigger
-                  buttonRef={conditionFilter.triggerRef}
-                  open={conditionFilter.open}
-                  count={conditionCount}
-                  onClick={conditionFilter.toggle}
-                />
-                <TableDisplayControl
-                  prefs={prefs}
-                  columns={PROBE_COLUMNS}
-                  optionalColumns={OPTIONAL_PROBE_COLUMNS}
-                  fit={fit}
-                  fitUnavailableReason={columnFitUnavailableReason}
-                />
-                <SelectionScopeControl
-                  summary={selectionSummary}
-                  actions={selectionScopeActions}
-                  className="button ghost"
-                />
-                {viewMode === "card" ? (
-                  <ReasonTooltipButton
-                    type="button"
-                    className="button ghost"
-                    onClick={toggleAllPaged}
-                    disabled={Boolean(pageSelectionDisabledReason)}
-                    disabledReason={pageSelectionDisabledReason}
-                    title={
-                      pageSelectionDisabledReason
-                        ? undefined
-                        : "只切换当前页可选项，保留其他页与筛选外已选"
-                    }
-                    data-site-probe-card-select-page=""
-                  >
-                    <ListChecks size={14} aria-hidden="true" />
-                    {pageSelectionLabel}
-                  </ReasonTooltipButton>
-                ) : null}
-                <button
-                  type="button"
-                  className="button ghost"
-                  onClick={() => void overviewQuery.refetch()}
-                  disabled={overviewQuery.isFetching}
-                  aria-label="刷新站点列表"
-                >
-                  <RefreshCw
-                    size={14}
-                    className={overviewQuery.isFetching ? "spin" : undefined}
-                    aria-hidden="true"
+              <ToolbarMoreSheet
+                open={moreOpen}
+                onOpenChange={setMoreOpen}
+                triggerRef={moreTriggerRef}
+                title="更多操作"
+                summary={moreSummary}
+                onBeforeOpen={() => {
+                  setSearchPanelOpen(false);
+                  setDisplayOpen(false);
+                  setInlineSelectionOpen(false);
+                  setMoreSelectionOpen(false);
+                  conditionFilter.closePanel("outside");
+                }}
+                items={moreItems}
+              >
+                {cardView ? (
+                  <CardListOptions
+                    sortValue={sortValue}
+                    sortOptions={SORT_OPTIONS}
+                    onSortChange={(value) => {
+                      applySortValue(value);
+                      setMoreOpen(false);
+                    }}
+                    cardDisplayMode={cardDisplayMode}
+                    onCardDisplayModeChange={(mode) => {
+                      setCardDisplayMode(mode);
+                      setMoreOpen(false);
+                    }}
                   />
-                  刷新
-                </button>
-                <button
-                  type="button"
-                  className="button ghost"
-                  onClick={exportCsv}
-                  disabled={filtered.length === 0 || !settings}
-                  data-site-probe-export
-                >
-                  <Download size={14} aria-hidden="true" />
-                  导出 CSV
-                </button>
-              </div>
+                ) : (
+                  <div className="toolbar-sheet-section">
+                    <label
+                      className="toolbar-sheet-section-label"
+                      htmlFor="site-probe-more-sort"
+                    >
+                      排序
+                    </label>
+                    <select
+                      id="site-probe-more-sort"
+                      className="toolbar-sheet-select"
+                      aria-label="排序"
+                      value={sortValue}
+                      onChange={(event) => {
+                        applySortValue(event.target.value);
+                        setMoreOpen(false);
+                      }}
+                    >
+                      {SORT_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {!showInlineViewSwitch ? (
+                  <div className="toolbar-sheet-section">
+                    <span className="toolbar-sheet-section-label">
+                      列表视图
+                    </span>
+                    <ViewModeToggle
+                      value={viewMode}
+                      onChange={handleViewModeChange}
+                      className="toolbar-sheet-view-switch site-probe-view-switch"
+                    />
+                  </div>
+                ) : null}
+              </ToolbarMoreSheet>
+              {!showInlineToolbarActions ? (
+                <>
+                  <TableDisplayControl
+                    prefs={prefs}
+                    columns={PROBE_COLUMNS}
+                    optionalColumns={OPTIONAL_PROBE_COLUMNS}
+                    fit={fit}
+                    fitUnavailableReason={columnFitUnavailableReason}
+                    open={displayOpen}
+                    onOpenChange={setDisplayOpen}
+                    anchorRef={moreTriggerRef}
+                    hideTrigger
+                  />
+                  <SelectionScopeControl
+                    summary={selectionSummary}
+                    actions={selectionScopeActions}
+                    open={moreSelectionOpen}
+                    onOpenChange={setMoreSelectionOpen}
+                    anchorRef={moreTriggerRef}
+                    restoreFocusRef={moreTriggerRef}
+                    hideTrigger
+                  />
+                </>
+              ) : null}
             </div>
+
+            {isNarrow && searchPanelOpen ? (
+              <BottomSheetDialog
+                id={PROBE_SEARCH_SHEET_ID}
+                title="搜索站点"
+                closeLabel="关闭搜索"
+                className="zones-search-sheet site-probe-search-sheet"
+                initialFocusRef={searchInputRef}
+                onClose={() => setSearchPanelOpen(false)}
+                footer={
+                  <>
+                    <button
+                      type="button"
+                      className="button ghost"
+                      disabled={!search}
+                      onClick={() => {
+                        setSearch("");
+                        searchInputRef.current?.focus();
+                      }}
+                    >
+                      清除搜索
+                    </button>
+                    <button
+                      type="button"
+                      className="button primary"
+                      onClick={() => setSearchPanelOpen(false)}
+                    >
+                      完成
+                    </button>
+                  </>
+                }
+              >
+                <p className="toolbar-sheet-hint">
+                  输入主机名、备注或来源关键字，结果会随输入即时更新并保留为搜索条件。
+                </p>
+                <label className="zones-search zones-search-sheet-field">
+                  <span className="sr-only">搜索站点</span>
+                  <span className="zones-search-input">
+                    <Search size={14} aria-hidden="true" />
+                    <input
+                      ref={searchInputRef}
+                      type="search"
+                      value={search}
+                      onChange={(event) => setSearch(event.target.value)}
+                      placeholder="过滤主机名、备注或来源"
+                      aria-label="搜索站点"
+                      autoComplete="off"
+                      spellCheck={false}
+                      onKeyDown={(event) => {
+                        if (event.key !== "Enter") return;
+                        event.preventDefault();
+                        setSearchPanelOpen(false);
+                      }}
+                    />
+                    {search ? (
+                      <button
+                        type="button"
+                        className="zones-search-clear"
+                        aria-label="清空搜索"
+                        title="清空搜索"
+                        onClick={() => {
+                          setSearch("");
+                          searchInputRef.current?.focus();
+                        }}
+                      >
+                        <X size={13} aria-hidden="true" />
+                      </button>
+                    ) : null}
+                  </span>
+                </label>
+              </BottomSheetDialog>
+            ) : null}
 
             {showActiveFilterBar && (
               <ActiveFilterBar
@@ -2495,7 +3269,13 @@ export default function SiteProbesPage({
                   <FilterConditionChips
                     state={normalizedConditions}
                     spec={SITE_PROBE_CONDITION_SPEC}
-                    onEdit={(index) => conditionFilter.openPanel(index)}
+                    onEdit={(index) => {
+                      if (!showInlineToolbarActions) {
+                        conditionFilter.triggerRef.current =
+                          moreTriggerRef.current;
+                      }
+                      conditionFilter.openPanel(index);
+                    }}
                     onRemove={conditionFilter.removeAt}
                     onClearAll={conditionFilter.clearAll}
                     showClearAll={false}
@@ -2618,15 +3398,28 @@ export default function SiteProbesPage({
                     <tbody>
                       {pagedSites.map((site) => {
                         const selectedRow = selected.has(site.id);
+                        const inspected = summarySiteId === site.id;
                         const row = siteRowView(site);
                         return (
                           <tr
                             key={site.id}
-                            className={selectedRow ? "selected" : undefined}
+                            className={
+                              [
+                                selectedRow ? "selected" : "",
+                                inspected ? "site-probe-row-active" : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" ") || undefined
+                            }
+                            tabIndex={-1}
                             data-site-row={site.host}
                             data-site-id={site.id}
                             data-site-verdict={row.resultVerdict}
                             data-site-status={row.status.key}
+                            data-active={inspected ? "true" : undefined}
+                            onClick={(event) =>
+                              handleSiteItemClick(event, site)
+                            }
                           >
                             <td className="check-cell">
                               <label className="checkbox-hit">
@@ -2649,10 +3442,15 @@ export default function SiteProbesPage({
                                             type="button"
                                             className="site-probe-host-button"
                                             title={site.host}
-                                            onClick={() =>
-                                              setDetailSiteId(site.id)
-                                            }
+                                            onClick={(event) => {
+                                              event.stopPropagation();
+                                              openSiteSummary(
+                                                site,
+                                                event.currentTarget,
+                                              );
+                                            }}
                                             aria-haspopup="dialog"
+                                            aria-expanded={inspected}
                                           >
                                             {site.host}
                                           </button>
@@ -2937,17 +3735,63 @@ export default function SiteProbesPage({
                 </div>
               </>
             ) : (
-              <div className="zone-cards site-probe-cards">
+              <div
+                className="zones-card-grid site-probe-cards"
+                data-card-display-mode={cardDisplayMode}
+              >
                 {pagedSites.map((site) => {
                   const selectedRow = selected.has(site.id);
+                  const inspected = summarySiteId === site.id;
                   const row = siteRowView(site);
+                  const detailed = cardDisplayMode === "detailed";
+                  const compactFields = columns
+                    .filter(
+                      (column) =>
+                        column.key === "reason" ||
+                        column.key === "last_checked",
+                    )
+                    .map((column) => ({
+                      key: column.key,
+                      label: column.label,
+                      content: probeFieldContent(site, row, column.key),
+                    }));
+                  const detailedFields = [
+                    ...PROBE_COLUMNS.filter(
+                      (column) => column.key !== "host",
+                    ).map((column) => ({
+                      key: column.key,
+                      label: column.label,
+                      content: probeFieldContent(site, row, column.key),
+                    })),
+                    {
+                      key: "rawStatus",
+                      label: "原始状态",
+                      content: (
+                        <code className="zone-raw-status">
+                          {row.status.key}
+                        </code>
+                      ),
+                    },
+                  ];
+                  const cardFields = detailed ? detailedFields : compactFields;
                   return (
                     <article
                       key={site.id}
-                      className={`zone-card ${selectedRow ? "selected" : ""}`}
+                      className={[
+                        "zone-card",
+                        selectedRow ? "selected" : "",
+                        inspected ? "zone-card-active" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                      tabIndex={-1}
                       data-site-card={site.host}
+                      data-site-id={site.id}
                       data-site-verdict={row.resultVerdict}
                       data-site-status={row.status.key}
+                      data-active={inspected ? "true" : undefined}
+                      data-display-mode={cardDisplayMode}
+                      onClick={(event) => handleSiteItemClick(event, site)}
                     >
                       <div className="zone-card-head">
                         <label className="checkbox-hit">
@@ -2962,7 +3806,12 @@ export default function SiteProbesPage({
                           type="button"
                           className="site-probe-host-button zone-domain-name"
                           title={site.host}
-                          onClick={() => setDetailSiteId(site.id)}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            openSiteSummary(site, event.currentTarget);
+                          }}
+                          aria-haspopup="dialog"
+                          aria-expanded={inspected}
                         >
                           {site.host}
                         </button>
@@ -2985,171 +3834,35 @@ export default function SiteProbesPage({
                           />
                         )}
                       </div>
-                      <div className="site-probe-card-grid">
-                        {visibleColumnKeys.has("reason") && (
-                          <div>
-                            <span className="zone-card-label">原因</span>
-                            <span
-                              className="site-probe-value"
-                              title={row.reasonTitle}
-                            >
-                              {row.reasonText}
-                            </span>
-                          </div>
-                        )}
-                        {visibleColumnKeys.has("dns") && (
-                          <div>
-                            <span className="zone-card-label">DNS 解析</span>
-                            <span
-                              className="site-probe-value"
-                              title={
-                                row.result
-                                  ? siteProbeDnsDetail(row.result.dns)
-                                  : row.pendingTitle
-                              }
-                            >
-                              {row.result
-                                ? siteProbeDnsSummary(row.result.dns)
-                                : "—"}
-                            </span>
-                          </div>
-                        )}
-                        {visibleColumnKeys.has("robots") && (
-                          <div>
-                            <span className="zone-card-label">探测路径</span>
-                            <span
-                              className="site-probe-value"
-                              title={
-                                row.result
-                                  ? siteProbeHttpDetail(row.result.robots)
-                                  : row.pendingTitle
-                              }
-                            >
-                              {row.result
-                                ? siteProbeHttpSummary(row.result.robots)
-                                : "—"}
-                            </span>
-                          </div>
-                        )}
-                        {visibleColumnKeys.has("home") && (
-                          <div>
-                            <span className="zone-card-label">首页（可选）</span>
-                            <span
-                              className={`site-probe-value ${
-                                row.result
-                                  ? siteProbeHomeTone(row.result.home)
-                                  : "is-muted"
-                              }`}
-                              title={
-                                row.result
-                                  ? siteProbeHttpDetail(row.result.home)
-                                  : row.pendingTitle
-                              }
-                            >
-                              {row.result
-                                ? siteProbeHttpSummary(row.result.home)
-                                : "—"}
-                            </span>
-                          </div>
-                        )}
-                        {visibleColumnKeys.has("elapsed") && (
-                          <div>
-                            <span className="zone-card-label">耗时</span>
-                            <span
-                              className="site-probe-value"
-                              title={
-                                row.result
-                                  ? siteProbeTimingBreakdown(row.result)
-                                  : row.pendingTitle
-                              }
-                            >
-                              {row.result
-                                ? siteProbeTotalElapsedLabel(row.result)
-                                : "—"}
-                            </span>
-                          </div>
-                        )}
-                        {visibleColumnKeys.has("egress") && (
-                          <div>
-                            <span className="zone-card-label">生效出口</span>
-                            <span className="site-probe-value">
-                              {siteProbeEgressLabel(row.effectiveEgress)}
-                            </span>
-                          </div>
-                        )}
-                        {visibleColumnKeys.has("mode") && (
-                          <div>
-                            <span className="zone-card-label">探测方式</span>
-                            <span className="site-probe-value">
-                              {siteProbeModeLabel(row.effectiveProbeMode)}
-                            </span>
-                          </div>
-                        )}
-                        {visibleColumnKeys.has("standard") && (
-                          <div>
-                            <span className="zone-card-label">判定标准</span>
-                            <span
-                              className="site-probe-value"
-                              title={row.standardTitle}
-                            >
-                              {siteProbeOkStandardLabel(
-                                row.effectiveOkStandard,
-                              )}
-                            </span>
-                          </div>
-                        )}
-                        {visibleColumnKeys.has("failures") && (
-                          <div>
-                            <span className="zone-card-label">连续异常</span>
-                            <span className="site-probe-value">
-                              {site.consecutive_failures > 0
-                                ? `连续异常 ${site.consecutive_failures} 次`
-                                : "无连续异常"}
-                            </span>
-                          </div>
-                        )}
-                        {visibleColumnKeys.has("last_checked") && (
-                          <div>
-                            <span className="zone-card-label">最近拨测</span>
-                            <span
-                              className="site-probe-value"
-                              title={row.lastCheckedTitle}
-                            >
-                              {row.lastCheckedLabel}
-                            </span>
-                          </div>
-                        )}
-                        {visibleColumnKeys.has("enabled") && (
-                          <div>
-                            <span className="zone-card-label">自动拨测</span>
-                            <span className="site-probe-value">
-                              {site.enabled ? "启用" : "已暂停"}
-                            </span>
-                          </div>
-                        )}
-                        {visibleColumnKeys.has("source") && (
-                          <div>
-                            <span className="zone-card-label">来源</span>
-                            <span
-                              className="site-probe-value"
-                              title={row.sourceLabel}
-                            >
-                              {row.sourceLabel}
-                            </span>
-                          </div>
-                        )}
-                        {visibleColumnKeys.has("note") && (
-                          <div>
-                            <span className="zone-card-label">备注</span>
-                            <span
-                              className="site-probe-value"
-                              title={site.note || "无备注"}
-                            >
-                              {site.note || "—"}
-                            </span>
-                          </div>
-                        )}
-                      </div>
+                      {cardFields.length > 0 ? (
+                        <dl className="zones-card-fields">
+                          {cardFields.map((field) => (
+                            <Fragment key={field.key}>
+                              <dt data-card-field={field.key}>
+                                {field.label}
+                              </dt>
+                              <dd data-card-field={field.key}>
+                                {field.content}
+                              </dd>
+                            </Fragment>
+                          ))}
+                        </dl>
+                      ) : null}
+                      {!detailed ? (
+                        <button
+                          type="button"
+                          className="zone-card-expand"
+                          aria-haspopup="dialog"
+                          aria-expanded={inspected || undefined}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            openSiteSummary(site, event.currentTarget);
+                          }}
+                        >
+                          <span>更多字段与操作</span>
+                          <ChevronRight size={14} aria-hidden="true" />
+                        </button>
+                      ) : null}
                       {rowActions(site)}
                     </article>
                   );
@@ -3375,6 +4088,28 @@ export default function SiteProbesPage({
           settings={settings}
           onClose={() => setSettingsOpen(false)}
           onSave={handleSaveSettings}
+        />
+      )}
+      {summarySite && summaryRow && (
+        <SideSummaryDrawer
+          open={summaryOpen}
+          summaryKind="site"
+          title={summarySite.host}
+          closeLabel="关闭站点摘要"
+          badges={
+            visibleColumnKeys.has("verdict") ? (
+              <SiteProbeStatusBadge
+                tone={summaryRow.status.tone}
+                label={summaryRow.status.label}
+                title={summaryRow.status.title}
+              />
+            ) : undefined
+          }
+          fields={summaryFields}
+          actions={summaryActions}
+          dataSite={summarySite.host}
+          onClose={closeSiteSummary}
+          onExited={handleSummaryExited}
         />
       )}
       {detailSite && settings && (

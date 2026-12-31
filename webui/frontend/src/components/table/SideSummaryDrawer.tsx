@@ -29,8 +29,13 @@ export interface SideDrawerAction {
   /** 路由跳转动作使用 Link；与 onClick 互斥。 */
   to?: string;
   state?: unknown;
+  /** 外链动作渲染为 a[href]；与 to/onClick 互斥。 */
+  href?: string;
+  target?: string;
+  rel?: string;
   onClick?: () => void;
   primary?: boolean;
+  danger?: boolean;
   disabled?: boolean;
   busy?: boolean;
   ariaLabel?: string;
@@ -50,18 +55,22 @@ export interface SideDrawerAction {
 export function SideSummaryDrawer({
   open,
   title,
-  closeLabel = "关闭域名摘要",
+  summaryKind = "zone",
+  closeLabel = summaryKind === "site" ? "关闭站点摘要" : "关闭域名摘要",
   badges,
   fields,
   sections,
   actions = [],
   dataZone,
+  dataSite,
   className,
   onClose,
   onExited,
 }: {
   open: boolean;
   title: string;
+  /** 摘要对象类型：域名页保持 zone 既有 data-zone-summary* 锚点；站点清单使用 site。 */
+  summaryKind?: "zone" | "site";
   closeLabel?: string;
   badges?: ReactNode;
   fields: readonly SideDrawerField[];
@@ -69,6 +78,7 @@ export function SideSummaryDrawer({
   sections?: ReactNode;
   actions?: readonly SideDrawerAction[];
   dataZone?: string;
+  dataSite?: string;
   className?: string;
   onClose: (reason?: SideSummaryCloseReason) => void;
   onExited: () => void;
@@ -192,7 +202,7 @@ export function SideSummaryDrawer({
         {actions.map((action) => {
           const actionClass = `button ${
             action.primary ? "primary" : "ghost"
-          } side-summary-action`;
+          }${action.danger ? " danger danger-text" : ""} side-summary-action`;
           const content = (
             <>
               {action.icon}
@@ -214,6 +224,22 @@ export function SideSummaryDrawer({
               </Link>
             );
           }
+          if (action.href) {
+            return (
+              <a
+                key={action.key}
+                className={actionClass}
+                href={action.href}
+                target={action.target}
+                rel={action.rel}
+                data-summary-action={action.key}
+                aria-label={action.ariaLabel}
+                title={action.title}
+              >
+                {content}
+              </a>
+            );
+          }
           return (
             <button
               key={action.key}
@@ -233,12 +259,27 @@ export function SideSummaryDrawer({
       </div>
     ) : null;
 
+  const summaryAttrs =
+    summaryKind === "site"
+      ? {
+          "data-site-summary": "",
+          "data-site-summary-site": dataSite,
+        }
+      : {
+          "data-zone-summary": "",
+          "data-zone-summary-zone": dataZone,
+        };
+
   if (isNarrow) {
     return (
       <BottomSheetDialog
         title={title}
         closeLabel={closeLabel}
         className={`side-summary-sheet${className ? ` ${className}` : ""}`}
+        dataAttributes={{
+          "data-summary-kind": summaryKind,
+          ...summaryAttrs,
+        }}
         closing={closing}
         onClose={(reason) => {
           if (!closing) onCloseRef.current(reason);
@@ -246,7 +287,11 @@ export function SideSummaryDrawer({
         onExited={finishClose}
         footer={actionNodes}
       >
-        <div className="side-summary-content" data-zone-summary-zone={dataZone}>
+        <div
+          className="side-summary-content"
+          data-summary-kind={summaryKind}
+          {...summaryAttrs}
+        >
           {body}
         </div>
       </BottomSheetDialog>
@@ -260,8 +305,8 @@ export function SideSummaryDrawer({
       role="dialog"
       aria-modal="false"
       aria-labelledby={titleId}
-      data-zone-summary=""
-      data-zone-summary-zone={dataZone}
+      data-summary-kind={summaryKind}
+      {...summaryAttrs}
       data-presentation="overlay"
       data-state={closing ? "closing" : "open"}
     >
