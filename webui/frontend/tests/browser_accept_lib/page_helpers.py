@@ -149,6 +149,43 @@ def click_zone_row_action(
     action.click()
 
 
+def site_item_locator(target, host: str):
+    """定位站点表格行或卡片。"""
+    return target.locator(
+        f'[data-site-row="{host}"], [data-site-card="{host}"]'
+    ).first
+
+
+def open_site_row_actions(
+    target,
+    host: str,
+    via: str = "button",
+):
+    """打开站点行/卡片的快捷操作气泡并返回菜单 locator。"""
+    item = site_item_locator(target, host)
+    item.wait_for(state="visible", timeout=5_000)
+    if via == "host":
+        item.locator(".site-probe-host-button").first.hover()
+    else:
+        item.locator(".row-quick-trigger").first.click()
+    menu = target.locator("[data-row-action-menu]").first
+    menu.wait_for(state="visible", timeout=5_000)
+    return menu
+
+
+def click_site_row_action(
+    target,
+    host: str,
+    action_key: str,
+    via: str = "button",
+) -> None:
+    """打开站点行/卡片快捷操作菜单并点击指定动作。"""
+    menu = open_site_row_actions(target, host, via=via)
+    action = menu.locator(f'[data-row-action="{action_key}"]').first
+    action.wait_for(state="visible", timeout=5_000)
+    action.click()
+
+
 def wait_for_layout(target) -> None:
     """等待两帧渲染，替代固定 sleep 等待视口/布局变化。"""
     target.evaluate(

@@ -41,7 +41,8 @@
   white-space: nowrap;
 }
 
-.zones-page .zones-card-grid .zone-card-head .row-quick-trigger {
+.zones-page .zones-card-grid .zone-card-head .row-quick-trigger,
+.site-probes-page .zones-card-grid .zone-card-head .row-quick-trigger {
   flex: none;
   margin-left: auto;
 }
@@ -206,6 +207,34 @@
   color: var(--muted-2);
 }
 
+.row-action-item.is-danger {
+  color: var(--danger);
+}
+
+.row-action-item.is-danger .row-action-icon {
+  color: var(--danger);
+}
+
+.row-action-item.is-danger:hover:not(:disabled):not([aria-disabled="true"]),
+.row-action-item.is-danger:focus-visible {
+  background: var(--danger-soft);
+}
+
+.row-action-item.is-danger:hover:not(:disabled):not([aria-disabled="true"]) .row-action-icon,
+.row-action-item.is-danger:focus-visible .row-action-icon {
+  color: var(--danger);
+}
+
+.row-action-item.is-danger:disabled,
+.row-action-item.is-danger[aria-disabled="true"] {
+  color: var(--muted-2);
+}
+
+.row-action-item.is-danger:disabled .row-action-icon,
+.row-action-item.is-danger[aria-disabled="true"] .row-action-icon {
+  color: var(--muted-2);
+}
+
 .row-action-label {
   flex: 1 1 auto;
   min-width: 0;
@@ -233,9 +262,21 @@
 }
 
 .zones-page .zone-card[data-quick-open="true"],
-.zones-page .zone-card.zone-quick-open {
+.zones-page .zone-card.zone-quick-open,
+.site-probes-page .zone-card[data-quick-open="true"],
+.site-probes-page .zone-card.site-probe-quick-open {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
   background: color-mix(in srgb, var(--accent-soft) 42%, var(--surface));
+}
+
+.site-probes-page .site-probe-table.records-table tbody tr[data-quick-open="true"] td,
+.site-probes-page .site-probe-table.records-table tbody tr.site-probe-quick-open td {
+  background: color-mix(in srgb, var(--accent-soft) 50%, var(--surface));
+}
+
+.site-probes-page .site-probe-table.records-table tbody tr[data-quick-open="true"] td:first-child,
+.site-probes-page .site-probe-table.records-table tbody tr.site-probe-quick-open td:first-child {
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--accent) 72%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -795,9 +795,19 @@ def run_quick_actions_checks(ctx, new_page) -> None:
             "气泡与右键菜单应互斥且只保留一个浮层",
         )
         quick.evaluate(
-            "() => document.querySelector('.zones-table-wrap').dispatchEvent(new Event('scroll'))"
+            """() => {
+              document.body.style.minHeight = '2000px';
+              window.scrollTo(0, 120);
+            }"""
         )
         wait_menu_detached(quick)
+        quick.evaluate(
+            """() => {
+              window.scrollTo(0, 0);
+              document.body.style.minHeight = '';
+            }"""
+        )
+        wait_for_layout(quick)
 
         quick.evaluate(
             """() => {

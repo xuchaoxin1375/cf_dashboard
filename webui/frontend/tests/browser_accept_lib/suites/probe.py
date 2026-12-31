@@ -10,6 +10,9 @@ import os
 import time
 from datetime import datetime, timedelta, timezone
 
+from ..page_helpers import click_site_row_action, open_site_row_actions
+from .probe_quick import run_site_quick_actions_checks
+
 
 def run(ctx) -> None:
     api = ctx.api
@@ -48,6 +51,17 @@ def run(ctx) -> None:
 
     probe_page.on("console", probe_console)
     probe_page.route("**/api/v1/**", api)
+
+    def new_probe_page(width: int, height: int = 1000):
+        page = browser.new_page(viewport={"width": width, "height": height})
+        page.on(
+            "pageerror",
+            lambda exc: probe_errors.append(
+                f"site probe {width}px pageerror: {exc}"
+            ),
+        )
+        page.route("**/api/v1/**", api)
+        return page
 
     def probe_more_selector(page) -> str:
         width = (page.viewport_size or {}).get("width", 1440)
@@ -877,10 +891,13 @@ def run(ctx) -> None:
     ):
         raise AssertionError(f"1440 概览第一行左右布局失衡: {schedule_geometry}")
     if (
-        probe_page.locator(".site-probe-table [data-run-site] svg").count() == 0
-        or probe_page.locator(".site-probe-table [data-open-site] svg").count() == 0
+        probe_page.locator(".site-probe-table .row-quick-trigger svg").count() == 0
+        or probe_page.locator(
+            ".site-probe-table tbody .site-probe-actions"
+        ).count()
+        != 0
     ):
-        raise AssertionError("站点行操作按钮缺少图标")
+        raise AssertionError("站点行操作应收敛为单个 ⋯ 按钮且保留图标")
     assert_table_toolbar_polish(
         ".site-probe-toolbar",
         "站点清单工具栏",
@@ -891,6 +908,8 @@ def run(ctx) -> None:
             f"站点清单表尾应承担结果计数: {probe_page.locator('.site-probe-footer').inner_text()}"
         )
     probe_page.screenshot(path=os.path.join(shots, "site_probes_table_1440.png"))
+
+    run_site_quick_actions_checks(ctx, new_probe_page)
 
     # 搜索、KPI 卡片结论筛选、生效筛选条、条件筛选与列宽/显示选项
     probe_page.get_by_label("搜索站点").fill("shop")
@@ -1126,12 +1145,12 @@ def run(ctx) -> None:
           });
           document.querySelectorAll('.site-probe-table tbody td').forEach((td, index) => {
             const box = td.getBoundingClientRect();
-            const children = td.querySelectorAll('.site-probe-host-cell, .site-probe-verdict-cell, .site-probe-failure-cell, .site-probe-value, .site-probe-state-tag, .site-probe-actions');
+            const children = td.querySelectorAll('.site-probe-host-cell, .site-probe-verdict-cell, .site-probe-failure-cell, .site-probe-value, .site-probe-state-tag, .row-quick-trigger');
             children.forEach((child) => {
               const r = child.getBoundingClientRect();
               if (r.right > box.right + 1) bad.push(`cell:${index}`);
             });
-            td.querySelectorAll('.site-probe-actions .table-action').forEach((btn) => {
+            td.querySelectorAll('.row-quick-trigger').forEach((btn) => {
               if (btn.scrollWidth > btn.clientWidth + 1) bad.push(`btn:${btn.textContent.trim()}`);
             });
           });
@@ -1710,7 +1729,7 @@ def run(ctx) -> None:
     )
 
     # 站点详情：阶段信息、单站覆盖、暂停与手动拨测入口
-    probe_page.locator('[data-open-site="example.com"]').click()
+    click_site_row_action(probe_page, "example.com", "detail")
     probe_page.wait_for_selector(".site-probe-detail-modal", timeout=10_000)
     detail_modal = probe_page.locator(".site-probe-detail-modal")
     detail_text = detail_modal.inner_text()
@@ -1784,7 +1803,7 @@ def run(ctx) -> None:
     probe_page.wait_for_selector(".site-probe-detail-modal", state="detached", timeout=5_000)
 
     # 暂停 file.example.com（参与自动拨测），稍后验证仍可手动单站拨测
-    probe_page.locator('[data-open-site="file.example.com"]').click()
+    click_site_row_action(probe_page, "file.example.com", "detail")
     probe_page.wait_for_selector(".site-probe-detail-modal", timeout=10_000)
     detail_modal = probe_page.locator(".site-probe-detail-modal")
     detail_modal.locator(".switch-row .switch").click()
@@ -2662,7 +2681,7 @@ def run(ctx) -> None:
         raise AssertionError("最近拨测未显示分钟级相对时间")
 
     # 站点详情：最近历史、测量条件；暂停站点仍可手动单站拨测
-    probe_page.locator('[data-open-site="shop.example.net"]').click()
+    click_site_row_action(probe_page, "shop.example.net", "detail")
     probe_page.wait_for_selector(".site-probe-detail-modal", timeout=10_000)
     detail_modal = probe_page.locator(".site-probe-detail-modal")
     detail_modal.locator(".site-probe-history-table tbody tr").first.wait_for(timeout=5_000)
@@ -2680,7 +2699,7 @@ def run(ctx) -> None:
     probe_page.wait_for_selector(".site-probe-detail-modal", state="detached", timeout=5_000)
 
     site_probe_state["run_scenario"] = "fail"
-    probe_page.locator('[data-run-site="file.example.com"]').click()
+    click_site_row_action(probe_page, "file.example.com", "run")
     probe_page.wait_for_function(
         "document.querySelector('.toast')?.textContent?.includes('单站拨测失败：测试轮次执行异常')",
         timeout=10_000,
@@ -2727,8 +2746,8 @@ def run(ctx) -> None:
     if site_probe_state["runs"][single_run_id]["snapshot"]["total"] != 1:
         raise AssertionError("单站手动拨测应仅包含 1 个站点")
 
-    # 移出站点：行内确认取消；摘要“移出清单”先退出摘要再确认，移除后焦点回退。
-    probe_page.locator('button[aria-label="移出 file.example.com"]').click()
+    # 移出站点：行快捷操作确认取消；摘要“移出清单”先退出摘要再确认，移除后焦点回退。
+    click_site_row_action(probe_page, "file.example.com", "remove")
     remove_modal = probe_page.locator(".site-probe-remove-modal")
     remove_modal.wait_for(timeout=10_000)
     if "轮次项快照" not in remove_modal.inner_text():
@@ -4025,19 +4044,25 @@ def run(ctx) -> None:
         "document.querySelector('[data-site-row=\"example.com\"]')?.getAttribute('data-site-status') === 'pending'",
         timeout=8_000,
     )
-    occupied_button = probe_page.locator(
-        '[data-site-row="example.com"] [data-run-site="example.com"]'
-    )
+    occupied_menu = open_site_row_actions(probe_page, "example.com")
+    occupied_button = occupied_menu.locator('[data-row-action="run"]')
     if not occupied_button.is_disabled():
         raise AssertionError("批量占用中的站点应立即拨测按钮应禁用")
     if occupied_button.get_attribute("title") != "该站点正在拨测中":
         raise AssertionError(
             f"占用站点按钮提示异常: {occupied_button.get_attribute('title')!r}"
         )
+    if "正在拨测" not in occupied_button.inner_text():
+        raise AssertionError("占用站点的立即拨测动作未显示禁用原因")
+    occupied_remove = occupied_menu.locator('[data-row-action="remove"]')
+    if not occupied_remove.is_disabled() or "拨测进行中" not in occupied_remove.inner_text():
+        raise AssertionError("活动批量中移出清单动作应禁用并显示原因")
+    probe_page.keyboard.press("Escape")
+    occupied_menu.wait_for(state="detached", timeout=5_000)
     if not probe_page.locator("[data-site-probe-run-all]").is_disabled():
         raise AssertionError("活动批量期间全部启用按钮应禁用")
     # 站点详情同步按主机占用禁用
-    probe_page.locator('[data-open-site="example.com"]').click()
+    click_site_row_action(probe_page, "example.com", "detail")
     probe_page.wait_for_selector(".site-probe-detail-modal", timeout=10_000)
     detail_modal = probe_page.locator(".site-probe-detail-modal")
     detail_run_button = detail_modal.locator("[data-site-probe-detail-run]")
@@ -4049,11 +4074,12 @@ def run(ctx) -> None:
     detail_modal.locator("header button[aria-label='关闭']").click()
     probe_page.wait_for_selector(".site-probe-detail-modal", state="detached", timeout=5_000)
     # 未占用站点（down.example.org）仍可单站拨测；批量所选 1 个站点亦走 single
-    unoccupied_button = probe_page.locator(
-        '[data-site-row="down.example.org"] [data-run-site="down.example.org"]'
-    )
+    unoccupied_menu = open_site_row_actions(probe_page, "down.example.org")
+    unoccupied_button = unoccupied_menu.locator('[data-row-action="run"]')
     if unoccupied_button.is_disabled():
         raise AssertionError("批量未占用的站点应可单站拨测")
+    probe_page.keyboard.press("Escape")
+    unoccupied_menu.wait_for(state="detached", timeout=5_000)
     probe_page.locator('input[aria-label="选择 down.example.org"]').check()
     bulk_selected = probe_page.locator("[data-site-probe-run-selected]")
     if bulk_selected.is_disabled():
@@ -4080,13 +4106,16 @@ def run(ctx) -> None:
         != "running"
     ):
         raise AssertionError("批量运行面板状态异常")
-    single_button_again = probe_page.locator(
-        '[data-site-row="down.example.org"] [data-run-site="down.example.org"]'
-    )
+    single_again_menu = open_site_row_actions(probe_page, "down.example.org")
+    single_button_again = single_again_menu.locator('[data-row-action="run"]')
     if not single_button_again.is_disabled():
         raise AssertionError("单站运行中的站点应立即拨测按钮禁用")
     if single_button_again.get_attribute("title") != "该站点正在拨测中":
         raise AssertionError("单站运行中的按钮提示异常")
+    if "正在拨测" not in single_button_again.inner_text():
+        raise AssertionError("单站运行中的站点未显示禁用原因")
+    probe_page.keyboard.press("Escape")
+    single_again_menu.wait_for(state="detached", timeout=5_000)
     # 已有活动批量时全部启用以批量互斥原因禁用
     all_button = probe_page.locator("[data-site-probe-run-all]")
     if (
@@ -4126,7 +4155,7 @@ def run(ctx) -> None:
     if site_probe_state["settings"]["single_probe_concurrency"] != 1:
         raise AssertionError("单站并发设置未保存")
     site_probe_state["run_scenario"] = "running_hold"
-    probe_page.locator('[data-run-site="example.com"]').click()
+    click_site_row_action(probe_page, "example.com", "run")
     probe_page.wait_for_function(
         "document.querySelector('[data-site-row=\"example.com\"]')?.getAttribute('data-site-status') === 'running'",
         timeout=10_000,
@@ -4146,7 +4175,7 @@ def run(ctx) -> None:
             f"活动单站主机重叠时全部启用按钮应禁用并说明原因: {all_title!r}"
         )
     site_probe_state["run_scenario"] = "single_delayed"
-    probe_page.locator('[data-run-site="shop.example.net"]').click()
+    click_site_row_action(probe_page, "shop.example.net", "run")
     deadline = time.time() + 5
     while time.time() < deadline and len(site_probe_state["active_single_run_ids"]) < 2:
         probe_page.wait_for_timeout(50)
@@ -4160,14 +4189,17 @@ def run(ctx) -> None:
     queued_row = probe_page.locator('[data-site-row="shop.example.net"]')
     if "等待拨测中" not in queued_row.inner_text():
         raise AssertionError("排队单站未显示等待拨测中")
-    queued_button = probe_page.locator(
-        '[data-site-row="shop.example.net"] [data-run-site="shop.example.net"]'
-    )
+    queued_menu = open_site_row_actions(probe_page, "shop.example.net")
+    queued_button = queued_menu.locator('[data-row-action="run"]')
     if (
         not queued_button.is_disabled()
         or queued_button.get_attribute("title") != "该站点正在拨测中"
     ):
         raise AssertionError("排队中的站点按钮应禁用并提示主机占用")
+    if "正在拨测" not in queued_button.inner_text():
+        raise AssertionError("排队中的站点未显示禁用原因")
+    probe_page.keyboard.press("Escape")
+    queued_menu.wait_for(state="detached", timeout=5_000)
     if probe_page.locator(".site-probe-run-panel").count() != 0:
         raise AssertionError("单站拨测排队不应显示页面运行面板")
     # 调大单站并发为 2：排队项立即派发并显示正在拨测
@@ -4493,7 +4525,7 @@ def run(ctx) -> None:
             f"{live_export_rows['live-a.example.test']['verdict']!r}, "
             f"{live_export_rows['live-b.example.test']['verdict']!r}"
         )
-    probe_page.locator('[data-open-site="live-a.example.test"]').click()
+    click_site_row_action(probe_page, "live-a.example.test", "detail")
     probe_page.wait_for_selector(".site-probe-detail-modal", timeout=10_000)
     live_detail = probe_page.locator(".site-probe-detail-modal")
     live_detail.locator("[data-site-probe-detail-live]").wait_for(timeout=5_000)
@@ -4546,7 +4578,7 @@ def run(ctx) -> None:
     )
     before_single_live = read_live_metrics()
     site_probe_state["run_scenario"] = "live_single_hold"
-    probe_page.locator('[data-run-site="live-c.example.test"]').click()
+    click_site_row_action(probe_page, "live-c.example.test", "run")
     probe_page.wait_for_selector('[data-site-probe-live="single"]', timeout=10_000)
     probe_page.wait_for_function(
         """() => {
@@ -4653,7 +4685,7 @@ def run(ctx) -> None:
     )
     before_status = read_live_metrics()
     site_probe_state["run_scenario"] = "normal"
-    probe_page.locator('[data-run-site="status.example.test"]').click()
+    click_site_row_action(probe_page, "status.example.test", "run")
     probe_page.wait_for_function(
         "document.querySelector('[data-site-row=\"status.example.test\"]')?.getAttribute('data-site-verdict') === 'http_status_error'",
         timeout=10_000,
@@ -4694,7 +4726,7 @@ def run(ctx) -> None:
         timeout=5_000,
     )
     status_history_fragment = "仅 HTTP 200（严格）"
-    probe_page.locator('[data-open-site="status.example.test"]').click()
+    click_site_row_action(probe_page, "status.example.test", "detail")
     probe_page.wait_for_selector(".site-probe-detail-modal", timeout=10_000)
     status_detail = probe_page.locator(".site-probe-detail-modal")
     if (
@@ -4719,7 +4751,7 @@ def run(ctx) -> None:
     ):
         raise AssertionError("单站 any_http 判定标准覆盖未保存")
     site_probe_state["run_scenario"] = "normal"
-    probe_page.locator('[data-run-site="status.example.test"]').click()
+    click_site_row_action(probe_page, "status.example.test", "run")
     probe_page.wait_for_function(
         "document.querySelector('[data-site-row=\"status.example.test\"]')?.getAttribute('data-site-verdict') === 'ok'",
         timeout=10_000,
@@ -4739,7 +4771,7 @@ def run(ctx) -> None:
             f"单站 any_http 覆盖后计数异常: {after_override} != {expected_override}"
         )
     assert_live_invariant(after_override)
-    probe_page.locator('[data-open-site="status.example.test"]').click()
+    click_site_row_action(probe_page, "status.example.test", "detail")
     probe_page.wait_for_selector(".site-probe-detail-modal", timeout=10_000)
     status_detail = probe_page.locator(".site-probe-detail-modal")
     status_detail.locator(".site-probe-history-table tbody tr").nth(1).wait_for(
@@ -6169,7 +6201,7 @@ def run(ctx) -> None:
     probe_page.set_viewport_size({"width": 390, "height": 900})
     wait_for_layout(probe_page)
     probe_page.wait_for_selector('[data-site-card="example.com"]', timeout=10_000)
-    probe_page.locator('[data-open-site="example.com"]').first.click()
+    click_site_row_action(probe_page, "example.com", "detail")
     probe_page.wait_for_selector(".site-probe-detail-modal", timeout=10_000)
     detail_overflow = probe_page.evaluate(
         """() => {

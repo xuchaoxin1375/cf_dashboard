@@ -13,6 +13,7 @@ import {
   History,
   ListChecks,
   Loader2,
+  MoreHorizontal,
   Pause,
   Play,
   Plus,
@@ -28,8 +29,10 @@ import {
 import {
   type CSSProperties,
   Fragment,
+  type FocusEvent as ReactFocusEvent,
   type KeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   Suspense,
   lazy,
@@ -107,10 +110,16 @@ import { FilterConditionChips } from "../components/table/FilterConditionChips";
 import { FilterConditionsPanel } from "../components/table/FilterConditionsPanel";
 import { FilterConditionsTrigger } from "../components/table/FilterConditionsTrigger";
 import { ReasonTooltipButton } from "../components/table/ReasonTooltipButton";
+import {
+  RowActionMenu,
+  focusRowActionEdge,
+  type RowActionCloseReason,
+  type RowActionItem,
+  type RowActionOpenFocus,
+} from "../components/table/RowActionMenu";
 import { SelectionScopeControl } from "../components/table/SelectionScopeControl";
 import {
   SideSummaryDrawer,
-  type SideDrawerAction,
   type SideDrawerField,
   type SideSummaryCloseReason,
 } from "../components/table/SideSummaryDrawer";
@@ -203,16 +212,44 @@ import {
 } from "../shared/siteProbeTabs";
 
 const CHECK_W = 44;
-const ACTION_W = 196;
+const ACTION_W = 76;
 const FILLER_MIN = 30;
 const PROBE_COLS_STORAGE_KEY = "cf-site-probes-cols";
 const PROBE_VIEW_MODE_KEY = "cf-site-probes-view-mode";
 const PROBE_CARD_DISPLAY_MODE_KEY = "cf-site-probes-card-display-mode";
 const PROBE_SEARCH_SHEET_ID = "site-probe-search-sheet";
+const PROBE_QUICK_MENU_ID = "site-probe-row-quick-menu";
+const PROBE_QUICK_OPEN_DELAY = 150;
+const PROBE_QUICK_CLOSE_GRACE = 180;
+const PROBE_QUICK_CONTEXT_EXCLUDE =
+  "input, textarea, select, option, a[href], button, label, [contenteditable='true'], [role='button'], [role='menuitem']";
 /** 站点清单工具栏按实际标签与搜索框实测校准的容器宽度分档阈值。 */
 const PROBE_TOOLBAR_THRESHOLDS = { medium: 620, wide: 840 } as const;
 const LIVE_OVERVIEW_HINT =
   "指标按全部站点最新已知结论实时统计：本轮已完成项立即计入；等待、正在拨测或本轮未完成的站点暂保留上次结论（从未拨测则为“未拨测”）。轮次结束后以落库结果为准。";
+
+type QuickMenuVariant = "bubble" | "context";
+type QuickMenuSource =
+  | "hover"
+  | "focus"
+  | "button"
+  | "context-pointer"
+  | "context-keyboard";
+type QuickMenuTriggerKind = "host" | "button" | "item";
+
+interface QuickMenuState {
+  openId: number;
+  siteId: number;
+  site: ApiSiteProbeSite;
+  variant: QuickMenuVariant;
+  source: QuickMenuSource;
+  triggerKind: QuickMenuTriggerKind;
+  triggerEl: HTMLElement;
+  anchorEl: HTMLElement | null;
+  returnEl: HTMLElement | null;
+  point: { x: number; y: number } | null;
+  focusMode: RowActionOpenFocus;
+}
 
 type SortKey = "host" | "verdict" | "last_checked" | "failures";
 type ProbeColumnId =
@@ -484,11 +521,8 @@ function ProbeLoadingSkeleton({ viewMode }: { viewMode: "table" | "card" }) {
                   </td>
                 ))}
                 <td className="filler-cell" aria-hidden="true" />
-                <td className="sticky-action">
-                  <span className="zone-skeleton-actions">
-                    <span className="skeleton-line skeleton-pill" />
-                    <span className="skeleton-line skeleton-pill" />
-                  </span>
+                <td className="sticky-action zone-action-cell">
+                  <span className="skeleton-line skeleton-dot" />
                 </td>
               </tr>
             ))}
@@ -889,6 +923,15 @@ export default function SiteProbesPage({
     | { kind: "remove"; siteId: number; host: string }
     | null
   >(null);
+  const [quickMenu, setQuickMenu] = useState<QuickMenuState | null>(null);
+  const quickMenuRef = useRef<QuickMenuState | null>(null);
+  quickMenuRef.current = quickMenu;
+  const quickMenuOpenIdRef = useRef(0);
+  const quickOpenTimerRef = useRef<number | null>(null);
+  const quickCloseTimerRef = useRef<number | null>(null);
+  const quickPendingElRef = useRef<HTMLElement | null>(null);
+  const quickPendingSiteIdRef = useRef<number | null>(null);
+  const suppressFocusOpenRef = useRef<HTMLElement | null>(null);
   const pendingRemovalIdsRef = useRef<Set<number> | null>(null);
   const [removeSites, setRemoveSites] = useState<
     Array<{ id: number; host: string }> | null
@@ -1149,6 +1192,32 @@ export default function SiteProbesPage({
     [displaySites, summarySiteId],
   );
   const summarySite = liveSummarySite ?? summarySnapshot;
+  const quickMenuSite = useMemo(
+    () =>
+      quickMenu
+        ? displaySites.find((site) => site.id === quickMenu.siteId) ?? null
+        : null,
+    [displaySites, quickMenu],
+  );
+
+  useEffect(() => {
+    if (!quickMenu || quickMenuSite) return;
+    closeQuickMenu("replace", false);
+  }, [quickMenu, quickMenuSite]);
+
+  useEffect(() => {
+    const clearSuppressFocusOpen = () => {
+      if (document.querySelector("dialog[open], .modal-backdrop")) return;
+      suppressFocusOpenRef.current = null;
+    };
+    document.addEventListener("keydown", clearSuppressFocusOpen, true);
+    document.addEventListener("pointerdown", clearSuppressFocusOpen, true);
+    return () => {
+      document.removeEventListener("keydown", clearSuppressFocusOpen, true);
+      document.removeEventListener("pointerdown", clearSuppressFocusOpen, true);
+      clearQuickTimers();
+    };
+  }, []);
 
   useEffect(() => {
     if (!summaryOpen || summarySiteId === null) return;
@@ -1165,6 +1234,9 @@ export default function SiteProbesPage({
 
   useEffect(() => {
     if (activeTab === "sites") return;
+    closeQuickMenu("replace", false);
+    clearQuickTimers();
+    suppressFocusOpenRef.current = null;
     summaryHandoffRef.current = null;
     summaryRestoreFocusRef.current = false;
     setSummaryOpen(false);
@@ -1197,7 +1269,10 @@ export default function SiteProbesPage({
           "[data-site-row] .site-probe-host-button, [data-site-card] .site-probe-host-button",
         ) ??
         document.querySelector<HTMLElement>("[data-focus-fallback]");
-      target?.focus({ preventScroll: true });
+      if (target) {
+        suppressFocusOpenRef.current = target;
+        target.focus({ preventScroll: true });
+      }
     });
     return () => window.cancelAnimationFrame(frame);
   }, [displaySites, removeSites]);
@@ -1913,53 +1988,130 @@ export default function SiteProbesPage({
     onNotify(`已导出 ${filtered.length} 个站点的最新结果 CSV`);
   }
 
-  function rowActions(site: ApiSiteProbeSite) {
+  function buildSiteActions(site: ApiSiteProbeSite): RowActionItem[] {
     const siteOccupied = isSiteOccupied(site);
+    const runBusy = startRun.isPending;
+    const runDisabled = siteOccupied || runBusy;
+    const removeDisabled = hasActiveRun || runBusy;
+    return [
+      {
+        key: "detail",
+        label: "查看完整详情",
+        icon: <Eye size={14} aria-hidden="true" />,
+        primary: true,
+        ariaLabel: "查看完整详情",
+        title: "打开完整站点详情",
+        onClick: () => handleSiteDetailAction(site),
+        data: { "data-open-site": site.host },
+      },
+      {
+        key: "run",
+        label: "立即拨测",
+        icon: runBusy ? (
+          <Loader2 size={14} className="spin" aria-hidden="true" />
+        ) : (
+          <Play size={14} aria-hidden="true" />
+        ),
+        ariaLabel: "立即拨测",
+        title: siteOccupied
+          ? "该站点正在拨测中"
+          : runBusy
+            ? "正在启动拨测…"
+            : site.enabled
+              ? "立即拨测该站点"
+              : "该站点已暂停自动拨测，手动拨测仍可执行",
+        disabled: runDisabled,
+        busy: runBusy,
+        disabledReason: siteOccupied
+          ? "正在拨测"
+          : runBusy
+            ? "启动中"
+            : undefined,
+        onClick: () => {
+          if (runDisabled) return;
+          void startSingleSite(site);
+        },
+        data: { "data-run-site": site.host },
+      },
+      {
+        key: "open-site",
+        label: "打开网站",
+        icon: <ExternalLink size={14} aria-hidden="true" />,
+        href: `https://${site.host}/`,
+        target: "_blank",
+        rel: "noopener noreferrer",
+        ariaLabel: `打开网站 ${site.host}（新标签页）`,
+        title: "在浏览器新标签页打开网站（不作为检测项）",
+      },
+      {
+        key: "remove",
+        label: "移出清单",
+        icon: <Trash2 size={14} aria-hidden="true" />,
+        danger: true,
+        ariaLabel: `移出 ${site.host}`,
+        title: removeDisabled
+          ? "拨测进行中，暂不可移出站点"
+          : "移出拨测清单",
+        disabled: removeDisabled,
+        disabledReason: removeDisabled
+          ? runBusy
+            ? "启动中"
+            : "拨测进行中"
+          : undefined,
+        onClick: () => handleSiteRemoveAction(site),
+        data: { "data-remove-site": site.host },
+      },
+    ];
+  }
+
+  function quickTrigger(site: ApiSiteProbeSite) {
+    const expanded =
+      quickMenu?.variant === "bubble" &&
+      quickMenu.siteId === site.id &&
+      quickMenu.triggerKind === "button";
     return (
-      <div className="zone-actions site-probe-actions">
-        <button
-          type="button"
-          className="table-action"
-          onClick={() => void startSingleSite(site)}
-          disabled={siteOccupied || startRun.isPending}
-          title={
-            siteOccupied
-              ? "该站点正在拨测中"
-              : startRun.isPending
-                ? "正在启动拨测…"
-                : site.enabled
-                  ? "立即拨测该站点"
-                  : "该站点已暂停自动拨测，手动拨测仍可执行"
-          }
-          data-run-site={site.host}
-        >
-          <Play size={13} aria-hidden="true" />
-          立即拨测
-        </button>
-        <button
-          type="button"
-          className="table-action"
-          onClick={() => setDetailSiteId(site.id)}
-          data-open-site={site.host}
-        >
-          <Eye size={13} aria-hidden="true" />
-          详情
-        </button>
-        <button
-          type="button"
-          className="table-action site-probe-delete-button danger-text"
-          onClick={() => setRemoveSites([{ id: site.id, host: site.host }])}
-          disabled={hasActiveRun || startRun.isPending}
-          title={
-            hasActiveRun || startRun.isPending
-              ? "拨测进行中，暂不可移出站点"
-              : "移出拨测清单"
-          }
-          aria-label={`移出 ${site.host}`}
-        >
-          <Trash2 size={13} aria-hidden="true" />
-        </button>
-      </div>
+      <button
+        type="button"
+        className="row-quick-trigger"
+        aria-label={`操作 ${site.host}`}
+        title="操作"
+        aria-haspopup="menu"
+        aria-expanded={expanded}
+        aria-controls={expanded ? PROBE_QUICK_MENU_ID : undefined}
+        data-site-quick-trigger={site.host}
+        onClick={(event) => handleQuickTriggerClick(site, event)}
+        onKeyDown={(event) => handleQuickTriggerKeyDown(site, event)}
+      >
+        <MoreHorizontal size={16} aria-hidden="true" />
+      </button>
+    );
+  }
+
+  function siteHostButton(site: ApiSiteProbeSite, inspected: boolean) {
+    const bubbleOpen =
+      quickMenu?.variant === "bubble" &&
+      quickMenu.siteId === site.id &&
+      quickMenu.triggerKind === "host";
+    return (
+      <button
+        type="button"
+        className="site-probe-host-button zone-domain-name"
+        title={site.host}
+        aria-haspopup="dialog"
+        aria-expanded={inspected || undefined}
+        aria-controls={bubbleOpen ? PROBE_QUICK_MENU_ID : undefined}
+        onPointerEnter={(event) => handleHostPointerEnter(site, event)}
+        onPointerLeave={handleHostPointerLeave}
+        onFocus={(event) => handleHostFocus(site, event)}
+        onBlur={handleHostBlur}
+        onKeyDown={(event) => handleHostKeyDown(site, event)}
+        onClick={(event) => {
+          event.stopPropagation();
+          openSiteSummary(site, event.currentTarget);
+        }}
+      >
+        {site.host}
+      </button>
     );
   }
 
@@ -2219,6 +2371,377 @@ export default function SiteProbesPage({
     }
   }
 
+  function hasModalDialogOpen(): boolean {
+    return Boolean(document.querySelector("dialog[open], .modal-backdrop"));
+  }
+
+  function clearQuickOpenTimer() {
+    if (quickOpenTimerRef.current !== null) {
+      window.clearTimeout(quickOpenTimerRef.current);
+      quickOpenTimerRef.current = null;
+    }
+    quickPendingElRef.current = null;
+    quickPendingSiteIdRef.current = null;
+  }
+
+  function clearQuickCloseTimer() {
+    if (quickCloseTimerRef.current !== null) {
+      window.clearTimeout(quickCloseTimerRef.current);
+      quickCloseTimerRef.current = null;
+    }
+  }
+
+  function clearQuickTimers() {
+    clearQuickOpenTimer();
+    clearQuickCloseTimer();
+  }
+
+  function showQuickMenu(next: Omit<QuickMenuState, "openId">) {
+    clearQuickTimers();
+    quickMenuOpenIdRef.current += 1;
+    const state: QuickMenuState = {
+      ...next,
+      openId: quickMenuOpenIdRef.current,
+    };
+    quickMenuRef.current = state;
+    setQuickMenu(state);
+  }
+
+  function closeQuickMenu(
+    _reason: RowActionCloseReason | "replace",
+    restoreFocus: boolean,
+  ) {
+    const current = quickMenuRef.current;
+    clearQuickTimers();
+    if (!current) return;
+    quickMenuRef.current = null;
+    setQuickMenu(null);
+    if (!restoreFocus) return;
+    const target = current.triggerEl ?? current.returnEl;
+    if (!target || !target.isConnected || target.getClientRects().length === 0) {
+      return;
+    }
+    suppressFocusOpenRef.current = target;
+    target.focus({ preventScroll: true });
+  }
+
+  function openBubbleNow(
+    site: ApiSiteProbeSite,
+    el: HTMLElement,
+    triggerKind: "host" | "button",
+    source: QuickMenuSource,
+    focusMode: RowActionOpenFocus,
+  ) {
+    if (hasModalDialogOpen()) return;
+    const items = buildSiteActions(site);
+    if (!items.some((item) => !item.disabled)) return;
+    showQuickMenu({
+      siteId: site.id,
+      site,
+      variant: "bubble",
+      source,
+      triggerKind,
+      triggerEl: el,
+      anchorEl: el,
+      returnEl: el,
+      point: null,
+      focusMode,
+    });
+  }
+
+  function scheduleQuickOpen(
+    site: ApiSiteProbeSite,
+    el: HTMLElement,
+    triggerKind: "host" | "button",
+    source: "hover" | "focus",
+  ) {
+    if (hasModalDialogOpen()) return;
+    const existing = quickMenuRef.current;
+    if (existing?.variant === "context") return;
+    if (
+      existing?.variant === "bubble" &&
+      existing.siteId === site.id &&
+      existing.triggerEl === el
+    ) {
+      return;
+    }
+    clearQuickOpenTimer();
+    clearQuickCloseTimer();
+    quickPendingElRef.current = el;
+    quickPendingSiteIdRef.current = site.id;
+    quickOpenTimerRef.current = window.setTimeout(() => {
+      quickOpenTimerRef.current = null;
+      quickPendingElRef.current = null;
+      quickPendingSiteIdRef.current = null;
+      if (!el.isConnected) return;
+      if (hasModalDialogOpen()) return;
+      const current = quickMenuRef.current;
+      if (current?.variant === "context") return;
+      if (
+        current?.variant === "bubble" &&
+        current.siteId === site.id &&
+        current.triggerEl === el
+      ) {
+        return;
+      }
+      openBubbleNow(site, el, triggerKind, source, "none");
+    }, PROBE_QUICK_OPEN_DELAY);
+  }
+
+  function scheduleQuickHoverClose() {
+    clearQuickCloseTimer();
+    quickCloseTimerRef.current = window.setTimeout(() => {
+      quickCloseTimerRef.current = null;
+      const current = quickMenuRef.current;
+      if (!current || current.variant !== "bubble" || current.source !== "hover") {
+        return;
+      }
+      const menuEl = document.getElementById(PROBE_QUICK_MENU_ID);
+      const active = document.activeElement;
+      if (
+        active instanceof Node &&
+        (menuEl?.contains(active) || current.triggerEl.contains(active))
+      ) {
+        return;
+      }
+      closeQuickMenu("hover-leave", false);
+    }, PROBE_QUICK_CLOSE_GRACE);
+  }
+
+  function handleHostPointerEnter(
+    site: ApiSiteProbeSite,
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ) {
+    if (event.pointerType === "touch") return;
+    clearQuickCloseTimer();
+    const el = event.currentTarget;
+    const source = document.activeElement === el ? "focus" : "hover";
+    scheduleQuickOpen(site, el, "host", source);
+  }
+
+  function handleHostPointerLeave(event: ReactPointerEvent<HTMLButtonElement>) {
+    const el = event.currentTarget;
+    if (quickPendingElRef.current === el) clearQuickOpenTimer();
+    const current = quickMenuRef.current;
+    if (
+      current?.variant === "bubble" &&
+      current.source === "hover" &&
+      current.triggerEl === el
+    ) {
+      scheduleQuickHoverClose();
+    }
+  }
+
+  function handleHostFocus(
+    site: ApiSiteProbeSite,
+    event: ReactFocusEvent<HTMLButtonElement>,
+  ) {
+    const el = event.currentTarget;
+    if (suppressFocusOpenRef.current === el) return;
+    if (!el.matches(":focus-visible")) return;
+    scheduleQuickOpen(site, el, "host", "focus");
+  }
+
+  function handleHostBlur(event: ReactFocusEvent<HTMLButtonElement>) {
+    const el = event.currentTarget;
+    if (quickPendingElRef.current === el) clearQuickOpenTimer();
+  }
+
+  function handleHostKeyDown(
+    site: ApiSiteProbeSite,
+    event: KeyboardEvent<HTMLButtonElement>,
+  ) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    event.stopPropagation();
+    suppressFocusOpenRef.current = null;
+    const el = event.currentTarget;
+    const edge = event.key === "ArrowDown" ? "first" : "last";
+    const current = quickMenuRef.current;
+    if (
+      current?.variant === "bubble" &&
+      current.siteId === site.id &&
+      current.triggerEl === el
+    ) {
+      if (!focusRowActionEdge(PROBE_QUICK_MENU_ID, edge)) {
+        openBubbleNow(site, el, "host", "focus", edge);
+      }
+      return;
+    }
+    openBubbleNow(site, el, "host", "focus", edge);
+  }
+
+  function handleQuickTriggerClick(
+    site: ApiSiteProbeSite,
+    event: ReactMouseEvent<HTMLButtonElement>,
+  ) {
+    event.stopPropagation();
+    const el = event.currentTarget;
+    clearQuickOpenTimer();
+    const current = quickMenuRef.current;
+    if (current?.variant === "bubble" && current.triggerEl === el) {
+      closeQuickMenu("toggle", false);
+      return;
+    }
+    suppressFocusOpenRef.current = null;
+    openBubbleNow(site, el, "button", "button", "none");
+  }
+
+  function handleQuickTriggerKeyDown(
+    site: ApiSiteProbeSite,
+    event: KeyboardEvent<HTMLButtonElement>,
+  ) {
+    const isOpenKey = event.key === "Enter" || event.key === " ";
+    const isArrow = event.key === "ArrowDown" || event.key === "ArrowUp";
+    if (!isOpenKey && !isArrow) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const el = event.currentTarget;
+    suppressFocusOpenRef.current = null;
+    const current = quickMenuRef.current;
+    const same = current?.variant === "bubble" && current.triggerEl === el;
+    if (isOpenKey) {
+      if (same) closeQuickMenu("toggle", false);
+      else openBubbleNow(site, el, "button", "button", "first");
+      return;
+    }
+    const edge = event.key === "ArrowDown" ? "first" : "last";
+    if (same) {
+      if (!focusRowActionEdge(PROBE_QUICK_MENU_ID, edge)) {
+        openBubbleNow(site, el, "button", "button", edge);
+      }
+      return;
+    }
+    openBubbleNow(site, el, "button", "button", edge);
+  }
+
+  function handleQuickMenuClose(
+    reason: RowActionCloseReason,
+    restoreFocus: boolean,
+  ) {
+    closeQuickMenu(reason, restoreFocus);
+  }
+
+  function handleQuickMenuSelect(item: RowActionItem) {
+    closeQuickMenu("select", true);
+    item.onClick?.();
+  }
+
+  function handleQuickMenuPointerEnter() {
+    clearQuickCloseTimer();
+    clearQuickOpenTimer();
+  }
+
+  function handleQuickMenuPointerLeave() {
+    const current = quickMenuRef.current;
+    if (current?.variant === "bubble" && current.source === "hover") {
+      scheduleQuickHoverClose();
+    }
+  }
+
+  function handleSiteContextMenu(
+    event: ReactMouseEvent<HTMLElement>,
+    site: ApiSiteProbeSite,
+  ) {
+    if (event.defaultPrevented) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest(PROBE_QUICK_CONTEXT_EXCLUDE)) {
+      return;
+    }
+    if (hasTextSelection()) return;
+    if (hasModalDialogOpen()) return;
+    const items = buildSiteActions(site);
+    if (!items.some((item) => !item.disabled)) return;
+    event.preventDefault();
+    const rowEl = event.currentTarget;
+    const active = document.activeElement;
+    const returnEl =
+      active instanceof HTMLElement && rowEl.contains(active) ? active : rowEl;
+    suppressFocusOpenRef.current = null;
+    clearQuickOpenTimer();
+    showQuickMenu({
+      siteId: site.id,
+      site,
+      variant: "context",
+      source: "context-pointer",
+      triggerKind: "item",
+      triggerEl: rowEl,
+      anchorEl: null,
+      returnEl,
+      point: { x: event.clientX, y: event.clientY },
+      focusMode: "container",
+    });
+  }
+
+  function handleSiteItemKeyDown(
+    event: KeyboardEvent<HTMLElement>,
+    site: ApiSiteProbeSite,
+  ) {
+    if (
+      event.key !== "ContextMenu" &&
+      !(event.shiftKey && event.key === "F10")
+    ) {
+      return;
+    }
+    const target = event.target;
+    if (target instanceof Element && target.closest("textarea, [contenteditable='true']")) {
+      return;
+    }
+    if (
+      target instanceof HTMLInputElement &&
+      target.type !== "checkbox" &&
+      target.type !== "radio"
+    ) {
+      return;
+    }
+    if (hasModalDialogOpen()) return;
+    const items = buildSiteActions(site);
+    if (!items.some((item) => !item.disabled)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rowEl = event.currentTarget;
+    const focused =
+      target instanceof HTMLElement && rowEl.contains(target) ? target : rowEl;
+    const rect = focused.getBoundingClientRect();
+    const viewportWidth =
+      document.documentElement.clientWidth || window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    suppressFocusOpenRef.current = null;
+    clearQuickOpenTimer();
+    showQuickMenu({
+      siteId: site.id,
+      site,
+      variant: "context",
+      source: "context-keyboard",
+      triggerKind: "item",
+      triggerEl: focused,
+      anchorEl: null,
+      returnEl: focused,
+      point: {
+        x: Math.max(10, Math.min(rect.left + 20, viewportWidth - 258)),
+        y: Math.max(10, Math.min(rect.bottom + 4, viewportHeight - 10)),
+      },
+      focusMode: "first",
+    });
+  }
+
+  function handleSiteDetailAction(site: ApiSiteProbeSite) {
+    if (summaryOpen && summarySiteId === site.id) {
+      handoffFromSummary(site, "detail");
+      return;
+    }
+    setDetailSiteId(site.id);
+  }
+
+  function handleSiteRemoveAction(site: ApiSiteProbeSite) {
+    if (hasActiveRun || startRun.isPending) return;
+    if (summaryOpen && summarySiteId === site.id) {
+      handoffFromSummary(site, "remove");
+      return;
+    }
+    setRemoveSites([{ id: site.id, host: site.host }]);
+  }
+
   function findSiteTrigger(siteId: number): HTMLButtonElement | null {
     const holder = document.querySelector<HTMLElement>(
       `[data-site-row][data-site-id="${siteId}"], [data-site-card][data-site-id="${siteId}"]`,
@@ -2232,6 +2755,7 @@ export default function SiteProbesPage({
     site: ApiSiteProbeSite,
     trigger: HTMLElement | null,
   ) {
+    closeQuickMenu("replace", false);
     summaryHandoffRef.current = null;
     summaryReturnRef.current = trigger ?? findSiteTrigger(site.id);
     summaryRestoreFocusRef.current = true;
@@ -2276,6 +2800,7 @@ export default function SiteProbesPage({
     setSummarySnapshot(null);
     if (handoff) {
       if (target && target.isConnected && target.getClientRects().length > 0) {
+        suppressFocusOpenRef.current = target;
         target.focus({ preventScroll: true });
       }
       if (handoff.kind === "detail") {
@@ -2298,6 +2823,7 @@ export default function SiteProbesPage({
         targetNow.isConnected &&
         targetNow.getClientRects().length > 0
       ) {
+        suppressFocusOpenRef.current = targetNow;
         targetNow.focus({ preventScroll: true });
       } else {
         document
@@ -2331,6 +2857,7 @@ export default function SiteProbesPage({
   }
 
   function handleViewModeChange(mode: ListViewMode) {
+    closeQuickMenu("replace", false);
     setInlineSelectionOpen(false);
     setMoreSelectionOpen(false);
     setViewMode(mode);
@@ -2342,6 +2869,7 @@ export default function SiteProbesPage({
 
   function handleInlineSelectionOpenChange(next: boolean) {
     if (next) {
+      closeQuickMenu("replace", false);
       setMoreOpen(false);
       setSearchPanelOpen(false);
       setDisplayOpen(false);
@@ -2353,6 +2881,7 @@ export default function SiteProbesPage({
 
   function handleDisplayOpenChange(next: boolean) {
     if (next) {
+      closeQuickMenu("replace", false);
       setMoreOpen(false);
       setSearchPanelOpen(false);
       setInlineSelectionOpen(false);
@@ -2367,6 +2896,7 @@ export default function SiteProbesPage({
       conditionFilter.closePanel("close");
       return;
     }
+    closeQuickMenu("replace", false);
     setMoreOpen(false);
     setSearchPanelOpen(false);
     setInlineSelectionOpen(false);
@@ -2503,57 +3033,8 @@ export default function SiteProbesPage({
             content: probeFieldContent(summarySite, summaryRow, column.key),
           }))
       : [];
-  const summaryActions: SideDrawerAction[] = summarySite
-    ? [
-        {
-          key: "detail",
-          label: "查看完整详情",
-          icon: <Eye size={14} aria-hidden="true" />,
-          primary: true,
-          ariaLabel: "查看完整详情",
-          title: "打开完整站点详情",
-          onClick: () => handoffFromSummary(summarySite, "detail"),
-        },
-        {
-          key: "run",
-          label: "立即拨测",
-          icon: <Play size={14} aria-hidden="true" />,
-          ariaLabel: "立即拨测",
-          title: isSiteOccupied(summarySite)
-            ? "该站点正在拨测中"
-            : startRun.isPending
-              ? "正在启动拨测…"
-              : summarySite.enabled
-                ? "立即拨测该站点"
-                : "该站点已暂停自动拨测，手动拨测仍可执行",
-          disabled: isSiteOccupied(summarySite) || startRun.isPending,
-          busy: startRun.isPending,
-          onClick: () => void startSingleSite(summarySite),
-        },
-        {
-          key: "open-site",
-          label: "打开网站",
-          icon: <ExternalLink size={14} aria-hidden="true" />,
-          href: `https://${summarySite.host}/`,
-          target: "_blank",
-          rel: "noopener noreferrer",
-          ariaLabel: `打开网站 ${summarySite.host}（新标签页）`,
-          title: "在浏览器新标签页打开网站（不作为检测项）",
-        },
-        {
-          key: "remove",
-          label: "移出清单",
-          icon: <Trash2 size={14} aria-hidden="true" />,
-          danger: true,
-          ariaLabel: `移出 ${summarySite.host}`,
-          title:
-            hasActiveRun || startRun.isPending
-              ? "拨测进行中，暂不可移出站点"
-              : "移出拨测清单",
-          disabled: hasActiveRun || startRun.isPending,
-          onClick: () => handoffFromSummary(summarySite, "remove"),
-        },
-      ]
+  const summaryActions: RowActionItem[] = summarySite
+    ? buildSiteActions(summarySite)
     : [];
 
   return (
@@ -3399,6 +3880,7 @@ export default function SiteProbesPage({
                       {pagedSites.map((site) => {
                         const selectedRow = selected.has(site.id);
                         const inspected = summarySiteId === site.id;
+                        const quickOpen = quickMenu?.siteId === site.id;
                         const row = siteRowView(site);
                         return (
                           <tr
@@ -3407,6 +3889,7 @@ export default function SiteProbesPage({
                               [
                                 selectedRow ? "selected" : "",
                                 inspected ? "site-probe-row-active" : "",
+                                quickOpen ? "site-probe-quick-open" : "",
                               ]
                                 .filter(Boolean)
                                 .join(" ") || undefined
@@ -3417,8 +3900,15 @@ export default function SiteProbesPage({
                             data-site-verdict={row.resultVerdict}
                             data-site-status={row.status.key}
                             data-active={inspected ? "true" : undefined}
+                            data-quick-open={quickOpen ? "true" : undefined}
                             onClick={(event) =>
                               handleSiteItemClick(event, site)
+                            }
+                            onContextMenu={(event) =>
+                              handleSiteContextMenu(event, site)
+                            }
+                            onKeyDown={(event) =>
+                              handleSiteItemKeyDown(event, site)
                             }
                           >
                             <td className="check-cell">
@@ -3438,22 +3928,7 @@ export default function SiteProbesPage({
                                     <td key={column.key}>
                                       <div className="site-probe-host-cell">
                                         <span className="site-probe-host-row">
-                                          <button
-                                            type="button"
-                                            className="site-probe-host-button"
-                                            title={site.host}
-                                            onClick={(event) => {
-                                              event.stopPropagation();
-                                              openSiteSummary(
-                                                site,
-                                                event.currentTarget,
-                                              );
-                                            }}
-                                            aria-haspopup="dialog"
-                                            aria-expanded={inspected}
-                                          >
-                                            {site.host}
-                                          </button>
+                                          {siteHostButton(site, inspected)}
                                           <a
                                             className="site-probe-open-site-link"
                                             href={`https://${site.host}/`}
@@ -3724,8 +4199,8 @@ export default function SiteProbesPage({
                               }
                             })}
                             <td className="filler-cell" aria-hidden="true" />
-                            <td className="sticky-action">
-                              {rowActions(site)}
+                            <td className="sticky-action zone-action-cell">
+                              {quickTrigger(site)}
                             </td>
                           </tr>
                         );
@@ -3742,6 +4217,7 @@ export default function SiteProbesPage({
                 {pagedSites.map((site) => {
                   const selectedRow = selected.has(site.id);
                   const inspected = summarySiteId === site.id;
+                  const quickOpen = quickMenu?.siteId === site.id;
                   const row = siteRowView(site);
                   const detailed = cardDisplayMode === "detailed";
                   const compactFields = columns
@@ -3781,6 +4257,7 @@ export default function SiteProbesPage({
                         "zone-card",
                         selectedRow ? "selected" : "",
                         inspected ? "zone-card-active" : "",
+                        quickOpen ? "site-probe-quick-open" : "",
                       ]
                         .filter(Boolean)
                         .join(" ")}
@@ -3790,8 +4267,15 @@ export default function SiteProbesPage({
                       data-site-verdict={row.resultVerdict}
                       data-site-status={row.status.key}
                       data-active={inspected ? "true" : undefined}
+                      data-quick-open={quickOpen ? "true" : undefined}
                       data-display-mode={cardDisplayMode}
                       onClick={(event) => handleSiteItemClick(event, site)}
+                      onContextMenu={(event) =>
+                        handleSiteContextMenu(event, site)
+                      }
+                      onKeyDown={(event) =>
+                        handleSiteItemKeyDown(event, site)
+                      }
                     >
                       <div className="zone-card-head">
                         <label className="checkbox-hit">
@@ -3802,19 +4286,7 @@ export default function SiteProbesPage({
                             aria-label={`选择 ${site.host}`}
                           />
                         </label>
-                        <button
-                          type="button"
-                          className="site-probe-host-button zone-domain-name"
-                          title={site.host}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            openSiteSummary(site, event.currentTarget);
-                          }}
-                          aria-haspopup="dialog"
-                          aria-expanded={inspected}
-                        >
-                          {site.host}
-                        </button>
+                        {siteHostButton(site, inspected)}
                         <a
                           className="site-probe-open-site-link"
                           href={`https://${site.host}/`}
@@ -3833,6 +4305,7 @@ export default function SiteProbesPage({
                             title={row.status.title}
                           />
                         )}
+                        {quickTrigger(site)}
                       </div>
                       {cardFields.length > 0 ? (
                         <dl className="zones-card-fields">
@@ -3863,7 +4336,6 @@ export default function SiteProbesPage({
                           <ChevronRight size={14} aria-hidden="true" />
                         </button>
                       ) : null}
-                      {rowActions(site)}
                     </article>
                   );
                 })}
@@ -4110,6 +4582,38 @@ export default function SiteProbesPage({
           dataSite={summarySite.host}
           onClose={closeSiteSummary}
           onExited={handleSummaryExited}
+        />
+      )}
+      {quickMenu && quickMenuSite && (
+        <RowActionMenu
+          key={quickMenu.openId}
+          id={PROBE_QUICK_MENU_ID}
+          variant={quickMenu.variant}
+          anchorEl={quickMenu.anchorEl}
+          point={quickMenu.point}
+          focusMode={quickMenu.focusMode}
+          trackFocus={
+            quickMenu.focusMode !== "none" ||
+            quickMenu.source === "focus" ||
+            document.activeElement === quickMenu.triggerEl
+          }
+          contextScopeEl={quickMenu.triggerEl}
+          ariaLabel={
+            quickMenu.variant === "bubble"
+              ? `快捷操作 ${quickMenuSite.host}`
+              : `操作 ${quickMenuSite.host}`
+          }
+          hint={
+            quickMenu.variant === "bubble" ? "点击主机名打开摘要" : undefined
+          }
+          targetLabel={
+            quickMenu.variant === "context" ? quickMenuSite.host : undefined
+          }
+          items={buildSiteActions(quickMenuSite)}
+          onClose={handleQuickMenuClose}
+          onSelect={handleQuickMenuSelect}
+          onPointerEnter={handleQuickMenuPointerEnter}
+          onPointerLeave={handleQuickMenuPointerLeave}
         />
       )}
       {detailSite && settings && (

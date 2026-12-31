@@ -4175,6 +4175,7 @@ export default function ZonesPage({
             quickMenu.source === "focus" ||
             document.activeElement === quickMenu.triggerEl
           }
+          contextScopeEl={quickMenu.triggerEl}
           ariaLabel={
             quickMenu.variant === "bubble"
               ? `快捷操作 ${quickMenuZone.name}`

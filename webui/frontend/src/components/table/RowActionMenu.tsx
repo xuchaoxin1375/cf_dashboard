@@ -19,8 +19,13 @@ export interface RowActionItem {
   /** 路由跳转动作使用 Link；与 onClick 互斥。 */
   to?: string;
   state?: unknown;
+  /** 外链动作渲染为 a[href]；与 to/onClick 互斥。 */
+  href?: string;
+  target?: string;
+  rel?: string;
   onClick?: () => void;
   primary?: boolean;
+  danger?: boolean;
   disabled?: boolean;
   busy?: boolean;
   ariaLabel?: string;
@@ -80,6 +85,7 @@ export function RowActionMenu({
   point,
   focusMode,
   trackFocus = true,
+  contextScopeEl = null,
   ariaLabel,
   hint,
   targetLabel,
@@ -95,6 +101,8 @@ export function RowActionMenu({
   point?: { x: number; y: number } | null;
   focusMode: RowActionOpenFocus;
   trackFocus?: boolean;
+  /** 右键菜单滚动快照的作用域元素（触发行/卡片或其内控件）。 */
+  contextScopeEl?: HTMLElement | null;
   ariaLabel: string;
   hint?: string;
   targetLabel?: string;
@@ -306,13 +314,55 @@ export function RowActionMenu({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trackFocus, anchorEl]);
 
-  // 右键菜单在滚动（菜单自身列表除外）或窗口缩放时关闭。
+  // 右键菜单在滚动（菜单自身列表除外）或窗口缩放时关闭；忽略无位移的伪滚动事件（例如聚焦可滚动容器）。
   useEffect(() => {
     if (variant !== "context") return;
+    const readScroll = (target: EventTarget) => {
+      if (target === document || target === window) {
+        return { left: window.scrollX, top: window.scrollY };
+      }
+      if (target instanceof Element) {
+        return { left: target.scrollLeft, top: target.scrollTop };
+      }
+      return null;
+    };
+    const initialScroll = new Map<EventTarget, { left: number; top: number }>();
+    const note = (target: EventTarget) => {
+      const position = readScroll(target);
+      if (position) initialScroll.set(target, position);
+    };
+    note(document);
+    note(window);
+    note(document.documentElement);
+    note(document.body);
+    let scope: Element | null = contextScopeEl;
+    while (scope) {
+      if (
+        scope.scrollWidth > scope.clientWidth ||
+        scope.scrollHeight > scope.clientHeight
+      ) {
+        note(scope);
+      }
+      scope = scope.parentElement;
+    }
     const handleScroll = (event: Event) => {
       const menu = menuRef.current;
       if (!menu) return;
       if (event.target instanceof Node && menu.contains(event.target)) return;
+      const target = event.target;
+      if (target) {
+        const current = readScroll(target);
+        if (current) {
+          const previous = initialScroll.get(target);
+          if (
+            previous &&
+            Math.abs(previous.left - current.left) <= 0.5 &&
+            Math.abs(previous.top - current.top) <= 0.5
+          ) {
+            return;
+          }
+        }
+      }
       requestClose("scroll", false);
     };
     const handleResize = () => requestClose("resize", false);
@@ -322,8 +372,9 @@ export function RowActionMenu({
       document.removeEventListener("scroll", handleScroll, true);
       window.removeEventListener("resize", handleResize);
     };
+    // requestClose 只读写 refs；以挂载生命周期绑定。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [variant]);
+  }, [variant, contextScopeEl]);
 
   function handleMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     const menu = menuRef.current;
@@ -399,7 +450,7 @@ export function RowActionMenu({
         <Link
           key={item.key}
           role="menuitem"
-          className="row-action-item"
+          className={`row-action-item${item.danger ? " is-danger" : ""}`}
           to={item.to}
           state={item.state}
           data-row-action={item.key}
@@ -412,12 +463,31 @@ export function RowActionMenu({
         </Link>
       );
     }
+    if (item.href && !disabled) {
+      return (
+        <a
+          key={item.key}
+          role="menuitem"
+          className={`row-action-item${item.danger ? " is-danger" : ""}`}
+          href={item.href}
+          target={item.target}
+          rel={item.rel}
+          data-row-action={item.key}
+          aria-label={item.ariaLabel}
+          title={title}
+          {...extra}
+          onClick={() => onSelectRef.current(item)}
+        >
+          {content}
+        </a>
+      );
+    }
     return (
       <button
         key={item.key}
         type="button"
         role="menuitem"
-        className="row-action-item"
+        className={`row-action-item${item.danger ? " is-danger" : ""}`}
         disabled={disabled}
         aria-disabled={disabled || undefined}
         aria-busy={item.busy || undefined}

@@ -950,18 +950,6 @@ button.site-probe-metric[aria-pressed="true"] {
   cursor: not-allowed;
 }
 
-.site-probe-delete-button {
-  width: 26px;
-  padding: 0;
-  color: var(--muted);
-}
-
-.site-probe-delete-button:hover:not(:disabled) {
-  border-color: var(--danger);
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
 /* 卡片（复用共享 zones-card-grid / zone-card 协议，所有宽度生效） */
 .site-probes-page .zones-card-fields .site-probe-value {
   overflow: visible;
@@ -972,12 +960,6 @@ button.site-probe-metric[aria-pressed="true"] {
 
 .site-probes-page .zones-card-fields .site-probe-verdict-cell {
   flex-wrap: wrap;
-}
-
-.site-probe-cards .zone-actions {
-  margin-top: 8px;
-  padding-top: 7px;
-  border-top: 1px solid var(--line);
 }
 
 /* 弹窗 */
